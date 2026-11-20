@@ -12,12 +12,13 @@ name: CI
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         platform: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.platform }}
     env:
       SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
+      RUSTC_WRAPPER: ${{ matrix.platform != 'windows-latest' && 'sccache' || '' }}
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -47,11 +48,7 @@ jobs:
       run: cargo +nightly-2026-11-20 fmt --all -- --check
     - name: Check Clippy
       if: matrix.platform == 'ubuntu-latest'
-      uses: giraffate/clippy-action@v1
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        reporter: 'github-check'
-        clippy_flags: --workspace --all-targets -- -D warnings
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
     - name: Run tests
       run: cargo test --workspace --locked
     - name: Test encrypted-store guards
@@ -62,6 +59,7 @@ jobs:
   nix-flake-test:
     name: Flake checks ❄️
     strategy:
+      fail-fast: false
       matrix:
         platform: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.platform }}

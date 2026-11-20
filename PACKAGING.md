@@ -30,6 +30,21 @@ The `release-lto` profile additionally enables full LTO:
 Note that this [can fail][ring-lto] in some build environments if both Clang
 and GCC are present.
 
+## Automated Packages
+
+The Binaries and Release workflows use Rust 1.96.1 and build the default desktop
+features on native runners: Ubuntu 24.04 for x86-64 and ARM64 GNU/Linux, macOS 15
+for Intel and Apple Silicon, and Windows for x86-64 MSVC. Linux artifacts use
+glibc rather than musl, allowing the native desktop file picker to retain its
+Wayland integration. Linux build dependencies include `build-essential`,
+`pkg-config`, `libwayland-dev`, and `libxkbcommon-dev`.
+
+Each target produces a binary and a `.tar.gz` archive. Both Linux targets also
+produce Debian and RPM packages. The archive is checked against the already-built
+executable; packaging tools select the root `ode` package explicitly so test
+workspace members cannot change the selected application. Binaries use the
+`release` profile; tagged releases use `release-lto`.
+
 ## Documentation
 
 In addition to the compiled binary, there are other files in the repo that

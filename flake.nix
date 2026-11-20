@@ -26,23 +26,75 @@
         pkgs = nixpkgs.legacyPackages.${system};
         inherit (pkgs) lib;
 
-        rustToolchain = fenix.packages.${system}.fromToolchainFile {
+        # Fenix combines components with stdenvNoCC, whose Darwin PATH omits cctools.
+        # Supply the tool used to patch Rust/clippy rpaths instead of ignoring failed patches.
+        toolchainPkgs = pkgs.extend (_final: prev: {
+          symlinkJoin = args: prev.symlinkJoin (args // {
+            nativeBuildInputs = (args.nativeBuildInputs or [])
+              ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.darwin.cctools ];
+          });
+        });
+        rust = import fenix {
+          inherit system;
+          pkgs = toolchainPkgs // {
+            # Manifests are pinned evaluation data shared by every target. A native fetch
+            # derivation here requires a foreign builder during `nix flake show/check`.
+            fetchurl = args: builtins.fetchurl { inherit (args) url sha256; };
+          };
+        };
+
+        rustToolchain = rust.fromToolchainFile {
           file = ./rust-toolchain.toml;
           # When the file changes, this hash must be updated.
           sha256 = "sha256-h+t2xTBz5yt2YIO+1VMIIGlCU7gyp2LYOFvaV1nwOXU=";
         };
 
-        # Nightly toolchain for rustfmt (pinned to current flake lock)
-        # Note that the github CI uses "current nightly" for formatting, it 's not pinned.
-        rustNightly = fenix.packages.${system}.latest;
+        # Match CI's formatter exactly; fenix.latest follows the input lock's older nightly.
+        rustNightly = rust.toolchainOf {
+          channel = "nightly";
+          date = "2026-11-20";
+          sha256 = "sha256-axBIOyanKDHAdB/h6wkf3l1+DCa6/WAv4+vVKvZH684=";
+        };
+        rustFmtToolchain = rustNightly.withComponents [ "cargo" "rustc" "rust-std" "rustfmt" ];
+
+        # These ZIP hashes are the same flat archive hashes as scripts/setup-opentui.py.
+        # fetchurl verifies the download; extraction is an ordinary offline derivation.
+        opentuiPlatforms = {
+          aarch64-darwin = { platform = "darwin-arm64"; hash = "sha256-L4zB3dSPF/GHhSNXSIHBYKUed5+VvCn7yB7AW6jOty0="; };
+          x86_64-darwin = { platform = "darwin-x64"; hash = "sha256-fdCgLMT1rgYFLdiXZkMfXf+6M80juQdrVLi80pp3AlQ="; };
+          aarch64-linux = { platform = "linux-arm64"; hash = "sha256-AdXLG9CVWE3iOimydZdh808GlItkSVkUXgFwdvlsvBs="; };
+          x86_64-linux = { platform = "linux-x64"; hash = "sha256-1LOaQwci+U2fMekrI9SYxRTSfE4YotSNl7u90xn9jdc="; };
+        };
+        opentuiPlatform = opentuiPlatforms.${system};
+        opentuiArchive = pkgs.fetchurl {
+          url = "https://github.com/anomalyco/opentui/releases/download/v0.9.2/opentui-native-v0.9.2-${opentuiPlatform.platform}.zip";
+          inherit (opentuiPlatform) hash;
+        };
+        opentuiNative = pkgs.runCommand "opentui-native-0.9.2-${opentuiPlatform.platform}" {
+          nativeBuildInputs = [ pkgs.unzip ];
+        } ''
+          mkdir -p "$out"
+          unzip -q ${opentuiArchive} -d "$out"
+          test -f "$out/opentui.h"
+          test -f "$out/libopentui.a"
+        '';
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
-        craneLibNightly = (crane.mkLib pkgs).overrideToolchain rustNightly.toolchain;
+        craneLibNightly = (crane.mkLib pkgs).overrideToolchain rustFmtToolchain;
 
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
             (craneLib.fileset.commonCargoSources ./.)
+            # Cargo's source filter excludes non-Rust include_bytes!/include_str! assets.
+            ./vendor
+            ./scripts/fixtures
+            ./tests/terminal-harness/fixtures
+            ./config.example.toml
+            ./config.full.toml
+            ./LICENSE
+            ./NOTICE
+            ./README.md
 
             ./docs/ode.1
             ./docs/ode.5
@@ -55,6 +107,12 @@
         commonArgs = rec {
           inherit src;
           strictDeps = true;
+          cargoExtraArgs = "--locked --workspace";
+          __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake ];
+          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.wayland pkgs.libxkbcommon ];
+          nativeCheckInputs = [ pkgs.ffmpeg ];
+          OPENTUI_LIB_DIR = "${opentuiNative}";
           pname = "ode";
           version = self.shortRev or self.dirtyShortRev;
 
@@ -69,7 +127,7 @@
         ode = craneLib.buildPackage (commonArgs // {
           inherit cargoArtifacts;
 
-          nativeBuildInputs = [ pkgs.installShellFiles ];
+          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
           postInstall = ''
             mkdir -p completions
             ./target/release/ode --completions zsh > completions/_ode
@@ -92,6 +150,7 @@
       in
       {
         checks = {
+          opentui-native = opentuiNative;
           # Build the crate as part of `nix flake check`
           inherit ode;
 
@@ -103,6 +162,7 @@
 
           ode-fmt = craneLibNightly.cargoFmt {
             inherit src;
+            cargoExtraArgs = "--all";
           };
 
           ode-nextest = craneLib.cargoNextest (commonArgs
@@ -123,6 +183,7 @@
           # Inherit inputs from checks
           checks = self.checks.${system};
 
+          OPENTUI_LIB_DIR = "${opentuiNative}";
           packages = with pkgs; [
             cargo-tarpaulin
             cargo-watch
