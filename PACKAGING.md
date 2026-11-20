@@ -1,20 +1,27 @@
+<!-- Modified for ode in 2026; derived from iamb. See NOTICE for attribution. -->
 # Notes For Package Maintainers
 
 ## Linking Against System Packages
 
-The default Cargo features for __iamb__ will bundle SQLite. Package maintainers
+The default Cargo features for __ode__ will bundle SQLite. Package maintainers
 may want to link against the system's native SQLite instead. To do so, you'll
 want to build without the default features, and explicitly add back in `desktop`
-(assuming you want notifications and clipboard support):
+(assuming you want notifications and native file picking):
 
 ```
 % cargo build --release --no-default-features --features=desktop
 ```
 
-## Enabling LTO
+## Release Optimization
 
-Enabling LTO can result in smaller binaries. There is a separate profile to
-enable it when building:
+Standard release builds use optimization level 2, ThinLTO, one codegen unit,
+symbol stripping, and panic unwinding:
+
+```
+% cargo build --release --locked
+```
+
+The `release-lto` profile additionally enables full LTO:
 
 ```
 % cargo build --profile release-lto
@@ -31,16 +38,13 @@ you'll want to install as part of a package:
 <!-- Please keep in sync w/ the `deb`/`generate-rpm` sections of `Cargo.toml` -->
 | Repository Path         | Installed Path (may vary per OS)                |
 | ----------------------- | ----------------------------------------------- |
-| /iamb.desktop           | /usr/share/applications/iamb.desktop            |
-| /config.example.toml    | /usr/share/iamb/config.example.toml             |
-| /config.full.toml       | /usr/share/iamb/config.full.toml                |
-| /themes/                | /usr/share/iamb/themes/                         |
-| /docs/iamb-256x256.png  | /usr/share/icons/hicolor/256x256/apps/iamb.png  |
-| /docs/iamb-512x512.png  | /usr/share/icons/hicolor/512x512/apps/iamb.png  |
-| /docs/iamb.svg          | /usr/share/icons/hicolor/scalable/apps/iamb.svg |
-| /docs/iamb.1            | /usr/share/man/man1/iamb.1                      |
-| /docs/iamb.5            | /usr/share/man/man5/iamb.5                      |
-| /docs/iamb.metainfo.xml | /usr/share/metainfo/iamb.metainfo.xml           |
+| /ode.desktop           | /usr/share/applications/ode.desktop            |
+| /config.example.toml    | /usr/share/ode/config.example.toml             |
+| /config.full.toml       | /usr/share/ode/config.full.toml                |
+| /docs/ode.svg          | /usr/share/icons/hicolor/scalable/apps/ode.svg |
+| /docs/ode.1            | /usr/share/man/man1/ode.1                      |
+| /docs/ode.5            | /usr/share/man/man5/ode.5                      |
+| /docs/ode.metainfo.xml | /usr/share/metainfo/ode.metainfo.xml           |
 
 [ring-lto]: https://github.com/briansmith/ring/issues/1444
 [rustls]: https://crates.io/crates/rustls

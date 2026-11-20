@@ -1,3 +1,4 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 on:
   push:
     branches:
@@ -63,15 +64,17 @@ jobs:
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Run sccache-cache
       uses: mozilla-actions/sccache-action@v0.0.9
+    - name: Install pinned OpenTUI native library
+      run: python3 scripts/setup-opentui.py --target ${{ env.TARGET }}
     - name: 'Build: binary'
       run: cargo +stable build --release --locked --target ${{ env.TARGET }}
     - name: 'Upload: binary'
       uses: actions/upload-artifact@v4
       with:
-        name: iamb-${{ env.TARGET }}-binary
+        name: ode-${{ env.TARGET }}-binary
         path: |
-          ./target/${{ env.TARGET }}/release/iamb
-          ./target/${{ env.TARGET }}/release/iamb.exe
+          ./target/${{ env.TARGET }}/release/ode
+          ./target/${{ env.TARGET }}/release/ode.exe
     - name: 'Package: tgz'
       run: |
         cargo +stable install --locked cargo-tar
@@ -79,8 +82,8 @@ jobs:
     - name: 'Upload: tgz'
       uses: actions/upload-artifact@v4
       with:
-        name: iamb-${{ env.TARGET }}-tgz
-        path: ./target/tar/iamb*-${{ env.TARGET }}.tar.gz
+        name: ode-${{ env.TARGET }}-tgz
+        path: ./target/tar/ode*-${{ env.TARGET }}.tar.gz
     - name: 'Package: deb'
       if: matrix.platform == 'ubuntu-latest'
       run: |
@@ -90,8 +93,8 @@ jobs:
       if: matrix.platform == 'ubuntu-latest'
       uses: actions/upload-artifact@v4
       with:
-        name: iamb-${{ env.TARGET }}-deb
-        path: ./target/${{ env.TARGET }}/debian/iamb*.deb
+        name: ode-${{ env.TARGET }}-deb
+        path: ./target/${{ env.TARGET }}/debian/ode*.deb
     - name: 'Package: rpm'
       if: matrix.platform == 'ubuntu-latest'
       run: |
@@ -101,5 +104,5 @@ jobs:
       if: matrix.platform == 'ubuntu-latest'
       uses: actions/upload-artifact@v4
       with:
-        name: iamb-${{ env.TARGET }}-rpm
-        path: ./target/${{ env.TARGET }}/generate-rpm/iamb*.rpm
+        name: ode-${{ env.TARGET }}-rpm
+        path: ./target/${{ env.TARGET }}/generate-rpm/ode*.rpm

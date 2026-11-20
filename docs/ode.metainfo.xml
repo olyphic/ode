@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>ode.desktop</id>
+  <name>ode</name>
+  <summary>A minimal Matrix client for the terminal</summary>
+  <developer id="ode"><name>ode contributors</name></developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <releases><release version="0.14.0-alpha.1" date="2026-11-19"/></releases>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <description>
+    <p>ode is a Matrix client with a minimal Rust/OpenTUI interface, clickable
+    widgets, keyboard navigation, multiple accounts, spaces, encrypted chat,
+    notifications, reactions, and image and video previews.</p>
+    <p>ode is a fork of iamb, originally developed by Ulyssa and contributors.</p>
+  </description>
+  <launchable type="desktop-id">ode.desktop</launchable>
+  <categories><category>Network</category><category>Chat</category></categories>
+  <provides><binary>ode</binary></provides>
+</component>

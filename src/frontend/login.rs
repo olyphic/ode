@@ -1,0 +1,1471 @@
+//! Account setup and authentication, without reading stdin or exposing password text.
+use zeroize::Zeroizing;
+
+use super::accounts::{self, Account, Accounts};
+use super::appearance;
+use super::auth_backend::{
+    self,
+    AuthEvent,
+    AuthMessage,
+    AuthMethod,
+    AuthRequest,
+    AuthTask,
+    Connection,
+};
+use super::components::{
+    self,
+    ActionRole,
+    activate,
+    field_frame as input_frame,
+    primary_foreground,
+};
+use super::secret_field::SecretField as PasswordField;
+use crate::config::Ode;
+
+#[path = "unlock_ui.rs"]
+mod unlock_ui;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use opentui::prelude::*;
+use unlock_ui::UnlockUi;
+
+#[derive(Clone)]
+struct Registration {
+    profile: String,
+    homeserver: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Accounts,
+    Identity,
+    Password,
+    Remove,
+    Unlock,
+}
+
+#[derive(Clone)]
+struct RemovalMessage {
+    attempt: u64,
+    profile: String,
+    result: Result<(), String>,
+}
+
+#[derive(Clone)]
+struct LoginUi {
+    accounts: Rc<RefCell<Accounts>>,
+    server: Input,
+    user: Input,
+    profile: Input,
+    connection_settings: View,
+    connection_toggle: Text,
+    identity_group: View,
+    password_step: View,
+    methods: TabSelect,
+    browser_mode: Rc<Cell<bool>>,
+    browser_options: View,
+    browser_toggle: Text,
+    password: Custom<PasswordField>,
+    unlock: UnlockUi,
+    unlock_return: Rc<Cell<Step>>,
+    password_group: View,
+    summary_id: Text,
+    summary_detail: Text,
+    browser_group: View,
+    browser_url: Text,
+    browser_link: Rc<RefCell<String>>,
+    callback_group: View,
+    redirect: Input,
+    status: Text,
+    account_list: View,
+    account_cards: Rc<RefCell<Vec<View>>>,
+    account_index: Rc<Cell<usize>>,
+    account_sidebar: View,
+    form: View,
+    panel: View,
+    scroll: ScrollBox,
+    title: Text,
+    primary: View,
+    primary_label: Text,
+    auxiliary_actions: Rc<RefCell<Vec<Text>>>,
+    secondary: Text,
+    add_account: Text,
+    step: Rc<Cell<Step>>,
+    busy: Rc<Cell<bool>>,
+    attempt: Rc<Cell<u64>>,
+    enabled: Rc<Cell<bool>>,
+    task: Rc<RefCell<Option<AuthTask>>>,
+    registration: Rc<RefCell<Option<Registration>>>,
+    connected: Rc<RefCell<Option<Connection>>>,
+    result: Rc<RefCell<Option<Connection>>>,
+    return_to: Option<String>,
+    back: Rc<Cell<bool>>,
+    active: Option<Connection>,
+    removed_active: Rc<Cell<bool>>,
+    active_revoked: Rc<Cell<bool>>,
+    manage_accounts: Text,
+    managing: Rc<Cell<bool>>,
+    removal_group: View,
+    removal_identity: Text,
+    removing: Rc<RefCell<Option<Account>>>,
+    removal_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+fn action_label(app: &App, label: &str) -> Text {
+    components::action_label(app, label, ActionRole::Secondary)
+}
+
+fn account_description(account: &super::accounts::Account) -> String {
+    let host = if account.homeserver.is_empty() {
+        account
+            .user_id
+            .split_once(':')
+            .map(|(_, host)| host)
+            .unwrap_or("Server discovery")
+            .to_owned()
+    } else {
+        account
+            .homeserver
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    let source = account.user_id.trim_start_matches('@').replacen(':', "-", 1);
+    let generated: String = source
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '.' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .take(96)
+        .collect();
+    let generated = generated.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+    let automatic = account.name == generated ||
+        account.name.strip_prefix(&format!("{generated}-")).is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.chars().all(|character| character.is_ascii_digit())
+        });
+    if automatic {
+        host
+    } else {
+        format!("{} · {host}", account.name)
+    }
+}
+
+impl LoginUi {
+    #[cfg(test)]
+    fn build(app: &App, accounts: Accounts) -> Self {
+        Self::build_with_return(app, accounts, None)
+    }
+
+    #[cfg(test)]
+    fn build_with_return(app: &App, accounts: Accounts, return_to: Option<String>) -> Self {
+        Self::build_with_active(app, accounts, return_to, None)
+    }
+
+    fn build_with_active(
+        app: &App,
+        accounts: Accounts,
+        return_to: Option<String>,
+        active: Option<Connection>,
+    ) -> Self {
+        let theme = app.theme();
+        let has_accounts = !accounts.entries.is_empty();
+        let server = Input::new(app).placeholder("Optional · matrix.example.org").height(1);
+        let user = Input::new(app).placeholder("@you:example.com").height(1);
+        let profile = Input::new(app).placeholder("Automatic").height(1);
+        let connection_settings = View::new(app).gap(1).visible(false);
+        let profile_group = input_frame(app, "Account name", &profile);
+        connection_settings
+            .add(&input_frame(app, "Homeserver", &server))
+            .add(&profile_group);
+        let connection_toggle = action_label(app, "Connection settings");
+        let identity_group = View::new(app)
+            .gap(1)
+            .child(&input_frame(app, "Matrix ID", &user))
+            .child(&connection_toggle)
+            .child(&connection_settings);
+        let enabled = Rc::new(Cell::new(true));
+        let password =
+            Custom::new(app, PasswordField::new(enabled.clone(), theme, "Enter your password"))
+                .height(1)
+                .focusable(true);
+        let password_group = input_frame(app, "Password", &password);
+        let summary_id = Text::new(app, "").bold().fg(theme.foreground).max_height(2);
+        let summary_detail = Text::new(app, "").fg(theme.muted).max_height(2);
+        let summary = View::new(app).child(&summary_id).child(&summary_detail);
+        let methods = TabSelect::new(app)
+            .options(["SSO", "OAuth"])
+            .tab_width(12)
+            .show_underline(false)
+            .show_description(false)
+            .show_arrows(false);
+        methods.unbind("[").unbind("]");
+        let browser_options = View::new(app)
+            .gap(1)
+            .child(&Text::new(app, "Choose your server’s browser sign-in method.").fg(theme.muted))
+            .child(&methods)
+            .visible(false);
+        let browser_toggle = action_label(app, "Sign in with browser");
+        let password_step = View::new(app)
+            .gap(1)
+            .child(&summary)
+            .child(&password_group)
+            .child(&browser_options);
+        let form = View::new(app).child(&identity_group).child(&password_step);
+        let browser_url = Text::new(app, "").fg(theme.muted).max_height(2).selectable(true);
+        let redirect = Input::new(app)
+            .placeholder("Paste the callback URL from your browser")
+            .height(1);
+        let callback_group = View::new(app).gap(1).child(&redirect).visible(false);
+        let browser_group = View::new(app)
+            .gap(1)
+            .child(&browser_url)
+            .child(&callback_group)
+            .visible(false);
+        let status = Text::new(app, "").fg(theme.muted).min_height(0).max_height(3);
+        let manage_accounts = action_label(app, "Manage accounts");
+        let removal_identity = Text::new(app, "").bold();
+        let removal_group = View::new(app).gap(1).visible(false)
+            .child(&removal_identity)
+            .child(&Text::new(app, "Remove this account from ode and sign out its saved device session? Local encryption data will be kept. Your Matrix account will not be deleted.").fg(theme.muted));
+        let account_list = View::new(app).gap(1);
+        let account_sidebar = View::new(app).child(&account_list);
+        let title = Text::new(app, "Sign in to Matrix").bold().fg(theme.foreground);
+        let primary_label = Text::new(app, "Continue")
+            .bold()
+            .fg(primary_foreground(app))
+            .align(Alignment::Center)
+            .selectable(false)
+            .width(Length::Percent(100.0));
+        let primary = View::new(app)
+            .border(BorderStyle::Rounded)
+            .border_color(theme.accent)
+            .bg(theme.accent)
+            .height(3)
+            .grow(1.0)
+            .justify(Justify::Center)
+            .focusable(true)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&primary_label);
+        let secondary = action_label(app, "Back");
+        let add_account = action_label(app, "+ Add account").grow(1.0);
+        let panel = View::new(app)
+            .width(Length::Percent(100.0))
+            .max_width(64)
+            .padding_x(2)
+            .padding_y(1)
+            .gap(1)
+            .border(BorderStyle::Rounded)
+            .border_color(theme.border)
+            .bg(components::surface(&theme));
+        let scroll = ScrollBox::new(app).grow(1.0);
+        scroll.content_view().align_items(Align::Center).justify(Justify::Center);
+        let unlock = UnlockUi::new(app);
+        let ui = Self {
+            accounts: Rc::new(RefCell::new(accounts)),
+            server,
+            user,
+            profile,
+            connection_settings,
+            connection_toggle,
+            identity_group,
+            password_step,
+            methods,
+            browser_mode: Rc::new(Cell::new(false)),
+            browser_options,
+            browser_toggle,
+            password,
+            unlock,
+            unlock_return: Rc::new(Cell::new(Step::Password)),
+            password_group,
+            summary_id,
+            summary_detail,
+            browser_group,
+            browser_url,
+            browser_link: Rc::new(RefCell::new(String::new())),
+            callback_group,
+            redirect,
+            status,
+            account_list,
+            account_cards: Rc::new(RefCell::new(vec![])),
+            account_index: Rc::new(Cell::new(0)),
+            account_sidebar,
+            form,
+            panel,
+            scroll,
+            title,
+            primary,
+            primary_label,
+            auxiliary_actions: Rc::new(RefCell::new(Vec::new())),
+            secondary,
+            add_account,
+            step: Rc::new(Cell::new(Step::Identity)),
+            busy: Rc::new(Cell::new(false)),
+            attempt: Rc::new(Cell::new(0)),
+            enabled,
+            task: Rc::new(RefCell::new(None)),
+            registration: Rc::new(RefCell::new(None)),
+            connected: Rc::new(RefCell::new(None)),
+            result: Rc::new(RefCell::new(None)),
+            return_to,
+            back: Rc::new(Cell::new(false)),
+            active,
+            removed_active: Rc::new(Cell::new(false)),
+            active_revoked: Rc::new(Cell::new(false)),
+            manage_accounts,
+            managing: Rc::new(Cell::new(false)),
+            removal_group,
+            removal_identity,
+            removing: Rc::new(RefCell::new(None)),
+            removal_task: Rc::new(RefCell::new(None)),
+        };
+        ui.render_accounts(app);
+        let header = View::new(app)
+            .row()
+            .gap(2)
+            .align_items(Align::Center)
+            .child(&ui.title.grow(1.0))
+            .child(&ui.secondary);
+        let actions = View::new(app)
+            .row()
+            .gap(2)
+            .align_items(Align::Center)
+            .child(&ui.primary)
+            .child(&ui.add_account)
+            .child(&ui.manage_accounts);
+        ui.panel
+            .add(&header)
+            .add(&ui.account_sidebar)
+            .add(&ui.form)
+            .add(&ui.removal_group)
+            .add(&ui.unlock.group)
+            .add(&ui.browser_group)
+            .add(&actions)
+            .add(&ui.browser_toggle)
+            .add(&ui.status);
+        ui.scroll.add(&ui.panel);
+        app.root().add(&ui.scroll);
+        activate(&ui.primary, {
+            let ui = ui.clone();
+            move |cx| ui.primary_action(cx)
+        });
+        activate(&ui.secondary, {
+            let ui = ui.clone();
+            move |cx| ui.go_back(cx)
+        });
+        activate(&ui.add_account, {
+            let ui = ui.clone();
+            move |cx| ui.new_account(cx)
+        });
+        activate(&ui.manage_accounts, {
+            let ui = ui.clone();
+            move |cx| {
+                if !ui.busy.get() {
+                    ui.managing.set(!ui.managing.get());
+                    ui.show_accounts(cx);
+                }
+            }
+        });
+        activate(&ui.connection_toggle, {
+            let ui = ui.clone();
+            move |_| {
+                if ui.busy.get() {
+                    return;
+                }
+                let visible = !ui.connection_settings.is_visible();
+                ui.connection_settings.visible(visible);
+                if visible {
+                    ui.server.focus();
+                } else {
+                    ui.connection_toggle.focus();
+                }
+            }
+        });
+        activate(&ui.browser_toggle, {
+            let ui = ui.clone();
+            move |cx| {
+                if ui.busy.get() {
+                    return;
+                }
+                ui.browser_mode.set(!ui.browser_mode.get());
+                ui.update_method(cx);
+                if ui.browser_mode.get() {
+                    ui.methods.focus();
+                } else {
+                    ui.password.focus();
+                }
+            }
+        });
+        activate(&ui.unlock.alternative, {
+            let ui = ui.clone();
+            move |cx| {
+                if ui.unlock.choose_passphrase() {
+                    ui.title.set_text(ui.unlock.title());
+                    ui.status.set_text("");
+                    ui.update_actions(cx);
+                }
+            }
+        });
+        let browser_tools = View::new(app).row().gap(2);
+        browser_tools.add(&ui.action_button(app, "Copy link", {
+            let ui = ui.clone();
+            move |cx| {
+                if cx.copy_to_clipboard(&ui.browser_link.borrow()) {
+                    ui.status.set_text("Sign-in link copied.");
+                } else {
+                    ui.browser_url.max_height(Length::Undefined);
+                    ui.status.set_text("Clipboard unavailable. Select the full link above.");
+                }
+            }
+        }));
+        browser_tools.add(&ui.action_button(app, "Paste callback…", {
+            let ui = ui.clone();
+            move |_| {
+                ui.callback_group.visible(true);
+                ui.redirect.focus();
+            }
+        }));
+        ui.browser_group.add(&browser_tools);
+        ui.callback_group.add(&ui.action_button(app, "Use callback", {
+            let ui = ui.clone();
+            move |_| ui.send_redirect()
+        }));
+        ui.bind(app);
+        ui.responsive(app);
+        let selected = ui.return_to.clone().or_else(|| ui.accounts.borrow().selected.clone());
+        if let Some(name) = selected {
+            ui.fill(&name);
+        }
+        if has_accounts {
+            ui.show_accounts(app);
+        } else {
+            ui.show_identity(app);
+        }
+        ui
+    }
+
+    fn render_accounts(&self, app: &App) {
+        self.account_list.clear();
+        self.account_cards.borrow_mut().clear();
+        let theme = app.theme();
+        let entries = self.accounts.borrow().entries.clone();
+        for (index, account) in entries.iter().enumerate() {
+            let current = if self.return_to.as_ref() == Some(&account.name) {
+                "  · current"
+            } else {
+                ""
+            };
+            let label = Text::new(app, format!("{}{current}", account.user_id))
+                .bold()
+                .selectable(false);
+            let card = View::new(app)
+                .border(BorderStyle::Rounded)
+                .border_color(theme.border)
+                .focus_border_color(theme.focus)
+                .height(4)
+                .padding_x(1)
+                .focusable(true)
+                .mouse_pointer(MousePointer::POINTER)
+                .child(&label)
+                .child(
+                    &Text::new(app, account_description(account))
+                        .fg(theme.muted)
+                        .selectable(false),
+                );
+            card.on_focus({
+                let ui = self.clone();
+                let name = account.name.clone();
+                let identity = format!("{}{current}", account.user_id);
+                let label = label.clone();
+                move |_, focused| {
+                    label.set_text(format!("{}{identity}", if focused { "› " } else { "" }));
+                    if focused && !ui.busy.get() {
+                        ui.fill(&name);
+                    }
+                }
+            });
+            activate(&card, {
+                let ui = self.clone();
+                move |cx| {
+                    if !ui.busy.get() {
+                        ui.account_index.set(index);
+                        if ui.managing.get() {
+                            ui.open_remove(cx);
+                        } else {
+                            ui.open_account(cx);
+                        }
+                    }
+                }
+            });
+            self.account_list.add(&card);
+            self.account_cards.borrow_mut().push(card);
+        }
+    }
+
+    fn bind(&self, app: &App) {
+        let ui = self.clone();
+        app.on_message(move |cx, message: &AuthMessage| {
+            if message.attempt == ui.attempt.get() && ui.busy.get() {
+                ui.receive(cx, &message.event);
+            }
+        });
+        let ui = self.clone();
+        app.on_message(move |cx, message: &RemovalMessage| {
+            if message.attempt == ui.attempt.get() &&
+                ui.busy.get() &&
+                ui.removing
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|account| account.name == message.profile)
+            {
+                ui.finish_removal(cx, message);
+            }
+        });
+        let ui = self.clone();
+        self.primary.on_focus(move |cx, focused| {
+            ui.style_primary(cx);
+            if ui.step.get() == Step::Remove && !ui.busy.get() {
+                ui.primary_label.set_text(if focused {
+                    "› Remove account"
+                } else {
+                    "Remove account"
+                });
+            }
+        });
+        let ui = self.clone();
+        self.methods.on_change(move |cx, _, _| {
+            if !ui.busy.get() {
+                ui.update_actions(cx);
+            }
+        });
+        for input in [&self.server, &self.user, &self.profile] {
+            let ui = self.clone();
+            input.on_submit(move |cx, _| ui.primary_action(cx));
+            let ui = self.clone();
+            input.on_key(move |cx, key| {
+                if ui.busy.get() && !key.matches("tab") && !key.matches("shift+tab") {
+                    cx.stop_propagation();
+                }
+            });
+            let ui = self.clone();
+            input.on_paste(move |cx, _| {
+                if ui.busy.get() {
+                    cx.stop_propagation();
+                }
+            });
+        }
+        let ui = self.clone();
+        self.password.on_key(move |cx, key| {
+            if key.matches("enter") {
+                ui.primary_action(cx);
+                cx.stop_propagation();
+            }
+        });
+        for field in [&self.unlock.passphrase, &self.unlock.confirmation] {
+            let ui = self.clone();
+            field.on_key(move |cx, key| {
+                if key.matches("enter") {
+                    ui.submit_unlock(cx);
+                    cx.stop_propagation();
+                }
+            });
+        }
+        let ui = self.clone();
+        self.methods.on_key(move |cx, key| {
+            if key.matches("enter") {
+                ui.primary_action(cx);
+                cx.stop_propagation();
+            }
+        });
+        let ui = self.clone();
+        self.methods.on_mouse(move |cx, _| {
+            if ui.busy.get() {
+                cx.stop_propagation();
+                cx.prevent_default();
+            }
+        });
+        let ui = self.clone();
+        self.redirect.on_submit(move |_, _| ui.send_redirect());
+        let ui = self.clone();
+        self.account_list.on_key(move |cx, key| {
+            if key.matches("delete") || key.matches("backspace") {
+                ui.open_remove(cx);
+                cx.stop_propagation();
+            } else if key.matches("down") || key.matches("up") {
+                if !ui.busy.get() {
+                    let count = ui.account_cards.borrow().len();
+                    let index = ui.account_index.get();
+                    let next = if key.matches("down") {
+                        (index + 1).min(count.saturating_sub(1))
+                    } else {
+                        index.saturating_sub(1)
+                    };
+                    if let Some(card) = ui.account_cards.borrow().get(next) {
+                        card.focus();
+                    }
+                }
+                cx.stop_propagation();
+            }
+        });
+        let ui = self.clone();
+        app.on_key_capture(move |cx, key| {
+            if key.matches("ctrl+q") {
+                cx.quit();
+                cx.stop_propagation();
+            } else if key.matches("escape") {
+                ui.go_back(cx);
+                cx.stop_propagation();
+            } else if ui.busy.get() &&
+                !key.matches("tab") &&
+                !key.matches("shift+tab") &&
+                cx.focused().is_some_and(|widget| {
+                    [
+                        ui.server.id(),
+                        ui.user.id(),
+                        ui.profile.id(),
+                        ui.methods.id(),
+                        ui.password.id(),
+                    ]
+                    .contains(&widget.id())
+                })
+            {
+                cx.stop_propagation();
+            }
+        });
+        let ui = self.clone();
+        app.on_resize(move |cx, _, _| ui.responsive(cx));
+        let ui = self.clone();
+        app.on_theme_mode(move |cx, _| ui.retheme(cx));
+        let ui = self.clone();
+        app.on_color_scheme(move |cx| {
+            cx.refresh_palette();
+            ui.retheme(cx);
+        });
+        let ui = self.clone();
+        app.on_palette(move |cx, _| ui.retheme(cx));
+    }
+
+    fn action_button(
+        &self,
+        app: &App,
+        label: &str,
+        action: impl Fn(&mut Cx<'_>) + 'static,
+    ) -> Text {
+        let text = components::action_text(app, label, ActionRole::Secondary, action);
+        self.auxiliary_actions.borrow_mut().push(text.clone());
+        text
+    }
+
+    fn style_primary(&self, app: &App) {
+        let role = if self.step.get() == Step::Remove {
+            ActionRole::Destructive
+        } else {
+            ActionRole::Primary
+        };
+        let (foreground, background) = components::filled_action_colors(app, role);
+        self.primary.bg(background).border_color(if self.primary.is_focused() {
+            app.theme().foreground
+        } else {
+            background
+        });
+        self.primary_label.fg(foreground);
+    }
+
+    fn retheme(&self, app: &App) {
+        let theme = app.theme();
+        self.panel.bg(components::surface(&theme)).border_color(theme.border);
+        self.title.fg(theme.foreground);
+        self.summary_id.fg(theme.foreground);
+        self.summary_detail.fg(theme.muted);
+        self.password.update(|field| field.theme = theme);
+        self.unlock.retheme(app);
+        self.update_actions(app);
+        for control in self.auxiliary_actions.borrow().iter() {
+            components::restyle_action(app, control, ActionRole::Secondary);
+        }
+    }
+
+    fn responsive(&self, app: &App) {
+        self.scroll.content_view().min_height(app.size().1);
+        self.panel
+            .max_width(app.size().0.saturating_sub(2).min(64))
+            .padding_x(if app.size().0 < 50 { 1 } else { 2 });
+        self.update_actions(app);
+    }
+
+    fn update_method(&self, app: &App) {
+        self.password_group.visible(!self.browser_mode.get());
+        self.browser_options.visible(self.browser_mode.get());
+        self.browser_toggle.set_text(if self.browser_mode.get() {
+            "Use a password instead"
+        } else {
+            "Sign in with browser"
+        });
+        self.browser_group.visible(!self.browser_link.borrow().is_empty());
+        self.update_actions(app);
+    }
+
+    fn update_actions(&self, app: &App) {
+        let busy = self.busy.get();
+        let browser = !self.browser_link.borrow().is_empty();
+        self.manage_accounts
+            .visible(self.step.get() == Step::Accounts && !busy)
+            .set_text(if self.managing.get() {
+                "Done managing"
+            } else {
+                "Manage accounts"
+            });
+        self.primary_label.set_text(if self.step.get() == Step::Unlock {
+            self.unlock.action_label()
+        } else if self.step.get() == Step::Remove {
+            if busy {
+                "Removing…"
+            } else if self.primary.is_focused() {
+                "› Remove account"
+            } else {
+                "Remove account"
+            }
+        } else if self.connected.borrow().is_some() {
+            "Save and continue"
+        } else if busy && browser {
+            "Open browser"
+        } else if busy {
+            "Signing in…"
+        } else if self.step.get() == Step::Identity {
+            "Continue"
+        } else if self.browser_mode.get() {
+            "Continue in browser"
+        } else {
+            "Sign in"
+        });
+        self.primary
+            .visible(self.step.get() != Step::Accounts || (busy && browser))
+            .focusable(if self.step.get() == Step::Unlock {
+                self.unlock.ready()
+            } else {
+                !busy || browser
+            });
+        self.add_account.visible(self.step.get() == Step::Accounts && !busy);
+        self.browser_toggle.visible(self.step.get() == Step::Password && !busy);
+        self.secondary.set_text(
+            if self.step.get() == Step::Unlock &&
+                self.unlock_return.get() == Step::Remove &&
+                !self.unlock.ready()
+            {
+                "Please wait…"
+            } else if self.step.get() == Step::Remove {
+                if busy {
+                    "Please wait…"
+                } else if self.secondary.is_focused() {
+                    "› Cancel"
+                } else {
+                    "Cancel"
+                }
+            } else if busy {
+                "Cancel"
+            } else if self.step.get() == Step::Accounts {
+                if self.return_to.is_some() {
+                    "← Back to chat"
+                } else {
+                    "Quit"
+                }
+            } else if self.step.get() == Step::Identity && self.accounts.borrow().entries.is_empty()
+            {
+                "Quit"
+            } else {
+                "← Back"
+            },
+        );
+        for control in [
+            &self.connection_toggle,
+            &self.browser_toggle,
+            &self.manage_accounts,
+            &self.secondary,
+            &self.add_account,
+        ] {
+            components::restyle_action(app, control, ActionRole::Secondary);
+        }
+        components::set_action_enabled(
+            app,
+            &self.secondary,
+            ActionRole::Secondary,
+            !(busy &&
+                (self.step.get() == Step::Remove ||
+                    (self.step.get() == Step::Unlock &&
+                        self.unlock_return.get() == Step::Remove &&
+                        !self.unlock.ready()))),
+        );
+        self.style_primary(app);
+    }
+
+    fn show_identity(&self, app: &App) {
+        self.unlock.clear();
+        self.removal_group.visible(false);
+        self.step.set(Step::Identity);
+        self.account_sidebar.visible(false);
+        self.form.visible(true);
+        self.identity_group.visible(true);
+        self.password_step.visible(false);
+        self.browser_group.visible(false);
+        self.title.set_text("Sign in to Matrix");
+        self.status.set_text("");
+        self.update_actions(app);
+        self.user.focus();
+    }
+
+    fn continue_identity(&self, app: &App) {
+        match self.accounts.borrow().validate_account(
+            &self.profile.value(),
+            &self.user.value(),
+            &self.server.value(),
+        ) {
+            Ok(()) => {
+                self.browser_mode.set(false);
+                self.show_credentials(app);
+                self.password.focus();
+            },
+            Err(error) => self.show_error(app, error),
+        }
+    }
+
+    fn show_credentials(&self, app: &App) {
+        self.unlock.clear();
+        self.removal_group.visible(false);
+        self.step.set(Step::Password);
+        self.account_sidebar.visible(false);
+        self.form.visible(true);
+        self.identity_group.visible(false);
+        self.password_step.visible(true);
+        self.title.set_text("Sign in");
+        self.status.set_text("");
+        self.summary_id.set_text(self.user.value().trim());
+        let host = self.server.value();
+        let detail = if host.trim().is_empty() {
+            self.user
+                .value()
+                .split_once(':')
+                .map(|(_, host)| host.to_owned())
+                .unwrap_or_default()
+        } else {
+            host.trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_owned()
+        };
+        self.summary_detail.set_text(detail);
+        self.update_method(app);
+    }
+
+    fn show_accounts(&self, app: &App) {
+        self.unlock.clear();
+        self.removal_group.visible(false);
+        self.step.set(Step::Accounts);
+        self.form.visible(false);
+        self.account_sidebar.visible(true);
+        self.browser_group.visible(false);
+        self.title.set_text(if self.managing.get() {
+            "Manage accounts"
+        } else {
+            "Your accounts"
+        });
+        self.status.set_text(if self.managing.get() {
+            "Choose an account to remove · Delete also works."
+        } else {
+            ""
+        });
+        self.update_actions(app);
+        if let Some(card) = self.account_cards.borrow().get(self.account_index.get()) {
+            card.focus();
+        }
+    }
+
+    fn go_back(&self, app: &App) {
+        if self.step.get() == Step::Unlock {
+            let previous = self.unlock_return.get();
+            if previous == Step::Remove && !self.unlock.ready() {
+                self.status.set_text("Wait for account removal to finish.");
+                return;
+            }
+            self.cancel(app);
+            if previous == Step::Remove {
+                self.step.set(Step::Remove);
+                self.removal_group.visible(true);
+                self.title.set_text("Remove saved account?");
+                self.update_actions(app);
+                self.secondary.focus();
+            } else if previous == Step::Accounts {
+                self.show_accounts(app);
+            } else {
+                self.show_credentials(app);
+                self.password.focus();
+            }
+            return;
+        }
+        if self.step.get() == Step::Remove {
+            if self.busy.get() {
+                self.status.set_text("Wait for account removal to finish.");
+                return;
+            }
+            if self.active_revoked.get() {
+                self.status.set_text("This device is signed out. Retry removing its saved account, or press Ctrl+Q to quit.");
+                return;
+            }
+            self.removing.borrow_mut().take();
+            self.show_accounts(app);
+            return;
+        }
+        if self.busy.get() {
+            self.cancel(app);
+            return;
+        }
+        if self.connected.borrow().is_some() {
+            self.cancel(app);
+        }
+        match self.step.get() {
+            Step::Password => {
+                if self.accounts.borrow().entries.is_empty() {
+                    self.show_identity(app);
+                } else {
+                    self.show_accounts(app);
+                }
+            },
+            Step::Identity if !self.accounts.borrow().entries.is_empty() => self.show_accounts(app),
+            _ => {
+                self.back.set(self.return_to.is_some());
+                app.quit();
+            },
+        }
+    }
+
+    fn primary_action(&self, app: &App) {
+        if self.step.get() == Step::Unlock {
+            self.submit_unlock(app);
+            return;
+        }
+        if self.step.get() == Step::Remove {
+            self.submit_removal(app);
+            return;
+        }
+        if self.busy.get() {
+            let url = self.browser_link.borrow().clone();
+            if !url.is_empty() {
+                std::thread::spawn(move || {
+                    let _ = open::that(url);
+                });
+            }
+        } else if self.step.get() == Step::Identity {
+            self.continue_identity(app);
+        } else {
+            self.submit(app, false);
+        }
+    }
+
+    fn fill(&self, name: &str) {
+        let account = self
+            .accounts
+            .borrow()
+            .entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .cloned();
+        if let Some(account) = account {
+            self.clear_browser();
+            self.user.set_value(account.user_id);
+            self.server.set_value(account.homeserver);
+            self.profile.set_value(&account.name);
+            if let Some(index) =
+                self.accounts.borrow().entries.iter().position(|entry| entry.name == name)
+            {
+                self.account_index.set(index);
+            }
+            self.password.update(|field| {
+                field.clear();
+            });
+        }
+    }
+
+    fn new_account(&self, app: &App) {
+        if self.busy.get() || self.connected.borrow().is_some() {
+            self.cancel(app);
+        }
+        self.clear_browser();
+        self.server.set_value("");
+        self.user.set_value("");
+        self.profile.set_value("");
+        self.password.update(|field| {
+            field.clear();
+        });
+        self.connection_settings.visible(false);
+        self.browser_mode.set(false);
+        self.methods.select(0);
+        self.show_identity(app);
+    }
+
+    fn open_account(&self, app: &App) {
+        if self.busy.get() {
+            return;
+        }
+        let account = self.accounts.borrow().entries.get(self.account_index.get()).cloned();
+        if let Some(account) = account {
+            self.fill(&account.name);
+            if self.return_to.as_ref() == Some(&account.name) && !self.active_revoked.get() {
+                self.back.set(true);
+                app.quit();
+                return;
+            }
+            let has_session = self
+                .accounts
+                .borrow()
+                .settings(&account.name)
+                .is_ok_and(|settings| settings.has_saved_session());
+            if has_session {
+                self.submit(app, true);
+            } else {
+                self.browser_mode.set(false);
+                self.show_credentials(app);
+                self.password.focus();
+            }
+        }
+    }
+
+    fn submit(&self, app: &App, restore: bool) {
+        if self.busy.get() {
+            return;
+        }
+        let connected = self.connected.borrow_mut().take();
+        if let Some(connection) = connected {
+            self.finish(app, connection);
+            return;
+        }
+        let user_id = self.user.value().trim().to_owned();
+        let homeserver = self.server.value().trim().to_owned();
+        let profile =
+            match self
+                .accounts
+                .borrow()
+                .profile_name(&self.profile.value(), &user_id, &homeserver)
+            {
+                Ok(name) => name,
+                Err(error) => {
+                    self.show_error(app, error);
+                    return;
+                },
+            };
+        let settings = match self.accounts.borrow().draft_settings(&profile, &user_id, &homeserver)
+        {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.show_error(app, error);
+                return;
+            },
+        };
+        self.profile.set_value(&profile);
+        if self.return_to.as_ref() == Some(&profile) {
+            self.back.set(true);
+            app.quit();
+            return;
+        }
+        let method = if restore {
+            AuthMethod::Restore
+        } else {
+            if self.browser_mode.get() {
+                if self.methods.selected() == 0 {
+                    AuthMethod::Sso
+                } else {
+                    AuthMethod::OAuth
+                }
+            } else {
+                if self.password.with(|field| field.secret.text.is_empty()) {
+                    self.status
+                        .fg(app.theme().error)
+                        .set_text("Enter your password, or choose browser sign-in.");
+                    self.scroll.scroll_to_bottom();
+                    self.password.focus();
+                    return;
+                }
+                AuthMethod::Password(Zeroizing::new(
+                    self.password.update(|field| field.secret.take()),
+                ))
+            }
+        };
+        *self.registration.borrow_mut() = Some(Registration { profile, homeserver });
+        self.busy.set(true);
+        self.enabled.set(false);
+        self.update_actions(app);
+        self.status.fg(app.theme().muted).set_text(if restore {
+            "Restoring your saved session…"
+        } else {
+            "Connecting to your homeserver…"
+        });
+        self.attempt.set(self.attempt.get().wrapping_add(1));
+        *self.task.borrow_mut() = Some(auth_backend::start(
+            AuthRequest { attempt: self.attempt.get(), settings, method },
+            app.proxy(),
+        ));
+    }
+
+    fn open_remove(&self, app: &App) {
+        if self.busy.get() || self.step.get() != Step::Accounts {
+            return;
+        }
+        let account = self.accounts.borrow().entries.get(self.account_index.get()).cloned();
+        let Some(account) = account else {
+            return;
+        };
+        self.clear_browser();
+        self.password.update(|field| field.clear());
+        self.removal_identity.set_text(&account.user_id);
+        *self.removing.borrow_mut() = Some(account);
+        self.step.set(Step::Remove);
+        self.form.visible(false);
+        self.account_sidebar.visible(false);
+        self.removal_group.visible(true);
+        self.title.set_text("Remove saved account?");
+        self.status.set_text("");
+        self.update_actions(app);
+        self.secondary.focus();
+    }
+
+    fn submit_removal(&self, app: &App) {
+        if self.busy.get() {
+            return;
+        }
+        let account = self.removing.borrow().clone();
+        let Some(account) = account else {
+            return;
+        };
+        // A previous revocation can have succeeded even when metadata persistence failed.
+        if self.active_revoked.get() && self.return_to.as_ref() == Some(&account.name) {
+            self.remove_metadata(app, &account.name);
+            return;
+        }
+        let settings = match self.accounts.borrow().settings(&account.name) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.show_error(app, error);
+                return;
+            },
+        };
+        let active = self
+            .active
+            .clone()
+            .filter(|connection| connection.settings.profile_name == account.name);
+        self.busy.set(true);
+        self.enabled.set(false);
+        self.attempt.set(self.attempt.get().wrapping_add(1));
+        self.update_actions(app);
+        self.status
+            .fg(app.theme().muted)
+            .set_text("Signing out this device and removing the saved account…");
+        let attempt = self.attempt.get();
+        let proxy = app.proxy();
+        if active.is_none() {
+            *self.task.borrow_mut() = Some(auth_backend::start_removal(attempt, settings, proxy));
+            return;
+        }
+        *self.removal_task.borrow_mut() = Some(tokio::spawn(async move {
+            let result = if let Some(active) = active {
+                super::logout_backend::logout(&active.store, &active.settings).await
+            } else {
+                auth_backend::revoke_saved_session(&settings).await
+            };
+            let message = RemovalMessage { attempt, profile: account.name, result };
+            loop {
+                match proxy.send(message.clone()) {
+                    Ok(()) | Err(opentui::app::ProxyError::Closed) => break,
+                    Err(opentui::app::ProxyError::Full) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                    },
+                }
+            }
+        }));
+    }
+
+    fn finish_removal(&self, app: &App, message: &RemovalMessage) {
+        self.removal_task.borrow_mut().take();
+        self.task.borrow_mut().take();
+        self.unlock.clear();
+        self.step.set(Step::Remove);
+        self.form.visible(false);
+        self.account_sidebar.visible(false);
+        self.removal_group.visible(true);
+        self.title.set_text("Remove saved account?");
+        self.busy.set(false);
+        self.enabled.set(true);
+        match &message.result {
+            Ok(()) => {
+                if self.return_to.as_ref() == Some(&message.profile) {
+                    self.active_revoked.set(true);
+                }
+                self.remove_metadata(app, &message.profile);
+            },
+            Err(_) => {
+                self.update_actions(app);
+                self.show_error(
+                    app,
+                    "Could not remove this account. Check your connection and try again.".into(),
+                );
+                self.primary.focus();
+            },
+        }
+    }
+
+    fn remove_metadata(&self, app: &App, profile: &str) {
+        let result = self.accounts.borrow_mut().remove(profile);
+        match result {
+            Ok(()) => {
+                if self.return_to.as_deref() == Some(profile) {
+                    self.removed_active.set(true);
+                    app.quit();
+                    return;
+                }
+                self.removing.borrow_mut().take();
+                self.account_index.set(
+                    self.account_index
+                        .get()
+                        .min(self.accounts.borrow().entries.len().saturating_sub(1)),
+                );
+                self.render_accounts(app);
+                if self.accounts.borrow().entries.is_empty() {
+                    self.managing.set(false);
+                    self.new_account(app);
+                } else {
+                    self.show_accounts(app);
+                    self.status
+                        .set_text("Saved account removed. Local encryption data was kept.");
+                }
+            },
+            Err(error) => {
+                self.update_actions(app);
+                self.show_error(app, format!("This device is signed out, but its saved account could not be removed: {error}. Choose Remove account to retry."));
+                self.primary.focus();
+            },
+        }
+    }
+
+    fn receive(&self, app: &App, event: &AuthEvent) {
+        match event {
+            AuthEvent::Unlock(prompt) => {
+                if self.step.get() != Step::Unlock {
+                    self.unlock_return.set(self.step.get());
+                }
+                self.step.set(Step::Unlock);
+                self.form.visible(false);
+                self.account_sidebar.visible(false);
+                self.removal_group.visible(false);
+                self.clear_browser();
+                self.unlock.show(prompt.clone());
+                self.title.set_text(self.unlock.title());
+                self.status
+                    .fg(if prompt.error.is_some() {
+                        app.theme().error
+                    } else {
+                        app.theme().muted
+                    })
+                    .set_text(prompt.error.as_deref().unwrap_or(""));
+                self.update_actions(app);
+                if matches!(prompt.kind, auth_backend::UnlockPromptKind::KeyringUnavailable { .. })
+                {
+                    self.primary.focus();
+                }
+            },
+            AuthEvent::Removed(result) => {
+                let profile = self.removing.borrow().as_ref().map(|account| account.name.clone());
+                if let Some(profile) = profile {
+                    self.finish_removal(app, &RemovalMessage {
+                        attempt: self.attempt.get(),
+                        profile,
+                        result: result.clone(),
+                    });
+                }
+            },
+            AuthEvent::Progress(message) => {
+                self.status.fg(app.theme().muted).set_text(message);
+            },
+            AuthEvent::BrowserUrl(url) => {
+                *self.browser_link.borrow_mut() = url.clone();
+                self.browser_url.set_text(url.clone());
+                self.browser_group.visible(true);
+                self.status.set_text("Waiting for your browser…");
+                self.update_actions(app);
+            },
+            AuthEvent::Error(error) => {
+                self.busy.set(false);
+                self.enabled.set(true);
+                self.task.borrow_mut().take();
+                self.clear_browser();
+                self.show_credentials(app);
+                self.show_error(app, error.clone());
+                if !self.browser_mode.get() {
+                    self.password.focus();
+                } else {
+                    self.primary.focus();
+                }
+            },
+            AuthEvent::Connected(ready) => {
+                let connection = ready.lock().ok().and_then(|mut ready| ready.take());
+                if let Some(connection) = connection {
+                    self.finish(app, connection);
+                }
+            },
+        }
+    }
+
+    fn finish(&self, app: &App, connection: Connection) {
+        self.busy.set(false);
+        self.enabled.set(true);
+        let registration = self.registration.borrow().clone();
+        let Some(registration) = registration else {
+            self.status.set_text("No account details were provided.");
+            return;
+        };
+        let saved = self.accounts.borrow_mut().save(
+            &registration.profile,
+            connection.settings.user_id.as_str(),
+            &registration.homeserver,
+        );
+        match saved {
+            Ok(()) => {
+                *self.result.borrow_mut() = Some(connection);
+                app.quit();
+            },
+            Err(error) => {
+                *self.connected.borrow_mut() = Some(connection);
+                self.show_credentials(app);
+                self.update_actions(app);
+                self.status.fg(app.theme().error).set_text(format!("Signed in, but could not save this account: {error}. Choose Save and continue to retry."));
+                self.scroll.scroll_to_bottom();
+            },
+        }
+    }
+
+    fn submit_unlock(&self, app: &App) {
+        if self.step.get() != Step::Unlock || !self.unlock.ready() {
+            return;
+        }
+        let input = match self.unlock.input() {
+            Ok(input) => input,
+            Err(error) => {
+                self.show_error(app, error);
+                return;
+            },
+        };
+        let result = self
+            .task
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "This unlock attempt is no longer active.".to_owned())
+            .and_then(|task| task.unlock(input));
+        match result {
+            Ok(()) => {
+                self.unlock.waiting();
+                self.status
+                    .fg(app.theme().muted)
+                    .set_text("Unlocking secure account storage…");
+                self.update_actions(app);
+                self.secondary.focus();
+            },
+            Err(error) => self.show_error(app, error),
+        }
+    }
+
+    fn send_redirect(&self) {
+        let result = self
+            .task
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "Start browser sign-in first.".to_owned())
+            .and_then(|task| task.redirect(self.redirect.value()));
+        match result {
+            Ok(()) => {
+                self.redirect.set_value("");
+                self.status.set_text("Completing browser sign-in…");
+            },
+            Err(error) => {
+                self.status.set_text(error);
+            },
+        }
+    }
+
+    fn cancel(&self, app: &App) {
+        self.unlock.clear();
+        self.attempt.set(self.attempt.get().wrapping_add(1));
+        self.task.borrow_mut().take();
+        self.connected.borrow_mut().take();
+        self.registration.borrow_mut().take();
+        self.busy.set(false);
+        self.enabled.set(true);
+        self.password.update(|field| {
+            field.clear();
+        });
+        self.clear_browser();
+        self.update_actions(app);
+        self.status.set_text("Sign-in cancelled. You can try again.");
+    }
+
+    fn clear_browser(&self) {
+        self.redirect.set_value("");
+        self.browser_url.set_text("").max_height(2);
+        self.browser_link.borrow_mut().clear();
+        self.browser_group.visible(false);
+        self.callback_group.visible(false);
+    }
+
+    fn show_error(&self, app: &App, error: String) {
+        self.status.fg(app.theme().error).set_text(error);
+        self.scroll.scroll_to_bottom();
+    }
+}
+
+pub(super) enum LoginOutcome {
+    SignedIn(Box<Connection>),
+    RemovedActive,
+    Back,
+    Quit,
+}
+
+pub async fn authenticate(
+    cli: &Ode,
+    active: Option<Connection>,
+) -> std::result::Result<LoginOutcome, String> {
+    let accounts = accounts::load(cli)?;
+    let selected = accounts.selected.clone();
+    let app = App::new(appearance::options()).map_err(|error| error.to_string())?;
+    let return_to = active.as_ref().map(|connection| connection.settings.profile_name.clone());
+    let ui = LoginUi::build_with_active(&app, accounts, return_to, active);
+    let result = ui.result.clone();
+    if !cli.login &&
+        let Some(selected) = selected
+    {
+        let has_session = ui
+            .accounts
+            .borrow()
+            .settings(&selected)
+            .is_ok_and(|settings| settings.has_saved_session());
+        if has_session {
+            ui.submit(&app, true);
+        }
+    }
+    app.run().map_err(|error| error.to_string())?;
+    ui.task.borrow_mut().take();
+    let connection = result.borrow_mut().take();
+    Ok(if let Some(connection) = connection {
+        LoginOutcome::SignedIn(Box::new(connection))
+    } else if ui.removed_active.get() {
+        LoginOutcome::RemovedActive
+    } else if ui.back.get() {
+        LoginOutcome::Back
+    } else {
+        LoginOutcome::Quit
+    })
+}
+
+#[cfg(test)]
+#[path = "login_tests.rs"]
+mod tests;

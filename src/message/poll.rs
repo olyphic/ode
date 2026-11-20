@@ -1,3 +1,4 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,8 +22,6 @@ use matrix_sdk::ruma::events::poll::unstable_start::{
     ReplacementUnstablePollStartEventContent,
     UnstablePollStartContentBlock,
 };
-use matrix_sdk::ruma::events::relation::Thread;
-use matrix_sdk::ruma::events::room::message::{Relation, RelationWithoutReplacement};
 use matrix_sdk::ruma::events::{OriginalMessageLikeEvent, poll};
 use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId};
 
@@ -139,32 +138,6 @@ impl Poll {
 
     pub fn event_id(&self) -> &EventId {
         self.event_id.as_ref()
-    }
-
-    /// The message this poll replied to if it is a reply.
-    pub fn reply_to(&self) -> Option<&EventId> {
-        match &self.start.relates_to {
-            Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.as_ref()),
-            Some(Relation::Thread(Thread {
-                in_reply_to: Some(in_reply_to),
-                is_falling_back: false,
-                ..
-            })) => Some(in_reply_to.event_id.as_ref()),
-            _ => None,
-        }
-    }
-
-    /// Return the thread root if this is the first message in the thread.
-    pub fn thread_root(&self) -> Option<&EventId> {
-        match &self.start.relates_to {
-            Some(Relation::Thread(Thread {
-                event_id,
-                in_reply_to: Some(in_reply_to),
-                is_falling_back: true,
-                ..
-            })) if event_id == &in_reply_to.event_id => Some(event_id.as_ref()),
-            _ => None,
-        }
     }
 
     pub fn redact(&mut self, loc: &PollEventLocation) {
@@ -342,34 +315,6 @@ impl UnstablePoll {
         self.event_id.as_ref()
     }
 
-    /// The message this poll replied to if it is a reply.
-    pub fn reply_to(&self) -> Option<&EventId> {
-        match &self.start.relates_to {
-            Some(RelationWithoutReplacement::Reply(reply)) => {
-                Some(reply.in_reply_to.event_id.as_ref())
-            },
-            Some(RelationWithoutReplacement::Thread(Thread {
-                in_reply_to: Some(in_reply_to),
-                is_falling_back: false,
-                ..
-            })) => Some(in_reply_to.event_id.as_ref()),
-            _ => None,
-        }
-    }
-
-    /// Return the thread root if this is the first message in the thread.
-    pub fn thread_root(&self) -> Option<&EventId> {
-        match &self.start.relates_to {
-            Some(RelationWithoutReplacement::Thread(Thread {
-                event_id,
-                in_reply_to: Some(in_reply_to),
-                is_falling_back: true,
-                ..
-            })) if event_id == &in_reply_to.event_id => Some(event_id.as_ref()),
-            _ => None,
-        }
-    }
-
     pub fn redact(&mut self, loc: &PollEventLocation) {
         match loc {
             PollEventLocation::Replacement(key) => {
@@ -496,11 +441,11 @@ impl From<OriginalUnstablePollEndEvent> for UnstablePollRelation {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use matrix_sdk::ruma::events::message::{TextContentBlock, TextRepresentation};
     use matrix_sdk::ruma::events::poll::start::{PollAnswer, PollAnswers};
     use matrix_sdk::ruma::{owned_event_id, owned_user_id};
+
+    use super::*;
 
     fn poll_from(answers: Vec<PollAnswer>) -> Poll {
         let answers = PollAnswers::try_from(answers).unwrap();

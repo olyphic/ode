@@ -1,11 +1,10 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 //! # Common types and utilities
 //!
-//! The types defined here get used throughout iamb.
+//! The types defined here get used throughout ode.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
-use emojis::Emoji;
-use matrix_sdk::Client;
 use matrix_sdk::ruma::events::poll::start::PollStartEvent;
 use matrix_sdk::ruma::events::poll::unstable_start::{
     UnstablePollStartEvent,
@@ -15,12 +14,11 @@ use matrix_sdk::ruma::events::reaction::ReactionEvent;
 use matrix_sdk::ruma::events::relation::Replacement;
 use matrix_sdk::ruma::events::room::encrypted::RoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::ruma::events::room::message::RelationWithoutReplacement;
 use matrix_sdk::ruma::events::room::message::{
+    RelationWithoutReplacement,
     RoomMessageEvent,
     RoomMessageEventContentWithoutRelation,
 };
-use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
 use matrix_sdk::ruma::events::room::redaction::{
     OriginalSyncRoomRedactionEvent,
     SyncRoomRedactionEvent,
@@ -29,27 +27,7 @@ use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::sticker::{StickerEvent, StickerEventContent};
 use matrix_sdk::ruma::events::{MessageLikeEvent, OriginalMessageLikeEvent};
 use matrix_sdk::ruma::presence::PresenceState;
-use matrix_sdk::ruma::room::{AllowRule, Restricted};
-use matrix_sdk::ruma::{OwnedMxcUri, OwnedTransactionId, RoomVersionId};
-use modalkit::editing::application::{
-    ApplicationAction,
-    ApplicationContentId,
-    ApplicationError,
-    ApplicationInfo,
-    ApplicationStore,
-    ApplicationWindowId,
-};
-use modalkit::editing::completion::CompletionMap;
-use modalkit::editing::context::EditContext;
-use modalkit::editing::store::Store;
-use modalkit::env::vim::command::{CommandContext, VimCommand, VimCommandMachine};
-use modalkit::env::vim::keybindings::VimMachine;
-use modalkit::errors::UIResult;
-use modalkit::keybindings::SequenceStatus;
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode, percent_encode};
-use serde::de::Error as SerdeError;
-use serde::de::Visitor;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use matrix_sdk::ruma::{OwnedMxcUri, OwnedTransactionId};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::message::poll::{
@@ -64,26 +42,7 @@ use crate::message::poll::{
 use crate::notifications::NotificationHandle;
 use crate::prelude::*;
 
-/// The set of characters used in different Matrix IDs.
-pub const MATRIX_ID_WORD: WordStyle = WordStyle::CharSet(is_mxid_char);
-
-/// Find the boundaries for a Matrix username, room alias, or room ID.
-///
-/// Technically "[" and "]" should be here since IPv6 addresses are allowed
-/// in the server name, but in practice that should be uncommon, and people
-/// can just use `gf` and friends in Visual mode instead.
-fn is_mxid_char(c: char) -> bool {
-    return c >= 'a' && c <= 'z' ||
-        c >= 'A' && c <= 'Z' ||
-        c >= '0' && c <= '9' ||
-        ":-./@_#!".contains(c);
-}
-
 const ROOM_FETCH_DEBOUNCE: Duration = Duration::from_secs(2);
-
-/// Empty type used solely to implement [ApplicationInfo].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IambInfo {}
 
 /// An action taken against an ongoing verification request.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,829 +63,30 @@ pub enum VerifyAction {
     Emoji,
 }
 
-/// An action taken against a room's timeline.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TimelineAction {
-    /// Jump to a loaded message in the scrollback.
-    GotoEvent(OwnedEventId),
+/// Shared domain state; rendering and editor state belong to the native frontend.
+pub struct ProgramStore {
+    pub application: ChatStore,
 }
 
-/// An action taken against the currently selected message.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MessageAction {
-    /// Cance the current reply or edit.
-    ///
-    /// The [bool] argument indicates whether to skip confirmation for clearing the message bar.
-    Cancel(bool),
-
-    /// Download an attachment to the given path.
-    ///
-    /// The second argument controls whether to overwrite any already existing file at the
-    /// destination path, or to open the attachment after downloading.
-    Download(Option<PathBuf>, DownloadFlags),
-
-    /// Edit a sent message.
-    Edit,
-
-    /// React to a message with an Emoji.
-    ///
-    /// `:react` will by default try to convert the [String] argument to an Emoji, and error when
-    /// it doesn't recognize it. The second [bool] argument forces it to be interpreted literally
-    /// when it is `true`.
-    React(String, bool),
-
-    /// Pin a message to the room.
-    Pin,
-
-    /// Redact a message, with an optional reason.
-    ///
-    /// The [bool] argument indicates whether to skip confirmation.
-    Redact(Option<String>, bool),
-
-    /// Reply to a message.
-    Reply,
-
-    /// Go to the message the hovered message replied to.
-    Replied,
-
-    /// Unreact to a message.
-    ///
-    /// If no specific Emoji to remove to is specified, then all reactions from the user on the
-    /// message are removed.
-    ///
-    /// Like `:react`, `:unreact` will by default try to convert the [String] argument to an Emoji,
-    /// and error when it doesn't recognize it. The second [bool] argument forces it to be
-    /// interpreted literally when it is `true`.
-    Unreact(Option<String>, bool),
-
-    /// Unpin a message from the room.
-    Unpin,
-}
-
-/// An action taken in the currently selected space.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SpaceAction {
-    /// Add a room or update metadata.
-    SetChild {
-        /// The room that should be added to the space.
-        child: OwnedRoomOrAliasId,
-        /// The order parameter to use when sorting children in the space.
-        order: Option<String>,
-        /// Whether the room is suggested.
-        suggested: bool,
-    },
-
-    /// Remove the selected room.
-    RemoveChild,
-}
-
-/// The type of room being created.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CreateRoomType {
-    /// A standard chat room.
-    Room,
-
-    /// A Matrix space.
-    Space,
-}
-
-bitflags::bitflags! {
-    /// Available options for newly created rooms.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct CreateRoomFlags: u32 {
-        /// No flags specified.
-        const NONE = 0b00000000;
-
-        /// Make the room public.
-        const PUBLIC = 0b00000001;
-
-        /// Encrypt this room.
-        const ENCRYPTED = 0b00000010;
+impl ProgramStore {
+    pub fn new(application: ChatStore) -> Self {
+        Self { application }
     }
 }
 
-bitflags::bitflags! {
-    /// Available options when downloading files.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct DownloadFlags: u32 {
-        /// No flags specified.
-        const NONE = 0b00000000;
-
-        /// Overwrite file if it already exists.
-        const FORCE = 0b00000001;
-
-        /// Open file after downloading.
-        const OPEN = 0b00000010;
-    }
-}
-
-/// Fields that rooms and spaces can be sorted by.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SortFieldRoom {
-    /// Sort rooms by whether they have the Favorite tag.
-    Favorite,
-
-    /// Sort rooms by whether they have the Low Priority tag.
-    LowPriority,
-
-    /// Sort rooms by their room name.
-    Name,
-
-    /// Sort rooms by their canonical room alias.
-    Alias,
-
-    /// Sort rooms by their Matrix room identifier.
-    RoomId,
-
-    /// Sort rooms by the server portion of their canonical room alias.
-    ///
-    /// If the room has no canonical alias, and the room identifier uses the version 1 syntax
-    /// for formatting the MXID, then this will fall back to using the server portion of the
-    /// identifier (aka, the "namespace").
-    Server,
-
-    /// Sort rooms by whether they have unread messages.
-    Unread,
-
-    /// Sort rooms by whether they have unread notifications.
-    Notifications,
-
-    /// Sort rooms by whether they have unread mentions.
-    Mentions,
-
-    /// Sort rooms by the timestamps of their most recent messages.
-    Recent,
-
-    /// Sort rooms by whether they are direct messages.
-    Direct,
-
-    /// Sort rooms by whether they are spaces.
-    Space,
-
-    /// Sort rooms by whether they are invites.
-    Invite,
-
-    /// Sort rooms by whether the user has joined them.
-    Joined,
-}
-
-/// Fields that space children can be sorted by.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SortFieldSpace {
-    Room(SortFieldRoom),
-    SpaceOrder,
-}
-
-/// Fields that users can be sorted by.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SortFieldUser {
-    PowerLevel,
-    UserId,
-    LocalPart,
-    Server,
-    Knock,
-    Invite,
-}
-
-/// Whether to use the default sort direction for a field, or to reverse it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SortOrder {
-    Ascending,
-    Descending,
-}
-
-/// One of the columns to sort on.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SortColumn<T>(pub T, pub SortOrder);
-
-impl<'de> Deserialize<'de> for SortColumn<SortFieldRoom> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_str(SortRoomVisitor)
-    }
-}
-
-/// [serde] visitor for deserializing [SortColumn] for rooms and spaces.
-struct SortRoomVisitor;
-
-impl Visitor<'_> for SortRoomVisitor {
-    type Value = SortColumn<SortFieldRoom>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a valid field for sorting rooms")
-    }
-
-    fn visit_str<E>(self, mut value: &str) -> Result<Self::Value, E>
-    where
-        E: SerdeError,
-    {
-        if value.is_empty() {
-            return Err(E::custom("Invalid sort field"));
-        }
-
-        let order = if value.starts_with('~') {
-            value = &value[1..];
-            SortOrder::Descending
-        } else {
-            SortOrder::Ascending
-        };
-
-        let field = match value {
-            "favorite" => SortFieldRoom::Favorite,
-            "lowpriority" => SortFieldRoom::LowPriority,
-            "recent" => SortFieldRoom::Recent,
-            "unread" => SortFieldRoom::Unread,
-            "notifications" => SortFieldRoom::Notifications,
-            "mentions" => SortFieldRoom::Mentions,
-            "name" => SortFieldRoom::Name,
-            "alias" => SortFieldRoom::Alias,
-            "dm" => SortFieldRoom::Direct,
-            "id" => SortFieldRoom::RoomId,
-            "server" => SortFieldRoom::Server,
-            "space" => SortFieldRoom::Space,
-            "invite" => SortFieldRoom::Invite,
-            "joined" => SortFieldRoom::Joined,
-            _ => {
-                let msg = format!("Unknown sort field: {value:?}");
-                return Err(E::custom(msg));
-            },
-        };
-
-        Ok(SortColumn(field, order))
-    }
-}
-
-impl<'de> Deserialize<'de> for SortColumn<SortFieldSpace> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_str(SortSpaceVisitor)
-    }
-}
-
-/// [serde] visitor for deserializing [SortColumn] for rooms and spaces.
-struct SortSpaceVisitor;
-
-impl Visitor<'_> for SortSpaceVisitor {
-    type Value = SortColumn<SortFieldSpace>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a valid field for sorting space children")
-    }
-
-    fn visit_str<E>(self, mut value: &str) -> Result<Self::Value, E>
-    where
-        E: SerdeError,
-    {
-        if value.is_empty() {
-            return Err(E::custom("Invalid sort field"));
-        }
-
-        let order = if value.starts_with('~') {
-            value = &value[1..];
-            SortOrder::Descending
-        } else {
-            SortOrder::Ascending
-        };
-
-        let field = match value {
-            "spaceorder" => SortFieldSpace::SpaceOrder,
-            _ => {
-                let room_column = SortRoomVisitor.visit_str(value)?;
-                SortFieldSpace::Room(room_column.0)
-            },
-        };
-
-        Ok(SortColumn(field, order))
-    }
-}
-
-impl<'de> Deserialize<'de> for SortColumn<SortFieldUser> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_str(SortUserVisitor)
-    }
-}
-
-/// [serde] visitor for deserializing [SortColumn] for users.
-struct SortUserVisitor;
-
-impl Visitor<'_> for SortUserVisitor {
-    type Value = SortColumn<SortFieldUser>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a valid field for sorting rooms")
-    }
-
-    fn visit_str<E>(self, mut value: &str) -> Result<Self::Value, E>
-    where
-        E: SerdeError,
-    {
-        if value.is_empty() {
-            return Err(E::custom("Invalid field for sorting users"));
-        }
-
-        let order = if value.starts_with('~') {
-            value = &value[1..];
-            SortOrder::Descending
-        } else {
-            SortOrder::Ascending
-        };
-
-        let field = match value {
-            "id" => SortFieldUser::UserId,
-            "localpart" => SortFieldUser::LocalPart,
-            "server" => SortFieldUser::Server,
-            "power" => SortFieldUser::PowerLevel,
-            "knock" => SortFieldUser::Knock,
-            "invite" => SortFieldUser::Invite,
-            _ => {
-                let msg = format!("Unknown sort field: {value:?}");
-                return Err(E::custom(msg));
-            },
-        };
-
-        Ok(SortColumn(field, order))
-    }
-}
-
-/// An account property.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AccountField {
-    /// The account's ignore list.
-    Ignore,
-
-    /// Set whether other user's are allowed to invite the user to rooms.
-    Invites,
-}
-
-/// A room property.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RoomField {
-    /// The room's join rules, aka who can access this room.
-    Access,
-
-    /// The room's history visibility.
-    History,
-
-    /// The room name.
-    Name,
-
-    /// The room version.
-    Version,
-
-    /// The room id.
-    Id,
-
-    /// A room tag.
-    Tag(TagName),
-
-    /// The room topic.
-    Topic,
-
-    /// Notification level.
-    NotificationMode,
-
-    /// The room's entire list of alternative aliases.
-    Aliases,
-
-    /// A specific alternative alias to the room.
-    Alias(String),
-
-    /// The room's canonical alias.
-    CanonicalAlias,
-
-    /// The users own display name.
-    UserName,
-}
-
-/// An action that operates on a room member.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MemberUpdateAction {
-    Ban,
-    Kick,
-    Unban,
-}
-
-impl Display for MemberUpdateAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            MemberUpdateAction::Ban => write!(f, "ban"),
-            MemberUpdateAction::Kick => write!(f, "kick"),
-            MemberUpdateAction::Unban => write!(f, "unban"),
-        }
-    }
-}
-
-/// An internal version of [`JoinRule`]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IambJoinRule {
-    Public,
-    Restricted(Vec<OwnedRoomOrAliasId>),
-    Knock,
-    KnockRestricted(Vec<OwnedRoomOrAliasId>),
-    Invite,
-}
-
-impl IambJoinRule {
-    pub async fn into_join_rule(self, client: &Client) -> Result<JoinRule, IambError> {
-        async fn resolve_aliases(
-            rooms: Vec<OwnedRoomOrAliasId>,
-            client: &Client,
-        ) -> Result<Restricted, IambError> {
-            let mut allow = vec![];
-            for room in rooms {
-                let alias = match OwnedRoomId::try_from(room) {
-                    Ok(room_id) => {
-                        allow.push(AllowRule::room_membership(room_id));
-                        continue;
-                    },
-                    Err(alias) => alias,
-                };
-
-                let resp = client.resolve_room_alias(&alias).await?;
-
-                allow.push(AllowRule::room_membership(resp.room_id));
-            }
-
-            Ok(Restricted::new(allow))
-        }
-
-        Ok(match self {
-            Self::Public => JoinRule::Public,
-            Self::Invite => JoinRule::Invite,
-            Self::Knock => JoinRule::Knock,
-            Self::Restricted(rooms) => JoinRule::Restricted(resolve_aliases(rooms, client).await?),
-            Self::KnockRestricted(rooms) => {
-                JoinRule::KnockRestricted(resolve_aliases(rooms, client).await?)
-            },
-        })
-    }
-}
-
-/// An action that operates on a focused room.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RoomAction {
-    /// Follow the room upgrade information.
-    Follow(Box<CommandContext>, MoveDir1D),
-
-    /// Accept an invitation to join this room.
-    InviteAccept,
-
-    /// Reject an invitation to join this room.
-    InviteReject,
-
-    /// Invite a user to this room.
-    InviteSend(OwnedUserId),
-
-    /// Accept a knock from someone who wants to join this room.
-    KnockAccept(OwnedUserId),
-
-    /// Reject a knock from someone who wants to join this room.
-    KnockReject(OwnedUserId, Option<String>),
-
-    /// Reject a knock from someone who wants to join this room and ban them
-    /// to prevent them from being able to try knocking again.
-    KnockBan(OwnedUserId, Option<String>),
-
-    /// Leave this room.
-    Leave(bool),
-
-    /// Update a user's membership in this room.
-    MemberUpdate(MemberUpdateAction, String, Option<String>, bool),
-
-    /// Open the members window.
-    Members(Box<CommandContext>),
-
-    /// Open the message info window.
-    Message(Box<CommandContext>),
-
-    /// Open the pinned messages window.
-    Pinned(Box<CommandContext>),
-
-    /// Set whether a room is a direct message.
-    SetDirect(bool),
-
-    /// Set the join rules for a room to control who can access it and how.
-    SetAccess(IambJoinRule),
-
-    /// Set a room property.
-    Set(RoomField, String),
-
-    /// Unset a room property.
-    Unset(RoomField),
-
-    /// Upgrade the version of a room.
-    Upgrade(RoomVersionId, Vec<OwnedUserId>, bool),
-
-    /// List the values in a list room property.
-    Show(RoomField),
-
-    /// Mark the room as read/unread.
-    SetUnread(bool),
-}
-
-/// An action that joins  a room.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum JoinAction {
-    /// Join the focused room.
-    Join,
-
-    /// Knock on the focused room.
-    Knock,
-}
-
-/// An action that sends a message to a room.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SendAction {
-    /// Send the text in the message bar.
-    Submit,
-
-    /// Send text provided from an external editor.
-    SubmitFromEditor,
-
-    /// Upload a file.
-    ///
-    /// The second argument indicates whether to use the messagebar as a caption, don't use it or
-    /// ask the user.
-    Upload(PathBuf, Option<bool>),
-
-    /// Upload the image data.
-    ///
-    /// The [`bool`] arguments indicates whether to use the messagebar as a caption.
-    UploadImage(usize, usize, Cow<'static, [u8]>, bool),
-}
-
-/// An action performed against the user's homeserver.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HomeserverAction {
-    /// Create a new room with an optional localpart.
-    CreateRoom(Option<String>, CreateRoomType, CreateRoomFlags),
-
-    /// Update an account property.
-    AccountSet(AccountField, String),
-
-    /// Show information about an account property.
-    AccountShow(AccountField),
-
-    /// Remove a user from the account's ignore list.
-    AccountUnset(AccountField, Option<String>),
-
-    /// "Knock" on a room, aka "request to join".
-    KnockSend(OwnedRoomOrAliasId, Option<String>),
-
-    /// Logout the current iamb session on the homeserver.
-    Logout(String, bool),
-
-    /// Forget all left rooms
-    Forget,
-
-    /// Set a profile field.
-    ProfileFieldSet(ProfileFieldValue),
-
-    /// Set a profile field.
-    ProfileFieldUnset(ProfileFieldName),
-
-    /// Set a profile field.
-    ProfileFieldShow(ProfileFieldName),
-}
-
-/// An action performed against the user's room keys.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeysAction {
-    /// Export room keys to a file, encrypted with a passphrase.
-    Export(String, String),
-    /// Import room keys from a file, encrypted with a passphrase.
-    Import(String, String),
-}
-
-/// An action that the main program loop should execute.
-///
-/// See [the commands module][super::commands] for where these are usually created.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IambAction {
-    /// Perform an action against the homeserver.
-    Homeserver(HomeserverAction),
-
-    /// Perform an action against a room's timeline.
-    Timeline(TimelineAction),
-
-    /// Perform an action over room keys.
-    Keys(KeysAction),
-
-    /// Perform an action on the currently selected message.
-    Message(MessageAction),
-
-    /// Perform an action on the current space.
-    Space(SpaceAction),
-
-    /// Open a URL.
-    OpenLink(String),
-
-    /// Perform an action on the currently focused room.
-    Room(RoomAction),
-
-    /// Join the focused room preview.
-    Join(JoinAction),
-
-    /// Send a message to the currently focused room.
-    Send(SendAction),
-
-    /// Perform an action for an in-progress verification.
-    Verify(VerifyAction, String),
-
-    /// Request a new verification with the specified user.
-    VerifyRequest(String),
-
-    /// Recover the encryption secrets for this session with the given recovery key.
-    Recover(String),
-
-    /// Toggle the focus within the focused room.
-    ToggleScrollbackFocus,
-
-    /// Change the current theme.
-    ChangeTheme(String),
-
-    /// Clear all unread messages.
-    ClearUnreads,
-}
-
-impl IambAction {
-    /// Indicates whether this action will draw over the screen.
-    pub fn scribbles(&self) -> bool {
-        matches!(self, IambAction::Send(SendAction::SubmitFromEditor))
-    }
-}
-
-impl From<HomeserverAction> for IambAction {
-    fn from(act: HomeserverAction) -> Self {
-        IambAction::Homeserver(act)
-    }
-}
-
-impl From<MessageAction> for IambAction {
-    fn from(act: MessageAction) -> Self {
-        IambAction::Message(act)
-    }
-}
-
-impl From<SpaceAction> for IambAction {
-    fn from(act: SpaceAction) -> Self {
-        IambAction::Space(act)
-    }
-}
-
-impl From<RoomAction> for IambAction {
-    fn from(act: RoomAction) -> Self {
-        IambAction::Room(act)
-    }
-}
-
-impl From<JoinAction> for IambAction {
-    fn from(act: JoinAction) -> Self {
-        IambAction::Join(act)
-    }
-}
-
-impl From<SendAction> for IambAction {
-    fn from(act: SendAction) -> Self {
-        IambAction::Send(act)
-    }
-}
-
-impl From<TimelineAction> for IambAction {
-    fn from(act: TimelineAction) -> Self {
-        IambAction::Timeline(act)
-    }
-}
-
-impl ApplicationAction for IambAction {
-    fn is_edit_sequence(&self, _: &EditContext) -> SequenceStatus {
-        match self {
-            IambAction::ChangeTheme(..) => SequenceStatus::Break,
-            IambAction::ClearUnreads => SequenceStatus::Break,
-            IambAction::Homeserver(..) => SequenceStatus::Break,
-            IambAction::Keys(..) => SequenceStatus::Break,
-            IambAction::Message(..) => SequenceStatus::Break,
-            IambAction::Space(..) => SequenceStatus::Break,
-            IambAction::Room(..) => SequenceStatus::Break,
-            IambAction::OpenLink(..) => SequenceStatus::Break,
-            IambAction::Send(..) => SequenceStatus::Break,
-            IambAction::Timeline(..) => SequenceStatus::Break,
-            IambAction::ToggleScrollbackFocus => SequenceStatus::Break,
-            IambAction::Verify(..) => SequenceStatus::Break,
-            IambAction::VerifyRequest(..) => SequenceStatus::Break,
-            IambAction::Recover(..) => SequenceStatus::Break,
-            IambAction::Join(..) => SequenceStatus::Break,
-        }
-    }
-
-    fn is_last_action(&self, _: &EditContext) -> SequenceStatus {
-        match self {
-            IambAction::ChangeTheme(..) => SequenceStatus::Atom,
-            IambAction::ClearUnreads => SequenceStatus::Atom,
-            IambAction::Homeserver(..) => SequenceStatus::Atom,
-            IambAction::Keys(..) => SequenceStatus::Atom,
-            IambAction::Message(..) => SequenceStatus::Atom,
-            IambAction::Space(..) => SequenceStatus::Atom,
-            IambAction::OpenLink(..) => SequenceStatus::Atom,
-            IambAction::Room(..) => SequenceStatus::Atom,
-            IambAction::Send(..) => SequenceStatus::Atom,
-            IambAction::Timeline(..) => SequenceStatus::Atom,
-            IambAction::ToggleScrollbackFocus => SequenceStatus::Atom,
-            IambAction::Verify(..) => SequenceStatus::Atom,
-            IambAction::VerifyRequest(..) => SequenceStatus::Atom,
-            IambAction::Recover(..) => SequenceStatus::Atom,
-            IambAction::Join(..) => SequenceStatus::Atom,
-        }
-    }
-
-    fn is_last_selection(&self, _: &EditContext) -> SequenceStatus {
-        match self {
-            IambAction::ChangeTheme(..) => SequenceStatus::Ignore,
-            IambAction::ClearUnreads => SequenceStatus::Ignore,
-            IambAction::Homeserver(..) => SequenceStatus::Ignore,
-            IambAction::Keys(..) => SequenceStatus::Ignore,
-            IambAction::Message(..) => SequenceStatus::Ignore,
-            IambAction::Space(..) => SequenceStatus::Ignore,
-            IambAction::Room(..) => SequenceStatus::Ignore,
-            IambAction::OpenLink(..) => SequenceStatus::Ignore,
-            IambAction::Send(..) => SequenceStatus::Ignore,
-            IambAction::Timeline(..) => SequenceStatus::Ignore,
-            IambAction::ToggleScrollbackFocus => SequenceStatus::Ignore,
-            IambAction::Verify(..) => SequenceStatus::Ignore,
-            IambAction::VerifyRequest(..) => SequenceStatus::Ignore,
-            IambAction::Recover(..) => SequenceStatus::Ignore,
-            IambAction::Join(..) => SequenceStatus::Ignore,
-        }
-    }
-
-    fn is_switchable(&self, _: &EditContext) -> bool {
-        match self {
-            IambAction::ChangeTheme(..) => false,
-            IambAction::ClearUnreads => false,
-            IambAction::Homeserver(..) => false,
-            IambAction::Message(..) => false,
-            IambAction::Space(..) => false,
-            IambAction::Room(..) => false,
-            IambAction::Keys(..) => false,
-            IambAction::Send(..) => false,
-            IambAction::OpenLink(..) => false,
-            IambAction::Timeline(..) => false,
-            IambAction::ToggleScrollbackFocus => false,
-            IambAction::Verify(..) => false,
-            IambAction::VerifyRequest(..) => false,
-            IambAction::Recover(..) => false,
-            IambAction::Join(..) => false,
-        }
-    }
-}
-
-impl From<RoomAction> for ProgramAction {
-    fn from(act: RoomAction) -> Self {
-        IambAction::from(act).into()
-    }
-}
-
-impl From<SpaceAction> for ProgramAction {
-    fn from(act: SpaceAction) -> Self {
-        IambAction::from(act).into()
-    }
-}
-
-impl From<TimelineAction> for ProgramAction {
-    fn from(act: TimelineAction) -> Self {
-        IambAction::from(act).into()
-    }
-}
-
-impl From<IambAction> for ProgramAction {
-    fn from(act: IambAction) -> Self {
-        Action::Application(act)
-    }
-}
-
-/// Alias for program actions.
-pub type ProgramAction = Action<IambInfo>;
-/// Alias for program context.
-pub type ProgramContext = EditContext;
-/// Alias for program keybindings.
-pub type Keybindings = VimMachine<TerminalKey, IambInfo>;
-/// Alias for a program command.
-pub type ProgramCommand = VimCommand<IambInfo>;
-/// Alias for mapped program commands.
-pub type ProgramCommands = VimCommandMachine<IambInfo>;
-/// Alias for program store.
-pub type ProgramStore = Store<IambInfo>;
-/// Alias for shared program store.
 pub type AsyncProgramStore = Arc<AsyncMutex<ProgramStore>>;
-/// Alias for an action result.
-pub type IambResult<T> = UIResult<T, IambInfo>;
+pub type OdeResult<T> = Result<T, OdeError>;
+
+/// Insert a default value without tying Matrix state to an editor completion map.
+pub trait GetOrDefault<K, V> {
+    fn get_or_default(&mut self, key: K) -> &mut V;
+}
+
+impl<K: Ord, V: Default> GetOrDefault<K, V> for BTreeMap<K, V> {
+    fn get_or_default(&mut self, key: K) -> &mut V {
+        self.entry(key).or_default()
+    }
+}
 
 /// Reaction events for some message.
 ///
@@ -938,27 +98,7 @@ pub type MessageEdits = BTreeMap<MessageKey, RoomMessageEventContentWithoutRelat
 
 /// Errors encountered during application use.
 #[derive(thiserror::Error, Debug)]
-pub enum IambError {
-    /// An invalid history visibility was specified.
-    #[error("Invalid history visibility setting: {0}")]
-    InvalidHistoryVisibility(String),
-
-    /// An invalid notification level was specified.
-    #[error("Invalid notification level: {0}")]
-    InvalidNotificationLevel(String),
-
-    /// An invalid user identifier was specified.
-    #[error("Invalid user identifier: {0:?}")]
-    InvalidUserId(String),
-
-    /// An invalid user identifier was specified.
-    #[error("Invalid room alias: {0}")]
-    InvalidRoomAlias(String),
-
-    /// An invalid verification identifier was specified.
-    #[error("Invalid verification user/device pair: {0}")]
-    InvalidVerificationId(String),
-
+pub enum OdeError {
     /// A failure related to the cryptographic store.
     #[error("Cryptographic storage error: {0}")]
     CryptoStore(#[from] matrix_sdk::encryption::CryptoStoreError),
@@ -986,46 +126,6 @@ pub enum IambError {
     #[error("Serialization/deserialization error: {0}")]
     Serde(#[from] serde_json::Error),
 
-    /// A failure due to not having a configured download directory.
-    #[error("No download directory configured")]
-    NoDownloadDir,
-
-    /// A failure due to not having a message with an attachment selected.
-    #[error("Selected message does not have any attachments")]
-    NoAttachment,
-
-    /// A failure due to not having a message selected.
-    #[error("No message currently selected")]
-    NoSelectedMessage,
-
-    /// A failure due to not having a room or space selected.
-    #[error("Current window is not a room or space")]
-    NoSelectedRoomOrSpace,
-
-    /// A failure due to not having a room or space item selected in a list.
-    #[error("No room or space currently selected in list")]
-    NoSelectedRoomOrSpaceItem,
-
-    /// A failure due to not having a room selected.
-    #[error("Current window is not a room")]
-    NoSelectedRoom,
-
-    /// A failure due to not having a space selected.
-    #[error("Current window is not a space")]
-    NoSelectedSpace,
-
-    /// A failure due to not having sufficient permission to perform an action in a room.
-    #[error("You do not have the permission to do that")]
-    InsufficientPermission,
-
-    /// A failure due to not having an outstanding room invitation.
-    #[error("You do not have a current invitation to this room")]
-    NotInvited,
-
-    /// A failure due to not being a joined room member.
-    #[error("You need to join the room before you can do that")]
-    NotJoined,
-
     /// An unknown room was specified.
     #[error("Unknown room identifier: {0}")]
     UnknownRoom(OwnedRoomId),
@@ -1033,10 +133,6 @@ pub enum IambError {
     /// An invalid room alias id was specified.
     #[error("Invalid room alias id: {0}")]
     InvalidRoomAliasId(#[from] matrix_sdk::ruma::IdParseError),
-
-    /// An invalid space child order was specified.
-    #[error("Invalid space child order: {0}")]
-    InvalidSpaceChildOrder(matrix_sdk::ruma::IdParseError),
 
     /// A failure occurred during verification.
     #[error("Verification request error: {0}")]
@@ -1053,42 +149,26 @@ pub enum IambError {
     #[error("Image error: {0}")]
     Image(#[from] image::ImageError),
 
-    /// A failure to access the system's clipboard.
-    #[error("Could not use system clipboard data")]
-    Clipboard,
-
     /// An failure during disk/network/ipc/etc. I/O.
     #[error("Input/Output error: {0}")]
     IOError(#[from] std::io::Error),
-
-    /// A failure while trying to show an image preview.
-    #[error("Preview error: {0}")]
-    Preview(String),
 
     /// A generic error that doesn't need a specific error type.
     #[error("{0}")]
     Custom(String),
 }
 
-impl From<IambError> for UIError<IambInfo> {
-    fn from(err: IambError) -> Self {
-        UIError::Application(err)
-    }
-}
-
-impl From<matrix_sdk::event_cache::EventCacheError> for IambError {
+impl From<matrix_sdk::event_cache::EventCacheError> for OdeError {
     fn from(value: matrix_sdk::event_cache::EventCacheError) -> Self {
         Self::from(matrix_sdk::Error::from(value))
     }
 }
 
-impl From<matrix_sdk::authentication::oauth::OAuthError> for IambError {
+impl From<matrix_sdk::authentication::oauth::OAuthError> for OdeError {
     fn from(value: matrix_sdk::authentication::oauth::OAuthError) -> Self {
         Self::from(matrix_sdk::Error::from(value))
     }
 }
-
-impl ApplicationError for IambError {}
 
 /// Indicates where an [EventId] lives in the [ChatStore].
 #[derive(Clone)]
@@ -1137,40 +217,26 @@ pub enum EchoLocation {
     Replaced(OwnedEventId),
 }
 
+/// Byte progress from the SDK upload operation, independent of room-event delivery.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UnreadInfo {
-    pub(crate) unread_mark: bool,
-    pub(crate) unread_messages: u64,
-    pub(crate) unread_notifications: u64,
-    pub(crate) unread_mentions: u64,
-    pub(crate) latest: Option<MessageTimeStamp>,
+pub struct UploadProgress {
+    pub current: u64,
+    pub total: u64,
+    /// The complete attachment has been accepted by the media server, not yet sent as a room event.
+    pub finished: bool,
 }
 
-impl UnreadInfo {
-    pub fn is_unread(&self) -> bool {
-        self.unread_mark || self.unread_notifications > 0 || self.unread_mentions > 0
-    }
-
-    pub fn has_mention(&self) -> bool {
-        self.unread_mentions > 0
-    }
-
-    pub fn has_notification(&self) -> bool {
-        self.unread_notifications > 0
-    }
-
-    pub fn latest(&self) -> Option<&MessageTimeStamp> {
-        self.latest.as_ref()
-    }
+/// Durable SDK errors are restored into this UI-neutral local echo state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalSendState {
+    pub error: Option<String>,
+    pub recoverable: bool,
+    pub upload: Option<UploadProgress>,
 }
 
-impl std::ops::AddAssign<Self> for UnreadInfo {
-    fn add_assign(&mut self, rhs: Self) {
-        self.unread_mark |= rhs.unread_mark;
-        self.unread_messages += rhs.unread_messages;
-        self.unread_notifications += rhs.unread_notifications;
-        self.unread_mentions += rhs.unread_mentions;
-        self.latest = self.latest.max(rhs.latest);
+impl Default for LocalSendState {
+    fn default() -> Self {
+        Self { error: None, recoverable: true, upload: None }
     }
 }
 
@@ -1193,8 +259,8 @@ pub struct MemberSummary {
     /// The member's display name in this room, if they have one.
     pub display_name: Option<String>,
 
-    /// The member's power level in the room.
-    pub power_level: UserPowerLevel,
+    /// The member's current Matrix avatar, if set.
+    pub avatar_url: Option<OwnedMxcUri>,
 
     /// The member's current room membership (joined/invited/knocked/etc).
     pub membership: MembershipState,
@@ -1204,32 +270,6 @@ impl MemberSummary {
     /// The display name to show for this member, falling back to their localpart.
     pub fn name(&self) -> &str {
         self.display_name.as_deref().unwrap_or_else(|| self.user_id.localpart())
-    }
-
-    /// A short description to show for the user's membership state.
-    pub fn membership_label(&self) -> Option<&'static str> {
-        match self.membership {
-            MembershipState::Ban => Some("banned"),
-            MembershipState::Invite => Some("invited"),
-            MembershipState::Knock => Some("wants to join"),
-            MembershipState::Leave => Some("left"),
-            _ => None,
-        }
-    }
-
-    /// Get the member's current state.
-    pub fn membership(&self) -> &MembershipState {
-        &self.membership
-    }
-
-    /// Get the member's power level in the room.
-    pub fn power_level(&self) -> UserPowerLevel {
-        self.power_level
-    }
-
-    /// Get the user identifier.
-    pub fn user_id(&self) -> &UserId {
-        self.user_id.as_ref()
     }
 
     /// Whether this member has joined the room.
@@ -1249,7 +289,7 @@ impl MemberSummary {
 
     /// Whether this member should be counted as active in the room.
     ///
-    /// We show active room members in `:members`, use them for display name disambiguation,
+    /// Active room members appear in the member list and participate in display name disambiguation,
     /// and so on.
     pub fn is_active(&self) -> bool {
         self.is_join() || self.is_invite() || self.is_knock()
@@ -1261,9 +301,9 @@ impl MemberSummary {
 #[derive(Default)]
 pub struct DisplayNameStore {
     /// The boolean is the same `is_active` field as the argument to [`Self::set`].
-    by_ids: CompletionMap<OwnedUserId, (Option<String>, bool)>,
+    by_ids: BTreeMap<OwnedUserId, (Option<String>, bool)>,
 
-    by_names: CompletionMap<String, DisplayNameUsers>,
+    by_names: BTreeMap<String, DisplayNameUsers>,
 }
 
 impl DisplayNameStore {
@@ -1347,30 +387,6 @@ impl DisplayNameStore {
         // Ambiguous username, so include unique user ID:
         Some(Cow::Owned(format!("{displayname} ({user_id})")))
     }
-
-    pub fn complete_mention(&self, prefix: &str) -> Vec<String> {
-        // spec says to mention with display name in anchor text
-        let mut users: BTreeSet<_> = self
-            .by_names
-            .complete(prefix.strip_prefix('@').unwrap_or(prefix))
-            .into_iter()
-            .flat_map(|name| {
-                let users = self.by_names.get(&name).unwrap();
-                users.active.iter().map(move |id| format!("[{name}][{}]", id))
-            })
-            .collect();
-
-        users.extend(self.by_ids.complete(prefix).into_iter().map(|id| {
-            let name = self
-                .by_ids
-                .get(&id)
-                .and_then(|(name, _)| name.as_deref())
-                .unwrap_or(id.as_str());
-            format!("[{}][{}]", name, id)
-        }));
-
-        users.into_iter().collect()
-    }
 }
 
 bitflags::bitflags! {
@@ -1389,6 +405,7 @@ bitflags::bitflags! {
 }
 
 /// Information about room's the user's joined.
+#[derive(Default)]
 pub struct RoomInfo {
     /// The display name for this room.
     pub name: Option<String>,
@@ -1401,6 +418,7 @@ pub struct RoomInfo {
     /// A map of event IDs to where they are stored in this struct.
     pub keys: HashMap<OwnedEventId, EventLocation>,
     pub echo_keys: HashMap<OwnedTransactionId, EchoLocation>,
+    pub local_send: HashMap<OwnedTransactionId, LocalSendState>,
 
     /// The messages loaded for this room.
     messages: Messages,
@@ -1451,45 +469,22 @@ pub struct RoomInfo {
     /// The room's pinned events, mirrored from the SDK's room state for rendering.
     pub pinned_events: Vec<OwnedEventId>,
 
-    /// Pinned events fetched for the `:pinned` window that aren't in the loaded scrollback.
+    /// Pinned events fetched from the SDK that aren't in the loaded scrollback.
     pub pinned_previews: HashMap<OwnedEventId, Message>,
 
-    /// How many times fetching each pinned event for the `:pinned` window has failed.
+    /// How many times fetching each pinned event has failed.
     pub pinned_failures: HashMap<OwnedEventId, u8>,
 }
 
-impl Default for RoomInfo {
-    fn default() -> Self {
-        Self {
-            messages: Messages::new(ReceiptThread::Main),
-
-            name: Default::default(),
-            tags: Default::default(),
-            keys: Default::default(),
-            flags: Default::default(),
-            echo_keys: Default::default(),
-            event_receipts: Default::default(),
-            user_receipts: Default::default(),
-            reactions: Default::default(),
-            threads: Default::default(),
-            fetching: Default::default(),
-            reached_timeline_start: false,
-            fetch_last: Default::default(),
-            users_typing: Default::default(),
-            display_names: Default::default(),
-            memberships: Default::default(),
-            draw_last: Default::default(),
-            pinned_events: Default::default(),
-            pinned_previews: Default::default(),
-            pinned_failures: Default::default(),
-            unloaded_edits: Default::default(),
-            unloaded_polls: Default::default(),
-            unloaded_unstable_polls: Default::default(),
+impl RoomInfo {
+    /// Removing a queue item must also remove the displayed local message, including thread echoes.
+    pub fn remove_local_echo(&mut self, transaction: &matrix_sdk::ruma::TransactionId) {
+        self.local_send.remove(transaction);
+        if let Some(EchoLocation::Message(thread, key)) = self.echo_keys.remove(transaction) {
+            self.get_thread_mut(thread).remove(&key);
         }
     }
-}
 
-impl RoomInfo {
     pub fn get_thread(&self, root: Option<&EventId>) -> Option<&Messages> {
         if let Some(thread_root) = root {
             self.threads.get(thread_root)
@@ -1500,9 +495,7 @@ impl RoomInfo {
 
     pub fn get_thread_mut(&mut self, root: Option<OwnedEventId>) -> &mut Messages {
         if let Some(thread_root) = root {
-            self.threads
-                .entry(thread_root.clone())
-                .or_insert_with(|| Messages::thread(thread_root))
+            self.threads.entry(thread_root).or_default()
         } else {
             &mut self.messages
         }
@@ -1536,11 +529,6 @@ impl RoomInfo {
         }
     }
 
-    /// Whether a message is pinned to the room.
-    pub fn is_pinned(&self, event_id: &EventId) -> bool {
-        self.pinned_events.iter().any(|id| id == event_id)
-    }
-
     /// Get a pinned message, from the scrollback if it's loaded or else from the fetched previews.
     pub fn get_pinned(&self, event_id: &EventId) -> Option<&Message> {
         self.get_event(event_id).or_else(|| self.pinned_previews.get(event_id))
@@ -1553,7 +541,7 @@ impl RoomInfo {
             .is_some_and(|failures| *failures >= PINNED_FETCH_ATTEMPTS)
     }
 
-    /// Record the result of fetching a pinned event for the `:pinned` window.
+    /// Record the result of fetching a pinned event.
     pub fn insert_pinned(&mut self, event_id: OwnedEventId, msg: Option<Message>) {
         match msg {
             Some(msg) => {
@@ -1567,7 +555,7 @@ impl RoomInfo {
         }
     }
 
-    /// Pinned events that still need to be fetched for the `:pinned` window.
+    /// Pinned events that still need to be fetched.
     pub fn missing_pinned(&self) -> Vec<OwnedEventId> {
         self.pinned_events
             .iter()
@@ -1576,53 +564,12 @@ impl RoomInfo {
             .collect()
     }
 
-    /// Get where a loaded message lives, as its thread root and key.
-    pub fn get_message_location(
-        &self,
-        event_id: &EventId,
-    ) -> Option<(Option<&EventId>, &MessageKey)> {
-        let loc = self.keys.get(event_id)?;
-
-        Some((loc.to_thread_root(), loc.to_message_key()?))
-    }
-
     pub fn get_receipt_thread(&self, event_id: &EventId) -> Option<ReceiptThread> {
         match self.keys.get(event_id)? {
             EventLocation::Message(None, _) => Some(ReceiptThread::Main),
             EventLocation::Message(Some(root), _) => Some(ReceiptThread::Thread(root.clone())),
             _ => None,
         }
-    }
-
-    /// Get the reactions and their counts for a message.
-    pub fn get_reactions(
-        &self,
-        event_id: &EventId,
-    ) -> Vec<(&str, Vec<&UserId>, &Option<MediaSource>)> {
-        if let Some(reacts) = self.reactions.get(event_id) {
-            let mut reactions = BTreeMap::new();
-
-            for (key, user, source) in reacts.values() {
-                let react =
-                    reactions.entry(key.as_str()).or_insert_with(|| (BTreeSet::new(), source));
-                react.0.insert(user.deref());
-            }
-
-            reactions
-                .into_iter()
-                .map(|(key, (users, source))| (key, users.into_iter().collect::<Vec<_>>(), source))
-                .collect::<Vec<_>>()
-        } else {
-            vec![]
-        }
-    }
-
-    pub fn get_reaction_images(&self, event_id: &EventId) -> impl Iterator<Item = &MediaSource> {
-        self.reactions
-            .get(event_id)
-            .map(HashMap::iter)
-            .unwrap_or_default()
-            .filter_map(|(_, (_, _, source))| source.as_ref())
     }
 
     /// Map an event identifier to its [MessageKey].
@@ -1678,16 +625,6 @@ impl RoomInfo {
         self.get_thread(root)?.get(key)
     }
 
-    /// Get an event for an identifier as mutable.
-    pub fn get_message_mut(&mut self, message_id: &MessageId) -> Option<&mut Message> {
-        let (root, key) = self.get_message_thread_key(message_id)?;
-
-        let root = root.map(ToOwned::to_owned);
-        let key = key.to_owned();
-
-        self.get_thread_mut(root).get_mut(&key)
-    }
-
     pub fn redact(&mut self, ev: OriginalSyncRoomRedactionEvent) {
         let Some(redacts) = &ev.redacts else {
             return;
@@ -1722,6 +659,8 @@ impl RoomInfo {
                         MessageEvent::UnstablePoll(poll) => poll.redact(&loc),
                         _ => (),
                     }
+                } else if let Some(poll) = self.unloaded_polls.get_mut(&poll_event_id) {
+                    poll.redact(&loc);
                 } else if let Some(poll) = self.unloaded_unstable_polls.get_mut(&poll_event_id) {
                     poll.redact(&loc);
                 }
@@ -1768,29 +707,13 @@ impl RoomInfo {
         self.set_implicit_receipt(sender, event_id);
     }
 
-    /// Insert a message with a [`EventLocation::Message`] and previews.
-    fn insert_msglike_with_preview(
-        &mut self,
-        event_id: OwnedEventId,
-        thread_root: Option<OwnedEventId>,
-        message: Message,
-        settings: &ApplicationSettings,
-        previews: &mut PreviewManager,
-    ) {
-        if settings.tunables.image_preview.enabled {
-            for (source, kind) in message.image_previews() {
-                previews.register_preview(settings, source, kind);
-            }
-        }
-
-        self.insert_msglike(event_id, thread_root, message);
-    }
-
     /// Insert a reaction to a message.
-    fn insert_reaction(&mut self, react: ReactionEvent, source: Option<MediaSource>) {
+    pub fn insert_reaction(&mut self, react: ReactionEvent) {
         let MessageLikeEvent::Original(react) = react else {
             return;
         };
+        let image_uri = OwnedMxcUri::from(react.content.relates_to.key.as_str());
+        let source = image_uri.is_valid().then_some(MediaSource::Plain(image_uri));
         let rel_id = react.content.relates_to.event_id;
         let key = react.content.relates_to.key;
 
@@ -1805,12 +728,7 @@ impl RoomInfo {
     }
 
     /// Insert a sticker
-    pub fn insert_sticker(
-        &mut self,
-        sticker: StickerEvent,
-        settings: &ApplicationSettings,
-        previews: &mut PreviewManager,
-    ) {
+    pub fn insert_sticker(&mut self, sticker: StickerEvent) {
         let event_id = sticker.event_id().to_owned();
         let thread_root = match &sticker {
             MessageLikeEvent::Original(OriginalMessageLikeEvent {
@@ -1824,33 +742,7 @@ impl RoomInfo {
             _ => None,
         };
 
-        self.insert_msglike_with_preview(event_id, thread_root, sticker.into(), settings, previews);
-    }
-
-    /// Insert a reaction to a message.
-    pub fn insert_reaction_with_preview(
-        &mut self,
-        react: ReactionEvent,
-        settings: &ApplicationSettings,
-        previews: &mut PreviewManager,
-    ) {
-        let MessageLikeEvent::Original(ref orig_react) = react else {
-            return;
-        };
-        let image_uri = OwnedMxcUri::from(orig_react.content.relates_to.key.as_str());
-        let source = if image_uri.is_valid() && settings.tunables.image_preview.enabled {
-            Some(MediaSource::Plain(image_uri))
-        } else {
-            None
-        };
-
-        if settings.tunables.image_preview.enabled &&
-            let Some(source) = source.as_ref()
-        {
-            previews.register_preview(settings, source, PreviewKind::Emoji);
-        }
-
-        self.insert_reaction(react, source);
+        self.insert_msglike(event_id, thread_root, sticker.into());
     }
 
     /// Insert the start of a poll.
@@ -2036,8 +928,6 @@ impl RoomInfo {
         &mut self,
         edit_msg: RoomMessageEvent,
         replacement: Replacement<RoomMessageEventContentWithoutRelation>,
-        settings: &ApplicationSettings,
-        previews: &mut PreviewManager,
     ) {
         let RoomMessageEvent::Original(edit_msg) = edit_msg else {
             return;
@@ -2054,12 +944,6 @@ impl RoomInfo {
                 return;
             };
             msg.insert_edit(edit_key.clone(), replacement.new_content);
-
-            if settings.tunables.image_preview.enabled {
-                for (source, kind) in msg.image_previews() {
-                    previews.register_preview(settings, source, kind);
-                }
-            }
         } else {
             // The edited message is not yet loaded
             let entry = self.unloaded_edits.entry(replacement.event_id.clone());
@@ -2091,18 +975,21 @@ impl RoomInfo {
         self.insert_msglike(event_id, thread_root, msg.into());
     }
 
-    /// Insert a new message event, and prepare for image-preview if it has an image attachment.
-    pub fn insert_message(
-        &mut self,
-        ev: RoomMessageEvent,
-        settings: &ApplicationSettings,
-        previews: &mut PreviewManager,
-    ) {
+    /// Insert a message event and reconcile an acknowledged local transaction.
+    pub fn insert_message(&mut self, ev: RoomMessageEvent, settings: &ApplicationSettings) {
         let event_id = ev.event_id().to_owned();
+        if let Some(original) = ev.as_original() &&
+            original.sender == settings.user_id &&
+            let Some(transaction) = &original.unsigned.transaction_id
+        {
+            self.remove_local_echo(transaction);
+            self.echo_keys
+                .insert(transaction.clone(), EchoLocation::Replaced(event_id.clone()));
+        }
         let thread_root = match ev.as_original().and_then(|ev| ev.content.relates_to.as_ref()) {
             Some(Relation::Replacement(repl)) => {
                 let repl = repl.to_owned();
-                self.insert_edit(ev, repl, settings, previews);
+                self.insert_edit(ev, repl);
                 return;
             },
             Some(Relation::Thread(Thread { event_id, .. })) => Some(event_id.to_owned()),
@@ -2112,24 +999,7 @@ impl RoomInfo {
         if let Some(edits) = self.unloaded_edits.remove(&event_id) {
             message.set_edits(edits);
         }
-        self.insert_msglike_with_preview(event_id, thread_root, message, settings, previews);
-    }
-
-    /// Indicates whether this room has unread messages.
-    pub fn unreads(&self, room: &matrix_sdk::Room) -> UnreadInfo {
-        let last_message = self
-            .messages
-            .iter()
-            .rev()
-            .find(|(_, msg)| !matches!(&msg.event, MessageEvent::State(..)));
-
-        UnreadInfo {
-            unread_mark: room.is_marked_unread(),
-            unread_messages: room.num_unread_messages(),
-            unread_notifications: room.num_unread_notifications(),
-            unread_mentions: room.num_unread_mentions(),
-            latest: last_message.map(|(key, _)| key.ts.to_owned()),
-        }
+        self.insert_msglike(event_id, thread_root, message);
     }
 
     /// Indicates whether we've recently fetched scrollback for this room.
@@ -2297,112 +1167,9 @@ impl RoomInfo {
         }
     }
 
-    pub fn fully_read_all(
-        &mut self,
-        room_id: OwnedRoomId,
-        worker: &Requester,
-        settings: &ApplicationSettings,
-        open_notifications: &mut HashMap<OwnedRoomId, Vec<NotificationHandle>>,
-    ) {
-        let threads: Vec<_> = self.threads.keys().map(|root| root.to_owned()).collect();
-
-        for thread in threads {
-            self.fully_read(
-                room_id.to_owned(),
-                ReceiptThread::Thread(thread),
-                worker,
-                settings,
-                open_notifications,
-            );
-        }
-
-        self.fully_read(room_id, ReceiptThread::Main, worker, settings, open_notifications);
-    }
-
-    pub fn read_event_users<'a>(
-        &'a self,
-        thread: ReceiptThread,
-        event_id: &'a EventId,
-    ) -> impl Iterator<Item = &'a OwnedUserId> + 'a {
-        self.event_receipts
-            .get(&thread)
-            .and_then(|rs| rs.get(event_id))
-            .map(|read| read.iter())
-            .unwrap_or_default()
-    }
-
-    fn get_typers(&self) -> &[OwnedUserId] {
-        if let Some((t, users)) = &self.users_typing {
-            if t.elapsed() < Duration::from_secs(4) {
-                return users.as_ref();
-            } else {
-                return &[];
-            }
-        } else {
-            return &[];
-        }
-    }
-
-    fn get_typing_spans<'a>(&'a self, settings: &'a ApplicationSettings) -> Line<'a> {
-        let typers = self.get_typers();
-        let n = typers.len();
-
-        match n {
-            0 => Line::from(vec![]),
-            1 => {
-                let user =
-                    settings.get_user_span(typers[0].as_ref(), self.display_names.get(&typers[0]));
-
-                Line::from(vec![user, Span::from(" is typing...")])
-            },
-            2 => {
-                let user1 =
-                    settings.get_user_span(typers[0].as_ref(), self.display_names.get(&typers[0]));
-                let user2 =
-                    settings.get_user_span(typers[1].as_ref(), self.display_names.get(&typers[1]));
-
-                Line::from(vec![
-                    user1,
-                    Span::raw(" and "),
-                    user2,
-                    Span::from(" are typing..."),
-                ])
-            },
-            n if n < 5 => Line::from("Several people are typing..."),
-            _ => Line::from("Many people are typing..."),
-        }
-    }
-
     /// Update typing information for this room.
     pub fn set_typing(&mut self, user_ids: Vec<OwnedUserId>) {
         self.users_typing = (Instant::now(), user_ids).into();
-    }
-
-    /// Create a [Rect] that displays what users are typing.
-    pub fn render_typing(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        settings: &ApplicationSettings,
-    ) -> Rect {
-        if area.height <= 2 || area.width <= 20 {
-            return area;
-        }
-
-        if !settings.tunables.typing_notice_display {
-            // still keep one line blank, so `render_jump_to_recent` doesn't immediately hide the
-            // last line in scrollback
-            return Rect::new(area.x, area.y, area.width, area.height - 1);
-        }
-
-        let top = Rect::new(area.x, area.y, area.width, area.height - 1);
-        let bar = Rect::new(area.x, area.y + top.height, area.width, 1);
-
-        Paragraph::new(self.get_typing_spans(settings))
-            .alignment(Alignment::Center)
-            .render(bar, buf);
-
-        return top;
     }
 
     /// Checks if a given user has reacted with the given emoji on the given event
@@ -2420,19 +1187,6 @@ impl RoomInfo {
             false
         }
     }
-}
-
-/// Generate a [CompletionMap] for Emoji shortcodes.
-fn emoji_map() -> CompletionMap<String, &'static Emoji> {
-    let mut emojis = CompletionMap::default();
-
-    for emoji in emojis::iter() {
-        for shortcode in emoji.shortcodes() {
-            emojis.insert(shortcode.to_string(), emoji);
-        }
-    }
-
-    return emojis;
 }
 
 /// Information about spaces the user's joined.
@@ -2456,22 +1210,14 @@ pub struct SyncInfo {
 }
 
 impl SyncInfo {
-    pub fn rooms(&self) -> impl Iterator<Item = &RoomId> {
-        self.rooms.iter().map(|r| r.room_id())
-    }
-
     pub fn dms(&self) -> impl Iterator<Item = &RoomId> {
         self.dms.iter().map(|r| r.room_id())
-    }
-
-    pub fn chats(&self) -> impl Iterator<Item = &RoomId> {
-        self.rooms().chain(self.dms())
     }
 }
 
 static MESSAGE_NEED_TTL: u8 = 30;
 
-/// How many failed fetches of a pinned event before the `:pinned` window stops retrying.
+/// How many failed fetches of a pinned event before pinned-event loading stops retrying.
 const PINNED_FETCH_ATTEMPTS: u8 = 10;
 
 #[derive(Debug, PartialEq)]
@@ -2492,7 +1238,6 @@ pub struct Need {
 #[derive(Default, Debug)]
 pub struct RoomNeeds {
     needs: HashMap<OwnedRoomId, Need>,
-    previews: HashSet<OwnedRoomOrAliasId>,
     notify: Arc<Notify>,
 }
 
@@ -2500,12 +1245,6 @@ impl RoomNeeds {
     /// Mark a room for needing to load members.
     pub fn need_members(&mut self, room_id: OwnedRoomId) {
         self.needs.entry(room_id).or_default().members = true;
-        self.notify.notify_waiters();
-    }
-
-    /// Mark a room for needing to fetch its pinned events.
-    pub fn need_pinned(&mut self, room_id: OwnedRoomId) {
-        self.needs.entry(room_id).or_default().pinned = true;
         self.notify.notify_waiters();
     }
 
@@ -2534,17 +1273,6 @@ impl RoomNeeds {
         self.notify.notify_waiters();
     }
 
-    /// Request the load of a room preview.
-    pub fn need_preview(&mut self, room: OwnedRoomOrAliasId) {
-        self.previews.insert(room);
-        self.notify.notify_waiters();
-    }
-
-    /// Return all requested room previews
-    pub fn preview_needs(&mut self) -> impl Iterator<Item = OwnedRoomOrAliasId> + use<> {
-        std::mem::take(&mut self.previews).into_iter()
-    }
-
     /// Return all requested rooms
     pub fn room_needs(&mut self) -> impl Iterator<Item = (OwnedRoomId, Need)> + use<> {
         std::mem::take(&mut self.needs).into_iter()
@@ -2563,36 +1291,24 @@ impl RoomNeeds {
 
 /// The main application state.
 pub struct ChatStore {
-    /// `:`-commands
-    pub cmds: ProgramCommands,
-
     /// Handle for communicating w/ the worker thread.
     pub worker: Requester,
 
     /// Map of joined rooms.
-    pub rooms: CompletionMap<OwnedRoomId, RoomInfo>,
-
-    /// Map of loaded room previews with their fetch time
-    pub room_previews:
-        HashMap<OwnedRoomOrAliasId, (Result<RoomPreview, matrix_sdk::Error>, Instant)>,
-
-    /// Cache of encountered `via` parameters in room links.
-    ///
-    /// This is stored here because this data is lost in the conversion to [IambId].
-    pub room_via: HashMap<OwnedRoomOrAliasId, HashSet<OwnedServerName>>,
+    pub rooms: BTreeMap<OwnedRoomId, RoomInfo>,
 
     /// Map of joined spaces.
     pub spaces: HashMap<OwnedRoomId, SpaceInfo>,
 
     /// Map of room aliases.
-    pub aliases: CompletionMap<OwnedRoomAliasId, OwnedRoomId>,
+    pub aliases: BTreeMap<OwnedRoomAliasId, OwnedRoomId>,
 
     /// Presence information for other users.
-    pub presences: CompletionMap<OwnedUserId, PresenceState>,
+    pub presences: BTreeMap<OwnedUserId, PresenceState>,
 
     /// In-progress and completed verifications.
     /// The map key is the `flow_id`.
-    pub verifications: CompletionMap<String, VerificationRequest>,
+    pub verifications: BTreeMap<String, VerificationRequest>,
 
     /// Settings for the current profile loaded from config file.
     pub settings: ApplicationSettings,
@@ -2600,14 +1316,8 @@ pub struct ChatStore {
     /// Set of rooms that need more messages loaded in their scrollback.
     pub need_load: RoomNeeds,
 
-    /// [CompletionMap] of Emoji shortcodes.
-    pub emojis: CompletionMap<String, &'static Emoji>,
-
     /// Information gathered by the background thread.
     pub sync_info: SyncInfo,
-
-    /// Rendered image previews.
-    pub previews: PreviewManager,
 
     /// Last draw time, used to match with RoomInfo's draw_last.
     pub draw_curr: Option<Instant>,
@@ -2621,31 +1331,19 @@ pub struct ChatStore {
     /// Whether the application is currently focused
     pub focused: bool,
 
-    /// Collator for locale-aware text sorting.
-    pub collator: feruca::Collator,
-
     /// Notifications that should be dismissed when the user opens the room.
     pub open_notifications: HashMap<OwnedRoomId, Vec<NotificationHandle>>,
 }
 
 impl ChatStore {
     /// Create a new [ChatStore].
-    pub fn new(worker: Requester, settings: ApplicationSettings) -> IambResult<Self> {
-        let previews = PreviewManager::new(&settings);
-        let cmds = crate::commands::setup_commands(&settings.aliases)?;
-
+    pub fn new(worker: Requester, settings: ApplicationSettings) -> OdeResult<Self> {
         let store = ChatStore {
             worker,
             settings,
-            previews,
-            cmds,
-            emojis: emoji_map(),
 
-            collator: Default::default(),
             aliases: Default::default(),
             rooms: Default::default(),
-            room_previews: Default::default(),
-            room_via: Default::default(),
             spaces: Default::default(),
             presences: Default::default(),
             verifications: Default::default(),
@@ -2659,47 +1357,6 @@ impl ChatStore {
         };
 
         Ok(store)
-    }
-
-    /// Clear the `EventCache` for all rooms.
-    ///
-    /// This forces a re-fetch of the most recent messages in joined rooms afterwards,
-    /// which makes sure that we re-fetch any missing events (such as those sent by
-    /// recently unignored users that a re-fetch would make appear in the timeline).
-    pub async fn clear_room_cache(&mut self, client: &Client) -> Result<(), IambError> {
-        client.event_cache().clear_all_rooms().await?;
-        for room in client.joined_rooms() {
-            let room_id = room.room_id().to_owned();
-            let room = self.rooms.get_or_default(room_id.clone());
-            room.reached_timeline_start = false;
-            self.need_load.need_messages(room_id.to_owned());
-        }
-        Ok(())
-    }
-
-    /// Get a joined room.
-    pub fn get_joined_room(&self, room_id: &RoomId) -> Option<MatrixRoom> {
-        let room = self.worker.client.get_room(room_id)?;
-
-        if room.state() == MatrixRoomState::Joined {
-            Some(room)
-        } else {
-            None
-        }
-    }
-
-    /// Get the alias for a room if it has one (and the client knows it).
-    pub fn get_joined_room_alias(&self, room_id: &RoomId) -> Option<OwnedRoomAliasId> {
-        self.worker.client.get_room(room_id).and_then(|r| r.canonical_alias())
-    }
-
-    /// Get the title for a room.
-    pub fn get_room_title(&self, room_id: &RoomId) -> String {
-        self.rooms
-            .get(room_id)
-            .and_then(|i| i.name.as_ref())
-            .map(String::from)
-            .unwrap_or_else(|| "Untitled Matrix Room".to_string())
     }
 
     /// Get the [RoomInfo] for a given room identifier.
@@ -2727,422 +1384,17 @@ impl ChatStore {
     }
 }
 
-impl ApplicationStore for ChatStore {}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum RoomView {
-    /// The main timeline is shown.
-    Main,
-    /// A thread is shown.
-    Thread(OwnedEventId),
-    /// A single message is shown.
-    Message(MessageId),
-}
-
-impl From<Option<OwnedEventId>> for RoomView {
-    fn from(thread: Option<OwnedEventId>) -> Self {
-        match thread {
-            Some(thread) => Self::Thread(thread),
-            None => Self::Main,
-        }
-    }
-}
-
-impl From<Option<&OwnedEventId>> for RoomView {
-    fn from(thread: Option<&OwnedEventId>) -> Self {
-        match thread {
-            Some(thread) => Self::Thread(thread.to_owned()),
-            None => Self::Main,
-        }
-    }
-}
-
-/// Identified used to track window content.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum IambId {
-    /// A Matrix room, with an item that is shown.
-    Room(OwnedRoomOrAliasId, RoomView),
-
-    /// The `:dms` window.
-    DirectList,
-
-    /// The `:members` window for a given Matrix room.
-    MemberList(OwnedRoomId),
-
-    /// The `:pinned` window for a given Matrix room.
-    PinnedList(OwnedRoomId),
-
-    /// The `:rooms` window.
-    RoomList,
-
-    /// The `:spaces` window.
-    SpaceList,
-
-    /// The `:spaces toplevel` window.
-    ToplevelSpaceList,
-
-    /// The `:verify` window.
-    VerifyList,
-
-    /// The `:welcome` window.
-    Welcome,
-
-    /// The `:chats` window.
-    ChatList,
-
-    /// The `:unreads` window.
-    UnreadList,
-
-    /// The `:mentions` window.
-    MentionsList,
-
-    /// The `:invites` window.
-    InvitesList,
-}
-
-impl Display for IambId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            IambId::Room(alias, RoomView::Main) => {
-                let encoded = percent_encode(alias.as_bytes(), NON_ALPHANUMERIC);
-                write!(f, "iamb://room/{encoded}")
-            },
-            IambId::Room(alias, RoomView::Thread(thread)) => {
-                let encoded = percent_encode(alias.as_bytes(), NON_ALPHANUMERIC);
-                write!(f, "iamb://room/{encoded}/threads/{thread}")
-            },
-            IambId::Room(alias, RoomView::Message(message)) => {
-                let encoded = percent_encode(alias.as_bytes(), NON_ALPHANUMERIC);
-                write!(f, "iamb://room/{encoded}/messages/{message}")
-            },
-            IambId::MemberList(room_id) => {
-                write!(f, "iamb://members/{room_id}")
-            },
-            IambId::PinnedList(room_id) => {
-                write!(f, "iamb://room/{room_id}/pinned")
-            },
-            IambId::DirectList => f.write_str("iamb://dms"),
-            IambId::RoomList => f.write_str("iamb://rooms"),
-            IambId::SpaceList => f.write_str("iamb://spaces"),
-            IambId::ToplevelSpaceList => f.write_str("iamb://spaces/toplevel"),
-            IambId::VerifyList => f.write_str("iamb://verify"),
-            IambId::Welcome => f.write_str("iamb://welcome"),
-            IambId::ChatList => f.write_str("iamb://chats"),
-            IambId::UnreadList => f.write_str("iamb://unreads"),
-            IambId::MentionsList => f.write_str("iamb://mentions"),
-            IambId::InvitesList => f.write_str("iamb://invites"),
-        }
-    }
-}
-
-impl ApplicationWindowId for IambId {}
-
-impl Serialize for IambId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for IambId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_str(IambIdVisitor)
-    }
-}
-
-/// [serde] visitor for deserializing [IambId].
-struct IambIdVisitor;
-
-impl Visitor<'_> for IambIdVisitor {
-    type Value = IambId;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a valid window URL")
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: SerdeError,
-    {
-        let Ok(url) = Url::parse(value) else {
-            return Err(E::custom("Invalid iamb window URL"));
-        };
-
-        if url.scheme() != "iamb" {
-            return Err(E::custom("Invalid iamb window URL"));
-        }
-
-        match url.domain() {
-            Some("room") => {
-                let Some(path) = url.path_segments() else {
-                    return Err(E::custom("Invalid members window URL"));
-                };
-
-                match *path.collect::<Vec<_>>().as_slice() {
-                    [alias] => {
-                        let decoded = percent_decode(alias.as_bytes()).decode_utf8_lossy();
-                        let Ok(room_id) = OwnedRoomOrAliasId::try_from(decoded.as_ref()) else {
-                            return Err(E::custom(format!("Invalid room identifier: {decoded:?}")));
-                        };
-
-                        Ok(IambId::Room(room_id, RoomView::Main))
-                    },
-                    [alias, "threads", thread_root] => {
-                        let decoded = percent_decode(alias.as_bytes()).decode_utf8_lossy();
-                        let Ok(room_id) = OwnedRoomOrAliasId::try_from(decoded.as_ref()) else {
-                            return Err(E::custom("Invalid room identifier: {decoded:?}"));
-                        };
-
-                        let Ok(thread_root) = OwnedEventId::try_from(thread_root) else {
-                            return Err(E::custom("Invalid thread root identifier"));
-                        };
-
-                        Ok(IambId::Room(room_id, RoomView::Thread(thread_root)))
-                    },
-                    [alias, "messages", message] => {
-                        let decoded = percent_decode(alias.as_bytes()).decode_utf8_lossy();
-                        let Ok(room_id) = OwnedRoomOrAliasId::try_from(decoded.as_ref()) else {
-                            return Err(E::custom("Invalid room identifier: {decoded:?}"));
-                        };
-
-                        let message_id = OwnedEventId::try_from(message)
-                            .map(Into::into)
-                            .unwrap_or_else(|_| OwnedTransactionId::from(message).into());
-
-                        Ok(IambId::Room(room_id, RoomView::Message(message_id)))
-                    },
-                    [room_id, "pinned"] => {
-                        let Ok(room_id) = OwnedRoomId::try_from(room_id) else {
-                            return Err(E::custom("Invalid room identifier"));
-                        };
-
-                        Ok(IambId::PinnedList(room_id))
-                    },
-                    _ => return Err(E::custom("Invalid iamb window URL")),
-                }
-            },
-            Some("members") => {
-                let Some(path) = url.path_segments() else {
-                    return Err(E::custom("Invalid members window URL"));
-                };
-
-                let &[room_id] = path.collect::<Vec<_>>().as_slice() else {
-                    return Err(E::custom("Invalid members window URL"));
-                };
-
-                let Ok(room_id) = OwnedRoomId::try_from(room_id) else {
-                    return Err(E::custom("Invalid room identifier"));
-                };
-
-                Ok(IambId::MemberList(room_id))
-            },
-            Some("dms") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://dms takes no path"));
-                }
-
-                Ok(IambId::DirectList)
-            },
-            Some("rooms") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://rooms takes no path"));
-                }
-
-                Ok(IambId::RoomList)
-            },
-            Some("spaces") => {
-                if url.path() == "toplevel" {
-                    return Ok(IambId::ToplevelSpaceList);
-                }
-
-                if url.path() != "" {
-                    return Err(E::custom("Invalid iamb window URL"));
-                }
-
-                Ok(IambId::SpaceList)
-            },
-            Some("verify") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://verify takes no path"));
-                }
-
-                Ok(IambId::VerifyList)
-            },
-            Some("welcome") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://welcome takes no path"));
-                }
-
-                Ok(IambId::Welcome)
-            },
-            Some("chats") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://chats takes no path"));
-                }
-
-                Ok(IambId::ChatList)
-            },
-            Some("unreads") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://unreads takes no path"));
-                }
-
-                Ok(IambId::UnreadList)
-            },
-            Some("mentions") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://mentions takes no path"));
-                }
-
-                Ok(IambId::MentionsList)
-            },
-            Some("invites") => {
-                if url.path() != "" {
-                    return Err(E::custom("iamb://invites takes no path"));
-                }
-
-                Ok(IambId::InvitesList)
-            },
-            Some(s) => Err(E::custom(format!("{s:?} is not a valid window"))),
-            None => Err(E::custom("Invalid iamb window URL")),
-        }
-    }
-}
-
-/// Which part of the room window's UI is focused.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum RoomFocus {
-    /// The scrollback for a room window is focused.
-    Scrollback,
-
-    /// The message bar for a room window is focused.
-    MessageBar,
-}
-
-impl RoomFocus {
-    /// Whether this is [RoomFocus::Scrollback].
-    pub fn is_scrollback(&self) -> bool {
-        matches!(self, RoomFocus::Scrollback)
-    }
-
-    /// Whether this is [RoomFocus::MessageBar].
-    pub fn is_msgbar(&self) -> bool {
-        matches!(self, RoomFocus::MessageBar)
-    }
-
-    pub fn toggle(&mut self) {
-        *self = match self {
-            RoomFocus::MessageBar => RoomFocus::Scrollback,
-            RoomFocus::Scrollback => RoomFocus::MessageBar,
-        };
-    }
-}
-
-/// Identifiers used to track where a mark was placed.
-///
-/// While this is the "buffer identifier" for the mark,
-/// not all of these are necessarily actual buffers.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum IambBufferId {
-    /// The command bar buffer.
-    Command(CommandType),
-
-    /// The message buffer or a specific message in a room.
-    Room(OwnedRoomId, RoomView, RoomFocus),
-
-    /// The `:dms` window.
-    DirectList,
-
-    /// The `:members` window for a room.
-    MemberList(OwnedRoomId),
-
-    /// The `:pinned` window for a room.
-    PinnedList(OwnedRoomId),
-
-    /// The `:rooms` window.
-    RoomList,
-
-    /// The `:spaces` window.
-    SpaceList,
-
-    /// The `:spaces toplevel` window.
-    ToplevelSpaceList,
-
-    /// The `:verify` window.
-    VerifyList,
-
-    /// The buffer for the `:rooms` window.
-    Welcome,
-
-    /// The `:chats` window.
-    ChatList,
-
-    /// The `:unreads` window.
-    UnreadList,
-
-    /// The `:mentions` window.
-    MentionsList,
-
-    /// The `:invites` window.
-    InvitesList,
-}
-
-impl IambBufferId {
-    /// Get the identifier for the window that contains this buffer.
-    pub fn to_window(&self) -> Option<IambId> {
-        let id = match self {
-            IambBufferId::Command(_) => return None,
-            IambBufferId::Room(room, view, _) => IambId::Room(room.clone().into(), view.clone()),
-            IambBufferId::DirectList => IambId::DirectList,
-            IambBufferId::MemberList(room) => IambId::MemberList(room.clone()),
-            IambBufferId::PinnedList(room) => IambId::PinnedList(room.clone()),
-            IambBufferId::RoomList => IambId::RoomList,
-            IambBufferId::SpaceList => IambId::SpaceList,
-            IambBufferId::ToplevelSpaceList => IambId::ToplevelSpaceList,
-            IambBufferId::VerifyList => IambId::VerifyList,
-            IambBufferId::Welcome => IambId::Welcome,
-            IambBufferId::ChatList => IambId::ChatList,
-            IambBufferId::UnreadList => IambId::UnreadList,
-            IambBufferId::MentionsList => IambId::MentionsList,
-            IambBufferId::InvitesList => IambId::InvitesList,
-        };
-
-        Some(id)
-    }
-}
-
-impl ApplicationContentId for IambBufferId {}
-
-impl ApplicationInfo for IambInfo {
-    type Error = IambError;
-    type Store = ChatStore;
-    type Action = IambAction;
-    type WindowId = IambId;
-    type ContentId = IambBufferId;
-
-    fn content_of_command(ct: CommandType) -> IambBufferId {
-        IambBufferId::Command(ct)
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
-    use super::*;
-
     use std::iter::FromIterator as _;
 
     use matrix_sdk::ruma::events::reaction::ReactionEventContent;
     use matrix_sdk::ruma::events::relation::Annotation;
-    use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, owned_event_id, owned_user_id};
+    use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, owned_event_id};
     use pretty_assertions::assert_eq;
-    use ratatui::style::Color;
     use serde_json::{Map, Value};
 
+    use super::*;
     use crate::tests::*;
 
     fn mock_room_message_event(
@@ -3178,6 +1430,60 @@ pub mod tests {
     }
 
     #[test]
+    fn redacting_a_stable_poll_response_before_its_start_is_loaded_removes_it() {
+        let mut info = RoomInfo::default();
+        let poll_id = owned_event_id!("$unloaded-poll");
+        let response: matrix_sdk::ruma::events::poll::response::OriginalPollResponseEvent =
+            serde_json::from_value(serde_json::json!({
+                "type": "m.poll.response",
+                "event_id": "$early-response",
+                "sender": "@voter:example.org",
+                "room_id": "!room:example.org",
+                "origin_server_ts": 1,
+                "content": {
+                    "m.selections": ["answer-a"],
+                    "m.relates_to": { "rel_type": "m.reference", "event_id": poll_id }
+                }
+            }))
+            .unwrap();
+        info.insert_poll_relation(PollRelation::Response(response));
+        assert_eq!(info.unloaded_polls[&poll_id].responses.len(), 1);
+        let redaction = serde_json::from_value(serde_json::json!({
+            "type": "m.room.redaction",
+            "event_id": "$response-redaction",
+            "sender": "@voter:example.org",
+            "origin_server_ts": 2,
+            "redacts": "$early-response",
+            "content": {}
+        }))
+        .unwrap();
+        info.redact(redaction);
+        assert!(
+            info.unloaded_polls[&poll_id].responses.is_empty(),
+            "a backfilled poll must not resurrect an already redacted response"
+        );
+    }
+
+    #[test]
+    fn reaction_media_sources_are_preserved_without_a_rendering_manager() {
+        let mut info = RoomInfo::default();
+        let target = owned_event_id!("$custom-reaction-target");
+        let content = ReactionEventContent::new(Annotation::new(
+            target.clone(),
+            "mxc://example.org/celebration".into(),
+        ));
+        info.insert_reaction(create_reaction_event(
+            &content,
+            "$custom-reaction",
+            "@user:example.org",
+        ));
+        let (_, _, source) = info.reactions[&target].values().next().unwrap();
+        assert!(
+            matches!(source, Some(MediaSource::Plain(uri)) if uri.as_str() == "mxc://example.org/celebration")
+        );
+    }
+
+    #[test]
     fn test_multiple_identical_reactions() {
         let mut info = RoomInfo::default();
 
@@ -3189,7 +1495,7 @@ pub mod tests {
         for i in 0..3 {
             let event_id = format!("$house_{i}");
             let react = create_reaction_event(&content, &event_id, "@foo:example.com");
-            info.insert_reaction(react, None);
+            info.insert_reaction(react);
         }
 
         let content = ReactionEventContent::new(Annotation::new(
@@ -3200,41 +1506,37 @@ pub mod tests {
         for i in 0..2 {
             let event_id = format!("$smile_{i}");
             let react = create_reaction_event(&content, &event_id, "@foo:example.com");
-            info.insert_reaction(react, None);
+            info.insert_reaction(react);
         }
 
         for i in 2..4 {
             let event_id = format!("$smile2_{i}");
             let react = create_reaction_event(&content, &event_id, "@bar:example.com");
-            info.insert_reaction(react, None);
+            info.insert_reaction(react);
         }
 
-        let reacts: Vec<_> = info
-            .get_reactions(&owned_event_id!("$my_reaction"))
-            .into_iter()
-            .map(|(key, count, _)| (key, count))
-            .collect();
-        assert_eq!(reacts, vec![
-            ("🏠", vec![owned_user_id!("@foo:example.com").deref()]),
-            ("🙂", vec![
-                owned_user_id!("@bar:example.com").deref(),
-                owned_user_id!("@foo:example.com").deref(),
-            ],)
-        ]);
+        let reactions = &info.reactions[&owned_event_id!("$my_reaction")];
+        assert_eq!(reactions.len(), 7, "each reaction event stays addressable for removal");
+        let mut counts = HashMap::new();
+        for (emoji, user, _) in reactions.values() {
+            *counts.entry((emoji.as_str(), user.as_str())).or_insert(0) += 1;
+        }
+        assert_eq!(counts.get(&("🏠", "@foo:example.com")), Some(&3));
+        assert_eq!(counts.get(&("🙂", "@foo:example.com")), Some(&2));
+        assert_eq!(counts.get(&("🙂", "@bar:example.com")), Some(&2));
     }
 
     #[test]
     fn test_implicit_receipt_tracks_message_sender_for_display() {
         let mut info = RoomInfo::default();
         let settings = mock_settings();
-        let mut previews = PreviewManager::new(&settings);
         let event = mock_room_message_event(
             RoomMessageEventContent::text_plain("sent by another user"),
             TEST_USER2.clone(),
             MSG5_KEY.clone(),
         );
 
-        info.insert_message(event, &settings, &mut previews);
+        info.insert_message(event, &settings);
 
         assert_eq!(
             info.user_receipts
@@ -3254,7 +1556,6 @@ pub mod tests {
     fn test_implicit_receipts_do_not_move_backwards_during_backpagination() {
         let mut info = RoomInfo::default();
         let settings = mock_settings();
-        let mut previews = PreviewManager::new(&settings);
         let newer = mock_room_message_event(
             RoomMessageEventContent::text_plain("newer"),
             TEST_USER2.clone(),
@@ -3266,8 +1567,8 @@ pub mod tests {
             MSG2_KEY.clone(),
         );
 
-        info.insert_message(newer, &settings, &mut previews);
-        info.insert_message(older, &settings, &mut previews);
+        info.insert_message(newer, &settings);
+        info.insert_message(older, &settings);
 
         assert_eq!(
             info.user_receipts
@@ -3315,7 +1616,6 @@ pub mod tests {
     #[test]
     fn test_explicit_receipt_does_not_move_implicit_receipt_backwards() {
         let settings = mock_settings();
-        let mut previews = PreviewManager::new(&settings);
         let mut info = RoomInfo::default();
         let older = mock_room_message_event(
             RoomMessageEventContent::text_plain("older"),
@@ -3328,8 +1628,8 @@ pub mod tests {
             MSG5_KEY.clone(),
         );
 
-        info.insert_message(older, &settings, &mut previews);
-        info.insert_message(newer, &settings, &mut previews);
+        info.insert_message(older, &settings);
+        info.insert_message(newer, &settings);
         info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), MSG2_EVID.clone());
 
         assert_eq!(
@@ -3343,7 +1643,6 @@ pub mod tests {
     #[test]
     fn test_implicit_receipt_waits_for_unloaded_explicit_receipt() {
         let settings = mock_settings();
-        let mut previews = PreviewManager::new(&settings);
         let mut info = RoomInfo::default();
         info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), MSG5_EVID.clone());
         let older = mock_room_message_event(
@@ -3352,91 +1651,13 @@ pub mod tests {
             MSG2_KEY.clone(),
         );
 
-        info.insert_message(older, &settings, &mut previews);
+        info.insert_message(older, &settings);
 
         assert_eq!(
             info.user_receipts
                 .get(&ReceiptThread::Main)
                 .and_then(|receipts| receipts.get(&*TEST_USER2)),
             Some(&*MSG5_EVID),
-        );
-    }
-
-    #[test]
-    fn test_typing_spans() {
-        let mut info = RoomInfo::default();
-        let settings = mock_settings();
-        let theme = &settings.theme;
-
-        let users0 = vec![];
-        let users1 = vec![TEST_USER1.clone()];
-        let users2 = vec![TEST_USER1.clone(), TEST_USER2.clone()];
-        let users4 = vec![
-            TEST_USER1.clone(),
-            TEST_USER2.clone(),
-            TEST_USER3.clone(),
-            TEST_USER4.clone(),
-        ];
-        let users5 = vec![
-            TEST_USER1.clone(),
-            TEST_USER2.clone(),
-            TEST_USER3.clone(),
-            TEST_USER4.clone(),
-            TEST_USER5.clone(),
-        ];
-
-        // Nothing set.
-        assert_eq!(info.users_typing, None);
-        assert_eq!(info.get_typing_spans(&settings), Line::from(vec![]));
-
-        // Empty typing list.
-        info.set_typing(users0);
-        assert!(info.users_typing.is_some());
-        assert_eq!(info.get_typing_spans(&settings), Line::from(vec![]));
-
-        // Single user typing.
-        info.set_typing(users1);
-        assert!(info.users_typing.is_some());
-        assert_eq!(
-            info.get_typing_spans(&settings),
-            Line::from(vec![
-                Span::styled("@user1:example.com", theme.users.style("@user1:example.com", None)),
-                Span::from(" is typing...")
-            ])
-        );
-
-        // Two users typing.
-        info.set_typing(users2);
-        assert!(info.users_typing.is_some());
-        assert_eq!(
-            info.get_typing_spans(&settings),
-            Line::from(vec![
-                Span::styled("@user1:example.com", theme.users.style("@user1:example.com", None)),
-                Span::raw(" and "),
-                Span::styled("@user2:example.com", theme.users.style("@user2:example.com", None)),
-                Span::raw(" are typing...")
-            ])
-        );
-
-        // Four users typing.
-        info.set_typing(users4);
-        assert!(info.users_typing.is_some());
-        assert_eq!(info.get_typing_spans(&settings), Line::from("Several people are typing..."));
-
-        // Five users typing.
-        info.set_typing(users5);
-        assert!(info.users_typing.is_some());
-        assert_eq!(info.get_typing_spans(&settings), Line::from("Many people are typing..."));
-
-        // Test that USER5 gets rendered using the configured color and name.
-        info.set_typing(vec![TEST_USER5.clone()]);
-        assert!(info.users_typing.is_some());
-        assert_eq!(
-            info.get_typing_spans(&settings),
-            Line::from(vec![
-                Span::styled("USER 5", Style::default().fg(Color::Black).bold()),
-                Span::from(" is typing...")
-            ])
         );
     }
 
@@ -3466,9 +1687,6 @@ pub mod tests {
 
         info.pinned_events = vec![MSG3_EVID.clone(), unloaded.clone()];
 
-        assert!(info.is_pinned(&MSG3_EVID));
-        assert!(!info.is_pinned(&MSG4_EVID));
-
         // Loaded messages come from the scrollback, so only the unloaded one needs fetching.
         assert!(info.get_pinned(&MSG3_EVID).is_some());
         assert_eq!(info.missing_pinned(), vec![unloaded.clone()]);
@@ -3490,37 +1708,6 @@ pub mod tests {
         info.insert_pinned(broken.clone(), None);
         assert!(info.pinned_unavailable(&broken));
         assert!(info.missing_pinned().is_empty());
-
-        let (thread, key) = info.get_message_location(&MSG3_EVID).unwrap();
-        assert_eq!(thread, None);
-        assert_eq!(key, &*MSG3_KEY);
-        assert!(info.get_message_location(&unloaded).is_none());
-    }
-
-    #[test]
-    fn test_alias_window_id() {
-        let room_id = TEST_ROOM1_ALIAS.clone();
-        let id = IambId::Room(room_id.into(), RoomView::Main);
-
-        // Hash gets replaced during encoding:
-        let exp = "iamb://room/%23room1%3Aexample%2Ecom";
-        assert_eq!(id.to_string(), exp);
-
-        // Percent encoding turns back into hash during decoding:
-        let parsed: IambId = serde_json::from_str(&format!("{exp:?}")).unwrap();
-        assert_eq!(parsed, id);
-    }
-
-    #[test]
-    fn test_pinned_window_id() {
-        let room_id = TEST_ROOM1_ID.clone();
-        let id = IambId::PinnedList(room_id.clone());
-        let url = format!("iamb://room/{room_id}/pinned");
-
-        assert_eq!(id.to_string(), url);
-
-        let parsed: IambId = serde_json::from_str(&format!("{url:?}")).unwrap();
-        assert_eq!(parsed, id);
     }
 
     #[test]

@@ -1,0 +1,20 @@
+ode
+
+ode is derived from iamb, originally developed by Ulyssa Mello and contributors.
+Original project: https://github.com/ulyssa/iamb
+Upstream base: 1166654 (Fix image position in `:message` (#865)).
+
+Copyright 2024 Ulyssa Mello
+Original iamb copyright and attribution notices are retained in the source,
+LICENSE, and upstream Git history.
+
+The ode fork is maintained by Robb Currall. Modifications made for ode in 2026
+include the Rust/OpenTUI interface, keyboard and mouse interactions, account
+management, media handling, secure credential storage, and native-platform tests.
+Inherited files changed for this fork are marked with modification notices.
+The fork modifications are distributed under the Apache License, Version 2.0.
+
+Vendored Matrix Rust SDK components retain their upstream copyright notices
+and Apache-2.0 license. Source: https://github.com/matrix-org/matrix-rust-sdk
+The local modifications are documented in vendor/README.md and
+vendor/matrix-sdk-sqlite/ODE_PATCH.md.

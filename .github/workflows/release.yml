@@ -1,3 +1,4 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 name: Release
 
 on:
@@ -78,6 +79,8 @@ jobs:
         echo AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar >> $GITHUB_ENV
         echo CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc >> $GITHUB_ENV
         echo CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ >> $GITHUB_ENV
+    - name: Install pinned OpenTUI native library
+      run: python3 scripts/setup-opentui.py --target ${{ env.TARGET }}
     - name: 'Build: binary'
       run: |
         cargo +stable build --profile=release-lto --locked --target=${{ env.TARGET }}
@@ -87,7 +90,7 @@ jobs:
         cargo +stable tar --profile=release-lto --target ${{ env.TARGET }}
     - name: 'Upload: tgz'
       run: |
-        gh release upload ${TAG} ./target/tar/iamb*-${{ env.TARGET }}.tar.gz
+        gh release upload ${TAG} ./target/tar/ode*-${{ env.TARGET }}.tar.gz
       env:
         TAG: ${{ github.ref_name }}
         GH_TOKEN: ${{ github.token }}
@@ -99,7 +102,7 @@ jobs:
     - name: 'Upload: deb'
       if: matrix.platform == 'ubuntu-latest'
       run: |
-        gh release upload ${TAG} ./target/${{ env.TARGET }}/debian/iamb*.deb
+        gh release upload ${TAG} ./target/${{ env.TARGET }}/debian/ode*.deb
       env:
         TAG: ${{ github.ref_name }}
         GH_TOKEN: ${{ github.token }}
@@ -111,7 +114,7 @@ jobs:
     - name: 'Upload: rpm'
       if: matrix.platform == 'ubuntu-latest'
       run: |
-        gh release upload ${TAG} ./target/${{ env.TARGET }}/generate-rpm/iamb*.rpm
+        gh release upload ${TAG} ./target/${{ env.TARGET }}/generate-rpm/ode*.rpm
       env:
         TAG: ${{ github.ref_name }}
         GH_TOKEN: ${{ github.token }}

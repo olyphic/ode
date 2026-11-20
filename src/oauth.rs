@@ -1,3 +1,5 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
+use std::future::{Future, IntoFuture};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use matrix_sdk::authentication::oauth::OAuthAuthorizationData;
@@ -12,140 +14,83 @@ use matrix_sdk::ruma::UserId;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerRedirectHandle};
-use tokio::io::AsyncBufReadExt;
-use tokio::task::JoinHandle;
 
 use crate::config::SavedDevice;
 use crate::prelude::*;
 
-enum OAuthRedirectResponse {
-    Server(UrlOrQuery),
-    Stdin(UrlOrQuery),
-}
-
-pub async fn oauth_login(
+/// Native sign-in has exactly one terminal reader: OpenTUI. Browser redirects and text pasted
+/// into its redirect widget arrive here without ever touching process stdin.
+pub async fn oauth_login_native<F, Fut>(
     client: Client,
     user_hint: &UserId,
     saved_device: Option<SavedDevice>,
-) -> IambResult<()> {
+    redirects: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    publish_url: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let oauth = client.oauth();
-
-    match oauth.server_metadata().await {
-        Ok(server_metadata) => {
-            tracing::info!(
-                "Found OAuth 2.0 server metadata with issuer: {}",
-                server_metadata.issuer
-            );
-
-            let device = if let Some(SavedDevice::OAuth { device_id, client_id, .. }) = saved_device
-            {
-                oauth.restore_registered_client(client_id.clone());
-                Some(device_id)
-            } else {
-                None
-            };
-
-            let (redirect_uri, server_handle) = LocalServerBuilder::new().spawn().await?;
-            let OAuthAuthorizationData { url, .. } = oauth
-                .login(redirect_uri, device, Some(client_metadata().into()), None)
-                .user_id_hint(user_hint)
-                .build()
-                .await
-                .map_err(IambError::from)?;
-
-            let opened =
-                format!("The following URL should have been opened in your browser:\n    {url}");
-            tokio::task::spawn_blocking(move || open::that(url.as_str()));
-            println!("{opened}");
-            println!(
-                "\n\n\
-                If the redirect fails to connect (i.e., iamb is not reachable from your browser), \
-                the url (or just the query string) can be pasted here to complete the authorisation flow.\
-                "
-            );
-
-            let url_or_query = wait_auth_code(server_handle).await?;
-            oauth.finish_login(url_or_query).await.map_err(IambError::from)?;
-            Ok(())
-        },
-        Err(error) => {
-            if error.is_not_supported() {
-                tracing::warn!("Homeserver doesn't advertise OAuth 2.0 metadata");
-            } else {
-                tracing::warn!("Error fetching OAuth 2.0 metadata : {error:?}");
-            }
-            Err(UIError::Failure(
-                "Error fetching homeserver OAuth 2.0 metadata. \
-                    Homeserver needs to support native OAuth 2.0 for oauth login to work"
-                    .to_string(),
-            ))
-        },
-    }
+    oauth.server_metadata().await.map_err(|error| {
+        if error.is_not_supported() {
+            "This server does not support native OAuth. Try password or SSO sign-in.".to_owned()
+        } else {
+            format!("Could not discover the server's OAuth settings: {error}")
+        }
+    })?;
+    let device = if let Some(SavedDevice::OAuth { device_id, client_id, .. }) = saved_device {
+        oauth.restore_registered_client(client_id);
+        Some(device_id)
+    } else {
+        None
+    };
+    let (redirect_uri, server_handle) = LocalServerBuilder::new()
+        .spawn()
+        .await
+        .map_err(|error| error.to_string())?;
+    let OAuthAuthorizationData { url, .. } = oauth
+        .login(redirect_uri, device, Some(client_metadata().into()), None)
+        .user_id_hint(user_hint)
+        .build()
+        .await
+        .map_err(|error| error.to_string())?;
+    publish_url(url.to_string()).await;
+    let response = wait_native_redirect(server_handle, redirects).await?;
+    // The SDK checks OAuth state, issuer, and the authorization response before exchanging the code.
+    oauth.finish_login(response).await.map_err(|error| error.to_string())?;
+    Ok(())
 }
 
-async fn wait_auth_code(server_handle: LocalServerRedirectHandle) -> IambResult<UrlOrQuery> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-
-    let server_tx = tx.clone();
-
-    let server = tokio::spawn(async move {
-        let server_resp = server_handle.await;
-        match server_resp {
-            Some(query) => {
-                let _ = server_tx.try_send(OAuthRedirectResponse::Server(query.into()));
-            },
-            None => {
-                println!(
-                    "Failed to read query string from browser redirect. \
-                    Please paste url in here:\n"
-                );
-            },
+pub fn parse_native_redirect(input: &str) -> Result<UrlOrQuery, String> {
+    let input = input.trim();
+    if let Ok(url) = Url::parse(input) {
+        if matches!(url.scheme(), "http" | "https") && url.query().is_some() {
+            return Ok(UrlOrQuery::Url(url));
         }
-    });
-
-    let stdin_reader: JoinHandle<Result<(), tokio::io::Error>> = tokio::task::spawn(async move {
-        let stdin = tokio::io::stdin();
-        let mut reader = tokio::io::BufReader::new(stdin);
-        let mut line = String::new();
-
-        loop {
-            reader.read_line(&mut line).await?;
-            if let Ok(url) = Url::parse(&line) {
-                let _ = tx.try_send(OAuthRedirectResponse::Stdin(UrlOrQuery::Url(url)));
-                break;
-            } else if line.starts_with('?') {
-                let strip_qm = line.split_off(0);
-                let _ = tx.try_send(OAuthRedirectResponse::Stdin(UrlOrQuery::Query(strip_qm)));
-                break;
-            } else if line.contains("code=") {
-                let _ = tx.try_send(OAuthRedirectResponse::Stdin(UrlOrQuery::Query(line)));
-                break;
-            } else if !line.contains(char::is_whitespace) {
-                println!("Unrecognised url or query string");
-            } else {
-                break;
-            }
+    } else {
+        let query = input.trim_start_matches('?');
+        if !query.is_empty() && query.contains('=') && !query.contains(char::is_whitespace) {
+            return Ok(UrlOrQuery::Query(query.to_owned()));
         }
-        Ok(())
-    });
-
-    let received = rx.recv().await;
-
-    match received {
-        Some(OAuthRedirectResponse::Server(qry)) => {
-            println!("Received authorisation code from browser. Press Enter to continue...");
-            let _ = stdin_reader.await;
-            Ok(qry)
-        },
-        Some(OAuthRedirectResponse::Stdin(url)) => {
-            server.abort();
-            println!("Using redirect from stdin. Localhost listener will be ignored.");
-            Ok(url)
-        },
-        None => {
-            Err(UIError::Failure("Failed to receive redirect from stdin or browser".to_string()))
-        },
     }
+    Err("Paste the complete browser redirect URL or its query string.".into())
+}
+
+pub async fn wait_native_redirect(
+    server_handle: LocalServerRedirectHandle,
+    redirects: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<UrlOrQuery, String> {
+    let server = server_handle.into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        response = &mut server => response.map(Into::into)
+            .ok_or_else(|| "The browser callback ended before sign-in completed. Try again.".to_owned()),
+        manual = redirects.recv() => manual.ok_or_else(|| "Sign-in cancelled.".to_owned())
+            .and_then(|input| parse_native_redirect(&input)),
+        _ = tokio::time::sleep(Duration::from_secs(600)) => Err("Browser sign-in timed out. Try again.".into()),
+    }
+    // Dropping the unselected server future shuts down its listener, including on cancellation.
 }
 
 // Taken from the sdk's example
@@ -154,12 +99,9 @@ fn client_metadata() -> Raw<ClientMetadata> {
         .expect("Couldn't parse IPv4 redirect URI");
     let ipv6_localhost_uri = Url::parse(&format!("http://[{}]/", Ipv6Addr::LOCALHOST))
         .expect("Couldn't parse IPv6 redirect URI");
+    // Until this fork has a project website, link to the protocol rather than inventing one.
     let client_uri =
-        Localized::new(Url::parse("https://iamb.chat").expect("Couldn't parse client URI"), None);
-    let logo_uri = Localized::new(
-        Url::parse("https://iamb.chat/images/iamb.png").expect("Couldn't parse logo uri"),
-        None,
-    );
+        Localized::new(Url::parse("https://matrix.org").expect("Couldn't parse client URI"), None);
 
     let metadata = ruma::assign!(
         ClientMetadata::new(
@@ -168,9 +110,91 @@ fn client_metadata() -> Raw<ClientMetadata> {
                     redirect_uris: vec![ipv4_localhost_uri, ipv6_localhost_uri],
                 }],
         client_uri), {
-            client_name: Some(Localized::new("iamb".to_owned(), [])),
-            logo_uri: Some(logo_uri)
+            client_name: Some(Localized::new("ode".to_owned(), []))
     });
 
     Raw::new(&metadata).expect("Couldn't serialize client metadata")
+}
+
+#[cfg(test)]
+mod native_tests {
+    use matrix_sdk::utils::local_server::LocalServerIpAddress;
+
+    use super::*;
+
+    #[test]
+    fn registration_uses_ode_identity_without_an_invented_project_site_or_logo() {
+        let metadata: serde_json::Value =
+            serde_json::from_str(client_metadata().json().get()).unwrap();
+        assert_eq!(metadata["client_name"], "ode");
+        assert_eq!(metadata["client_uri"], "https://matrix.org/");
+        assert!(metadata.get("logo_uri").is_none());
+    }
+
+    async fn assert_listener_closed(address: std::net::SocketAddr) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if tokio::net::TcpStream::connect(address).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a cancelled browser listener should release its port");
+    }
+
+    #[tokio::test]
+    async fn native_pasted_redirect_shuts_down_the_unused_browser_listener() {
+        let (url, listener) = LocalServerBuilder::new()
+            .ip_address(LocalServerIpAddress::Localhostv4)
+            .spawn()
+            .await
+            .unwrap();
+        let address = url.socket_addrs(|| None).unwrap()[0];
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send("?code=fixture-code&state=fixture-state".into()).unwrap();
+        let redirect = wait_native_redirect(listener, &mut rx).await.unwrap();
+        assert_eq!(redirect.query(), Some("code=fixture-code&state=fixture-state"));
+        assert_listener_closed(address).await;
+    }
+
+    #[tokio::test]
+    async fn aborting_browser_auth_releases_the_callback_port() {
+        let (url, listener) = LocalServerBuilder::new()
+            .ip_address(LocalServerIpAddress::Localhostv4)
+            .spawn()
+            .await
+            .unwrap();
+        let address = url.socket_addrs(|| None).unwrap()[0];
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { wait_native_redirect(listener, &mut rx).await });
+        tokio::task::yield_now().await;
+        task.abort();
+        let _ = task.await;
+        assert_listener_closed(address).await;
+    }
+
+    #[test]
+    fn native_redirect_accepts_callback_urls_and_queries_but_not_other_input() {
+        assert_eq!(
+            parse_native_redirect("http://localhost:23456/?loginToken=fixture")
+                .unwrap()
+                .query(),
+            Some("loginToken=fixture")
+        );
+        assert_eq!(
+            parse_native_redirect("?code=fixture&state=fixture").unwrap().query(),
+            Some("code=fixture&state=fixture")
+        );
+        for invalid in [
+            "",
+            "hello",
+            "javascript:alert(1)",
+            "https://example.org/",
+            "not a query",
+        ] {
+            assert!(parse_native_redirect(invalid).is_err());
+        }
+    }
 }

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">ode</title>
+  <rect width="128" height="128" rx="28" fill="#232322"/>
+  <g fill="none" stroke="#91b6ad" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="29" cy="68" r="12"/>
+    <circle cx="63" cy="68" r="12"/>
+    <path d="M75 42v38M111 68H87a12 12 0 1 1 4 9"/>
+  </g>
+</svg>

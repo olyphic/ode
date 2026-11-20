@@ -1,3 +1,4 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 use std::time::SystemTime;
 
 use matrix_sdk::EncryptionState;
@@ -15,9 +16,9 @@ use matrix_sdk::ruma::serde::Raw;
 use crate::config::NotifyVia;
 use crate::prelude::*;
 
-const IAMB_XDG_NAME: &str = match option_env!("IAMB_XDG_NAME") {
-    None => "iamb",
-    Some(iamb) => iamb,
+const ODE_XDG_NAME: &str = match option_env!("ODE_XDG_NAME") {
+    None => "ode",
+    Some(ode) => ode,
 };
 
 /// Handle for an open notification that should be closed when the user views it.
@@ -46,18 +47,20 @@ pub async fn register_notifications(
     let notify_via = settings.tunables.notifications.via;
     let show_message = settings.tunables.notifications.show_message;
     let sound_hint = settings.tunables.notifications.sound_hint.clone();
-    let server_settings = client.notification_settings().await;
     let Some(startup_ts) = MilliSecondsSinceUnixEpoch::from_system_time(SystemTime::now()) else {
         return;
     };
 
-    let store = store.clone();
+    let store = Arc::downgrade(store);
     client
         .register_notification_handler(move |notification, room: MatrixRoom, client: Client| {
-            let store = store.clone();
-            let server_settings = server_settings.clone();
+            let store = store.upgrade();
             let sound_hint = sound_hint.clone();
             async move {
+                let Some(store) = store else {
+                    return;
+                };
+                let server_settings = client.notification_settings().await;
                 let mode = global_or_room_mode(&server_settings, &room).await;
                 if mode == RoomNotificationMode::Mute {
                     return;
@@ -123,7 +126,7 @@ async fn send_notification(
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = (summary, body, IAMB_XDG_NAME);
+        let _ = (summary, body, ODE_XDG_NAME);
     }
 
     if via.bell {
@@ -148,8 +151,8 @@ async fn send_notification_desktop(
     let mut desktop_notification = notify_rust::Notification::new();
     desktop_notification
         .summary(summary)
-        .appname(IAMB_XDG_NAME)
-        .icon(IAMB_XDG_NAME)
+        .appname(ODE_XDG_NAME)
+        .icon(ODE_XDG_NAME)
         .action("default", "default");
 
     if let Some(sound_hint) = sound_hint {
@@ -239,8 +242,8 @@ pub async fn parse_full_notification(
     room: MatrixRoom,
     show_body: bool,
     store: &AsyncProgramStore,
-) -> IambResult<(String, Option<String>, MilliSecondsSinceUnixEpoch)> {
-    let event = event.deserialize().map_err(IambError::from)?;
+) -> OdeResult<(String, Option<String>, MilliSecondsSinceUnixEpoch)> {
+    let event = event.deserialize().map_err(OdeError::from)?;
 
     let server_ts = event.origin_server_ts();
 
@@ -252,14 +255,13 @@ pub async fn parse_full_notification(
     let sender;
     let mut sender_name = info.display_names.get(event.sender());
     if sender_name.is_none() {
-        sender = room.get_member_no_sync(event.sender()).await.map_err(IambError::from)?;
+        sender = room.get_member_no_sync(event.sender()).await.map_err(OdeError::from)?;
         sender_name = sender.as_ref().and_then(|m| m.display_name()).map(Cow::Borrowed);
     }
-    let sender_name = settings.get_user_span(event.sender(), sender_name).content;
+    let sender_name = settings.get_user_name(event.sender(), sender_name);
 
     let summary = if let Some(room_name) = room.cached_display_name() {
-        if room.is_direct().await.map_err(IambError::from)? && sender_name == room_name.to_string()
-        {
+        if room.is_direct().await.map_err(OdeError::from)? && sender_name == room_name.to_string() {
             sender_name.to_string()
         } else {
             format!("{sender_name} in {room_name}")

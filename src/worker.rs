@@ -1,26 +1,29 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 //! # Async Matrix Client Worker
 //!
 //! The worker thread handles asynchronous work, and can receive messages from the main thread that
 //! block on a reply from the async worker.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt};
-use gethostname::gethostname;
-use matrix_sdk::AuthSession;
+#[cfg(test)]
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::{RequestConfig, SyncSettings};
-use matrix_sdk::deserialized_responses::RawSyncOrStrippedState;
-use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
+use matrix_sdk::deserialized_responses::{
+    RawSyncOrStrippedState,
+    TimelineEvent,
+    TimelineEventKind,
+};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
-use matrix_sdk::event_cache::DecryptionRetryRequest;
-use matrix_sdk::event_handler::Ctx;
+use matrix_sdk::event_cache::{DecryptionRetryRequest, RoomEventCacheGenericUpdate};
+use matrix_sdk::event_handler::{Ctx, EventHandlerContext, EventHandlerData};
 use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::RoomMember;
-use matrix_sdk::ruma::OwnedRoomAliasId;
 use matrix_sdk::ruma::api::client::filter::{
     FilterDefinition,
     LazyLoadOptions,
@@ -28,14 +31,6 @@ use matrix_sdk::ruma::api::client::filter::{
     RoomFilter,
 };
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
-use matrix_sdk::ruma::api::client::room::Visibility;
-use matrix_sdk::ruma::api::client::room::create_room::v3::{
-    CreationContent,
-    Request as CreateRoomRequest,
-};
-use matrix_sdk::ruma::api::client::space::get_hierarchy::v1::Request as SpaceHierarchyRequest;
-use matrix_sdk::ruma::assign;
-use matrix_sdk::ruma::events::MessageLikeEvent;
 use matrix_sdk::ruma::events::key::verification::ready::{
     OriginalSyncKeyVerificationReadyEvent,
     ToDeviceKeyVerificationReadyEvent,
@@ -54,7 +49,6 @@ use matrix_sdk::ruma::events::poll::unstable_start::UnstablePollStartEventConten
 use matrix_sdk::ruma::events::presence::PresenceEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptEventContent, ReceiptType};
-use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::member::{MembershipState, OriginalSyncRoomMemberEvent};
 use matrix_sdk::ruma::events::room::name::RoomNameEventContent;
 use matrix_sdk::ruma::events::room::pinned_events::SyncRoomPinnedEventsEvent;
@@ -66,17 +60,15 @@ use matrix_sdk::ruma::events::{
     AnyMessageLikeEvent,
     AnyMessageLikeEventContent,
     AnyTimelineEvent,
-    InitialStateEvent,
+    MessageLikeEvent,
     SyncEphemeralRoomEvent,
     SyncMessageLikeEvent,
     SyncStateEvent,
 };
 use matrix_sdk::ruma::presence::PresenceState;
-use matrix_sdk::ruma::room::RoomType;
-use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate};
-use matrix_sdk::{AuthApi, OwnedServerName};
 use matrix_sdk::{
+    AuthApi,
     ClientBuildError,
     Error as MatrixError,
     RoomDisplayName,
@@ -84,20 +76,17 @@ use matrix_sdk::{
     reqwest,
 };
 use matrix_sdk_base::RoomStateFilter;
-use modalkit::editing::completion::CompletionMap;
-use ratatui_image::picker::Picker;
-use tokio::sync::Semaphore;
+use matrix_sdk_base::store::QueueWedgeError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::UnboundedReceiverStream;
-use tracing::{Instrument as _, error, warn};
+use tracing::{Instrument as _, warn};
 
-use crate::base::{CreateRoomFlags, CreateRoomType, EchoLocation, MessageNeed};
+use crate::base::{EchoLocation, MessageNeed};
 use crate::config::ProxyUrl;
 use crate::notifications::register_notifications;
-use crate::oauth::oauth_login;
 use crate::prelude::*;
-use crate::preview::{PreviewKind, PreviewManager};
 use crate::verifications;
 
 const DEFAULT_ENCRYPTION_SETTINGS: EncryptionSettings = EncryptionSettings {
@@ -106,22 +95,61 @@ const DEFAULT_ENCRYPTION_SETTINGS: EncryptionSettings = EncryptionSettings {
     backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
 };
 
-const IAMB_DEVICE_NAME: &str = "iamb";
-const IAMB_USER_AGENT: &str = "iamb";
+const ODE_USER_AGENT: &str = "ode";
 const MIN_MSG_LOAD: u16 = 50;
 
 /// How long to wait before retrying receipts that we failed to send.
 const RECEIPT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Status of the owned background sync loop; cached room data and unrelated task errors do not
+/// imply connectivity. This backend type is independent of either terminal frontend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncConnectionState {
+    #[default]
+    Connecting,
+    Connected,
+    Disconnected,
+}
+
+fn publish_connection(status: &watch::Sender<SyncConnectionState>, state: SyncConnectionState) {
+    status.send_if_modified(|previous| {
+        if *previous == state {
+            return false;
+        }
+        *previous = state;
+        true
+    });
+}
+
+async fn sync_forever(
+    client: Client,
+    status: watch::Sender<SyncConnectionState>,
+    retry_delay: Duration,
+) {
+    loop {
+        let _ = client
+            .sync_with_result_callback(SyncSettings::default(), |result| {
+                publish_connection(
+                    &status,
+                    if result.is_ok() {
+                        SyncConnectionState::Connected
+                    } else {
+                        SyncConnectionState::Disconnected
+                    },
+                );
+                async move { result.map(|_| matrix_sdk::LoopCtrl::Continue) }
+            })
+            .await;
+        publish_connection(&status, SyncConnectionState::Disconnected);
+        tokio::time::sleep(retry_delay).await;
+    }
+}
+
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
 type ReceiptUpdate = (OwnedRoomId, ReceiptThread, ReceiptType, OwnedEventId);
 
-type MessageAndReceipts = (AnyTimelineEvent, ReceiptThread, Vec<OwnedUserId>);
-type MessageFetchResult = IambResult<(bool, Vec<MessageAndReceipts>)>;
-
-fn initial_devname() -> String {
-    format!("{} on {}", IAMB_DEVICE_NAME, gethostname().to_string_lossy())
-}
+type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>);
+type MessageFetchResult = OdeResult<(bool, Vec<MessageAndReceipts>)>;
 
 fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
     let AnyTimelineEvent::MessageLike(item) = item else {
@@ -161,70 +189,38 @@ fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
     }
 }
 
-pub async fn create_room(
-    client: &Client,
-    room_alias_name: Option<String>,
-    rt: CreateRoomType,
-    flags: CreateRoomFlags,
-) -> IambResult<OwnedRoomId> {
-    let mut creation_content = None;
-    let mut initial_state = vec![];
-
-    let visibility = if flags.contains(CreateRoomFlags::PUBLIC) {
-        Visibility::Public
-    } else {
-        Visibility::Private
-    };
-
-    match rt {
-        CreateRoomType::Space => {
-            let mut cc = CreationContent::new();
-            cc.room_type = Some(RoomType::Space);
-
-            let raw_cc = Raw::new(&cc).map_err(IambError::from)?;
-            creation_content = Some(raw_cc);
-        },
-        CreateRoomType::Room => {},
-    }
-
-    // Set up encryption.
-    if flags.contains(CreateRoomFlags::ENCRYPTED) {
-        let ev = InitialStateEvent::with_empty_state_key(
-            RoomEncryptionEventContent::with_recommended_defaults(),
-        )
-        .to_raw_any();
-        initial_state.push(ev);
-    }
-
-    let request = assign!(CreateRoomRequest::new(), {
-        room_alias_name,
-        creation_content,
-        initial_state,
-        visibility,
-    });
-
-    let resp = client.create_room(request).await.map_err(IambError::from)?;
-
-    return Ok(resp.room_id().to_owned());
-}
-
 /// This must not be called before the message is inserted into the [`RoomInfo`].
 async fn update_event_receipts(info: &mut RoomInfo, room: &MatrixRoom, event_id: OwnedEventId) {
     let Some(thread) = info.get_receipt_thread(&event_id) else {
         return;
     };
 
-    let receipts = match room.load_event_receipts(ReceiptType::Read, &thread, &event_id).await {
-        Ok(receipts) => receipts,
-        Err(e) => {
-            tracing::warn!(?event_id, "failed to get event receipts: {e}");
-            return;
-        },
-    };
-
-    for (user_id, _) in receipts {
-        info.set_receipt(thread.clone(), user_id, event_id.to_owned());
+    for (thread, user_id) in load_public_event_receipts(room, &event_id, thread).await {
+        info.set_receipt(thread, user_id, event_id.to_owned());
     }
+}
+
+/// Restore both public receipt categories. A thread's root lives in the main timeline, but can
+/// itself anchor a receipt for that thread, so include that category when loading main events.
+async fn load_public_event_receipts(
+    room: &MatrixRoom,
+    event_id: &EventId,
+    thread: ReceiptThread,
+) -> Vec<(ReceiptThread, OwnedUserId)> {
+    let mut categories = vec![thread.clone(), ReceiptThread::Unthreaded];
+    if thread == ReceiptThread::Main {
+        categories.push(ReceiptThread::Thread(event_id.to_owned()));
+    }
+    let mut result = Vec::new();
+    for category in categories {
+        match room.load_event_receipts(ReceiptType::Read, &category, event_id).await {
+            Ok(receipts) => {
+                result.extend(receipts.into_iter().map(|(user, _)| (category.clone(), user)));
+            },
+            Err(error) => tracing::warn!(?event_id, "failed to get public event receipts: {error}"),
+        }
+    }
+    result
 }
 
 #[derive(Debug)]
@@ -232,17 +228,12 @@ enum Plan {
     Messages(OwnedRoomId, Vec<MessageNeed>),
     Members(OwnedRoomId),
     Pinned(OwnedRoomId, Vec<OwnedEventId>),
-    RoomPreview(OwnedRoomOrAliasId),
 }
 
 async fn load_plans(store: &AsyncProgramStore) -> Vec<Plan> {
     let mut locked = store.lock().await;
     let ChatStore { need_load, rooms, .. } = &mut locked.application;
     let mut plan = Vec::with_capacity(need_load.rooms() * 2);
-
-    for room in need_load.preview_needs() {
-        plan.push(Plan::RoomPreview(room));
-    }
 
     for (room_id, need) in need_load.room_needs() {
         if need.pinned {
@@ -307,33 +298,6 @@ async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan) {
             for (event_id, msg) in msgs {
                 info.insert_pinned(event_id, msg);
             }
-        },
-        Plan::RoomPreview(alias_id) => {
-            let via = {
-                let locked = store.lock().await;
-                locked
-                    .application
-                    .room_via
-                    .get(&alias_id)
-                    .unwrap_or(&locked.application.settings.tunables.default_via)
-                    .iter()
-                    .cloned()
-                    .collect()
-            };
-
-            let res = client.get_room_preview(&alias_id, via).await;
-
-            let mut locked = store.lock().await;
-
-            if let Ok(preview) = &res &&
-                let Some(alias) = &preview.canonical_alias
-            {
-                locked
-                    .application
-                    .aliases
-                    .insert(alias.to_owned(), preview.room_id.clone());
-            }
-            locked.application.room_previews.insert(alias_id, (res, Instant::now()));
         },
     }
 }
@@ -454,15 +418,8 @@ async fn get_receipts_for_timeline_events(
         } else {
             ReceiptThread::Main
         };
-        let receipts = match room.load_event_receipts(ReceiptType::Read, &thread, event_id).await {
-            Ok(receipts) => receipts.into_iter().map(|(u, _)| u).collect(),
-            Err(e) => {
-                tracing::warn!(?event_id, "failed to get event receipts: {e}");
-                vec![]
-            },
-        };
-
-        msgs.push((msg, thread, receipts));
+        let receipts = load_public_event_receipts(room, event_id, thread).await;
+        msgs.push((msg, receipts));
     }
 
     if !redecryption_requests.is_empty() {
@@ -485,13 +442,13 @@ async fn load_older_one(room: &MatrixRoom) -> MessageFetchResult {
     // Update cached encryption state. This is a noop if the state is already cached.
     let _ = room.request_encryption_state().await;
 
-    let (cache, _drop_handle) = room.event_cache().await.map_err(IambError::from)?;
+    let (cache, _drop_handle) = room.event_cache().await.map_err(OdeError::from)?;
 
     let outcome = cache
         .pagination()
         .run_backwards_until(MIN_MSG_LOAD)
         .await
-        .map_err(IambError::from)?;
+        .map_err(OdeError::from)?;
 
     let msgs = get_receipts_for_timeline_events(room, outcome.events).await;
 
@@ -501,30 +458,26 @@ async fn load_older_one(room: &MatrixRoom) -> MessageFetchResult {
 fn insert_msgs_and_receipts(
     msgs: Vec<MessageAndReceipts>,
     info: &mut RoomInfo,
-    presences: &mut CompletionMap<OwnedUserId, PresenceState>,
-    previews: &mut PreviewManager,
+    presences: &mut BTreeMap<OwnedUserId, PresenceState>,
     settings: &ApplicationSettings,
 ) {
-    for (msg, thread, receipts) in msgs {
+    for (msg, receipts) in msgs {
+        let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
         let _ = presences.get_or_default(sender);
-
-        for user_id in receipts {
-            info.set_receipt(thread.clone(), user_id, msg.event_id().to_owned());
-        }
 
         match msg {
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
                 info.insert_encrypted(msg);
             },
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
-                info.insert_message(msg, settings, previews);
+                info.insert_message(msg, settings);
             },
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
-                info.insert_reaction_with_preview(ev, settings, previews);
+                info.insert_reaction(ev);
             },
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
-                info.insert_sticker(ev, settings, previews);
+                info.insert_sticker(ev);
             },
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(..)) => {
                 // ignoring redaction events because we get them bundled with the redacted event
@@ -561,13 +514,16 @@ fn insert_msgs_and_receipts(
                     "Ignoring unimplemented event type {}",
                     ev.event_type()
                 );
-                continue;
             },
             AnyTimelineEvent::State(msg) => {
                 if settings.tunables.state_event_display {
                     info.insert_any_state(msg.into());
                 }
             },
+        }
+        // Explicit persisted receipts take precedence over the insertion's implicit sender receipt.
+        for (thread, user_id) in receipts {
+            info.set_receipt(thread, user_id, event_id.clone());
         }
     }
 }
@@ -578,13 +534,13 @@ fn load_insert(
     locked: &mut ProgramStore,
     message_needs: Vec<MessageNeed>,
 ) {
-    let ChatStore { presences, rooms, previews, settings, .. } = &mut locked.application;
+    let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
     let info = rooms.get_or_default(room_id.clone());
     info.fetching = false;
 
     match res {
         Ok((reached_start, msgs)) => {
-            insert_msgs_and_receipts(msgs, info, presences, previews, settings);
+            insert_msgs_and_receipts(msgs, info, presences, settings);
 
             info.reached_timeline_start = reached_start;
 
@@ -625,21 +581,21 @@ fn member_summary(member: &RoomMember) -> MemberSummary {
     MemberSummary {
         user_id: member.user_id().to_owned(),
         display_name: member.display_name().map(ToOwned::to_owned),
-        power_level: member.power_level(),
+        avatar_url: member.avatar_url().map(ToOwned::to_owned),
         membership: member.membership().clone(),
     }
 }
 
 /// Fetch all known members of the room regardless of current `MembershipState`.
-async fn members_load(client: &Client, room_id: &RoomId) -> IambResult<Vec<MemberSummary>> {
+async fn members_load(client: &Client, room_id: &RoomId) -> OdeResult<Vec<MemberSummary>> {
     let Some(room) = client.get_room(room_id) else {
-        return Err(IambError::UnknownRoom(room_id.to_owned()).into());
+        return Err(OdeError::UnknownRoom(room_id.to_owned()));
     };
 
     let members = room
         .members(RoomMemberships::all())
         .await
-        .map_err(IambError::from)?
+        .map_err(OdeError::from)?
         .iter()
         .map(member_summary)
         .collect();
@@ -653,7 +609,7 @@ fn member_active(state: &MembershipState) -> bool {
 
 fn members_insert(
     room_id: OwnedRoomId,
-    res: IambResult<Vec<MemberSummary>>,
+    res: OdeResult<Vec<MemberSummary>>,
     store: &mut ProgramStore,
 ) {
     if let Ok(members) = res {
@@ -705,9 +661,9 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore) {
         let msgs = get_receipts_for_timeline_events(room, events).await;
 
         let mut locked = store.lock().await;
-        let ChatStore { presences, rooms, previews, settings, .. } = &mut locked.application;
+        let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
         let info = rooms.get_or_default(room.room_id().to_owned());
-        insert_msgs_and_receipts(msgs, info, presences, previews, settings);
+        insert_msgs_and_receipts(msgs, info, presences, settings);
     }
 
     // This is an arbitrary limit on how much work we do in parallel to avoid
@@ -733,17 +689,87 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore) {
                 };
 
                 let mut locked = store.lock().await;
-                let ChatStore { presences, rooms, previews, settings, .. } =
+                let ChatStore { presences, rooms, settings, .. } =
                     &mut locked.application;
                 let info = rooms.get_or_default(room.room_id().to_owned());
                 info.reached_timeline_start = reached_start;
-                insert_msgs_and_receipts(msgs, info, presences, previews, settings);
+                insert_msgs_and_receipts(msgs, info, presences, settings);
                 drop(permit);
             }
         })
         .collect::<FuturesUnordered<_>>()
         .count()
         .await;
+}
+
+/// Raw sync handlers do not run again when a room key arrives later. The event cache does publish
+/// those decryption changes, so merge them into the same scrollback used by both frontends.
+pub(crate) async fn subscribe_event_cache_forever(
+    client: &Client,
+    store: &AsyncProgramStore,
+    mut updates: tokio::sync::broadcast::Receiver<RoomEventCacheGenericUpdate>,
+) {
+    let mut seen = BTreeMap::<OwnedRoomId, BTreeMap<OwnedEventId, u64>>::new();
+    loop {
+        let rooms = match updates.recv().await {
+            Ok(update) => vec![update.room_id],
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                // Recover from missed notifications using local caches, never server pagination.
+                client
+                    .joined_rooms()
+                    .iter()
+                    .map(|room| room.room_id().to_owned())
+                    .collect()
+            },
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        };
+        for room_id in rooms {
+            let Some(room) = client.get_room(&room_id) else {
+                seen.remove(&room_id);
+                continue;
+            };
+            let events = match room.event_cache().await {
+                Ok((cache, _keep_alive)) => {
+                    match cache.events().await {
+                        Ok(events) => events,
+                        Err(error) => {
+                            tracing::warn!(%room_id, %error, "failed to read updated room cache");
+                            continue;
+                        },
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(%room_id, %error, "failed to open updated room cache");
+                    continue;
+                },
+            };
+            let previous = seen.entry(room_id.clone()).or_default();
+            let mut current = BTreeMap::new();
+            let mut changed = Vec::new();
+            for event in events {
+                let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+                    continue;
+                };
+                let mut hash = DefaultHasher::new();
+                event.raw().json().get().hash(&mut hash);
+                let fingerprint = hash.finish();
+                if previous.get(&id) != Some(&fingerprint) {
+                    changed.push(event);
+                }
+                current.insert(id, fingerprint);
+            }
+            *previous = current;
+            if changed.is_empty() {
+                continue;
+            }
+            // SDK store reads, decryption requests, and receipt lookups happen outside our UI cache lock.
+            let messages = get_receipts_for_timeline_events(&room, changed).await;
+            let mut locked = store.lock().await;
+            let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
+            let info = rooms.get_or_default(room_id);
+            insert_msgs_and_receipts(messages, info, presences, settings);
+        }
+    }
 }
 
 async fn load_older_forever(client: &Client, store: &AsyncProgramStore) {
@@ -965,7 +991,7 @@ fn insert_local_echo(
     let LocalEcho { transaction_id, content } = echo;
 
     match content {
-        LocalEchoContent::Event { serialized_event, send_handle, .. } => {
+        LocalEchoContent::Event { serialized_event, send_handle, send_error } => {
             let content = serialized_event.deserialize()?;
             let AnyMessageLikeEventContent::RoomMessage(msg) = content else {
                 // XXX: Handle other event types
@@ -986,6 +1012,17 @@ fn insert_local_echo(
             let msg = MessageEvent::Local(transaction_id.clone(), send_handle, msg.into());
             let msg = Message::new(msg, own_user_id, ts);
 
+            if let Some(error) = send_error {
+                info.local_send
+                    .insert(transaction_id.clone(), crate::base::LocalSendState {
+                        error: Some(queue_error_message(&error)),
+                        recoverable: false,
+                        upload: None,
+                    });
+            } else {
+                info.local_send.entry(transaction_id.clone()).or_default();
+            }
+
             info.echo_keys
                 .insert(transaction_id, EchoLocation::Message(thread.clone(), key.clone()));
 
@@ -1002,82 +1039,210 @@ fn insert_local_echo(
     Ok(())
 }
 
-async fn subscribe_sendqueue_forever(client: &Client, store: &AsyncProgramStore) {
-    let own_user_id = client.user_id().unwrap();
-    let mut receiver = client.send_queue().subscribe();
+fn queue_error_message(error: &QueueWedgeError) -> String {
+    match error {
+        QueueWedgeError::MissingMediaContent => {
+            "The queued attachment is no longer available. Cancel it and attach the file again."
+        },
+        QueueWedgeError::InvalidMimeType { .. } => {
+            "This attachment has an unsupported media type. Cancel it and choose another file."
+        },
+        QueueWedgeError::CrossVerificationRequired => {
+            "Verify this session before retrying this send."
+        },
+        QueueWedgeError::InsecureDevices { .. } | QueueWedgeError::IdentityViolations { .. } => {
+            "Verify room members' devices before retrying this send."
+        },
+        QueueWedgeError::GenericApiError { msg }
+            if msg.to_ascii_lowercase().contains("too large") ||
+                msg.to_ascii_lowercase().contains("maximum upload length") =>
+        {
+            "Attachment exceeds the homeserver's upload limit. Cancel it and choose a smaller file."
+        },
+        _ => "This message could not be sent. Retry it or cancel this send.",
+    }
+    .to_owned()
+}
 
-    // load unsent requests
-    if let Ok(room_echos) = client.send_queue().local_echoes().await {
-        let mut locked = store.lock().await;
-        for (room_id, echos) in room_echos {
-            let info = locked.application.get_room_info(room_id);
-            for echo in echos {
-                let _ = insert_local_echo(own_user_id.to_owned(), info, echo);
+pub(crate) async fn restore_sendqueue_echoes(client: &Client, store: &AsyncProgramStore) {
+    let Some(own_user_id) = client.user_id() else {
+        return;
+    };
+    let Ok(room_echoes) = client.send_queue().local_echoes().await else {
+        return;
+    };
+    let paused_heads: HashMap<_, _> = room_echoes
+        .iter()
+        .filter_map(|(room, echoes)| {
+            if client.get_room(room).is_none_or(|room| room.send_queue().is_enabled()) ||
+                echoes.iter().any(|echo| {
+                    matches!(
+                        &echo.content,
+                        LocalEchoContent::Event { send_error: Some(_), .. } |
+                            LocalEchoContent::Redaction { send_error: Some(_), .. }
+                    )
+                })
+            {
+                return None;
             }
+            let first = echoes
+                .iter()
+                .filter_map(|echo| {
+                    match &echo.content {
+                        LocalEchoContent::Event { send_handle, serialized_event, .. }
+                            if matches!(
+                                serialized_event.deserialize(),
+                                Ok(AnyMessageLikeEventContent::RoomMessage(_))
+                            ) =>
+                        {
+                            Some((send_handle.created_at, echo.transaction_id.clone()))
+                        },
+                        _ => None,
+                    }
+                })
+                .min_by_key(|(created, _)| *created)?
+                .1;
+            Some((room.clone(), first))
+        })
+        .collect();
+    let mut locked = store.lock().await;
+    // A lagged notification can have contained Sent or Cancelled. Reconcile missing locals rather
+    // than leave their old cards indefinitely, while retaining mappings to already-sent events.
+    let room_ids: Vec<_> = locked.application.rooms.keys().cloned().collect();
+    for room in room_ids {
+        let Some(info) = locked.application.rooms.get_mut(&room) else {
+            continue;
+        };
+        let active: std::collections::HashSet<_> = room_echoes
+            .get(&room)
+            .into_iter()
+            .flatten()
+            .map(|echo| echo.transaction_id.clone())
+            .collect();
+        let stale: Vec<_> = info
+            .echo_keys
+            .iter()
+            .filter_map(|(id, location)| {
+                matches!(location, EchoLocation::Message(..))
+                    .then_some(id)
+                    .filter(|id| !active.contains(*id))
+                    .cloned()
+            })
+            .collect();
+        for transaction in stale {
+            info.remove_local_echo(&transaction);
         }
     }
+    for (room, echoes) in room_echoes {
+        let paused = paused_heads.get(&room);
+        let info = locked.application.get_room_info(room);
+        for echo in echoes {
+            let _ = insert_local_echo(own_user_id.to_owned(), info, echo);
+        }
+        if info.local_send.values().all(|state| state.error.is_none()) &&
+            let Some(transaction) = paused
+        {
+            info.local_send.insert(transaction.clone(), crate::base::LocalSendState {
+                error: Some("This room's sending queue is paused. Retry when ready.".into()),
+                recoverable: true,
+                upload: None,
+            });
+        }
+    }
+}
 
-    while let Ok(SendQueueUpdate { room_id, update }) = receiver.recv().await {
-        let span = tracing::info_span!("handle_sendqueue_update", ?room_id);
-        let _guard = span.enter();
+pub(crate) fn apply_sendqueue_update(
+    own_user_id: &UserId,
+    info: &mut RoomInfo,
+    update: RoomSendQueueUpdate,
+) -> Option<String> {
+    match update {
+        RoomSendQueueUpdate::NewLocalEvent(echo) => {
+            let _ = insert_local_echo(own_user_id.to_owned(), info, echo);
+        },
+        RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, new_content } => {
+            let Some(EchoLocation::Message(thread, key)) =
+                info.echo_keys.get(&transaction_id).cloned()
+            else {
+                return None;
+            };
+            let Ok(AnyMessageLikeEventContent::RoomMessage(new_content)) =
+                new_content.deserialize()
+            else {
+                return None;
+            };
+            let msg = info.get_thread_mut(thread).get_mut(&key)?;
+            if let MessageEvent::Local(_, _, content) = &mut msg.event {
+                *content = new_content.into();
+            }
+        },
+        RoomSendQueueUpdate::SendError { transaction_id, error, is_recoverable } => {
+            let message = if is_recoverable {
+                "Sending paused after a connection or server error. Retry when ready.".to_owned()
+            } else {
+                queue_error_message(&QueueWedgeError::from(error.as_ref()))
+            };
+            info.local_send.insert(transaction_id, crate::base::LocalSendState {
+                error: Some(message.clone()),
+                recoverable: is_recoverable,
+                upload: None,
+            });
+            return Some(message);
+        },
+        RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+            info.remove_local_echo(&transaction_id)
+        },
+        RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
+            let known = info.echo_keys.contains_key(&transaction_id);
+            info.remove_local_echo(&transaction_id);
+            if known {
+                info.echo_keys.insert(transaction_id, EchoLocation::Replaced(event_id));
+            }
+        },
+        RoomSendQueueUpdate::RetryEvent { transaction_id } => {
+            info.local_send.insert(transaction_id, Default::default());
+        },
+        RoomSendQueueUpdate::MediaUpload { related_to, progress, file, .. } => {
+            if matches!(info.echo_keys.get(&related_to), Some(EchoLocation::Message(..))) &&
+                let Some(state) = info.local_send.get_mut(&related_to) &&
+                state.error.is_none()
+            {
+                let current = progress.current as u64;
+                let total = progress.total as u64;
+                state.upload = Some(crate::base::UploadProgress {
+                    current: if total > 0 {
+                        current.min(total)
+                    } else {
+                        current
+                    },
+                    total,
+                    finished: file.is_some() && (total == 0 || current >= total),
+                });
+            }
+        },
+    }
+    None
+}
 
+async fn subscribe_sendqueue_forever(client: &Client, store: &AsyncProgramStore) {
+    let Some(own_user_id) = client.user_id() else {
+        return;
+    };
+    let mut receiver = client.send_queue().subscribe();
+    restore_sendqueue_echoes(client, store).await;
+    loop {
+        let SendQueueUpdate { room_id, update } = match receiver.recv().await {
+            Ok(update) => update,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                restore_sendqueue_echoes(client, store).await;
+                continue;
+            },
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        };
         let mut locked = store.lock().await;
         let info = locked.application.get_room_info(room_id);
-        match update {
-            RoomSendQueueUpdate::NewLocalEvent(echo) => {
-                let _ = insert_local_echo(own_user_id.to_owned(), info, echo);
-            },
-            RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, new_content } => {
-                let Some(EchoLocation::Message(thread, key)) =
-                    info.echo_keys.get(&transaction_id).cloned()
-                else {
-                    tracing::debug!(?transaction_id, "replaced local echo location not found");
-                    continue;
-                };
-
-                let Ok(content) = new_content.deserialize() else {
-                    tracing::warn!(?transaction_id, "unable to deserialize sendqueue replacement");
-                    continue;
-                };
-                let AnyMessageLikeEventContent::RoomMessage(new_content) = content else {
-                    // XXX: Handle other event types
-                    continue;
-                };
-
-                let Some(msg) = info.get_thread_mut(thread).get_mut(&key) else {
-                    tracing::debug!(?transaction_id, "replaced local echo not found");
-                    continue;
-                };
-
-                let MessageEvent::Local(_, _, msg) = &mut msg.event else {
-                    tracing::debug!(?transaction_id, "replaced message is not a local echo");
-                    continue;
-                };
-
-                *msg = new_content.into();
-            },
-
-            RoomSendQueueUpdate::SendError { error, .. } => {
-                // XXX: Retry recoverable errors
-                tracing::warn!("error sending local echo: {error:?}");
-                locked.application.draw_error = Some(format!("Error sending message: {error}"));
-            },
-            RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
-                info.echo_keys.remove(&transaction_id);
-            },
-            RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
-                if let Some(location) = info.echo_keys.get_mut(&transaction_id) {
-                    let location = std::mem::replace(location, EchoLocation::Replaced(event_id));
-
-                    if let EchoLocation::Message(thread, key) = location {
-                        info.get_thread_mut(thread).remove(&key);
-                    }
-                }
-            },
-
-            RoomSendQueueUpdate::RetryEvent { .. } | RoomSendQueueUpdate::MediaUpload { .. } => {
-                // Ignore these events
-            },
+        if let Some(message) = apply_sendqueue_update(own_user_id, info, update) {
+            locked.application.draw_error = Some(message);
         }
     }
 }
@@ -1125,15 +1290,13 @@ async fn load_space_children(client: &Client, store: &AsyncProgramStore) {
     }
 
     let mut locked = store.lock().await;
-    let ChatStore { spaces, room_via, .. } = &mut locked.application;
+    let ChatStore { spaces, .. } = &mut locked.application;
 
     for (room, ev) in all_events {
         let room_id = room.room_id().to_owned();
-        let info = spaces.entry(room_id.clone()).or_default();
+        let info = spaces.entry(room_id).or_default();
         match ev {
             SyncStateEvent::Original(ev) => {
-                room_via.entry(room_id.into()).or_default().extend(ev.content.via.clone());
-
                 info.children.insert(ev.state_key, (ev.content, ev.origin_server_ts));
             },
             SyncStateEvent::Redacted(ev) => {
@@ -1152,7 +1315,10 @@ async fn load_space_children_forever(client: &Client, store: &AsyncProgramStore)
     }
 }
 
-pub async fn do_first_sync(client: &Client, store: &AsyncProgramStore) -> Result<(), MatrixError> {
+async fn first_sync(
+    client: &Client,
+    store: &AsyncProgramStore,
+) -> Result<JoinHandle<()>, MatrixError> {
     // Perform an initial, lazily-loaded sync.
     let mut room = RoomEventFilter::default();
     room.lazy_load_options = LazyLoadOptions::Enabled { include_redundant_members: false };
@@ -1172,17 +1338,7 @@ pub async fn do_first_sync(client: &Client, store: &AsyncProgramStore) -> Result
     // Populate sync_info with our initial set of rooms/dms/spaces.
     refresh_rooms(client, store, true).await;
 
-    tokio::spawn(load_initial_messages(client.clone(), store.clone()));
-
-    Ok(())
-}
-
-#[derive(Debug)]
-pub enum LoginStyle {
-    SessionRestore(AuthSession),
-    Password(String),
-    SingleSignOn,
-    OAuth,
+    Ok(tokio::spawn(load_initial_messages(client.clone(), store.clone())))
 }
 
 pub struct ClientResponse<T>(Receiver<T>);
@@ -1191,10 +1347,6 @@ pub struct ClientReply<T>(SyncSender<T>);
 impl<T> ClientResponse<T> {
     fn recv(self) -> T {
         self.0.recv().expect("failed to receive response from client thread")
-    }
-
-    pub fn try_recv(&self) -> Option<T> {
-        self.0.try_recv().ok()
     }
 }
 
@@ -1212,96 +1364,15 @@ fn oneshot<T>() -> (ClientReply<T>, ClientResponse<T>) {
     return (reply, response);
 }
 
-pub type FetchedRoom = (MatrixRoom, RoomDisplayName);
-
 pub enum WorkerTask {
-    Init(AsyncProgramStore, ClientReply<()>),
-    Login(LoginStyle, ClientReply<IambResult<EditInfo>>),
-    Logout(String, ClientReply<IambResult<EditInfo>>),
-    GetInviter(MatrixRoom, ClientReply<IambResult<Option<RoomMember>>>),
-    GetRoom(OwnedRoomId, ClientReply<IambResult<FetchedRoom>>),
-    ResolveAlias(OwnedRoomAliasId, ClientReply<IambResult<OwnedRoomId>>),
-    JoinRoom(OwnedRoomOrAliasId, Vec<OwnedServerName>, ClientReply<IambResult<OwnedRoomId>>),
-    CreateDM(OwnedUserId, ClientReply<IambResult<OwnedRoomId>>),
-    SpaceMembers(OwnedRoomId, ClientReply<IambResult<Vec<OwnedRoomId>>>),
-    StartSync(ClientReply<IambResult<EditInfo>>),
+    Logout(String, ClientReply<OdeResult<Option<String>>>),
     SaveTokens,
-    StartPersistentTokenTask(UnboundedSender<WorkerTask>),
-    TypingNotice(OwnedRoomId),
-    LoadImage(MediaSource, PreviewKind, Size, Arc<Picker>, Arc<Semaphore>),
 }
-
 impl Debug for WorkerTask {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            WorkerTask::Init(_, _) => {
-                f.debug_tuple("WorkerTask::Init")
-                    .field(&format_args!("_"))
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::Login(style, _) => {
-                f.debug_tuple("WorkerTask::Login")
-                    .field(style)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::Logout(user_id, _) => {
-                f.debug_tuple("WorkerTask::Logout").field(user_id).finish()
-            },
-            WorkerTask::GetInviter(invite, _) => {
-                f.debug_tuple("WorkerTask::GetInviter").field(invite).finish()
-            },
-            WorkerTask::GetRoom(room_id, _) => {
-                f.debug_tuple("WorkerTask::GetRoom")
-                    .field(room_id)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::ResolveAlias(s, _) => {
-                f.debug_tuple("WorkerTask::ResolveAlias")
-                    .field(s)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::JoinRoom(s, via, _) => {
-                f.debug_tuple("WorkerTask::JoinRoom")
-                    .field(s)
-                    .field(via)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::CreateDM(user_id, _) => {
-                f.debug_tuple("WorkerTask::CreateDM")
-                    .field(user_id)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::SpaceMembers(room_id, _) => {
-                f.debug_tuple("WorkerTask::SpaceMembers")
-                    .field(room_id)
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::TypingNotice(room_id) => {
-                f.debug_tuple("WorkerTask::TypingNotice").field(room_id).finish()
-            },
-            WorkerTask::LoadImage(source, kind, size, _, _) => {
-                f.debug_tuple("WorkerTask::RenderImage")
-                    .field(source)
-                    .field(kind)
-                    .field(size)
-                    .field(&format_args!("_"))
-                    .field(&format_args!("_"))
-                    .finish()
-            },
-            WorkerTask::StartSync(_) => {
-                f.debug_tuple("WorkerTask::StartSync").field(&format_args!("_")).finish()
-            },
-            WorkerTask::SaveTokens => f.debug_tuple("WorkerTask::SaveTokens").finish(),
-            WorkerTask::StartPersistentTokenTask(tx) => {
-                f.debug_tuple("WorkerTask::RenderImage").field(tx).finish()
-            },
+            Self::Logout(user, _) => f.debug_tuple("Logout").field(user).finish(),
+            Self::SaveTokens => f.write_str("SaveTokens"),
         }
     }
 }
@@ -1309,12 +1380,13 @@ impl Debug for WorkerTask {
 async fn create_client_inner(
     homeserver: &Option<Url>,
     settings: &ApplicationSettings,
+    stores: Option<matrix_sdk::config::StoreConfig>,
 ) -> Result<Client, ClientBuildError> {
     let req_timeout = Duration::from_secs(settings.tunables.request_timeout);
 
     // Set up the HTTP client.
     let mut builder = reqwest::Client::builder()
-        .user_agent(IAMB_USER_AGENT)
+        .user_agent(ODE_USER_AGENT)
         .timeout(req_timeout)
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(10)
@@ -1357,15 +1429,20 @@ async fn create_client_inner(
     // Set up the Matrix client for the selected profile.
     let builder = Client::builder()
         .http_client(http)
-        .sqlite_store_with_cache_path(
-            settings.sqlite_dir.as_path(),
-            settings.sqlite_cache_dir.as_path(),
-            None,
-        )
         .handle_refresh_tokens()
         .request_config(req_config)
-        .with_threading_support(matrix_sdk::ThreadingSupport::Enabled { with_subscriptions: false })
-        .with_encryption_settings(DEFAULT_ENCRYPTION_SETTINGS);
+        .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
+            with_subscriptions: false,
+        });
+    let builder = if let Some(stores) = stores {
+        builder
+            .store_config(stores)
+            .with_encryption_settings(DEFAULT_ENCRYPTION_SETTINGS)
+    } else {
+        // A browser may choose another account. Never open a profile's stores or upload
+        // newly generated temporary device keys until its identity has been checked.
+        builder.with_encryption_settings(EncryptionSettings::default())
+    };
 
     let builder = if let Some(url) = homeserver {
         // Use the explicitly specified homeserver.
@@ -1378,62 +1455,40 @@ async fn create_client_inner(
     builder.build().await
 }
 
-pub async fn create_client(settings: &ApplicationSettings) -> Client {
+pub async fn try_create_client(settings: &ApplicationSettings) -> Result<Client, String> {
+    try_client(settings, true).await
+}
+
+pub async fn try_create_auth_client(settings: &ApplicationSettings) -> Result<Client, String> {
+    try_client(settings, false).await
+}
+
+async fn try_client(settings: &ApplicationSettings, persistent: bool) -> Result<Client, String> {
+    let stores = if persistent {
+        let key = settings.unlocked_account().map_err(|error| error.to_string())?.sdk_key();
+        Some(crate::secure_store::open(settings, &key).await?)
+    } else {
+        None
+    };
     let account = &settings.profile;
-    let res = match create_client_inner(&account.url, settings).await {
+    let res = match create_client_inner(&account.url, settings, stores.clone()).await {
         Err(ClientBuildError::AutoDiscovery(_)) => {
             let url = format!("https://{}/", settings.user_id.server_name().as_str());
             let url = Url::parse(&url).unwrap();
-            create_client_inner(&Some(url), settings).await
+            create_client_inner(&Some(url), settings, stores).await
         },
         res => res,
     };
 
-    let client = res.expect("Failed to instantiate client");
+    let client = res.map_err(|error| error.to_string())?;
 
     client
         .media()
         .set_media_retention_policy(settings.tunables.cache_policy)
         .await
-        .expect("Failed to set media cache policy");
+        .map_err(|error| error.to_string())?;
 
-    client
-}
-
-async fn direct_message(user: OwnedUserId, client: &Client) -> IambResult<OwnedRoomId> {
-    if let Some(room) = client.get_dm_room(&user) {
-        return Ok(room.room_id().to_owned());
-    }
-
-    client
-        .create_dm(&user)
-        .await
-        .map(|room| room.room_id().to_owned())
-        .map_err(|err| {
-            error!(
-                user_id = user.as_str(),
-                err = err.to_string(),
-                "Failed to create direct message room"
-            );
-
-            let msg = format!("Could not open a room with {user}");
-            UIError::Failure(msg)
-        })
-}
-
-async fn join_room(
-    alias_id: OwnedRoomOrAliasId,
-    via: Vec<OwnedServerName>,
-    client: Client,
-) -> IambResult<OwnedRoomId> {
-    match client.join_room_by_id_or_alias(&alias_id, &via).await {
-        Ok(resp) => Ok(resp.room_id().to_owned()),
-        Err(e) => {
-            let msg = e.to_string();
-            let err = UIError::Failure(msg);
-            return Err(err);
-        },
-    }
+    Ok(client)
 }
 
 #[derive(Clone)]
@@ -1441,17 +1496,10 @@ pub struct Requester {
     pub client: Client,
     pub tx: UnboundedSender<WorkerTask>,
     pub receipts: UnboundedSender<ReceiptUpdate>,
+    pub connection_status: watch::Receiver<SyncConnectionState>,
 }
 
 impl Requester {
-    pub fn init(&self, store: AsyncProgramStore) {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::Init(store, reply)).unwrap();
-
-        return response.recv();
-    }
-
     pub fn send_receipt(
         &self,
         room: OwnedRoomId,
@@ -1464,125 +1512,50 @@ impl Requester {
         } else {
             ReceiptType::ReadPrivate
         };
-
         let _ = self
             .receipts
             .send((room, thread, receipt_type, event))
             .inspect_err(|_| tracing::warn!("Read receipt worker is no longer running"));
     }
-
-    pub fn login(&self, style: LoginStyle) -> IambResult<EditInfo> {
+    pub fn logout(&self, user_id: String) -> OdeResult<Option<String>> {
         let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::Login(style, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn logout(&self, user_id: String) -> IambResult<EditInfo> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::Logout(user_id, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn spawn_sync(&self) -> IambResult<EditInfo> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::StartSync(reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn get_inviter(&self, invite: MatrixRoom) -> IambResult<Option<RoomMember>> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::GetInviter(invite, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn get_room(&self, room_id: OwnedRoomId) -> IambResult<FetchedRoom> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::GetRoom(room_id, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn resolve_alias(&self, alias_id: OwnedRoomAliasId) -> IambResult<OwnedRoomId> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::ResolveAlias(alias_id, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn join_room_chan(
-        &self,
-        alias_id: OwnedRoomOrAliasId,
-        via: Vec<OwnedServerName>,
-    ) -> ClientResponse<IambResult<OwnedRoomId>> {
-        let (reply, response) = oneshot();
-        self.tx.send(WorkerTask::JoinRoom(alias_id, via, reply)).unwrap();
-        response
-    }
-
-    pub fn join_room(
-        &self,
-        alias_id: OwnedRoomOrAliasId,
-        via: Vec<OwnedServerName>,
-    ) -> IambResult<OwnedRoomId> {
-        self.join_room_chan(alias_id, via).recv()
-    }
-
-    pub fn create_dm(&self, user_id: OwnedUserId) -> IambResult<OwnedRoomId> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::CreateDM(user_id, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn space_members(&self, space: OwnedRoomId) -> IambResult<Vec<OwnedRoomId>> {
-        let (reply, response) = oneshot();
-
-        self.tx.send(WorkerTask::SpaceMembers(space, reply)).unwrap();
-
-        return response.recv();
-    }
-
-    pub fn setup_persistent_tokens(&self) {
         self.tx
-            .send(WorkerTask::StartPersistentTokenTask(self.tx.clone()))
-            .unwrap();
+            .send(WorkerTask::Logout(user_id, reply))
+            .map_err(|_| OdeError::Custom("Account worker is no longer running".into()))?;
+        response.recv()
     }
+}
 
-    pub fn typing_notice(&self, room_id: OwnedRoomId) {
-        self.tx.send(WorkerTask::TypingNotice(room_id)).unwrap();
+// Contexts hold only a weak store so a disconnected account can release its client and SQLite stores.
+struct WorkerStore(AsyncProgramStore);
+
+impl Deref for WorkerStore {
+    type Target = AsyncProgramStore;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
+}
 
-    pub fn load_image(
-        &self,
-        source: MediaSource,
-        kind: PreviewKind,
-        size: Size,
-        picker: Arc<Picker>,
-        permits: Arc<Semaphore>,
-    ) {
-        self.tx
-            .send(WorkerTask::LoadImage(source, kind, size, picker, permits))
-            .unwrap();
+impl EventHandlerContext for WorkerStore {
+    fn from_data(data: &EventHandlerData<'_>) -> Option<Self> {
+        Ctx::<std::sync::Weak<tokio::sync::Mutex<ProgramStore>>>::from_data(data)?
+            .0
+            .upgrade()
+            .map(Self)
     }
 }
 
 pub struct ClientWorker {
     initialized: bool,
+    signed_out: bool,
+    credentials_dirty: bool,
     settings: ApplicationSettings,
     client: Client,
+    connection_status: watch::Sender<SyncConnectionState>,
     load_handle: Option<JoinHandle<()>>,
     sync_handle: Option<JoinHandle<()>>,
+    token_handle: Option<JoinHandle<()>>,
+    initial_handle: Option<JoinHandle<()>>,
 
     /// this will be removed after login
     unspawned_receipt_stream: Option<UnboundedReceiver<ReceiptUpdate>>,
@@ -1591,40 +1564,90 @@ pub struct ClientWorker {
     store: Option<AsyncProgramStore>,
 }
 
-impl ClientWorker {
-    pub async fn spawn(client: Client, settings: ApplicationSettings) -> Requester {
-        let (tx, rx) = unbounded_channel();
-        let (receipt_tx, receipt_rx) = unbounded_channel();
+impl Drop for ClientWorker {
+    fn drop(&mut self) {
+        publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
+        for handle in [
+            &self.load_handle,
+            &self.sync_handle,
+            &self.token_handle,
+            &self.initial_handle,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            handle.abort();
+        }
+    }
+}
 
+/// Owns a native client's worker lifetime across the login-to-chat transition.
+pub struct WorkerGuard(JoinHandle<()>);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl ClientWorker {
+    /// Start a worker only after native sign-in has completed. Dropping any in-progress future
+    /// cancels its owned sync/load tasks, including failures during the first sync.
+    pub async fn spawn_authenticated(
+        client: Client,
+        settings: ApplicationSettings,
+    ) -> OdeResult<(AsyncProgramStore, WorkerGuard)> {
+        client.send_queue().enable_upload_progress(true);
+        let (tx, rx) = unbounded_channel();
+        let (receipts, receipt_rx) = unbounded_channel();
+        let (connection_tx, connection_rx) = watch::channel(SyncConnectionState::Connecting);
+        let requester = Requester {
+            client: client.clone(),
+            tx,
+            receipts,
+            connection_status: connection_rx,
+        };
+        let chat = ChatStore::new(requester.clone(), settings.clone())?;
+        let program = ProgramStore::new(chat);
+        let store = Arc::new(tokio::sync::Mutex::new(program));
         let mut worker = ClientWorker {
             initialized: false,
+            signed_out: false,
+            credentials_dirty: false,
             settings,
             client: client.clone(),
+            connection_status: connection_tx,
             load_handle: None,
             sync_handle: None,
+            token_handle: None,
+            initial_handle: None,
             unspawned_receipt_stream: Some(receipt_rx),
             store: None,
         };
-
-        tokio::spawn(async move {
+        client.event_cache().subscribe().map_err(OdeError::from)?;
+        worker.init(store.clone()).await;
+        worker.start_sync();
+        worker.setup_persistent_tokens(requester.tx.clone());
+        worker.initial_handle = Some(first_sync(&client, &store).await.map_err(OdeError::from)?);
+        let handle = tokio::spawn(async move {
             worker.work(rx).await;
         });
-
-        return Requester { client, tx, receipts: receipt_tx };
+        Ok((store, WorkerGuard(handle)))
     }
 
     async fn work(&mut self, mut rx: UnboundedReceiver<WorkerTask>) {
+        let mut retry = tokio::time::interval(Duration::from_secs(5));
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        retry.tick().await;
         loop {
-            let t = rx.recv().await;
-
-            match t {
-                Some(task) => self.run(task).await,
-                None => {
-                    break;
+            tokio::select! {
+                task = rx.recv() => match task {
+                    Some(task) => self.run(task).await,
+                    None => break,
                 },
+                _ = retry.tick(), if self.credentials_dirty => self.save_tokens().await,
             }
         }
-
         if let Some(handle) = self.sync_handle.take() {
             handle.abort();
         }
@@ -1632,80 +1655,19 @@ impl ClientWorker {
 
     async fn run(&mut self, task: WorkerTask) {
         match task {
-            WorkerTask::Init(store, reply) => {
-                assert_eq!(self.initialized, false);
-                self.init(store).await;
-                reply.send(());
-            },
-            WorkerTask::ResolveAlias(alias_id, reply) => {
-                assert!(self.initialized);
-                reply.send(self.resolve_alias(alias_id).await);
-            },
-            WorkerTask::JoinRoom(alias_id, via, reply) => {
-                assert!(self.initialized);
-                let client = self.client.clone();
-                tokio::spawn(async move { reply.send(join_room(alias_id, via, client).await) });
-            },
-            WorkerTask::CreateDM(user_id, reply) => {
-                assert!(self.initialized);
-                reply.send(direct_message(user_id, &self.client).await);
-            },
-            WorkerTask::GetInviter(invited, reply) => {
-                assert!(self.initialized);
-                reply.send(self.get_inviter(invited).await);
-            },
-            WorkerTask::GetRoom(room_id, reply) => {
-                assert!(self.initialized);
-                reply.send(self.get_room(room_id).await);
-            },
-            WorkerTask::Login(style, reply) => {
-                assert!(self.initialized);
-                reply.send(self.login(style).await);
-            },
             WorkerTask::Logout(user_id, reply) => {
                 assert!(self.initialized);
-                reply.send(self.logout(user_id).await);
+                reply.send(self.logout(user_id).await)
             },
-            WorkerTask::SpaceMembers(space, reply) => {
-                assert!(self.initialized);
-                reply.send(self.space_members(space).await);
-            },
-            WorkerTask::StartSync(reply) => {
-                assert!(self.initialized);
-                reply.send(self.start_sync());
-            },
-            WorkerTask::TypingNotice(room_id) => {
-                assert!(self.initialized);
-                self.typing_notice(room_id).await;
-            },
-            WorkerTask::LoadImage(source, kind, size, picker, permits) => {
-                assert!(self.initialized);
-                tokio::spawn(crate::preview::load_image(
-                    self.store.clone().unwrap(),
-                    self.client.media(),
-                    source,
-                    kind,
-                    picker,
-                    permits,
-                    size,
-                ));
-            },
-            WorkerTask::SaveTokens => {
-                assert!(self.initialized);
-                self.save_tokens().await;
-            },
-            WorkerTask::StartPersistentTokenTask(tx) => {
-                assert!(self.initialized);
-                self.setup_persistent_tokens(tx);
-            },
+            WorkerTask::SaveTokens => self.save_tokens().await,
         }
     }
 
     async fn init(&mut self, store: AsyncProgramStore) {
-        self.client.add_event_handler_context(store.clone());
+        self.client.add_event_handler_context(Arc::downgrade(&store));
 
         let _ = self.client.add_event_handler(
-            |ev: SyncTypingEvent, room: MatrixRoom, store: Ctx<AsyncProgramStore>| {
+            |ev: SyncTypingEvent, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     let room_id = room.room_id().to_owned();
                     let mut locked = store.lock().await;
@@ -1722,19 +1684,15 @@ impl ClientWorker {
             },
         );
 
-        let _ =
-            self.client
-                .add_event_handler(|ev: PresenceEvent, store: Ctx<AsyncProgramStore>| {
-                    async move {
-                        let mut locked = store.lock().await;
-                        locked.application.presences.insert(ev.sender, ev.content.presence);
-                    }
-                });
+        let _ = self.client.add_event_handler(|ev: PresenceEvent, store: WorkerStore| {
+            async move {
+                let mut locked = store.lock().await;
+                locked.application.presences.insert(ev.sender, ev.content.presence);
+            }
+        });
 
         let _ = self.client.add_event_handler(
-            |ev: SyncStateEvent<RoomNameEventContent>,
-             room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: SyncStateEvent<RoomNameEventContent>, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     if let SyncStateEvent::Original(ev) = ev {
                         let room_id = room.room_id().to_owned();
@@ -1748,22 +1706,15 @@ impl ClientWorker {
         );
 
         let _ = self.client.add_event_handler(
-            |ev: SyncStateEvent<SpaceChildEventContent>,
-             room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: SyncStateEvent<SpaceChildEventContent>, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     let room_id = room.room_id().to_owned();
                     let mut locked = store.lock().await;
-                    let ChatStore { spaces, room_via, .. } = &mut locked.application;
+                    let ChatStore { spaces, .. } = &mut locked.application;
 
-                    let info = spaces.entry(room_id.clone()).or_default();
+                    let info = spaces.entry(room_id).or_default();
                     match ev {
                         SyncStateEvent::Original(ev) => {
-                            room_via
-                                .entry(room_id.into())
-                                .or_default()
-                                .extend(ev.content.via.clone());
-
                             info.children.insert(ev.state_key, (ev.content, ev.origin_server_ts));
                         },
                         SyncStateEvent::Redacted(ev) => {
@@ -1778,7 +1729,7 @@ impl ClientWorker {
             |ev: SyncMessageLikeEvent<RoomMessageEventContent>,
              room: MatrixRoom,
              client: Client,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1801,11 +1752,11 @@ impl ClientWorker {
                     let event_id = ev.event_id().to_owned();
                     let _ = locked.application.presences.get_or_default(sender);
 
-                    let ChatStore { rooms, previews, settings, .. } = &mut locked.application;
+                    let ChatStore { rooms, settings, .. } = &mut locked.application;
                     let info = rooms.get_or_default(room_id.to_owned());
 
                     let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_message(full_ev, settings, previews);
+                    info.insert_message(full_ev, settings);
 
                     update_event_receipts(info, &room, event_id).await;
                 }
@@ -1815,7 +1766,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<ReactionEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1825,14 +1776,10 @@ impl ClientWorker {
                     let event_id = ev.event_id().to_owned();
                     let _ = locked.application.presences.get_or_default(sender);
 
-                    let ChatStore { rooms, previews, settings, .. } = &mut locked.application;
+                    let ChatStore { rooms, .. } = &mut locked.application;
                     let info = rooms.get_or_default(room_id.to_owned());
 
-                    info.insert_reaction_with_preview(
-                        ev.into_full_event(room_id.to_owned()),
-                        settings,
-                        previews,
-                    );
+                    info.insert_reaction(ev.into_full_event(room_id.to_owned()));
 
                     update_event_receipts(info, &room, event_id).await;
                 }
@@ -1842,7 +1789,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<StickerEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1852,12 +1799,12 @@ impl ClientWorker {
                     let event_id = ev.event_id().to_owned();
                     let _ = locked.application.presences.get_or_default(sender);
 
-                    let ChatStore { rooms, settings, previews, .. } = &mut locked.application;
+                    let ChatStore { rooms, .. } = &mut locked.application;
 
                     let info = rooms.get_or_default(room_id.to_owned());
 
                     let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_sticker(full_ev, settings, previews);
+                    info.insert_sticker(full_ev);
 
                     update_event_receipts(info, &room, event_id).await;
                 }
@@ -1867,7 +1814,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncEphemeralRoomEvent<ReceiptEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1893,7 +1840,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<PollStartEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1918,7 +1865,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<UnstablePollStartEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1943,7 +1890,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<PollResponseEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1968,7 +1915,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<UnstablePollResponseEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -1993,7 +1940,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<PollEndEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -2018,7 +1965,7 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<UnstablePollEndEventContent>,
              room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+             store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -2042,7 +1989,7 @@ impl ClientWorker {
 
         if self.settings.tunables.state_event_display {
             let _ = self.client.add_event_handler(
-                |ev: AnySyncStateEvent, room: MatrixRoom, store: Ctx<AsyncProgramStore>| {
+                |ev: AnySyncStateEvent, room: MatrixRoom, store: WorkerStore| {
                     async move {
                         let room_id = room.room_id();
                         let mut locked = store.lock().await;
@@ -2055,9 +2002,7 @@ impl ClientWorker {
         }
 
         let _ = self.client.add_event_handler(
-            |ev: OriginalSyncRoomRedactionEvent,
-             room: MatrixRoom,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: OriginalSyncRoomRedactionEvent, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
 
@@ -2069,7 +2014,7 @@ impl ClientWorker {
         );
 
         let _ = self.client.add_event_handler(
-            |_: SyncRoomPinnedEventsEvent, room: MatrixRoom, store: Ctx<AsyncProgramStore>| {
+            |_: SyncRoomPinnedEventsEvent, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     // The SDK has already applied the event to its room state by the time
                     // handlers run, and it also copes with redacted pin lists.
@@ -2083,23 +2028,32 @@ impl ClientWorker {
         );
 
         let _ = self.client.add_event_handler(
-            |ev: OriginalSyncRoomMemberEvent, room: MatrixRoom, store: Ctx<AsyncProgramStore>| {
+            |ev: OriginalSyncRoomMemberEvent, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
                     let user_id = ev.state_key;
+                    // The SDK has already applied this sync's member state. This is a local store read.
+                    let summary = room.get_member_no_sync(&user_id).await.ok().flatten();
+                    let summary = summary.as_ref().map(member_summary).unwrap_or_else(|| {
+                        MemberSummary {
+                            user_id: user_id.clone(),
+                            display_name: ev.content.displayname.clone(),
+                            avatar_url: ev.content.avatar_url.clone(),
+                            membership: ev.content.membership.clone(),
+                        }
+                    });
 
                     let mut locked = store.lock().await;
                     let info = locked.application.get_room_info(room_id.to_owned());
                     let is_active = member_active(&ev.content.membership);
-                    info.display_names.set(user_id, ev.content.displayname, is_active);
+                    info.display_names.set(user_id.clone(), ev.content.displayname, is_active);
+                    info.memberships.insert(user_id, summary);
                 }
             },
         );
 
         let _ = self.client.add_event_handler(
-            |ev: ToDeviceKeyVerificationRequestEvent,
-             client: Client,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: ToDeviceKeyVerificationRequestEvent, client: Client, store: WorkerStore| {
                 let span = tracing::info_span!(
                     "to_device_verify_request",
                     other_user_id = ?ev.sender,
@@ -2118,9 +2072,7 @@ impl ClientWorker {
         );
 
         let _ = self.client.add_event_handler(
-            |ev: ToDeviceKeyVerificationReadyEvent,
-             client: Client,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: ToDeviceKeyVerificationReadyEvent, client: Client, store: WorkerStore| {
                 let span = tracing::info_span!(
                     "to_device_verify_ready",
                     other_user_id = ?ev.sender,
@@ -2138,9 +2090,7 @@ impl ClientWorker {
         );
 
         let _ = self.client.add_event_handler(
-            |ev: OriginalSyncKeyVerificationReadyEvent,
-             client: Client,
-             store: Ctx<AsyncProgramStore>| {
+            |ev: OriginalSyncKeyVerificationReadyEvent, client: Client, store: WorkerStore| {
                 let span = tracing::info_span!(
                     "room_verify_ready",
                     other_user_id = ?ev.sender,
@@ -2189,6 +2139,9 @@ impl ClientWorker {
 
         self.store = Some(store.clone());
 
+        // Subscribe before sync begins, so initial and early delayed-decryption updates are queued.
+        let cache_updates = self.client.event_cache().subscribe_to_room_generic_updates();
+
         let unspawned_receipt_stream = self
             .unspawned_receipt_stream
             .take()
@@ -2208,8 +2161,9 @@ impl ClientWorker {
                 let notifications = register_notifications(&client, &settings, &store);
                 let sendqueue = subscribe_sendqueue_forever(&client, &store);
                 let spaces = load_space_children_forever(&client, &store);
-                let ((), (), (), (), (), ()) =
-                    tokio::join!(load, room, rcpt, notifications, sendqueue, spaces);
+                let timeline = subscribe_event_cache_forever(&client, &store, cache_updates);
+                let ((), (), (), (), (), (), ()) =
+                    tokio::join!(load, room, rcpt, notifications, sendqueue, spaces, timeline);
             }
         })
         .into();
@@ -2217,74 +2171,13 @@ impl ClientWorker {
         self.initialized = true;
     }
 
-    async fn login(&mut self, style: LoginStyle) -> IambResult<EditInfo> {
-        let client = self.client.clone();
-
-        match style {
-            LoginStyle::SessionRestore(session) => {
-                client.restore_session(session).await.map_err(IambError::from)?;
-                return self.update_profile_on_login(true).await;
-            },
-            LoginStyle::Password(password) => {
-                let mut login = client
-                    .matrix_auth()
-                    .login_username(&self.settings.user_id, &password)
-                    .initial_device_display_name(initial_devname().as_str());
-                if let Some(device) = self.settings.read_saved_device() {
-                    login = login.device_id(device.device_id().as_str());
-                }
-                let resp = login.send().await.map_err(IambError::from)?;
-                let session = MatrixSession::from(&resp);
-                self.settings.write_session(session)?;
-            },
-            LoginStyle::SingleSignOn => {
-                let mut login = client
-                    .matrix_auth()
-                    .login_sso(|url| {
-                        let opened = format!(
-                            "The following URL should have been opened in your browser:\n    {url}"
-                        );
-
-                        async move {
-                            tokio::task::spawn_blocking(move || open::that(url));
-                            println!("\n{opened}\n");
-                            Ok(())
-                        }
-                    })
-                    .initial_device_display_name(initial_devname().as_str());
-                if let Some(device) = self.settings.read_saved_device() {
-                    login = login.device_id(device.device_id().as_str());
-                }
-                let resp = login.send().await.map_err(IambError::from)?;
-
-                let session = MatrixSession::from(&resp);
-                self.settings.write_session(session)?;
-            },
-            LoginStyle::OAuth => {
-                oauth_login(
-                    self.client.clone(),
-                    &self.settings.user_id,
-                    self.settings.read_saved_device(),
-                )
-                .await?;
-                let session = self
-                    .client
-                    .oauth()
-                    .full_session()
-                    .expect("logged in client should have session");
-                self.settings.write_session(session)?;
-            },
-        }
-        self.update_profile_on_login(false).await
-    }
-
-    async fn logout(&mut self, user_id: String) -> IambResult<EditInfo> {
+    async fn logout(&mut self, user_id: String) -> OdeResult<Option<String>> {
         // Verify that the user is logging out of the correct profile.
         let curr = self.settings.user_id.as_str();
 
         if user_id != curr {
             let msg = format!("Incorrect user ID (currently logged in as {curr})");
-            let err = UIError::Failure(msg);
+            let err = OdeError::Custom(msg);
 
             return Err(err);
         }
@@ -2300,87 +2193,54 @@ impl ClientWorker {
         }
 
         // Send the logout request.
-        if let Err(e) = self.client.logout().await {
+        if let Err(e) = self.client.logout().await &&
+            !matches!(
+                e.client_api_error_kind(),
+                Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
+            )
+        {
             let msg = format!("Failed to logout: {e}");
-            let err = UIError::Failure(msg);
+            let err = OdeError::Custom(msg);
 
             return Err(err);
         }
 
-        // Remove the session.json file.
-        std::fs::remove_file(&self.settings.session_json)?;
-
-        Ok(Some(InfoMessage::from("Successfully logged out")))
-    }
-
-    async fn get_inviter(&mut self, invited: MatrixRoom) -> IambResult<Option<RoomMember>> {
-        let details = invited.invite_details().await.map_err(IambError::from)?;
-
-        Ok(details.inviter)
-    }
-
-    async fn get_room(&mut self, room_id: OwnedRoomId) -> IambResult<FetchedRoom> {
-        if let Some(room) = self.client.get_room(&room_id) {
-            let name = if let Some(name) = room.cached_display_name() {
-                name
-            } else {
-                room.display_name().await.map_err(IambError::from)?
-            };
-
-            Ok((room, name))
-        } else {
-            Err(IambError::UnknownRoom(room_id).into())
+        // Stop token refresh persistence before removing session files. A queued
+        // SaveTokens task must not restore a token after a successful logout.
+        if let Some(handle) = self.token_handle.take() {
+            handle.abort();
         }
-    }
-
-    async fn resolve_alias(&mut self, alias_id: OwnedRoomAliasId) -> IambResult<OwnedRoomId> {
-        match self.client.resolve_room_alias(&alias_id).await {
-            Ok(resp) => Ok(resp.room_id),
-            Err(e) => {
-                let msg = e.to_string();
-                let err = UIError::Failure(msg);
-
-                return Err(err);
-            },
+        self.signed_out = true;
+        if let Some(handle) = self.sync_handle.take() {
+            handle.abort();
         }
+        publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
+        self.credentials_dirty = false;
+        self.settings.clear_session()?;
+
+        Ok(Some("Successfully logged out".into()))
     }
 
-    async fn space_members(&mut self, space: OwnedRoomId) -> IambResult<Vec<OwnedRoomId>> {
-        let mut req = SpaceHierarchyRequest::new(space);
-        req.limit = Some(1000u32.into());
-        req.max_depth = Some(1u32.into());
-
-        let resp = self.client.send(req).await.map_err(IambError::from)?;
-
-        let rooms = resp.rooms.into_iter().map(|chunk| chunk.summary.room_id).collect();
-
-        Ok(rooms)
-    }
-
-    async fn typing_notice(&mut self, room_id: OwnedRoomId) {
-        if let Some(room) = self.client.get_room(room_id.as_ref()) {
-            let _ = room.typing_notice(true).await;
+    fn start_sync(&mut self) {
+        if let Some(handle) = self.sync_handle.take() {
+            handle.abort();
         }
-    }
-
-    fn start_sync(&mut self) -> IambResult<EditInfo> {
-        let client = self.client.clone();
+        publish_connection(&self.connection_status, SyncConnectionState::Connecting);
         let sync_delay = Duration::from_millis(self.settings.tunables.sync_delay_ms);
-        self.sync_handle = tokio::spawn(async move {
-            loop {
-                let settings = SyncSettings::default();
-                let _ = client.sync(settings).await;
-                tokio::time::sleep(sync_delay).await;
-            }
-        })
-        .into();
-        Ok(Some(InfoMessage::from("Sync task spawned")))
+        self.sync_handle = Some(tokio::spawn(sync_forever(
+            self.client.clone(),
+            self.connection_status.clone(),
+            sync_delay,
+        )));
     }
 
-    fn setup_persistent_tokens(&self, tx: UnboundedSender<WorkerTask>) {
+    fn setup_persistent_tokens(&mut self, tx: UnboundedSender<WorkerTask>) {
         let client = self.client.clone();
 
-        tokio::spawn(async move {
+        if let Some(previous) = self.token_handle.take() {
+            previous.abort();
+        }
+        self.token_handle = Some(tokio::spawn(async move {
             let mut session_changes_sub = client.subscribe_to_session_changes();
             while let Ok(change) = session_changes_sub.recv().await {
                 match change {
@@ -2401,57 +2261,586 @@ impl ClientWorker {
                     },
                 }
             }
-        });
+        }));
     }
 
-    async fn save_tokens(&self) {
-        let auth_api = self.client.auth_api().expect("client should be logged in");
-        match auth_api {
-            AuthApi::OAuth(oauth) => {
-                let session = oauth.full_session().expect("logged in client should have session");
-                if let Err(e) = self.settings.write_session(session) {
-                    tracing::warn!("Failed to persist oauth session: {e}");
-                }
-            },
-            AuthApi::Matrix(matrix) => {
-                let session = matrix.session().expect("logged in client should have session");
-                if let Err(e) = self.settings.write_session(session) {
-                    tracing::warn!("Failed to persist matrix session: {e}");
-                }
-            },
-            _ => {
-                tracing::error!("Unknown login method. Cannot persist tokens");
-            },
+    async fn save_tokens(&mut self) {
+        if self.signed_out {
+            self.credentials_dirty = false;
+            return;
         }
-    }
-
-    async fn update_profile_on_login(&mut self, restored: bool) -> IambResult<EditInfo> {
-        let client = self.client.clone();
-
-        // User may login with different user than in settings, update here
-        // If we've restored the session from an access token, check with the
-        // homeserver who the token belongs to
-        let user = if restored {
-            let whoami = client.whoami().await;
-            if whoami
-                .as_ref()
-                .is_err_and(|e| matches!(e, matrix_sdk::HttpError::RefreshToken(_)))
-            {
-                tracing::error!("Login attempt failed: invalid refresh token loaded from profile.");
-            }
-            &whoami.map_err(IambError::from)?.user_id
-        } else {
-            client.user_id().expect("logged in user should have id")
+        let session: Option<crate::config::Session> = match self.client.auth_api() {
+            Some(AuthApi::OAuth(oauth)) => oauth.full_session().map(Into::into),
+            Some(AuthApi::Matrix(matrix)) => matrix.session().map(Into::into),
+            _ => None,
         };
-
-        let msg = format!("* Successfully logged in with {}!", user);
-        if user != self.settings.user_id {
-            // Trace warning if this happens
-            tracing::warn!("logged in as a different user than expected");
-            self.settings.user_id = user.to_owned();
-            let store = self.store.as_ref().expect("initialised worker should have store");
-            store.lock().await.application.settings.user_id = user.to_owned();
+        let result = session
+            .ok_or_else(|| OdeError::Custom("This account has no active session.".into()))
+            .and_then(|session| self.settings.write_session(session));
+        let previously_dirty = self.credentials_dirty;
+        self.credentials_dirty = result.is_err();
+        if result.is_err() {
+            tracing::warn!("Could not securely persist session credentials; retrying");
+            if !previously_dirty && let Some(store) = &self.store {
+                store.lock().await.application.draw_error = Some(
+                    "Could not securely save refreshed credentials. Retrying; keep ode open until storage is available.".into());
+            }
         }
-        Ok(Some(InfoMessage::from(msg)))
+    }
+}
+
+#[cfg(test)]
+mod native_lifetime_tests {
+    use matrix_sdk::ruma::serde::Raw;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn public_receipts_update_without_messages_and_hydrate_all_scopes_after_restart() {
+        use matrix_sdk::ruma::{event_id, room_id, user_id};
+        use serde_json::json;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (responses, receiver) = unbounded_channel::<String>();
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let _server = WorkerGuard(tokio::spawn(async move {
+            let mut requests = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut socket, _)) = accepted else { break };
+                        let receiver = receiver.clone();
+                        requests.spawn(async move {
+                            let mut bytes = [0u8; 8192];
+                            let size = socket.read(&mut bytes).await.unwrap_or(0);
+                            let request = String::from_utf8_lossy(&bytes[..size]);
+                            let body = if request.starts_with("GET /_matrix/client/v3/sync?") {
+                                let Some(body) = receiver.lock().await.recv().await else { return };
+                                body
+                            } else if request.contains("/keys/upload") {
+                                r#"{"one_time_key_counts":{}}"#.into()
+                            } else if request.contains("/keys/query") {
+                                r#"{"device_keys":{},"failures":{}}"#.into()
+                            } else {
+                                "{}".into()
+                            };
+                            let reply = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                            );
+                            let _ = socket.write_all(reply.as_bytes()).await;
+                        });
+                    },
+                    _ = requests.join_next(), if !requests.is_empty() => {},
+                }
+            }
+        }));
+        let build_client = || {
+            Client::builder()
+                .homeserver_url(&url)
+                .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+                .request_config(RequestConfig::new().retry_limit(0))
+                .sqlite_store_with_cache_path(
+                    directory.path().join("state"),
+                    directory.path().join("media"),
+                    None,
+                )
+                .build()
+        };
+        let session = MatrixSession {
+            meta: matrix_sdk::SessionMeta {
+                user_id: user_id!("@user:example.com").to_owned(),
+                device_id: "RECEIPTS".into(),
+            },
+            tokens: matrix_sdk::SessionTokens {
+                access_token: "synthetic-receipt-token".into(),
+                refresh_token: None,
+            },
+        };
+        let client = build_client().await.unwrap();
+        client.restore_session(session.clone()).await.unwrap();
+        let mut program = crate::tests::mock_store().await;
+        program.application.worker.client = client.clone();
+        program.application.settings.tunables.state_event_display = false;
+        let store = Arc::new(tokio::sync::Mutex::new(program));
+        let (_receipt_tx, receipt_rx) = unbounded_channel();
+        let mut worker_settings = crate::tests::mock_settings();
+        worker_settings.tunables.state_event_display = false;
+        let mut worker = ClientWorker {
+            initialized: false,
+            signed_out: false,
+            credentials_dirty: false,
+            settings: worker_settings,
+            client: client.clone(),
+            connection_status: watch::channel(SyncConnectionState::Connecting).0,
+            load_handle: None,
+            sync_handle: None,
+            token_handle: None,
+            initial_handle: None,
+            unspawned_receipt_stream: Some(receipt_rx),
+            store: None,
+        };
+        worker.init(store.clone()).await;
+        // Keep the real event handlers, without starting unrelated background history requests.
+        if let Some(load) = worker.load_handle.take() {
+            load.abort();
+            let _ = load.await;
+        }
+        let events = json!([
+            {"type":"m.room.message","event_id":"$root","sender":"@sender:example.com","origin_server_ts":10,"content":{"msgtype":"m.text","body":"root"}},
+            {"type":"m.room.message","event_id":"$second","sender":"@sender:example.com","origin_server_ts":20,"content":{"msgtype":"m.text","body":"second"}}
+        ]);
+        responses.send(json!({
+            "next_batch":"first", "rooms":{"join":{"!receipts:example.com":{
+                "state":{"events":[
+                    {"type":"m.room.create","state_key":"","event_id":"$create","sender":"@user:example.com","origin_server_ts":1,"content":{"creator":"@user:example.com","room_version":"10"}},
+                    {"type":"m.room.member","state_key":"@user:example.com","event_id":"$member","sender":"@user:example.com","origin_server_ts":2,"content":{"membership":"join"}},
+                    {"type":"m.room.member","state_key":"@bob:example.com","event_id":"$bob","sender":"@bob:example.com","origin_server_ts":3,"content":{"membership":"join","displayname":"Bob","avatar_url":"mxc://example.com/first-avatar"}}
+                ]},
+                "timeline":{"events":events,"limited":false},
+                "ephemeral":{"events":[{"type":"m.receipt","content":{"$root":{"m.read":{
+                    "@bob:example.com":{"ts":10,"thread_id":"main"},
+                    "@carol:example.com":{"ts":10},
+                    "@dave:example.com":{"ts":10,"thread_id":"$root"}
+                },"m.read.private":{"@private:example.com":{"ts":10}}}}}]}
+            }}}
+        }).to_string()).unwrap();
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let room_id = room_id!("!receipts:example.com");
+        {
+            let locked = store.lock().await;
+            let info = locked.application.rooms.get(room_id).unwrap();
+            assert_eq!(info.get_thread(None).unwrap().len(), 2);
+            assert_eq!(
+                info.memberships[user_id!("@bob:example.com")]
+                    .avatar_url
+                    .as_deref()
+                    .map(|uri| uri.as_str()),
+                Some("mxc://example.com/first-avatar")
+            );
+            assert_eq!(
+                info.user_receipts[&ReceiptThread::Main][user_id!("@bob:example.com")],
+                "$root"
+            );
+            assert_eq!(
+                info.user_receipts[&ReceiptThread::Unthreaded][user_id!("@carol:example.com")],
+                "$root"
+            );
+            assert!(
+                info.user_receipts
+                    .values()
+                    .all(|users| !users.contains_key(user_id!("@private:example.com")))
+            );
+        }
+        // Receipt-only sync updates must move readers while the message set remains unchanged.
+        responses
+            .send(
+                json!({"next_batch":"second","rooms":{"join":{"!receipts:example.com":{
+                    "timeline":{"events":[],"limited":false},
+                    "state":{"events":[{"type":"m.room.member","state_key":"@bob:example.com","event_id":"$bob-updated","sender":"@bob:example.com","origin_server_ts":21,"content":{"membership":"join","displayname":"Bobby","avatar_url":"mxc://example.com/new-avatar"}}]},
+                    "ephemeral":{"events":[{"type":"m.receipt","content":{"$second":{"m.read":{
+                        "@bob:example.com":{"ts":20,"thread_id":"main"},
+                        "@carol:example.com":{"ts":20},
+                        "@sender:example.com":{"ts":20}
+                    }}}}]}
+                }}}})
+                .to_string(),
+            )
+            .unwrap();
+        client
+            .sync_once(SyncSettings::default().token("first".to_owned()))
+            .await
+            .unwrap();
+        {
+            let locked = store.lock().await;
+            let info = locked.application.rooms.get(room_id).unwrap();
+            assert_eq!(info.get_thread(None).unwrap().len(), 2);
+            let member = &info.memberships[user_id!("@bob:example.com")];
+            assert_eq!(member.name(), "Bobby");
+            assert_eq!(
+                member.avatar_url.as_deref().map(|uri| uri.as_str()),
+                Some("mxc://example.com/new-avatar")
+            );
+            assert_eq!(
+                info.user_receipts[&ReceiptThread::Main][user_id!("@bob:example.com")],
+                "$second"
+            );
+            assert_eq!(
+                info.user_receipts[&ReceiptThread::Unthreaded][user_id!("@carol:example.com")],
+                "$second"
+            );
+        }
+        drop(worker);
+        drop(store);
+        drop(client);
+
+        // Reopen only the SDK store: no new /sync, ephemeral receipts, or remote history response.
+        let client = build_client().await.unwrap();
+        client.restore_session(session).await.unwrap();
+        let room = client.get_room(room_id).unwrap();
+        let restored_member = room
+            .get_member_no_sync(user_id!("@bob:example.com"))
+            .await
+            .unwrap()
+            .unwrap();
+        let restored_summary = member_summary(&restored_member);
+        assert_eq!(restored_summary.name(), "Bobby");
+        assert_eq!(
+            restored_summary.avatar_url.as_deref().map(|uri| uri.as_str()),
+            Some("mxc://example.com/new-avatar")
+        );
+        let stored = get_receipts_for_timeline_events(
+            &room,
+            events
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|event| {
+                    TimelineEvent::from_plaintext(Raw::from_json(
+                        serde_json::value::to_raw_value(event).unwrap(),
+                    ))
+                })
+                .collect(),
+        )
+        .await;
+        let mut info = RoomInfo::default();
+        let settings = crate::tests::mock_settings();
+        insert_msgs_and_receipts(stored, &mut info, &mut BTreeMap::default(), &settings);
+        assert_eq!(
+            info.user_receipts[&ReceiptThread::Main][user_id!("@bob:example.com")],
+            "$second"
+        );
+        assert_eq!(
+            info.user_receipts[&ReceiptThread::Unthreaded][user_id!("@carol:example.com")],
+            "$second"
+        );
+        assert_eq!(
+            info.user_receipts[&ReceiptThread::Unthreaded][user_id!("@sender:example.com")],
+            "$second"
+        );
+        assert_eq!(
+            info.user_receipts[&ReceiptThread::Thread(event_id!("$root").to_owned())]
+                [user_id!("@dave:example.com")],
+            "$root"
+        );
+        assert!(
+            info.user_receipts
+                .values()
+                .all(|users| !users.contains_key(user_id!("@private:example.com")))
+        );
+    }
+
+    #[tokio::test]
+    async fn connection_status_tracks_real_sync_failure_and_recovery() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (responses, receiver) = unbounded_channel::<(&'static str, &'static str)>();
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let _server = WorkerGuard(tokio::spawn(async move {
+            let mut requests = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut socket, _)) = accepted else { break };
+                        let receiver = receiver.clone();
+                        requests.spawn(async move {
+                            let mut bytes = [0u8; 8192];
+                            let size = socket.read(&mut bytes).await.unwrap_or(0);
+                            let request = String::from_utf8_lossy(&bytes[..size]);
+                            let (status, body) = if request.starts_with("GET /_matrix/client/v3/sync?") {
+                                match receiver.lock().await.recv().await {
+                                    Some(response) => response,
+                                    None => return,
+                                }
+                            } else if request.contains("/keys/upload") {
+                                ("200 OK", r#"{"one_time_key_counts":{}}"#)
+                            } else if request.contains("/keys/query") {
+                                ("200 OK", r#"{"device_keys":{},"failures":{}}"#)
+                            } else {
+                                ("404 Not Found", r#"{"errcode":"M_NOT_FOUND","error":"fixture"}"#)
+                            };
+                            let reply = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                            );
+                            let _ = socket.write_all(reply.as_bytes()).await;
+                        });
+                    },
+                    _ = requests.join_next(), if !requests.is_empty() => {},
+                }
+            }
+        }));
+        let client = Client::builder()
+            .homeserver_url(url)
+            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+            .request_config(RequestConfig::new().retry_limit(0))
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: matrix_sdk::SessionMeta {
+                    user_id: matrix_sdk::ruma::user_id!("@fixture:example.com").to_owned(),
+                    device_id: "FIXTURE".into(),
+                },
+                tokens: matrix_sdk::SessionTokens {
+                    access_token: "fixture-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let (status, mut observed) = watch::channel(SyncConnectionState::Connecting);
+        let _sync =
+            WorkerGuard(tokio::spawn(sync_forever(client, status, Duration::from_millis(1))));
+        assert_eq!(*observed.borrow_and_update(), SyncConnectionState::Connecting);
+        for (response, expected) in [
+            (("200 OK", r#"{"next_batch":"one","rooms":{}}"#), SyncConnectionState::Connected),
+            (
+                (
+                    "503 Service Unavailable",
+                    r#"{"errcode":"M_UNKNOWN","error":"fixture unavailable"}"#,
+                ),
+                SyncConnectionState::Disconnected,
+            ),
+            (("200 OK", r#"{"next_batch":"two","rooms":{}}"#), SyncConnectionState::Connected),
+        ] {
+            responses.send(response).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), observed.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(*observed.borrow_and_update(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_sync_results_do_not_publish_spurious_connection_changes() {
+        let (status, mut observed) = watch::channel(SyncConnectionState::Connecting);
+        publish_connection(&status, SyncConnectionState::Connected);
+        observed.changed().await.unwrap();
+        assert_eq!(*observed.borrow_and_update(), SyncConnectionState::Connected);
+        publish_connection(&status, SyncConnectionState::Connected);
+        assert!(!observed.has_changed().unwrap());
+    }
+
+    struct LogoutFixture {
+        worker: ClientWorker,
+        directory: std::path::PathBuf,
+        server: JoinHandle<()>,
+        logout_paths: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Drop for LogoutFixture {
+        fn drop(&mut self) {
+            self.server.abort();
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    async fn logout_fixture(response: &str) -> LogoutFixture {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let response = response.to_owned();
+        let logout_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = logout_paths.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 8192];
+                let size = stream.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..size]);
+                let first = request.lines().next().unwrap_or_default();
+                let is_logout = first.starts_with("POST /_matrix/client/v3/logout ");
+                let reply = if is_logout {
+                    captured.lock().unwrap().push(first.to_owned());
+                    response.clone()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into()
+                };
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        let client = Client::builder()
+            .homeserver_url(url)
+            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+            .request_config(RequestConfig::new().retry_limit(0))
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: matrix_sdk::SessionMeta {
+                    user_id: matrix_sdk::ruma::user_id!("@user:example.com").to_owned(),
+                    device_id: "TESTDEVICE".into(),
+                },
+                tokens: matrix_sdk::SessionTokens {
+                    access_token: "fixture-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "ode-logout-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut settings = crate::tests::mock_settings();
+        settings.session_json = directory.join("session.json");
+        settings.device_json = directory.join("device.json");
+        settings.sqlite_dir = directory.join("sqlite");
+        std::fs::create_dir_all(&settings.sqlite_dir).unwrap();
+        std::fs::write(settings.sqlite_dir.join("crypto"), "keep encryption keys").unwrap();
+        settings.unlock_for_test();
+        let session = client.matrix_auth().session().unwrap();
+        settings.write_session(session.clone()).unwrap();
+        std::fs::write(directory.join("other-account-session"), "other account token").unwrap();
+        LogoutFixture {
+            worker: ClientWorker {
+                initialized: false,
+                signed_out: false,
+                credentials_dirty: false,
+                settings,
+                client,
+                connection_status: watch::channel(SyncConnectionState::Connecting).0,
+                load_handle: None,
+                sync_handle: None,
+                token_handle: Some(tokio::spawn(std::future::pending())),
+                initial_handle: None,
+                unspawned_receipt_stream: None,
+                store: None,
+            },
+            directory,
+            server,
+            logout_paths,
+        }
+    }
+
+    fn logout_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn native_logout_revokes_only_current_session_and_preserves_encryption_and_other_accounts()
+     {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        fixture.worker.logout("@user:example.com".into()).await.unwrap();
+        let settings = fixture.worker.settings.clone();
+        assert!(!settings.session_json.exists());
+        assert!(settings.read_saved_device().is_some());
+        assert!(settings.sqlite_dir.join("crypto").exists());
+        assert!(fixture.directory.join("other-account-session").exists());
+        assert!(fixture.worker.signed_out);
+        assert!(fixture.worker.token_handle.is_none());
+        // Even a SaveTokens command queued before logout cannot recreate the session.
+        fixture.worker.save_tokens().await;
+        assert!(!settings.session_json.exists());
+        assert_eq!(fixture.logout_paths.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_logout_keeps_saved_session_and_token_persistence_for_retry() {
+        let mut fixture = logout_fixture(&logout_response(
+            "403 Forbidden",
+            r#"{"errcode":"M_FORBIDDEN","error":"fixture denial"}"#,
+        ))
+        .await;
+        assert!(fixture.worker.logout("@user:example.com".into()).await.is_err());
+        assert!(fixture.worker.settings.session_json.exists());
+        assert!(!fixture.worker.signed_out);
+        assert!(fixture.worker.token_handle.is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_token_persistence_retries_without_discarding_the_saved_credentials() {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        let path = fixture.worker.settings.session_json.clone();
+        let backup = fixture.directory.join("held-session");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        fixture.worker.save_tokens().await;
+        assert!(fixture.worker.credentials_dirty);
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&backup, &path).unwrap();
+        fixture.worker.save_tokens().await;
+        assert!(!fixture.worker.credentials_dirty);
+        let saved = fixture.worker.settings.read_session(&path).unwrap();
+        assert_eq!(saved.user_id(), fixture.worker.settings.user_id);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("fixture-token"));
+        fixture.worker.logout("@user:example.com".into()).await.unwrap();
+        fixture.worker.credentials_dirty = true;
+        fixture.worker.save_tokens().await;
+        assert!(!fixture.worker.credentials_dirty);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn expired_session_can_still_be_logged_out_locally() {
+        let mut fixture = logout_fixture(&logout_response(
+            "401 Unauthorized",
+            r#"{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}"#,
+        ))
+        .await;
+        fixture.worker.logout("@user:example.com".into()).await.unwrap();
+        assert!(!fixture.worker.settings.session_json.exists());
+        assert!(fixture.worker.signed_out);
+    }
+
+    #[tokio::test]
+    async fn logout_rejects_another_identity_before_revoking_or_deleting_session() {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        assert!(fixture.worker.logout("@other:example.com".into()).await.is_err());
+        assert!(fixture.worker.settings.session_json.exists());
+        assert!(fixture.logout_paths.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_native_connection_releases_the_store_while_sdk_client_still_exists() {
+        let program = crate::tests::mock_store().await;
+        let client = program.application.worker.client.clone();
+        let store = Arc::new(tokio::sync::Mutex::new(program));
+        let weak_store = Arc::downgrade(&store);
+        let (_receipt_tx, receipt_rx) = unbounded_channel();
+        let (_tx, rx) = unbounded_channel();
+        let mut worker = ClientWorker {
+            initialized: false,
+            signed_out: false,
+            credentials_dirty: false,
+            settings: crate::tests::mock_settings(),
+            client: client.clone(),
+            connection_status: watch::channel(SyncConnectionState::Connecting).0,
+            load_handle: None,
+            sync_handle: None,
+            token_handle: None,
+            initial_handle: None,
+            unspawned_receipt_stream: Some(receipt_rx),
+            store: None,
+        };
+        worker.init(store.clone()).await;
+        let connection = WorkerGuard(tokio::spawn(async move {
+            worker.work(rx).await;
+        }));
+        drop(store);
+        drop(connection);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while weak_store.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("SDK event contexts and worker tasks must not retain a disconnected account");
+        // Keeping this clone alive proves that the SDK itself holds only a weak store context.
+        assert!(!client.is_active());
     }
 }

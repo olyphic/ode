@@ -1,0 +1,275 @@
+.\" ode(5) manual page, mdoc(7) source.
+.Dd November 19, 2026
+.Dt ODE 5
+.Os
+.Sh NAME
+.Nm config.toml
+.Nd account and advanced settings for ode
+.Sh DESCRIPTION
+The native sign-in screen creates account profiles;
+editing configuration is optional.
+Configuration loads from
+.Pa $XDG_CONFIG_HOME/ode/config.toml ,
+falling back to
+.Pa ~/.config/ode/config.toml
+when
+.Ev XDG_CONFIG_HOME
+is unset or not absolute, on every platform.
+On macOS,
+.Pa ~/Library/Application Support/ode/config.toml
+loads afterward; on Windows,
+.Pa %APPDATA%\eode\econfig.toml
+loads afterward.
+Later values override earlier values; profiles and settings merge.
+Includes are relative to the directory of the file containing them.
+The
+.Fl C
+command-line option exclusively selects the parent of the
+.Pa ode
+directory and disables other discovery.
+.Pp
+TOML is preferred.
+.Pa config.json
+is read instead when no TOML file exists.
+Unknown settings, including retired Vim mappings, command aliases, window
+layouts, terminal cursor options, and theme tables, are ignored.
+Account editing preserves unrelated TOML fields.
+It updates only the highest-priority existing file, leaving lower files intact.
+Without existing configuration, first sign-in creates the XDG file
+on Linux/macOS,
+or the AppData file on Windows.
+Removed inherited accounts are excluded locally
+without editing their source file.
+.Sh TOP-LEVEL KEYS
+.Bl -tag -width Ds
+.It Sy profiles
+A table of named account profiles; see
+.Sx PROFILES .
+.It Sy default_profile
+The profile to select by default, unless a profile is selected with
+.Fl P
+or through the account picker.
+.It Sy include
+A list of additional configuration paths, absolute or relative to the
+configuration directory, supporting shell-variable and home-directory expansion.
+Later includes override earlier values and the main file.
+Directory includes load files ending in
+.Pa .toml
+in lexicographic order.
+Nested includes are ignored.
+.It Sy settings
+Global settings, overridden by each profile's settings.
+.It Sy dirs
+Global storage directories, overridden by each profile's dirs.
+.El
+.Sh PROFILES
+Profile names must start with an ASCII letter or digit and contain only ASCII
+letters, digits, periods, and hyphens.
+Each profile accepts these fields:
+.Bl -tag -width Ds
+.It Sy user_id
+The full Matrix user ID, such as
+.Dq @user:matrix.org .
+.It Sy url
+An optional homeserver URL overriding automatic discovery.
+.It Sy settings
+Per-profile settings with the same keys as
+.Sx SETTINGS .
+.It Sy dirs
+Per-profile directory overrides with the same keys as
+.Sx DIRECTORIES .
+.El
+.Pp
+Passwords and access tokens do not belong in the configuration file.
+Password and browser authentication run through the native sign-in screen.
+Saved tokens and device information are stored separately under the profile's
+data directory.
+Session tokens and private encryption records are encrypted using a per-account
+key held in the system credential store, or protected by an explicit local
+storage passphrase. Ordinary message and media caches are not encrypted by this
+setting. Logout retains local encryption keys and removes the saved session.
+.Bd -literal -offset indent
+[profiles.personal]
+user_id = "@user:matrix.org"
+
+[profiles.work]
+user_id = "@user:example.org"
+url = "https://matrix.example.org"
+
+[profiles.work.settings]
+default_markup = "plaintext"
+.Ed
+.Sh SETTINGS
+.Bl -tag -width Ds
+.It Sy security.provider
+The provider for new account keys:
+.Dq keyring
+(the default; macOS Keychain, Windows Credential Manager, or Linux Secret Service)
+or
+.Dq passphrase
+(an explicitly chosen storage passphrase, entered through the terminal UI).
+Set this under
+.Dq [settings.security]
+or
+.Dq [profiles.NAME.settings.security] .
+An existing account's vault retains its provider. ode never silently falls back
+to plaintext storage or replaces a missing account key.
+.It Sy default_markup
+Outgoing message interpretation:
+.Dq markdown
+(the default),
+.Dq html ,
+or
+.Dq plaintext .
+.It Sy default_room
+An optional room ID, alias, user ID, or known room name to open initially.
+The current view restored during an account switch takes precedence.
+.It Sy log_level
+Tracing filter for log files; defaults to
+.Dq off .
+The
+.Ev RUST_LOG
+environment variable takes precedence.
+.It Sy max_log_files
+Maximum retained log files; defaults to 7.
+.It Sy request_timeout
+Maximum time per request in seconds; defaults to 120.
+.It Sy sync_delay_ms
+Delay between sync requests in milliseconds; defaults to 250.
+.It Sy ssl_verify
+Verify server TLS certificates; defaults to true.
+.It Sy read_receipt_send
+Send public read receipts for viewed conversations; defaults to true.
+False uses private read receipts instead.
+.It Sy read_receipt_display
+Show other users' public read positions; defaults to true.
+.It Sy typing_notice_send
+Send typing notifications; defaults to true.
+.It Sy typing_notice_display
+Show typing notifications; defaults to true.
+.It Sy state_event_display
+Include supported state events in the conversation; defaults to true.
+.It Sy username_display
+Notification name style:
+.Dq username
+(the default),
+.Dq localpart ,
+or
+.Dq displayname .
+.It Sy users
+A table keyed by Matrix user ID with an optional
+.Sy name
+override for notifications.
+.It Sy rooms
+A table keyed by room ID, alias, or direct-message user ID, with optional
+.Sy name
+overrides.
+.It Sy proxy
+Proxy configuration; see
+.Sx PROXY .
+.It Sy notifications
+Notification configuration; see
+.Sx NOTIFICATIONS .
+.It Sy cache_policy
+Media-cache retention policy; see
+.Sx MEDIA CACHE .
+.El
+.Pp
+The historical
+.Sy read_receipt_trigger
+and
+.Sy send_on_enter
+fields are ignored; the native interface determines receipt timing and
+composer shortcuts.
+.Sh PROXY
+Omitting the proxy table uses system proxy settings.
+A
+.Sy url
+of an empty string disables proxying; otherwise supply a proxy URL.
+Optional
+.Sy auth
+and
+.Sy headers
+set Proxy-Authorization and additional proxy request headers.
+A profile proxy replaces the complete global proxy table, so credentials and
+headers are never inherited by a different profile proxy.
+.Bd -literal -offset indent
+[settings.proxy]
+url = "socks5://localhost:1080"
+.Ed
+.Sh NOTIFICATIONS
+Notifications are disabled by default.
+.Bl -tag -width Ds
+.It Sy enabled
+Enable notifications.
+.It Sy via
+.Dq bell ,
+.Dq desktop ,
+or
+.Dq desktop|bell .
+Desktop delivery requires a build with desktop support.
+.It Sy show_message
+Include message contents; defaults to true when the table is configured.
+.It Sy sound_hint
+Optional desktop notification sound hint.
+.El
+.Sh MEDIA CACHE
+Omitting
+.Sy cache_policy
+uses the SDK defaults: 400 MiB total, 20 MiB per entry, expiration after 60 days
+without access, and daily cleanup.
+Limits can be exceeded between cleanups.
+Providing a table replaces the complete policy; omitted fields remove the
+corresponding limit or periodic cleanup.
+Durations are represented by seconds and nanoseconds.
+.Bd -literal -offset indent
+[settings.cache_policy]
+max_cache_size = 419430400
+max_file_size = 20971520
+last_access_expiry = { secs = 5184000, nanos = 0 }
+cleanup_frequency = { secs = 86400, nanos = 0 }
+.Ed
+.Pp
+Images, generated video posters, and avatars share the selected profile's SDK
+media store.
+Cached previews are decoded media; this store is not an encrypted archive.
+Original playback files are private temporary files removed when released.
+.Sh DIRECTORIES
+Directory values support environment variables and
+.Ql ~
+expansion.
+.Bl -tag -width Ds
+.It Sy cache
+Defaults to
+.Pa ode
+inside the platform cache directory.
+.It Sy data
+Defaults to
+.Pa ode
+inside the platform data directory.
+.It Sy logs
+Defaults to
+.Pa logs
+inside the selected cache directory.
+.It Sy downloads
+Defaults to the platform Downloads directory, when available.
+.El
+.Pp
+Each profile's data directory contains
+.Pa profiles/NAME/session.json ,
+.Pa profiles/NAME/device.json ,
+and the
+.Pa profiles/NAME/sqlite
+SDK state and encryption store.
+The cache directory contains
+.Pa profiles/NAME/sqlite
+for the SDK media store.
+Only encrypted sessions in the data directory are supported.
+Plaintext sessions and legacy configuration-directory session files are not imported.
+.Sh APPEARANCE
+Appearance is selected through the native command palette: Auto follows the
+terminal palette, and Light or Dark provide explicit overrides.
+The retired theme, layout, aliases, macros, image-preview protocol, and Vim
+keybinding tables do not affect this interface.
+.Sh SEE ALSO
+.Xr ode 1

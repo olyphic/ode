@@ -1,3 +1,4 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 //! Code for converting composed messages into content to send to the homeserver.
 use std::sync::Arc;
 
@@ -212,24 +213,6 @@ pub fn text_to_message(
     RoomMessageEventContent::new(msg)
 }
 
-/// Returns `None` if `input` contains a non-text slash command.
-pub fn text_to_text_message_event_content(
-    input: String,
-    default_markup: MarkupFormat,
-) -> Option<TextMessageEventContent> {
-    let (rest, slash) = parse_slash_command(&input)
-        .unwrap_or_else(|_| (&input, SlashCommand::from(default_markup)));
-
-    let content = match slash {
-        SlashCommand::Html => TextMessageEventContent::html(rest, rest),
-        SlashCommand::Plaintext => TextMessageEventContent::plain(rest),
-        SlashCommand::Markdown => text_to_message_content(rest.into()),
-        _ => return None,
-    };
-
-    Some(content)
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -252,12 +235,12 @@ pub mod tests {
             "<p><a href=\"http://www.example.com\">www.example.com</a></p>\n"
         );
 
-        let input = "See docs (they're at https://iamb.chat)\n";
+        let input = "See docs (they're at https://example.org)\n";
         let content = text_to_message_content(input.into());
         assert_eq!(content.body, input);
         assert_eq!(
             content.formatted.unwrap().body,
-            "<p>See docs (they're at <a href=\"https://iamb.chat\">https://iamb.chat</a>)</p>\n"
+            "<p>See docs (they're at <a href=\"https://example.org\">https://example.org</a>)</p>\n"
         );
     }
 

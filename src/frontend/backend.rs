@@ -1,0 +1,4240 @@
+//! Matrix integration for the widget UI. The existing worker remains the single sync/cache owner.
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::FutureExt;
+use matrix_sdk::attachment::AttachmentConfig;
+use matrix_sdk::encryption::verification::{Verification, VerificationRequestState};
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+use matrix_sdk::ruma::OwnedUserId;
+use matrix_sdk::ruma::events::Mentions;
+use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::events::reaction::ReactionEventContent;
+use matrix_sdk::ruma::events::relation::Annotation;
+use matrix_sdk::ruma::events::room::member::MembershipState;
+use matrix_sdk::ruma::events::room::message::{AddMentions, ForwardThread, ReplyWithinThread};
+use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
+use matrix_sdk::ruma::room::RoomType;
+use matrix_sdk_crypto::{SasState, format_emojis};
+use opentui::app::{AppProxy, ProxyError};
+use tokio::sync::{Mutex, mpsc};
+use tokio::task::{JoinHandle, JoinSet};
+
+use super::model::*;
+use crate::base::{ChatStore, VerifyAction};
+use crate::message::{Message, MessageEvent, text_to_message};
+use crate::prelude::{
+    ApplicationSettings,
+    AsyncProgramStore,
+    Client,
+    EventId,
+    MatrixRoomState,
+    MediaSource,
+    OwnedEventId,
+    OwnedRoomId,
+    OwnedRoomOrAliasId,
+    ProgramStore,
+    ReceiptThread,
+    RoomId,
+};
+
+const PAGE_SIZE: usize = 200;
+const METHODS: [VerificationMethod; 1] = [VerificationMethod::SasV1];
+
+/// Keeps tasks alive for exactly as long as the frontend. Dropping the UI stops polling and commands.
+pub struct Backend {
+    pub tx: mpsc::UnboundedSender<Intent>,
+    tasks: Vec<JoinHandle<()>>,
+    command: Option<JoinHandle<()>>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Backend {
+    /// Release account media before returning from the chat or shutting down its runtime.
+    pub async fn shutdown(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        for task in &self.tasks {
+            task.abort();
+        }
+        for task in self.tasks.drain(..) {
+            let _ = task.await;
+        }
+        if let Some(command) = self.command.take() {
+            let _ = command.await;
+        }
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Selection {
+    view: Option<ViewKey>,
+    limit: usize,
+}
+
+pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: AppProxy) -> Backend {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
+    let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
+    let connection_task = tokio::spawn({
+        let store = store.clone();
+        let proxy = proxy.clone();
+        async move {
+            let status = store.lock().await.application.worker.connection_status.clone();
+            forward_connection(status, proxy).await;
+        }
+    });
+    let snapshot_task = tokio::spawn({
+        let store = store.clone();
+        let selection = selection.clone();
+        let proxy = proxy.clone();
+        async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(300));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut previous = None;
+            loop {
+                interval.tick().await;
+                let (view, limit) = {
+                    let selection = selection.lock().await;
+                    (selection.view.clone(), selection.limit)
+                };
+                let (snapshot, error, bell) = {
+                    let mut locked = store.lock().await;
+                    let error = locked.application.draw_error.take();
+                    let bell = std::mem::take(&mut locked.application.ring_bell);
+                    (snapshot(&locked, view, limit), error, bell)
+                };
+                if bell {
+                    let _ = proxy.post(|cx| {
+                        let _ = cx.session().write(b"\x07");
+                    });
+                }
+                if let Some(error) = error &&
+                    !deliver(&proxy, BackendEvent::Notice(error)).await
+                {
+                    return;
+                }
+                if previous.as_ref() != Some(&snapshot) {
+                    match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
+                        Ok(()) => previous = Some(snapshot),
+                        Err(ProxyError::Closed) => return,
+                        Err(ProxyError::Full) => {},
+                    }
+                }
+            }
+        }
+    });
+    let command_task = tokio::spawn(async move {
+        let client = store.lock().await.application.worker.client.clone();
+        let recovery = super::recovery_backend::Service::start(client.clone(), proxy.clone());
+        let media = super::media::Service::start(client.clone(), proxy.clone());
+        let mut video = super::video::Service::start(client.clone(), proxy.clone());
+        let mut pending = JoinSet::new();
+        // Preserve click order even when consecutive tag requests have different network latency.
+        let (favorite_tx, mut favorite_rx) = mpsc::unbounded_channel::<(String, bool)>();
+        pending.spawn({
+            let client = client.clone();
+            let store = store.clone();
+            let proxy = proxy.clone();
+            async move {
+                while let Some((id, value)) = favorite_rx.recv().await {
+                    if let Err(error) = favorite(&client, &store, &id, value).await &&
+                        !deliver(&proxy, BackendEvent::Notice(error)).await
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let (toggle_tx, mut toggle_rx) = mpsc::unbounded_channel::<(ViewKey, String, String)>();
+        pending.spawn({
+            let client = client.clone();
+            let store = store.clone();
+            let settings = settings.clone();
+            let proxy = proxy.clone();
+            async move {
+                while let Some((view, event, emoji)) = toggle_rx.recv().await {
+                    let result = std::panic::AssertUnwindSafe(toggle_reaction(
+                        &client, &store, &settings, &view, &event, &emoji,
+                    ))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err("Could not update this reaction. Try again.".into()));
+                    if !deliver(&proxy, BackendEvent::ReactionToggled {
+                        view,
+                        event,
+                        emoji,
+                        result,
+                    })
+                    .await
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let mut pending_sends = HashMap::new();
+        let mut typing_sent = HashMap::<String, Instant>::new();
+        {
+            let commands = async {
+                loop {
+                    let intent = tokio::select! {
+                        intent = rx.recv() => match intent { Some(intent) => intent, None => break },
+                        result = pending.join_next_with_id(), if !pending.is_empty() => {
+                            match result {
+                                Some(Ok((id, ()))) => { pending_sends.remove(&id); },
+                                Some(Err(error)) => {
+                                    let message = format!("Matrix task failed: {error}");
+                                    let event = if let Some(nonce) = pending_sends.remove(&error.id()) {
+                                        BackendEvent::Sent { nonce, result: Err(message) }
+                                    } else {
+                                        BackendEvent::Notice(message)
+                                    };
+                                    if !deliver(&proxy, event).await { return; }
+                                },
+                                None => {},
+                            }
+                            continue;
+                        },
+                    };
+                    let immediate = match intent {
+                        Intent::LoadVideoPoster {
+                            room,
+                            event,
+                            video: attachment,
+                            allow_download,
+                        } => {
+                            if let Err(error) = video.request_poster(
+                                room.clone(),
+                                event.clone(),
+                                attachment.clone(),
+                                allow_download,
+                            ) {
+                                deliver(&proxy, BackendEvent::VideoPosterLoaded {
+                                    room,
+                                    event,
+                                    video: attachment,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::LoadVideo { room, event, video: attachment } => {
+                            if let Err(error) =
+                                video.request(room.clone(), event.clone(), attachment.clone())
+                            {
+                                deliver(&proxy, BackendEvent::VideoLoaded {
+                                    room,
+                                    event,
+                                    video: attachment,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::ToggleReaction { view, event, emoji } => {
+                            if let Err(error) = toggle_tx.send((view, event, emoji)) {
+                                let (view, event, emoji) = error.0;
+                                deliver(&proxy, BackendEvent::ReactionToggled {
+                                    view,
+                                    event,
+                                    emoji,
+                                    result: Err(
+                                        "Reactions are unavailable. Reconnect and try again."
+                                            .into(),
+                                    ),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::Favorite { room, favorite } => {
+                            Some(favorite_tx.send((room, favorite)).map_err(|_| {
+                                "Favorites are unavailable. Reconnect and try again.".into()
+                            }))
+                        },
+                        Intent::LoadImage { room, event, image } => {
+                            if let Err(error) =
+                                media.load(room.clone(), event.clone(), image.clone())
+                            {
+                                deliver(&proxy, BackendEvent::ImageLoaded {
+                                    room,
+                                    event,
+                                    image,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::LoadAvatar { uri } => {
+                            if let Err(error) = media.load_avatar(uri.clone()) {
+                                deliver(&proxy, BackendEvent::AvatarLoaded {
+                                    uri,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::LoadFullImage { room, event, image } => {
+                            if let Err(error) =
+                                media.load_full(room.clone(), event.clone(), image.clone())
+                            {
+                                deliver(&proxy, BackendEvent::FullImageLoaded {
+                                    room,
+                                    event,
+                                    image,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::View(view) => {
+                            let mut selection = selection.lock().await;
+                            selection.view = Some(view.clone());
+                            selection.limit = PAGE_SIZE;
+                            drop(selection);
+                            Some(request_history(&store, &view, true).await)
+                        },
+                        Intent::LoadMore(view) => {
+                            let mut selection = selection.lock().await;
+                            if selection.view.as_ref() == Some(&view) {
+                                selection.limit = selection.limit.saturating_add(PAGE_SIZE);
+                            }
+                            drop(selection);
+                            Some(request_history(&store, &view, false).await)
+                        },
+                        Intent::Focus(focused) => {
+                            store.lock().await.application.focused = focused;
+                            Some(Ok(()))
+                        },
+                        Intent::Read(view) => Some(mark_read(&store, &settings, &view).await),
+                        Intent::CheckRecovery => {
+                            if recovery.check().is_err() {
+                                deliver(
+                            &proxy,
+                            BackendEvent::RecoveryStatus(RecoveryStatus::Unavailable(
+                                "Encryption recovery is unavailable. Reconnect and try again."
+                                    .into(),
+                            )),
+                        )
+                        .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::Recover(key) => {
+                            if recovery.recover(key).is_err() {
+                                deliver(
+                            &proxy,
+                            BackendEvent::RecoveryFinished(Err(
+                                "Encryption recovery is unavailable. Reconnect and try again."
+                                    .into(),
+                            )),
+                        )
+                        .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::Typing(view) => {
+                            if settings.tunables.typing_notice_send &&
+                                typing_sent
+                                    .get(&view.room)
+                                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
+                            {
+                                typing_sent.insert(view.room.clone(), Instant::now());
+                                let client = client.clone();
+                                pending.spawn(async move {
+                                    if let Ok(room) = room(&client, &view.room) {
+                                        let _ = room.typing_notice(true).await;
+                                    }
+                                });
+                            }
+                            Some(Ok(()))
+                        },
+                        intent => {
+                            let nonce = match &intent {
+                                Intent::Send { nonce, .. } => Some(*nonce),
+                                _ => None,
+                            };
+                            let client = client.clone();
+                            let store = store.clone();
+                            let settings = settings.clone();
+                            let proxy = proxy.clone();
+                            let task = pending.spawn(async move {
+                                execute(intent, client, store, settings, proxy).await;
+                            });
+                            if let Some(nonce) = nonce {
+                                pending_sends.insert(task.id(), nonce);
+                            }
+                            None
+                        },
+                    };
+                    if let Some(Err(error)) = immediate &&
+                        !deliver(&proxy, BackendEvent::Notice(error)).await
+                    {
+                        return;
+                    }
+                }
+            };
+            tokio::pin!(commands);
+            tokio::select! {
+                biased;
+                _ = &mut shutdown_rx => {},
+                _ = &mut commands => {},
+            }
+        }
+        pending.abort_all();
+        while pending.join_next().await.is_some() {}
+        video.shutdown().await;
+    });
+    Backend {
+        tx,
+        tasks: vec![snapshot_task, connection_task],
+        command: Some(command_task),
+        shutdown: Some(shutdown_tx),
+    }
+}
+
+async fn forward_connection(
+    mut status: tokio::sync::watch::Receiver<crate::worker::SyncConnectionState>,
+    proxy: AppProxy,
+) {
+    loop {
+        let current = match *status.borrow_and_update() {
+            crate::worker::SyncConnectionState::Connecting => ConnectionStatus::Connecting,
+            crate::worker::SyncConnectionState::Connected => ConnectionStatus::Connected,
+            crate::worker::SyncConnectionState::Disconnected => ConnectionStatus::Disconnected,
+        };
+        if !deliver(&proxy, BackendEvent::ConnectionStatus(current)).await {
+            return;
+        }
+        if status.changed().await.is_err() {
+            let _ = deliver(&proxy, BackendEvent::ConnectionStatus(ConnectionStatus::Disconnected))
+                .await;
+            return;
+        }
+    }
+}
+
+async fn execute(
+    intent: Intent,
+    client: Client,
+    store: AsyncProgramStore,
+    settings: ApplicationSettings,
+    proxy: AppProxy,
+) {
+    let result = match intent {
+        Intent::CheckUploadLimit { owner } => {
+            let result = super::upload_limits::maximum(&client).await;
+            deliver(&proxy, BackendEvent::UploadLimit { owner, result }).await;
+            return;
+        },
+        Intent::RetryQueued { view, transaction_id } => {
+            let action = QueueAction::Retry;
+            let result =
+                queue_action(&client, &store, &settings, &view, &transaction_id, action).await;
+            deliver(&proxy, BackendEvent::QueueActionFinished {
+                view,
+                transaction_id,
+                action,
+                result,
+            })
+            .await;
+            return;
+        },
+        Intent::CancelQueued { view, transaction_id } => {
+            let action = QueueAction::Cancel;
+            let result =
+                queue_action(&client, &store, &settings, &view, &transaction_id, action).await;
+            deliver(&proxy, BackendEvent::QueueActionFinished {
+                view,
+                transaction_id,
+                action,
+                result,
+            })
+            .await;
+            return;
+        },
+        Intent::OpenVideoExternally { room, event, video, file, owner } => {
+            let result =
+                open_video_externally(&client, &store, &settings, &room, &event, video, file).await;
+            deliver(&proxy, BackendEvent::VideoExternalOpened { room, event, owner, result }).await;
+            return;
+        },
+        Intent::Logout => {
+            match super::logout_backend::logout(&store, &settings).await {
+                Ok(()) => {
+                    deliver(&proxy, BackendEvent::LoggedOut).await;
+                },
+                Err(_) => {
+                    deliver(&proxy, BackendEvent::LogoutFailed).await;
+                },
+            }
+            return;
+        },
+        Intent::Send { view, text, reply, edit, nonce } => {
+            let result = send(&client, &store, &settings, &view, text, reply, edit).await;
+            deliver(&proxy, BackendEvent::Sent { nonce, result }).await;
+            return;
+        },
+        Intent::React { view, event, emoji } => {
+            react(&client, &store, &settings, &view, event, emoji).await
+        },
+        Intent::Join(alias) => {
+            match join(&client, &alias).await {
+                Ok(room) => {
+                    deliver(&proxy, BackendEvent::Joined(room)).await;
+                    Ok(())
+                },
+                Err(error) => Err(error),
+            }
+        },
+        Intent::AcceptInvite(id) => {
+            match room(&client, &id).and_then(|room| {
+                if room.state() == MatrixRoomState::Invited {
+                    Ok(room)
+                } else {
+                    Err("This invitation is no longer pending".into())
+                }
+            }) {
+                Ok(room) => {
+                    match room.join().await {
+                        Ok(()) => {
+                            deliver(&proxy, BackendEvent::Joined(id)).await;
+                            Ok(())
+                        },
+                        Err(error) => Err(error.to_string()),
+                    }
+                },
+                Err(error) => Err(error),
+            }
+        },
+        Intent::Upload { view, path } => upload(&client, &view, path).await,
+        Intent::Download { view, event } => {
+            match download(&client, &store, &settings, &view, &event).await {
+                Ok(path) => {
+                    deliver(
+                        &proxy,
+                        BackendEvent::Notice(format!("Attachment saved to {}", path.display())),
+                    )
+                    .await;
+                    let saved = path.clone();
+                    match tokio::task::spawn_blocking(move || open::that(path)).await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => {
+                            Err(format!("Saved to {}; could not open it: {error}", saved.display()))
+                        },
+                        Err(error) => {
+                            Err(format!("Saved to {}; opening failed: {error}", saved.display()))
+                        },
+                    }
+                },
+                Err(error) => Err(error),
+            }
+        },
+        Intent::Verify { id, action } => verify(&store, &id, action).await,
+        Intent::RequestVerification => request_verification(&client, &store).await,
+        Intent::View(_) |
+        Intent::ToggleReaction { .. } |
+        Intent::Favorite { .. } |
+        Intent::LoadImage { .. } |
+        Intent::LoadAvatar { .. } |
+        Intent::LoadFullImage { .. } |
+        Intent::LoadVideo { .. } |
+        Intent::LoadVideoPoster { .. } |
+        Intent::LoadMore(_) |
+        Intent::Focus(_) |
+        Intent::Read(_) |
+        Intent::Typing(_) |
+        Intent::CheckRecovery |
+        Intent::Recover(_) => unreachable!("handled by the coordinator"),
+    };
+    if let Err(error) = result {
+        deliver(&proxy, BackendEvent::Notice(error)).await;
+    }
+}
+
+/// Command outcomes must survive temporary backpressure: losing Sent would strand a recoverable draft.
+pub(super) async fn deliver(proxy: &AppProxy, event: BackendEvent) -> bool {
+    loop {
+        match proxy.send(event.clone()) {
+            Ok(()) => return true,
+            Err(ProxyError::Closed) => return false,
+            Err(ProxyError::Full) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+fn room(client: &Client, id: &str) -> Result<matrix_sdk::Room, String> {
+    let id: OwnedRoomId = id.try_into().map_err(|error| format!("Invalid room: {error}"))?;
+    client
+        .get_room(&id)
+        .ok_or_else(|| "This room is no longer available".into())
+}
+
+fn favorite_tag(tags: Option<&Tags>) -> TagInfo {
+    tags.and_then(|tags| tags.get(&TagName::Favorite))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn update_favorite(tags: &mut Option<Tags>, favorite: bool, info: TagInfo) {
+    if favorite {
+        tags.get_or_insert_with(Tags::new).insert(TagName::Favorite, info);
+    } else if let Some(tags) = tags {
+        tags.remove(&TagName::Favorite);
+    }
+}
+
+async fn favorite(
+    client: &Client,
+    store: &AsyncProgramStore,
+    id: &str,
+    favorite: bool,
+) -> Result<(), String> {
+    let room = room(client, id)?;
+    let tag = {
+        let locked = store.lock().await;
+        favorite_tag(
+            locked
+                .application
+                .rooms
+                .get(room.room_id())
+                .and_then(|info| info.tags.as_ref()),
+        )
+    };
+    // set_is_favourite also removes m.low_priority; touching the one tag preserves all other tags.
+    if favorite {
+        room.set_tag(TagName::Favorite, tag.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+    } else {
+        room.remove_tag(TagName::Favorite)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
+        update_favorite(&mut info.tags, favorite, tag);
+    }
+    Ok(())
+}
+
+fn space_children(space: &crate::base::SpaceInfo, visible: &HashSet<String>) -> Vec<String> {
+    let mut children: Vec<_> = space
+        .children
+        .iter()
+        .filter(|(id, (child, _))| !child.via.is_empty() && visible.contains(id.as_str()))
+        .collect();
+    children.sort_by(|(a_id, (a, a_time)), (b_id, (b, b_time))| {
+        match (a.order.as_ref(), b.order.as_ref()) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a_time.cmp(b_time))
+        .then_with(|| a_id.cmp(b_id))
+    });
+    children.into_iter().map(|(id, _)| id.to_string()).collect()
+}
+
+async fn request_history(
+    store: &AsyncProgramStore,
+    view: &ViewKey,
+    members: bool,
+) -> Result<(), String> {
+    let id: OwnedRoomId = view
+        .room
+        .as_str()
+        .try_into()
+        .map_err(|error| format!("Invalid room: {error}"))?;
+    let mut locked = store.lock().await;
+    let app = &mut locked.application;
+    // Invalidate the old visible-room marker until the new view reports itself read.
+    if members {
+        app.draw_curr = Some(Instant::now());
+    }
+    if app
+        .worker
+        .client
+        .get_room(&id)
+        .is_none_or(|room| room.state() != MatrixRoomState::Joined)
+    {
+        return Ok(());
+    }
+    if members {
+        app.need_load.need_members(id.clone());
+    }
+    app.need_load.need_messages(id.clone());
+    if let Some(root) = &view.thread {
+        let event: OwnedEventId = root
+            .as_str()
+            .try_into()
+            .map_err(|error| format!("Invalid thread: {error}"))?;
+        app.need_load.need_message(id, event);
+    }
+    Ok(())
+}
+
+fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapshot {
+    let app = &store.application;
+    let dms: HashSet<_> = app.sync_info.dms().collect();
+    let mut rooms: Vec<_> = app
+        .worker
+        .client
+        .rooms()
+        .into_iter()
+        .filter(|room| matches!(room.state(), MatrixRoomState::Joined | MatrixRoomState::Invited))
+        .map(|room| {
+            let kind = if room.state() == MatrixRoomState::Invited {
+                RoomKind::Invite
+            } else if room.room_type() == Some(RoomType::Space) {
+                RoomKind::Space
+            } else if dms.contains(room.room_id()) {
+                RoomKind::Direct
+            } else {
+                RoomKind::Room
+            };
+            RoomItem {
+                id: room.room_id().to_string(),
+                name: app
+                    .rooms
+                    .get(room.room_id())
+                    .and_then(|info| info.name.clone())
+                    .or_else(|| room.cached_display_name().map(|name| name.to_string()))
+                    .unwrap_or_else(|| room.room_id().to_string()),
+                kind,
+                avatar_url: if kind == RoomKind::Space {
+                    room.avatar_url().map(|uri| uri.to_string())
+                } else {
+                    None
+                },
+                unread: room.num_unread_messages(),
+                topic: room.topic().unwrap_or_default(),
+                members: room.joined_members_count(),
+                favorite: app
+                    .rooms
+                    .get(room.room_id())
+                    .and_then(|info| info.tags.as_ref())
+                    .is_some_and(|tags| tags.contains_key(&TagName::Favorite)),
+                space_children: Vec::new(),
+            }
+        })
+        .collect();
+    let visible: HashSet<_> = rooms.iter().map(|room| room.id.clone()).collect();
+    for room in &mut rooms {
+        if let Some(space) = <&RoomId>::try_from(room.id.as_str())
+            .ok()
+            .and_then(|id| app.spaces.get(id))
+        {
+            room.space_children = space_children(space, &visible);
+        }
+    }
+    rooms.sort_by(|a, b| {
+        room_order(a.kind)
+            .cmp(&room_order(b.kind))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut snapshot = Snapshot { rooms, view: view.clone(), ..Default::default() };
+    snapshot.verifications = app.verifications.values().map(verification_item).collect();
+    snapshot.verifications.sort_by(|a, b| a.id.cmp(&b.id));
+    let Some(view) = view else { return snapshot };
+    let Ok(id) = <&RoomId>::try_from(view.room.as_str()) else {
+        return snapshot;
+    };
+    let Some(info) = app.rooms.get(id) else {
+        return snapshot;
+    };
+    let thread = view.thread.as_deref().and_then(|id| <&EventId>::try_from(id).ok());
+    if let Some(messages) = info.get_thread(thread) {
+        let count = messages.len();
+        snapshot.messages = messages
+            .values()
+            .skip(count.saturating_sub(limit))
+            .map(|message| message_item(message, info, &app.settings))
+            .collect();
+        snapshot.can_load_more = count > limit || !info.reached_timeline_start;
+    } else {
+        snapshot.can_load_more = !info.reached_timeline_start;
+    }
+    if let Some(root) = thread.and_then(|event| info.get_event(event)) {
+        snapshot.messages.insert(0, message_item(root, info, &app.settings));
+    }
+    if app.settings.tunables.read_receipt_display {
+        project_read_receipts(&mut snapshot.messages, info, thread, &app.settings.user_id);
+    }
+    snapshot.members = info
+        .memberships
+        .values()
+        .filter(|member| member.membership == MembershipState::Join)
+        .map(|member| format!("{}  {}", member.name(), member.user_id))
+        .collect();
+    snapshot.members.sort_by_key(|member| member.to_lowercase());
+    snapshot.member_suggestions = info
+        .memberships
+        .values()
+        .filter(|member| member.membership == MembershipState::Join)
+        .map(|member| {
+            MemberItem {
+                user_id: member.user_id.to_string(),
+                display_name: member.name().to_owned(),
+                avatar_url: member.avatar_url.as_ref().map(ToString::to_string),
+            }
+        })
+        .collect();
+    snapshot.member_suggestions.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+    if let Some((received, users)) = &info.users_typing &&
+        app.settings.tunables.typing_notice_display &&
+        received.elapsed() < Duration::from_secs(8)
+    {
+        let names: Vec<_> = users
+            .iter()
+            .filter(|user| **user != app.settings.user_id)
+            .map(|user| {
+                info.memberships
+                    .get(user)
+                    .map(|member| member.name())
+                    .unwrap_or_else(|| user.localpart())
+            })
+            .collect();
+        if !names.is_empty() {
+            snapshot.typing = format!(
+                "{} {} typing…",
+                names.join(", "),
+                if names.len() == 1 { "is" } else { "are" }
+            );
+        }
+    }
+    snapshot
+}
+
+fn room_order(kind: RoomKind) -> u8 {
+    match kind {
+        RoomKind::Invite => 0,
+        RoomKind::Direct => 1,
+        RoomKind::Room => 2,
+        RoomKind::Space => 3,
+    }
+}
+
+/// Public receipts describe a read-up-to position, including known positions outside this page.
+/// Unknown anchors (including hidden relation events) provide no evidence for a display position.
+fn project_read_receipts(
+    items: &mut [MessageItem],
+    info: &crate::base::RoomInfo,
+    thread: Option<&EventId>,
+    own_user: &matrix_sdk::ruma::UserId,
+) {
+    let mut eligible = Vec::new();
+    if let Some(root) = thread.and_then(|root| info.get_event(root)) &&
+        let Some(event) = root.event.event_id() &&
+        let Some(key) = info.get_message_key(event)
+    {
+        eligible.push((event, key));
+    }
+    if let Some(messages) = info.get_thread(thread) {
+        eligible.extend(
+            messages
+                .iter()
+                .filter_map(|(key, message)| message.event.event_id().map(|event| (event, key))),
+        );
+    }
+    let positions: HashMap<_, _> = eligible
+        .iter()
+        .enumerate()
+        .map(|(index, (event, _))| (event.as_str(), index))
+        .collect();
+    // Unthreaded receipts cover all room timelines. Project their globally known anchor onto this
+    // view, rather than requiring the anchor itself to be a member of this thread.
+    let mut chronological: Vec<_> =
+        eligible.iter().enumerate().map(|(rank, (_, key))| (*key, rank)).collect();
+    chronological.sort_by_key(|(key, _)| *key);
+    let mut farthest = 0;
+    for (_, rank) in &mut chronological {
+        farthest = farthest.max(*rank);
+        *rank = farthest;
+    }
+    let scoped = thread.map_or(ReceiptThread::Main, |root| ReceiptThread::Thread(root.to_owned()));
+    let mut readers = HashMap::<&matrix_sdk::ruma::UserId, usize>::new();
+    for (category, receipts) in &info.user_receipts {
+        if *category != scoped && *category != ReceiptThread::Unthreaded {
+            continue;
+        }
+        for (user, anchor) in receipts {
+            if user == own_user {
+                continue;
+            }
+            let position = if *category == ReceiptThread::Unthreaded {
+                info.get_message_key(anchor).and_then(|anchor| {
+                    let count = chronological.partition_point(|(key, _)| *key <= anchor);
+                    count.checked_sub(1).map(|index| chronological[index].1)
+                })
+            } else {
+                positions.get(anchor.as_str()).copied()
+            };
+            if let Some(position) = position {
+                readers
+                    .entry(user)
+                    .and_modify(|old| *old = (*old).max(position))
+                    .or_insert(position);
+            }
+        }
+    }
+    let mut readers: Vec<_> = readers
+        .into_iter()
+        .map(|(user, rank)| {
+            let display_name = info
+                .display_names
+                .get(user)
+                .map(|name| name.into_owned())
+                .or_else(|| info.memberships.get(user).map(|member| member.name().to_owned()))
+                .unwrap_or_else(|| user.localpart().to_owned());
+            (rank, MemberItem {
+                user_id: user.to_string(),
+                display_name,
+                avatar_url: info
+                    .memberships
+                    .get(user)
+                    .and_then(|member| member.avatar_url.as_ref())
+                    .map(ToString::to_string),
+            })
+        })
+        .collect();
+    readers.sort_by_key(|reader| std::cmp::Reverse(reader.0));
+    let mut markers = HashMap::<usize, Vec<MemberItem>>::new();
+    for (rank, user) in &readers {
+        markers.entry(*rank).or_default().push(user.clone());
+    }
+    for users in markers.values_mut() {
+        users.sort_by_key(|user| (user.display_name.to_lowercase(), user.user_id.clone()));
+    }
+    let mut cumulative = BTreeMap::new();
+    let mut readers = readers.into_iter().peekable();
+    for item in items.iter_mut().rev() {
+        item.read_markers.clear();
+        item.read_by.clear();
+        if item.pending {
+            continue;
+        }
+        let Some(rank) = item.id.as_deref().and_then(|id| positions.get(id)).copied() else {
+            continue;
+        };
+        while readers.peek().is_some_and(|(position, _)| *position >= rank) {
+            let (_, user) = readers.next().expect("peeked reader");
+            cumulative.insert((user.display_name.to_lowercase(), user.user_id.clone()), user);
+        }
+        item.read_by = cumulative.values().cloned().collect();
+        item.read_markers = markers.remove(&rank).unwrap_or_default();
+    }
+}
+
+fn message_item(
+    message: &Message,
+    info: &crate::base::RoomInfo,
+    settings: &ApplicationSettings,
+) -> MessageItem {
+    let event = message.event.event_id();
+    let mut reactions = BTreeMap::<String, BTreeMap<OwnedUserId, MemberItem>>::new();
+    if let Some(items) = event.and_then(|event| info.reactions.get(event)) {
+        for (emoji, user, _) in items.values() {
+            let name = info
+                .display_names
+                .get(user)
+                .map(|name| name.into_owned())
+                .or_else(|| info.memberships.get(user).map(|member| member.name().to_owned()))
+                .unwrap_or_else(|| user.localpart().to_owned());
+            reactions
+                .entry(emoji.clone())
+                .or_default()
+                .entry(user.clone())
+                .or_insert_with(|| {
+                    MemberItem {
+                        user_id: user.to_string(),
+                        display_name: name,
+                        avatar_url: info
+                            .memberships
+                            .get(user)
+                            .and_then(|member| member.avatar_url.as_ref())
+                            .map(ToString::to_string),
+                    }
+                });
+        }
+    }
+    let reaction_details: Vec<_> = reactions
+        .into_iter()
+        .map(|(emoji, users)| {
+            let own = users.contains_key(&settings.user_id);
+            let mut users: Vec<_> = users.into_values().collect();
+            users.sort_by(|a, b| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+                    .then_with(|| a.user_id.cmp(&b.user_id))
+            });
+            ReactionItem { emoji, count: users.len(), own, users }
+        })
+        .collect();
+    MessageItem {
+        id: event.map(ToString::to_string),
+        sender: info
+            .display_names
+            .get(&message.sender)
+            .map(|name| name.into_owned())
+            .unwrap_or_else(|| message.sender.localpart().to_owned()),
+        sender_id: message.sender.to_string(),
+        time: message.timestamp.show_datetime(),
+        timestamp_ms: Some(i64::from(message.timestamp.0.0)),
+        groupable: matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
+        body: message_body(&message.event),
+        own: message.sender == settings.user_id,
+        pending: matches!(message.event, MessageEvent::Local(..)),
+        send_queue: if let Some(transaction) = message.event.local_transaction_id() {
+            let state = info.local_send.get(transaction);
+            Some(SendQueueItem {
+                transaction_id: transaction.to_string(),
+                error: state.and_then(|state| state.error.clone()),
+                recoverable: state.is_none_or(|state| state.recoverable),
+                upload: state.and_then(|state| state.upload.clone()),
+            })
+        } else {
+            None
+        },
+        has_attachment: attachment(&message.event).is_some(),
+        image: super::media::attachment(&message.event),
+        full_image: super::media::original_attachment(&message.event),
+        video: super::video::attachment(&message.event),
+        reactions: reaction_details
+            .iter()
+            .map(|reaction| (reaction.emoji.clone(), reaction.count))
+            .collect(),
+        reaction_details,
+        read_markers: Vec::new(),
+        read_by: Vec::new(),
+        replies: event
+            .and_then(|event| info.get_thread(Some(event)))
+            .map_or(0, |messages| messages.len()),
+    }
+}
+
+fn message_body(event: &MessageEvent) -> String {
+    use matrix_sdk::ruma::events::room::message::MessageType;
+    // ode's body() intentionally leaves media names to its HTML renderer. Native widgets need them here.
+    let attachment = match event.msgtype() {
+        Some(MessageType::Image(content)) => Some(format!("[Image: {}]", content.filename())),
+        Some(MessageType::File(content)) => Some(format!("[File: {}]", content.filename())),
+        Some(MessageType::Audio(content)) => Some(format!("[Audio: {}]", content.filename())),
+        Some(MessageType::Video(content)) => Some(format!("[Video: {}]", content.filename())),
+        _ => None,
+    };
+    let body = event.body();
+    match attachment {
+        Some(attachment) if body.is_empty() => attachment,
+        Some(attachment) => format!("{body}\n{attachment}"),
+        None => body.into_owned(),
+    }
+}
+
+/// Copies media metadata out of the cache; the SDK owns encrypted media decryption.
+fn attachment(event: &MessageEvent) -> Option<(MediaSource, String)> {
+    use matrix_sdk::ruma::events::room::message::MessageType;
+    if let MessageEvent::Sticker(event) = event {
+        return Some((event.content.source.clone().into(), event.content.body.clone()));
+    }
+    let (source, filename) = match event.msgtype()? {
+        MessageType::Audio(content) => (&content.source, content.filename()),
+        MessageType::File(content) => (&content.source, content.filename()),
+        MessageType::Image(content) => (&content.source, content.filename()),
+        MessageType::Video(content) => (&content.source, content.filename()),
+        _ => return None,
+    };
+    Some((source.clone(), filename.to_owned()))
+}
+
+async fn download(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+    event: &str,
+) -> Result<std::path::PathBuf, String> {
+    let directory = settings.dirs.downloads.clone().ok_or("No download directory configured")?;
+    let room: &RoomId = view
+        .room
+        .as_str()
+        .try_into()
+        .map_err(|error| format!("Invalid room: {error}"))?;
+    let event: &EventId = event.try_into().map_err(|error| format!("Invalid message: {error}"))?;
+    let (source, filename) = {
+        let locked = store.lock().await;
+        locked
+            .application
+            .rooms
+            .get(room)
+            .and_then(|info| info.get_event(event))
+            .and_then(|message| attachment(&message.event))
+            .ok_or("This message has no downloadable attachment")?
+    };
+    let request = MediaRequestParameters { source, format: MediaFormat::File };
+    let bytes = client
+        .media()
+        .get_media_content(&request, true)
+        .await
+        .map_err(|error| error.to_string())?;
+    tokio::task::spawn_blocking(move || save_download(&directory, &filename, &bytes))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn safe_filename(name: &str) -> String {
+    let mut safe = String::new();
+    for character in name.chars() {
+        let character = if character.is_control() || "/\\:*?\"<>|".contains(character) {
+            '_'
+        } else {
+            character
+        };
+        if safe.len() + character.len_utf8() > 200 {
+            break;
+        }
+        safe.push(character);
+    }
+    let safe = safe.trim().trim_end_matches('.');
+    if safe.is_empty() {
+        "attachment".into()
+    } else {
+        safe.to_owned()
+    }
+}
+
+/// Reserve each destination atomically, so simultaneous downloads never overwrite each other.
+fn save_download(
+    directory: &std::path::Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    save_download_with(directory, filename, |file| file.write_all(bytes))
+}
+
+fn save_download_with(
+    directory: &std::path::Path,
+    filename: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let directory = directory.canonicalize().map_err(|error| error.to_string())?;
+    let filename = safe_filename(filename);
+    let base = std::path::Path::new(&filename);
+    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = base.extension().map(|extension| extension.to_string_lossy());
+    for suffix in 0..=1000 {
+        let name = if suffix == 0 {
+            filename.clone()
+        } else if let Some(extension) = &extension {
+            format!("{stem}-{suffix}.{extension}")
+        } else {
+            format!("{stem}-{suffix}")
+        };
+        let destination = directory.join(name);
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(&destination) {
+            Ok(mut file) => {
+                if let Err(error) = write(&mut file).and_then(|_| file.flush()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&destination);
+                    return Err(error.to_string());
+                }
+                return Ok(destination);
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("Too many files share this attachment name; rename a downloaded copy first".into())
+}
+
+fn save_video_download(
+    directory: &std::path::Path,
+    filename: &str,
+    video: &super::video::VideoFile,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Read;
+    let mut source = std::fs::File::open(video.path()).map_err(|error| error.to_string())?;
+    let metadata = source.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() ||
+        metadata.len() != video.len() as u64 ||
+        metadata.len() > super::video::MAX_FILE_BYTES as u64
+    {
+        return Err(
+            "This cached video is no longer available. Download the attachment instead.".into()
+        );
+    }
+    save_download_with(directory, filename, |destination| {
+        let copied = std::io::copy(
+            &mut (&mut source).take(super::video::MAX_FILE_BYTES as u64 + 1),
+            destination,
+        )?;
+        if copied != metadata.len() {
+            return Err(std::io::Error::other("cached video changed while copying"));
+        }
+        Ok(())
+    })
+}
+
+async fn open_video_externally(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    room: &str,
+    event: &str,
+    video: super::video::VideoAttachment,
+    file: Option<Arc<super::video::VideoFile>>,
+) -> Result<(), String> {
+    let directory = settings
+        .dirs
+        .downloads
+        .clone()
+        .ok_or("Set a download directory before opening videos externally.")?;
+    let room: &RoomId = room.try_into().map_err(|_| "This video is no longer available.")?;
+    let event: &EventId = event.try_into().map_err(|_| "This video is no longer available.")?;
+    let current = {
+        let locked = store.lock().await;
+        locked
+            .application
+            .rooms
+            .get(room)
+            .and_then(|info| info.get_event(event))
+            .and_then(|message| super::video::attachment(&message.event))
+    };
+    if current.as_ref() != Some(&video) {
+        return Err("This video is no longer available.".into());
+    }
+    let filename = external_video_filename(&video);
+    let path = if let Some(file) = file {
+        tokio::task::spawn_blocking(move || save_video_download(&directory, &filename, &file))
+            .await
+            .map_err(|_| "Could not save this video. Try again.".to_owned())?
+            .map_err(|_| {
+                "Could not save this video. Check the download directory and try again.".to_owned()
+            })?
+    } else {
+        let bytes = client
+            .media()
+            .get_media_content(
+                &MediaRequestParameters { source: video.source, format: MediaFormat::File },
+                true,
+            )
+            .await
+            .map_err(|_| "Could not download this video. Try again.".to_owned())?;
+        tokio::task::spawn_blocking(move || save_download(&directory, &filename, &bytes))
+            .await
+            .map_err(|_| "Could not save this video. Try again.".to_owned())?
+            .map_err(|_| {
+                "Could not save this video. Check the download directory and try again.".to_owned()
+            })?
+    };
+    tokio::task::spawn_blocking(move || {
+        open::that(path)
+            .map_err(|_| "The video was saved, but could not be opened externally.".into())
+    })
+    .await
+    .map_err(|_| "Could not open this video externally. Try again.".to_owned())?
+}
+
+fn external_video_filename(video: &super::video::VideoAttachment) -> String {
+    let filename = safe_filename(&video.filename);
+    let extension = super::video::suffix(&video.filename, video.mime.as_deref());
+    if filename.to_ascii_lowercase().ends_with(extension) {
+        filename
+    } else {
+        // A video message with an unexpected filename still opens as media, rather than
+        // invoking a script or executable association supplied by its sender.
+        format!("{filename}{extension}")
+    }
+}
+
+fn verification_item(
+    request: &matrix_sdk::encryption::verification::VerificationRequest,
+) -> VerificationItem {
+    let mut item = VerificationItem {
+        id: request.flow_id().to_owned(),
+        label: format!("Verify {}", request.other_user_id()),
+        detail: "Waiting for the other device…".into(),
+        ..Default::default()
+    };
+    match request.state() {
+        VerificationRequestState::Requested { .. } => {
+            item.detail = "Another device wants to verify this session.".into();
+            item.can_accept = true;
+        },
+        VerificationRequestState::Ready { .. } => {
+            item.detail = "Ready to compare emoji with the other device.".into();
+            item.can_accept = true;
+        },
+        VerificationRequestState::Transitioned { verification: Verification::SasV1(sas) } => {
+            if let SasState::KeysExchanged { emojis: Some(emojis), .. } = sas.state() {
+                item.detail = format!(
+                    "Compare these emoji on both devices:\n\n{}",
+                    format_emojis(emojis.emojis)
+                );
+                item.can_confirm = true;
+            } else if sas.is_done() {
+                item.detail = "Session verified.".into();
+            } else if sas.is_cancelled() {
+                item.detail = "Verification cancelled.".into();
+            }
+        },
+        VerificationRequestState::Done => item.detail = "Session verified.".into(),
+        VerificationRequestState::Cancelled(_) => item.detail = "Verification cancelled.".into(),
+        _ => {},
+    }
+    item
+}
+
+async fn send(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+    text: String,
+    reply: Option<String>,
+    edit: Option<String>,
+) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Write a message before sending".into());
+    }
+    let room = room(client, &view.room)?;
+    if room.state() != MatrixRoomState::Joined {
+        return Err("Join this room before sending".into());
+    }
+    let mut content = text_to_message(text.into(), settings.tunables.default_markup);
+    // Copy relation events and joined IDs, then release the cache before parsing or sending.
+    let (related, thread_last, member_ids) = {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room.room_id());
+        let related_id = edit
+            .as_ref()
+            .or(reply.as_ref())
+            .and_then(|id| <&EventId>::try_from(id.as_str()).ok());
+        let related = info
+            .and_then(|info| related_id.and_then(|id| info.get_event(id)))
+            .and_then(|message| {
+                match &message.event {
+                    MessageEvent::Original(event, _) => Some(event.clone()),
+                    _ => None,
+                }
+            });
+        let root = view
+            .thread
+            .as_deref()
+            .and_then(|id| <&EventId>::try_from(id).ok())
+            .map(ToOwned::to_owned);
+        let thread_last = info
+            .and_then(|info| root.as_ref().and_then(|root| info.get_thread_last(root)))
+            .cloned();
+        let member_ids = info
+            .into_iter()
+            .flat_map(|info| info.memberships.values())
+            .filter(|member| member.membership == MembershipState::Join)
+            .map(|member| member.user_id.clone())
+            .collect();
+        (related, thread_last, member_ids)
+    };
+    let mentions = explicit_mentions(content.body(), &member_ids);
+    content = content.add_mentions(Mentions::with_user_ids(mentions));
+    if edit.is_some() {
+        let original = related.ok_or("The message to edit is no longer available")?;
+        if original.sender != settings.user_id {
+            return Err("You can only edit your own messages".into());
+        }
+        content = content.make_replacement(original.as_ref());
+    } else if view.thread.is_some() {
+        let original = related
+            .as_deref()
+            .or(thread_last.as_ref())
+            .ok_or("Load the thread before replying")?;
+        content = content.make_for_thread(
+            original,
+            if reply.is_some() {
+                ReplyWithinThread::Yes
+            } else {
+                ReplyWithinThread::No
+            },
+            AddMentions::Yes,
+        );
+    } else if reply.is_some() {
+        let original = related.ok_or("The message to reply to is no longer available")?;
+        content = content.make_reply_to(original.as_ref(), ForwardThread::Yes, AddMentions::Yes);
+    }
+    room.send_queue()
+        .send(content.into())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Only explicit complete IDs of joined members produce notifications. Markdown code and quotes
+/// are examples or copied conversation, rather than an instruction to notify their subjects.
+fn explicit_mentions(body: &str, members: &BTreeSet<OwnedUserId>) -> BTreeSet<OwnedUserId> {
+    use comrak::nodes::NodeValue;
+    use comrak::{Arena, Options, parse_document};
+    let arena = Arena::new();
+    let document = parse_document(&arena, body, &Options::default());
+    let mut mentions = BTreeSet::new();
+    for node in document.descendants() {
+        if node.ancestors().any(|ancestor| {
+            matches!(ancestor.data.borrow().value, NodeValue::BlockQuote | NodeValue::Image(_))
+        }) {
+            continue;
+        }
+        let data = node.data.borrow();
+        let NodeValue::Text(text) = &data.value else {
+            continue;
+        };
+        for (offset, _) in text.match_indices('@') {
+            let previous = text[..offset].chars().next_back();
+            if previous.is_some_and(|c| !c.is_whitespace() && !"([{\"'>".contains(c)) {
+                continue;
+            }
+            let rest = &text[offset..];
+            for user in members {
+                let Some(after) = rest.strip_prefix(user.as_str()) else {
+                    continue;
+                };
+                let mut following = after.chars();
+                let boundary = match following.next() {
+                    None => true,
+                    Some(c) if c.is_whitespace() || ",;!?)]}\"'<>".contains(c) => true,
+                    Some('.') => {
+                        following
+                            .next()
+                            .is_none_or(|c| c.is_whitespace() || ",;!?)]}\"'<>".contains(c))
+                    },
+                    _ => false,
+                };
+                if boundary {
+                    mentions.insert(user.clone());
+                }
+            }
+        }
+    }
+    mentions
+}
+
+async fn react(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+    event: String,
+    emoji: String,
+) -> Result<(), String> {
+    if emoji.trim().is_empty() {
+        return Err("Choose a reaction".into());
+    }
+    let room = room(client, &view.room)?;
+    let id: OwnedEventId = event.try_into().map_err(|error| format!("Invalid message: {error}"))?;
+    let duplicate = store
+        .lock()
+        .await
+        .application
+        .rooms
+        .get(room.room_id())
+        .is_some_and(|info| info.user_reactions_contains(&settings.user_id, &id, &emoji));
+    if duplicate {
+        return Err("You have already added that reaction".into());
+    }
+    let content = ReactionEventContent::new(Annotation::new(id, emoji));
+    room.send_queue()
+        .send(content.into())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn own_reaction_ids(
+    info: &crate::base::RoomInfo,
+    target: &EventId,
+    emoji: &str,
+    own: &matrix_sdk::ruma::UserId,
+) -> Vec<OwnedEventId> {
+    let mut ids: Vec<_> = info
+        .reactions
+        .get(target)
+        .into_iter()
+        .flat_map(|items| items.iter())
+        .filter(|(id, (key, user, _))| {
+            id.as_str() != target.as_str() && key == emoji && user == own
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The coordinator serializes toggles and applies each successful server mutation to the cache
+/// before processing the next click. Nothing optimistic can be mistaken for a redactable event ID.
+async fn toggle_reaction(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+    event: &str,
+    emoji: &str,
+) -> Result<bool, String> {
+    if emoji.trim().is_empty() {
+        return Err("Choose a reaction".into());
+    }
+    if client.user_id() != Some(settings.user_id.as_ref()) {
+        return Err("Reconnect this account before changing reactions".into());
+    }
+    let room = room(client, &view.room)?;
+    if room.state() != MatrixRoomState::Joined {
+        return Err("Join this room before reacting".into());
+    }
+    let id: OwnedEventId = event.try_into().map_err(|error| format!("Invalid message: {error}"))?;
+    let own_ids = {
+        let locked = store.lock().await;
+        let info = locked
+            .application
+            .rooms
+            .get(room.room_id())
+            .ok_or("This conversation is no longer available")?;
+        if info.get_event(&id).is_none() {
+            return Err("This message is no longer available".into());
+        }
+        own_reaction_ids(info, &id, emoji, &settings.user_id)
+    };
+    if own_ids.is_empty() {
+        let content = ReactionEventContent::new(Annotation::new(id.clone(), emoji.to_owned()));
+        let response = room.send(content).await.map_err(|error| error.to_string())?;
+        if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
+            info.reactions.entry(id.clone()).or_default().insert(
+                response.response.event_id.clone(),
+                (emoji.into(), settings.user_id.clone(), None),
+            );
+            info.keys
+                .insert(response.response.event_id, crate::base::EventLocation::Reaction(id));
+        }
+        Ok(true)
+    } else {
+        for own_id in own_ids {
+            // Only IDs collected from this account's reaction events are ever sent to redact.
+            room.redact(&own_id, None, None).await.map_err(|error| error.to_string())?;
+            if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
+                if let Some(items) = info.reactions.get_mut(&id) {
+                    items.remove(&own_id);
+                    if items.is_empty() {
+                        info.reactions.remove(&id);
+                    }
+                }
+                if matches!(info.keys.get(&own_id), Some(crate::base::EventLocation::Reaction(target)) if target == &id)
+                {
+                    info.keys.remove(&own_id);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+async fn join(client: &Client, alias: &str) -> Result<String, String> {
+    let alias: OwnedRoomOrAliasId = alias
+        .trim()
+        .try_into()
+        .map_err(|error| format!("Enter a room ID or #alias:server: {error}"))?;
+    client
+        .join_room_by_id_or_alias(&alias, &[])
+        .await
+        .map(|room| room.room_id().to_string())
+        .map_err(|error| error.to_string())
+}
+
+async fn upload(client: &Client, view: &ViewKey, path: String) -> Result<(), String> {
+    let room = room(client, &view.room)?;
+    // Thread attachment relations need AttachmentConfig's reply metadata; do not silently post to the main room.
+    if view.thread.is_some() {
+        return Err("Attachments in threads are not supported yet; switch to the room first".into());
+    }
+    let path = shellexpand::tilde(path.trim()).into_owned();
+    let maximum = super::upload_limits::maximum(client).await.ok().flatten();
+    let (name, mime, bytes) = tokio::task::spawn_blocking(move || {
+        let path = std::path::Path::new(&path);
+        let name = path.file_name().ok_or("Choose a file")?.to_string_lossy().into_owned();
+        let size = std::fs::metadata(path).map_err(|error| error.to_string())?.len();
+        super::upload_limits::check(size, maximum)?;
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        super::upload_limits::check(bytes.len() as u64, maximum)?;
+        Ok::<_, String>((name, mime_guess::from_path(path).first_or_octet_stream(), bytes))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let info = attachment_info(&mime, bytes.len())?;
+    let thumbnail = super::video_poster::upload_thumbnail(&bytes, &name, &mime, maximum).await;
+    room.send_queue()
+        .send_attachment(
+            &name,
+            mime,
+            bytes,
+            AttachmentConfig::new().info(info).thumbnail(thumbnail),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn attachment_info(
+    mime: &mime::Mime,
+    bytes: usize,
+) -> Result<matrix_sdk::attachment::AttachmentInfo, String> {
+    use matrix_sdk::attachment::{
+        AttachmentInfo,
+        BaseAudioInfo,
+        BaseFileInfo,
+        BaseImageInfo,
+        BaseVideoInfo,
+    };
+    let size = Some(
+        matrix_sdk::ruma::UInt::new(
+            u64::try_from(bytes).map_err(|_| "Attachment is too large.".to_owned())?,
+        )
+        .ok_or("Attachment is too large.")?,
+    );
+    Ok(match mime.type_() {
+        mime::IMAGE => AttachmentInfo::Image(BaseImageInfo { size, ..Default::default() }),
+        mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo { size, ..Default::default() }),
+        mime::AUDIO => AttachmentInfo::Audio(BaseAudioInfo { size, ..Default::default() }),
+        _ => AttachmentInfo::File(BaseFileInfo { size }),
+    })
+}
+
+async fn queue_action(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+    transaction: &str,
+    action: QueueAction,
+) -> Result<(), String> {
+    if client.user_id() != Some(settings.user_id.as_ref()) {
+        return Err("Reconnect this account before changing queued sends.".into());
+    }
+    let room = room(client, &view.room)?;
+    let transaction: matrix_sdk::ruma::OwnedTransactionId = transaction.into();
+    let handle = {
+        let locked = store.lock().await;
+        let info = locked
+            .application
+            .rooms
+            .get(room.room_id())
+            .ok_or("This queued send is no longer available.")?;
+        let Some(crate::base::EchoLocation::Message(thread, _)) = info.echo_keys.get(&transaction)
+        else {
+            return Err("This queued send is no longer available.".into());
+        };
+        if thread.as_ref().map(ToString::to_string) != view.thread ||
+            info.local_send.get(&transaction).is_none_or(|state| state.error.is_none())
+        {
+            return Err("This send is no longer paused or failed.".into());
+        }
+        let Some(message) =
+            info.get_message(&crate::message::MessageId::Local(transaction.clone()))
+        else {
+            return Err("This queued send is no longer available.".into());
+        };
+        message
+            .event
+            .local_send_handle()
+            .ok_or("This message has already been sent.")?
+            .clone()
+    };
+    match action {
+        QueueAction::Retry => {
+            handle
+                .unwedge()
+                .await
+                .map_err(|_| "Could not retry this send. Try again.".to_owned())?;
+            // RetryEvent/SendError are ordered by the SDK. A manual cache reset here can race
+            // an immediate re-failure when a restored room queue was already enabled.
+            room.send_queue().set_enabled(true);
+        },
+        QueueAction::Cancel => {
+            if !handle
+                .abort()
+                .await
+                .map_err(|_| "Could not cancel this send. Try again.".to_owned())?
+            {
+                return Err("This message has already been sent.".into());
+            }
+            if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
+                info.remove_local_echo(&transaction);
+            }
+            room.send_queue().set_enabled(true);
+        },
+    }
+    Ok(())
+}
+
+async fn mark_read(
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    view: &ViewKey,
+) -> Result<(), String> {
+    let room_id: OwnedRoomId = view
+        .room
+        .as_str()
+        .try_into()
+        .map_err(|error| format!("Invalid room: {error}"))?;
+    let thread = match &view.thread {
+        Some(event) => {
+            ReceiptThread::Thread(
+                event
+                    .as_str()
+                    .try_into()
+                    .map_err(|error| format!("Invalid thread: {error}"))?,
+            )
+        },
+        None => ReceiptThread::Main,
+    };
+    let mut locked = store.lock().await;
+    let ChatStore {
+        rooms,
+        worker,
+        open_notifications,
+        focused,
+        draw_curr,
+        ..
+    } = &mut locked.application;
+    if *focused && let Some(info) = rooms.get_mut(&room_id) {
+        let now = Instant::now();
+        *draw_curr = Some(now);
+        info.draw_last = Some(now);
+        info.fully_read(room_id, thread, worker, settings, open_notifications);
+    }
+    Ok(())
+}
+
+async fn verify(store: &AsyncProgramStore, id: &str, action: VerifyAction) -> Result<(), String> {
+    let request = store
+        .lock()
+        .await
+        .application
+        .verifications
+        .get(id)
+        .cloned()
+        .ok_or("Verification is no longer available")?;
+    match action {
+        VerifyAction::Accept => {
+            request
+                .accept_with_methods(METHODS.into())
+                .await
+                .map_err(|error| error.to_string())?;
+            request.start_sas().await.map_err(|error| error.to_string())?;
+        },
+        VerifyAction::Emoji => {
+            request.start_sas().await.map_err(|error| error.to_string())?;
+        },
+        VerifyAction::Cancel => request.cancel().await.map_err(|error| error.to_string())?,
+        VerifyAction::Confirm | VerifyAction::Mismatch => {
+            let VerificationRequestState::Transitioned { verification: Verification::SasV1(sas) } =
+                request.state()
+            else {
+                return Err("Wait until the emoji are shown on both devices".into());
+            };
+            if !sas.can_be_presented() {
+                return Err("Wait until the emoji are shown on both devices".into());
+            }
+            if action == VerifyAction::Confirm {
+                sas.confirm().await.map_err(|error| error.to_string())?;
+            } else {
+                sas.mismatch().await.map_err(|error| error.to_string())?;
+            }
+        },
+    }
+    Ok(())
+}
+
+async fn request_verification(client: &Client, store: &AsyncProgramStore) -> Result<(), String> {
+    let user = client.user_id().ok_or("Sign in before verifying")?;
+    let identity = client
+        .encryption()
+        .get_user_identity(user)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("No signing identity was found for this account")?;
+    let request = identity
+        .request_verification_with_methods(METHODS.into())
+        .await
+        .map_err(|error| error.to_string())?;
+    store
+        .lock()
+        .await
+        .application
+        .verifications
+        .insert(request.flow_id().to_owned(), request);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::*;
+
+    fn receipt_message(info: &mut crate::base::RoomInfo, id: &str, ts: u64, thread: Option<&str>) {
+        use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, UInt};
+
+        use crate::message::{MessageKey, MessageTimeStamp};
+        let event: OwnedEventId = id.try_into().unwrap();
+        let thread = thread.map(|root| OwnedEventId::try_from(root).unwrap());
+        let key = MessageKey {
+            ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(ts).unwrap())),
+            id: event.clone().into(),
+        };
+        let message = mock_room1_message(
+            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(id),
+            TEST_USER1.clone(),
+            key.clone(),
+        );
+        info.keys
+            .insert(event, crate::base::EventLocation::Message(thread.clone(), key.clone()));
+        info.get_thread_mut(thread).insert(key, message);
+    }
+
+    fn receipt_items(info: &crate::base::RoomInfo, thread: Option<&str>) -> Vec<MessageItem> {
+        let settings = mock_settings();
+        let thread = thread.map(|root| <&EventId>::try_from(root).unwrap());
+        let mut items = Vec::new();
+        if let Some(root) = thread.and_then(|root| info.get_event(root)) {
+            items.push(message_item(root, info, &settings));
+        }
+        if let Some(messages) = info.get_thread(thread) {
+            items.extend(messages.values().map(|message| message_item(message, info, &settings)));
+        }
+        project_read_receipts(&mut items, info, thread, &TEST_USER1);
+        items
+    }
+
+    fn reader_ids(users: &[MemberItem]) -> Vec<&str> {
+        users.iter().map(|user| user.user_id.as_str()).collect()
+    }
+
+    #[test]
+    fn public_receipts_move_deduplicate_scopes_exclude_self_and_sort_names() {
+        let mut info = crate::base::RoomInfo::default();
+        for (id, ts) in [("$early", 10), ("$middle", 20), ("$last", 30)] {
+            receipt_message(&mut info, id, ts, None);
+        }
+        info.display_names.set(TEST_USER2.clone(), Some("Zoe".into()), true);
+        info.display_names.set(TEST_USER3.clone(), Some("alex".into()), true);
+        info.display_names.set(TEST_USER4.clone(), Some("Alex".into()), true);
+        for (scope, user, event) in [
+            (ReceiptThread::Main, TEST_USER2.clone(), "$early"),
+            (ReceiptThread::Unthreaded, TEST_USER2.clone(), "$middle"),
+            (ReceiptThread::Main, TEST_USER3.clone(), "$middle"),
+            (ReceiptThread::Main, TEST_USER4.clone(), "$last"),
+            (ReceiptThread::Main, TEST_USER1.clone(), "$last"),
+        ] {
+            info.set_receipt(scope, user, event.try_into().unwrap());
+        }
+        let items = receipt_items(&info, None);
+        assert!(items[0].read_markers.is_empty());
+        assert_eq!(reader_ids(&items[1].read_markers), [TEST_USER3.as_str(), TEST_USER2.as_str()]);
+        assert_eq!(reader_ids(&items[2].read_markers), [TEST_USER4.as_str()]);
+        assert_eq!(reader_ids(&items[0].read_by), [
+            TEST_USER3.as_str(),
+            TEST_USER4.as_str(),
+            TEST_USER2.as_str()
+        ]);
+        info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), "$last".try_into().unwrap());
+        let items = receipt_items(&info, None);
+        assert_eq!(reader_ids(&items[1].read_markers), [TEST_USER3.as_str()]);
+        assert_eq!(reader_ids(&items[2].read_markers), [TEST_USER4.as_str(), TEST_USER2.as_str()]);
+        assert_eq!(items[2].read_by, items[2].read_markers);
+    }
+
+    #[test]
+    fn thread_receipts_stay_scoped_but_unthreaded_covers_other_known_timelines() {
+        let mut info = crate::base::RoomInfo::default();
+        for (id, ts, thread) in [
+            ("$root", 10, None),
+            ("$reply", 20, Some("$root")),
+            ("$other-root", 25, None),
+            ("$other-reply", 30, Some("$other-root")),
+            ("$last", 40, None),
+        ] {
+            receipt_message(&mut info, id, ts, thread);
+        }
+        for (scope, user, event) in [
+            (ReceiptThread::Main, TEST_USER2.clone(), "$last"),
+            (ReceiptThread::Thread("$root".try_into().unwrap()), TEST_USER3.clone(), "$reply"),
+            (
+                ReceiptThread::Thread("$other-root".try_into().unwrap()),
+                TEST_USER4.clone(),
+                "$other-reply",
+            ),
+            (ReceiptThread::Unthreaded, TEST_USER5.clone(), "$other-reply"),
+        ] {
+            info.set_receipt(scope, user, event.try_into().unwrap());
+        }
+        let thread = receipt_items(&info, Some("$root"));
+        assert_eq!(reader_ids(&thread[1].read_markers), [TEST_USER3.as_str(), TEST_USER5.as_str()]);
+        assert_eq!(thread[0].read_by, thread[1].read_by);
+        let main = receipt_items(&info, None);
+        assert_eq!(reader_ids(&main[1].read_markers), [TEST_USER5.as_str()]);
+        assert_eq!(reader_ids(&main[2].read_markers), [TEST_USER2.as_str()]);
+        assert!(
+            main.iter()
+                .all(|item| !reader_ids(&item.read_by).contains(&TEST_USER3.as_str()))
+        );
+    }
+
+    #[test]
+    fn unknown_or_mismatched_receipt_anchors_do_not_fabricate_readers() {
+        let mut info = crate::base::RoomInfo::default();
+        receipt_message(&mut info, "$root", 10, None);
+        receipt_message(&mut info, "$reply", 20, Some("$root"));
+        info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), "$unknown".try_into().unwrap());
+        info.set_receipt(
+            ReceiptThread::Unthreaded,
+            TEST_USER3.clone(),
+            "$unloaded".try_into().unwrap(),
+        );
+        info.set_receipt(ReceiptThread::Main, TEST_USER4.clone(), "$reply".try_into().unwrap());
+        let items = receipt_items(&info, None);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.read_by.is_empty() && item.read_markers.is_empty())
+        );
+        // A thread receipt is allowed to point at its root, even though the root is stored in main.
+        info.set_receipt(
+            ReceiptThread::Thread("$root".try_into().unwrap()),
+            TEST_USER5.clone(),
+            "$root".try_into().unwrap(),
+        );
+        let items = receipt_items(&info, Some("$root"));
+        assert_eq!(reader_ids(&items[0].read_markers), [TEST_USER5.as_str()]);
+        assert!(items[1].read_by.is_empty());
+    }
+
+    #[test]
+    fn receipt_projection_uses_known_history_beyond_the_displayed_page_and_skips_pending() {
+        let mut info = crate::base::RoomInfo::default();
+        for (id, ts) in [("$early", 10), ("$middle", 20), ("$last", 30)] {
+            receipt_message(&mut info, id, ts, None);
+        }
+        info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), "$last".try_into().unwrap());
+        let mut items = vec![
+            MessageItem { id: Some("$early".into()), ..Default::default() },
+            MessageItem { pending: true, ..Default::default() },
+        ];
+        project_read_receipts(&mut items, &info, None, &TEST_USER1);
+        assert_eq!(reader_ids(&items[0].read_by), [TEST_USER2.as_str()]);
+        assert!(items[0].read_markers.is_empty());
+        assert!(items[1].read_by.is_empty() && items[1].read_markers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshots_respect_read_receipt_display_without_changing_stored_receipts() {
+        let mut store = mock_store().await;
+        let info = store.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+        info.set_receipt(ReceiptThread::Main, TEST_USER3.clone(), MSG1_EVID.clone());
+        let view = Some(ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None });
+        store.application.settings.tunables.read_receipt_display = true;
+        let visible = snapshot(&store, view.clone(), PAGE_SIZE);
+        assert!(visible.messages.iter().any(|message| !message.read_markers.is_empty()));
+        store.application.settings.tunables.read_receipt_display = false;
+        let hidden = snapshot(&store, view, PAGE_SIZE);
+        assert!(
+            hidden
+                .messages
+                .iter()
+                .all(|message| message.read_markers.is_empty() && message.read_by.is_empty())
+        );
+        assert_eq!(
+            store.application.rooms.get(&*TEST_ROOM1_ID).unwrap().user_receipts
+                [&ReceiptThread::Main][&*TEST_USER3],
+            *MSG1_EVID
+        );
+    }
+
+    #[test]
+    fn public_reader_and_reaction_profiles_follow_the_latest_room_avatar() {
+        let mut info = mock_room();
+        let settings = mock_settings();
+        info.set_receipt(ReceiptThread::Main, TEST_USER2.clone(), MSG1_EVID.clone());
+        info.reactions.insert(
+            MSG1_EVID.clone(),
+            [("$reaction".try_into().unwrap(), ("👍".into(), TEST_USER2.clone(), None))]
+                .into_iter()
+                .collect(),
+        );
+        for avatar in [
+            Some("mxc://example.org/first"),
+            Some("mxc://example.org/changed"),
+            None,
+        ] {
+            info.memberships.get_mut(&*TEST_USER2).unwrap().avatar_url = avatar.map(Into::into);
+            let item = message_item(&mock_message1(), &info, &settings);
+            assert_eq!(item.reaction_details[0].users[0].avatar_url.as_deref(), avatar);
+            let items = receipt_items(&info, None);
+            let reader = items
+                .iter()
+                .flat_map(|message| &message.read_markers)
+                .find(|user| user.user_id == TEST_USER2.as_str())
+                .unwrap();
+            assert_eq!(reader.avatar_url.as_deref(), avatar);
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_watch_forwards_current_state_changes_and_closed_worker() {
+        use crate::worker::SyncConnectionState;
+        let app = opentui::testing::TestApp::new(20, 3);
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = observed.clone();
+        app.on_message(move |_, event: &BackendEvent| {
+            if let BackendEvent::ConnectionStatus(status) = event {
+                seen.lock().unwrap().push(*status);
+            }
+        });
+        let (status, receiver) = tokio::sync::watch::channel(SyncConnectionState::Connecting);
+        let task = tokio::spawn(forward_connection(receiver, app.proxy()));
+        for (next, expected) in [
+            (None, ConnectionStatus::Connecting),
+            (Some(SyncConnectionState::Connected), ConnectionStatus::Connected),
+            (Some(SyncConnectionState::Disconnected), ConnectionStatus::Disconnected),
+            (Some(SyncConnectionState::Connected), ConnectionStatus::Connected),
+        ] {
+            let length = observed.lock().unwrap().len();
+            if let Some(next) = next {
+                status.send_replace(next);
+            }
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    app.advance(Duration::ZERO);
+                    if observed.lock().unwrap().len() > length {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(observed.lock().unwrap().last(), Some(&expected));
+        }
+        drop(status);
+        task.await.unwrap();
+        app.advance(Duration::ZERO);
+        assert_eq!(observed.lock().unwrap().last(), Some(&ConnectionStatus::Disconnected));
+    }
+
+    #[test]
+    fn reaction_details_deduplicate_users_and_keep_names_ids_and_ownership() {
+        let mut info = mock_room();
+        let mut settings = mock_settings();
+        settings.user_id = TEST_USER1.clone();
+        info.display_names.set(TEST_USER1.clone(), Some("Zoe".into()), true);
+        info.display_names.set(TEST_USER3.clone(), Some("Alex".into()), true);
+        info.reactions.insert(
+            MSG1_EVID.clone(),
+            [
+                ("$own-a".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None)),
+                ("$own-duplicate".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None)),
+                ("$other".try_into().unwrap(), ("🎉".into(), TEST_USER2.clone(), None)),
+                ("$heart".try_into().unwrap(), ("❤️".into(), TEST_USER3.clone(), None)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let item = message_item(&mock_message1(), &info, &settings);
+        let party = item.reaction_details.iter().find(|item| item.emoji == "🎉").unwrap();
+        assert_eq!(party.count, 2);
+        assert!(party.own);
+        assert_eq!(party.users, [
+            MemberItem {
+                user_id: TEST_USER2.to_string(),
+                display_name: "User 2".into(),
+                avatar_url: None
+            },
+            MemberItem {
+                user_id: TEST_USER1.to_string(),
+                display_name: "Zoe".into(),
+                avatar_url: None
+            },
+        ]);
+        let heart = item.reaction_details.iter().find(|item| item.emoji == "❤️").unwrap();
+        assert!(!heart.own);
+        assert_eq!(heart.users[0].display_name, "Alex");
+        assert_eq!(heart.users[0].user_id, TEST_USER3.as_str());
+        assert_eq!(item.reactions.iter().find(|(emoji, _)| emoji == "🎉").unwrap().1, 2);
+    }
+
+    #[test]
+    fn a_message_id_can_never_be_selected_as_a_reaction_redaction_target() {
+        let mut info = mock_room();
+        info.reactions.insert(
+            MSG1_EVID.clone(),
+            [
+                (MSG1_EVID.clone(), ("🎉".into(), TEST_USER1.clone(), None)),
+                ("$own-valid".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None)),
+                ("$other-user".try_into().unwrap(), ("🎉".into(), TEST_USER2.clone(), None)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(own_reaction_ids(&info, &MSG1_EVID, "🎉", &TEST_USER1), [
+            OwnedEventId::try_from("$own-valid").unwrap()
+        ]);
+    }
+
+    struct ReactionFixture {
+        client: Client,
+        store: AsyncProgramStore,
+        settings: ApplicationSettings,
+        requests: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+        server: JoinHandle<()>,
+    }
+
+    impl Drop for ReactionFixture {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    async fn reaction_fixture(reject_redactions: bool) -> ReactionFixture {
+        reaction_fixture_options(reject_redactions, false, false).await
+    }
+
+    async fn reaction_fixture_options(
+        reject_redactions: bool,
+        accept_media: bool,
+        encrypted_room: bool,
+    ) -> ReactionFixture {
+        use matrix_sdk::authentication::matrix::MatrixSession;
+        use matrix_sdk::config::{RequestConfig, SyncSettings};
+        use matrix_sdk::ruma::api::MatrixVersion;
+        use matrix_sdk::{SessionMeta, SessionTokens};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let room_id = TEST_ROOM1_ID.to_string();
+        let own = TEST_USER1.to_string();
+        let server = tokio::spawn(async move {
+            let mut sent = 0;
+            let mut media_sent = 0;
+            'connections: while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 4096];
+                let (header_end, length) = loop {
+                    let count = stream.read(&mut buffer).await.unwrap_or_default();
+                    if count == 0 {
+                        continue 'connections;
+                    }
+                    request.extend_from_slice(&buffer[..count]);
+                    if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..end]);
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|length| length.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        break (end + 4, length);
+                    }
+                };
+                while request.len() < header_end + length {
+                    let count = stream.read(&mut buffer).await.unwrap_or_default();
+                    if count == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..count]);
+                    if length >= 1024 * 1024 {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                }
+                let first = String::from_utf8_lossy(&request[..header_end])
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                let body = if accept_media &&
+                    first.starts_with("POST ") &&
+                    first.contains("/media/") &&
+                    first.contains("/upload")
+                {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let content_type = headers.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-type").then(|| value.trim().to_owned())
+                    });
+                    serde_json::json!({"data":&request[header_end..],"content_type":content_type,"authenticated":headers.to_ascii_lowercase().contains("authorization: bearer synthetic-token")})
+                } else {
+                    serde_json::from_slice(&request[header_end..])
+                        .unwrap_or(serde_json::Value::Null)
+                };
+                recorded.lock().unwrap().push((first.clone(), body));
+                let (status, body) = if first.contains("/sync?") {
+                    let mut joined = serde_json::Map::new();
+                    let mut state = vec![
+                        serde_json::json!({"type":"m.room.create","state_key":"","sender":own,"event_id":"$create","origin_server_ts":1,"content":{"creator":own,"room_version":"10"}}),
+                        serde_json::json!({"type":"m.room.member","state_key":own,"sender":own,"event_id":"$self","origin_server_ts":2,"content":{"membership":"join"}}),
+                    ];
+                    if encrypted_room {
+                        state.push(serde_json::json!({"type":"m.room.encryption","state_key":"","sender":own,"event_id":"$encryption","origin_server_ts":3,"content":{"algorithm":"m.megolm.v1.aes-sha2"}}));
+                    }
+                    joined.insert(
+                        room_id.clone(),
+                        serde_json::json!({
+                            "state":{"events":state},"timeline":{"events":[],"limited":false}
+                        }),
+                    );
+                    (
+                        "200 OK",
+                        serde_json::json!({"next_batch":"reaction-batch","rooms":{"join":joined}})
+                            .to_string(),
+                    )
+                } else if first.starts_with("PUT ") && first.contains("/send/m.reaction/") {
+                    sent += 1;
+                    (
+                        "200 OK",
+                        serde_json::json!({"event_id":format!("$own-added-{sent}")}).to_string(),
+                    )
+                } else if first.starts_with("PUT ") && first.contains("/send/m.room.message/") {
+                    ("200 OK", r#"{"event_id":"$queued-sent"}"#.into())
+                } else if first.contains("/media/config ") {
+                    ("200 OK", r#"{"m.upload.size":25165824}"#.into())
+                } else if first.starts_with("POST ") &&
+                    first.contains("/media/") &&
+                    first.contains("/upload")
+                {
+                    if accept_media {
+                        media_sent += 1;
+                        ("200 OK",serde_json::json!({"content_uri":format!("mxc://example.org/upload-{media_sent}")}).to_string())
+                    } else if length >= 1024 * 1024 {
+                        // Keep the response pending after consuming the body, so the SDK reports
+                        // complete transmitted bytes before the media server acknowledges them.
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        (
+                            "200 OK",
+                            r#"{"content_uri":"mxc://example.org/uploaded-progress"}"#.into(),
+                        )
+                    } else {
+                        ("429 Too Many Requests", r#"{"errcode":"M_LIMIT_EXCEEDED","error":"fixture retryable upload failure","retry_after_ms":0}"#.into())
+                    }
+                } else if first.starts_with("PUT ") && first.contains("/redact/") {
+                    if reject_redactions {
+                        (
+                            "403 Forbidden",
+                            r#"{"errcode":"M_FORBIDDEN","error":"fixture denied"}"#.into(),
+                        )
+                    } else {
+                        ("200 OK", r#"{"event_id":"$redaction"}"#.into())
+                    }
+                } else if first.contains("/keys/upload") {
+                    ("200 OK", r#"{"one_time_key_counts":{}}"#.into())
+                } else if first.contains("/keys/query") {
+                    ("200 OK", r#"{"device_keys":{},"failures":{}}"#.into())
+                } else {
+                    (
+                        "404 Not Found",
+                        r#"{"errcode":"M_NOT_FOUND","error":"fixture endpoint"}"#.into(),
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let client = Client::builder()
+            .homeserver_url(address)
+            .server_versions([MatrixVersion::V1_11])
+            .request_config(RequestConfig::new().retry_limit(0).timeout(Duration::from_secs(2)))
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: TEST_USER1.clone(),
+                    device_id: "REACTION_TEST".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "synthetic-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        client
+            .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        let mut settings = mock_settings();
+        settings.user_id = TEST_USER1.clone();
+        let mut program = mock_store().await;
+        program.application.worker.client = client.clone();
+        program.application.settings = settings.clone();
+        ReactionFixture {
+            client,
+            store: Arc::new(Mutex::new(program)),
+            settings,
+            requests,
+            server,
+        }
+    }
+
+    fn redacted_ids(requests: &[(String, serde_json::Value)]) -> Vec<String> {
+        requests
+            .iter()
+            .filter_map(|(line, _)| {
+                let path = line.split_whitespace().nth(1)?;
+                let target = path.split("/redact/").nth(1)?.split('/').next()?;
+                Some(
+                    percent_encoding::percent_decode_str(target)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    async fn failed_queue_fixture(
+        media: bool,
+    ) -> (ReactionFixture, matrix_sdk::ruma::OwnedTransactionId) {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        use matrix_sdk_base::store::QueueWedgeError;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        let queue = room.send_queue();
+        queue.set_enabled(false);
+        if media {
+            queue
+                .send_attachment(
+                    "fixture.mov",
+                    "video/quicktime".parse().unwrap(),
+                    b"fixture-video".to_vec(),
+                    AttachmentConfig::new(),
+                )
+                .await
+                .unwrap();
+        } else {
+            queue
+                .send(RoomMessageEventContent::text_plain("isolated queued message").into())
+                .await
+                .unwrap();
+        }
+        let requests = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        assert_eq!(requests.len(), 1);
+        fixture.client.state_store().update_send_queue_request_status(
+            &TEST_ROOM1_ID, &requests[0].transaction_id,
+            Some(QueueWedgeError::GenericApiError { msg: "The provided media is too large to upload. Maximum upload length is 25165824 bytes, tried to upload 40473229 bytes".into() }),
+        ).await.unwrap();
+        crate::worker::restore_sendqueue_echoes(&fixture.client, &fixture.store).await;
+        let transaction = fixture
+            .store
+            .lock()
+            .await
+            .application
+            .rooms
+            .get(&*TEST_ROOM1_ID)
+            .unwrap()
+            .local_send
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        (fixture, transaction)
+    }
+
+    async fn send_text_past_parked_uploads(fixture: &ReactionFixture) {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        let mut updates = fixture.client.send_queue().subscribe();
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(true);
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("message after failed upload").into())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    updates.recv().await.unwrap().update,
+                    RoomSendQueueUpdate::SentEvent { .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("a parked upload must not prevent the following text from sending");
+    }
+
+    fn text_send_count(fixture: &ReactionFixture) -> usize {
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(request, _)| {
+                request.starts_with("PUT ") && request.contains("/send/m.room.message/")
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_retained_oversized_upload_does_not_block_the_following_text_or_lose_retry_dependencies()
+     {
+        let (fixture, transaction) = failed_queue_fixture(true).await;
+        let before = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        let dependents = fixture
+            .client
+            .state_store()
+            .load_dependent_queued_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        send_text_past_parked_uploads(&fixture).await;
+        let after = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        let after_dependents = fixture
+            .client
+            .state_store()
+            .load_dependent_queued_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        assert_eq!(text_send_count(&fixture), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].transaction_id, before[0].transaction_id);
+        assert!(after[0].error.is_some());
+        assert_eq!(after_dependents.len(), dependents.len());
+        assert_eq!(after_dependents[0].own_transaction_id, dependents[0].own_transaction_id);
+        let echoes = fixture.client.send_queue().local_echoes().await.unwrap();
+        assert!(
+            echoes[&*TEST_ROOM1_ID]
+                .iter()
+                .any(|echo| echo.transaction_id == transaction)
+        );
+        if let matrix_sdk_base::store::QueuedRequestKind::MediaUpload { cache_key, .. } =
+            &after[0].kind
+        {
+            assert_eq!(
+                fixture
+                    .client
+                    .media_store()
+                    .lock()
+                    .await
+                    .unwrap()
+                    .get_media_content(cache_key)
+                    .await
+                    .unwrap(),
+                Some(b"fixture-video".to_vec())
+            );
+        } else {
+            panic!("the failed original upload must remain an upload request");
+        }
+    }
+
+    #[tokio::test]
+    async fn several_independent_terminal_upload_failures_are_retained_while_later_text_sends() {
+        use matrix_sdk_base::store::QueueWedgeError;
+        let (fixture, _) = failed_queue_fixture(true).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        for (name, reason) in [
+            ("missing.mov", QueueWedgeError::MissingMediaContent),
+            ("invalid.mov", QueueWedgeError::InvalidMimeType {
+                mime_type: "fixture-invalid".into(),
+            }),
+        ] {
+            room.send_queue()
+                .send_attachment(
+                    name,
+                    "video/quicktime".parse().unwrap(),
+                    b"fixture-video".to_vec(),
+                    AttachmentConfig::new(),
+                )
+                .await
+                .unwrap();
+            let requests = fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap();
+            let latest = requests.last().unwrap();
+            fixture
+                .client
+                .state_store()
+                .update_send_queue_request_status(
+                    &TEST_ROOM1_ID,
+                    &latest.transaction_id,
+                    Some(reason),
+                )
+                .await
+                .unwrap();
+        }
+        let before = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        let before_ids: Vec<_> =
+            before.iter().map(|request| request.transaction_id.clone()).collect();
+        send_text_past_parked_uploads(&fixture).await;
+        let after = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .map(|request| request.transaction_id.clone())
+                .collect::<Vec<_>>(),
+            before_ids
+        );
+        assert_eq!(after.len(), 3);
+        assert!(after.iter().all(|request| request.error.is_some()));
+        assert_eq!(
+            fixture
+                .client
+                .state_store()
+                .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(text_send_count(&fixture), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_event_wedge_still_blocks_following_events_even_with_an_upload_error_message()
+     {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        let (fixture, _) = failed_queue_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(true);
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("must stay behind failed event").into())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let queued = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap();
+        assert_eq!(queued.len(), 2);
+        assert!(queued[0].error.is_some() && queued[1].error.is_none());
+        assert_eq!(text_send_count(&fixture), 0);
+    }
+
+    #[tokio::test]
+    async fn trust_and_unrecognized_generic_upload_errors_remain_ordering_barriers() {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        use matrix_sdk_base::store::QueueWedgeError;
+        let (fixture, _) = failed_queue_fixture(true).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        let upload_id = fixture
+            .client
+            .state_store()
+            .load_send_queue_requests(&TEST_ROOM1_ID)
+            .await
+            .unwrap()[0]
+            .transaction_id
+            .clone();
+        fixture
+            .client
+            .state_store()
+            .update_send_queue_request_status(
+                &TEST_ROOM1_ID,
+                &upload_id,
+                Some(QueueWedgeError::CrossVerificationRequired),
+            )
+            .await
+            .unwrap();
+        room.send_queue().set_enabled(true);
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("must wait for verification").into())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(text_send_count(&fixture), 0);
+        fixture
+            .client
+            .state_store()
+            .update_send_queue_request_status(
+                &TEST_ROOM1_ID,
+                &upload_id,
+                Some(QueueWedgeError::GenericApiError {
+                    msg: "authentication or encryption state is unknown".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        room.send_queue().set_enabled(true);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(text_send_count(&fixture), 0);
+        assert_eq!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_real_recoverable_upload_failure_keeps_the_room_paused_for_later_text() {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        let mut updates = fixture.client.send_queue().subscribe();
+        room.send_queue()
+            .send_attachment(
+                "rate-limited.mov",
+                "video/quicktime".parse().unwrap(),
+                b"fixture-video".to_vec(),
+                AttachmentConfig::new(),
+            )
+            .await
+            .unwrap();
+        let recoverable = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let RoomSendQueueUpdate::SendError { is_recoverable, .. } =
+                    updates.recv().await.unwrap().update
+                {
+                    break is_recoverable;
+                }
+            }
+        })
+        .await
+        .expect("fixture rate-limit replies should exhaust the SDK's short retry policy");
+        assert!(recoverable);
+        assert!(!room.send_queue().is_enabled());
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("wait for network recovery").into())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!room.send_queue().is_enabled());
+        assert_eq!(text_send_count(&fixture), 0);
+        assert_eq!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn real_slow_upload_reports_zero_partial_waiting_media_accepted_and_final_event_delivery()
+    {
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        let fixture = reaction_fixture(false).await;
+        fixture.client.send_queue().enable_upload_progress(true);
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        let mut updates = fixture.client.send_queue().subscribe();
+        room.send_queue()
+            .send_attachment(
+                "slow-fixture.mov",
+                "video/quicktime".parse().unwrap(),
+                vec![0; 8 * 1024 * 1024],
+                AttachmentConfig::new(),
+            )
+            .await
+            .unwrap();
+        let mut points = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let update = updates.recv().await.unwrap().update;
+                let done = matches!(&update, RoomSendQueueUpdate::SentEvent { .. });
+                let transaction = match &update {
+                    RoomSendQueueUpdate::MediaUpload { related_to, .. } => Some(related_to.clone()),
+                    _ => None,
+                };
+                let mut locked = fixture.store.lock().await;
+                let info = locked.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+                crate::worker::apply_sendqueue_update(&TEST_USER1, info, update);
+                if let Some(transaction) = transaction {
+                    let message = info
+                        .get_message(&crate::message::MessageId::Local(transaction))
+                        .expect("progress cannot precede its local echo");
+                    let item = message_item(message, info, &fixture.settings);
+                    assert!(
+                        item.pending && item.id.is_none(),
+                        "uploaded media is not a sent room event"
+                    );
+                    points.push(
+                        item.send_queue
+                            .unwrap()
+                            .upload
+                            .expect("global SDK progress must reach the snapshot DTO"),
+                    );
+                }
+                if done {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the throttled fixture upload should complete");
+        assert!(points.iter().any(|point| point.current == 0));
+        assert!(points.iter().any(|point| point.current > 0 && point.current < point.total));
+        assert!(
+            points
+                .iter()
+                .any(|point| point.total > 0 && point.current == point.total && !point.finished)
+        );
+        assert!(points.iter().any(|point| point.finished));
+        assert_eq!(text_send_count(&fixture), 1);
+        assert!(
+            fixture
+                .store
+                .lock()
+                .await
+                .application
+                .rooms
+                .get(&*TEST_ROOM1_ID)
+                .unwrap()
+                .local_send
+                .is_empty()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        while let Ok(update) = updates.try_recv() {
+            assert!(
+                !matches!(update.update, RoomSendQueueUpdate::MediaUpload { .. }),
+                "no detached progress may arrive after SentEvent"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_waits_for_complete_thumbnail_and_file_and_never_resurrects_failed_or_removed_locals()
+     {
+        use matrix_sdk::send_queue::{AbstractProgress, RoomSendQueueUpdate};
+        let (fixture, transaction) = failed_queue_fixture(false).await;
+        let mut locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+        let update = |current: usize, total: usize, accepted: bool| {
+            RoomSendQueueUpdate::MediaUpload {
+                related_to: transaction.clone(),
+                file: accepted.then(|| MediaSource::Plain("mxc://example.org/uploaded".into())),
+                index: 0,
+                progress: AbstractProgress { current, total },
+            }
+        };
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, RoomSendQueueUpdate::RetryEvent {
+            transaction_id: transaction.clone(),
+        });
+        for (current, total, accepted, finished) in [
+            (0, 100, false, false),
+            (40, 100, true, false),
+            (100, 100, false, false),
+            (100, 100, true, true),
+        ] {
+            crate::worker::apply_sendqueue_update(
+                &TEST_USER1,
+                info,
+                update(current, total, accepted),
+            );
+            assert_eq!(
+                info.local_send[&transaction].upload,
+                Some(crate::base::UploadProgress {
+                    current: current as u64,
+                    total: total as u64,
+                    finished
+                })
+            );
+        }
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, RoomSendQueueUpdate::SendError {
+            transaction_id: transaction.clone(),
+            error: Arc::new(matrix_sdk::Error::Io(std::io::Error::other("fixture failure"))),
+            is_recoverable: true,
+        });
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, update(100, 100, true));
+        assert!(
+            info.local_send[&transaction].error.is_some() &&
+                info.local_send[&transaction].upload.is_none()
+        );
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, RoomSendQueueUpdate::RetryEvent {
+            transaction_id: transaction.clone(),
+        });
+        assert!(info.local_send[&transaction].upload.is_none());
+        crate::worker::apply_sendqueue_update(
+            &TEST_USER1,
+            info,
+            RoomSendQueueUpdate::CancelledLocalEvent { transaction_id: transaction.clone() },
+        );
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, update(50, 100, false));
+        assert!(!info.local_send.contains_key(&transaction));
+    }
+
+    #[tokio::test]
+    async fn upload_preflight_rejects_an_oversized_file_before_enqueuing_or_uploading_it() {
+        let fixture = reaction_fixture(false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("too-large.mov");
+        std::fs::File::create(&path).unwrap().set_len(40_473_229).unwrap();
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        let error = upload(&fixture.client, &view, path.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(error.contains("24 MiB") && error.contains("38.6 MiB"));
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!fixture.requests.lock().unwrap().iter().any(|(request, _)| {
+            request.starts_with("POST ") &&
+                request.contains("/media/") &&
+                request.contains("/upload")
+        }));
+    }
+
+    #[tokio::test]
+    async fn queued_uploads_include_actual_size_in_matching_video_image_audio_and_file_metadata() {
+        use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
+        use matrix_sdk::send_queue::LocalEchoContent;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(false);
+        let directory = tempfile::tempdir().unwrap();
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        let mut expected = HashMap::new();
+        for (name, bytes) in [
+            ("fixture.mov", b"video fixture".as_slice()),
+            ("fixture.png", b"image fixture".as_slice()),
+            ("fixture.mp3", b"audio fixture".as_slice()),
+            ("fixture.bin", b"file fixture".as_slice()),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            upload(&fixture.client, &view, path.to_string_lossy().into_owned())
+                .await
+                .unwrap();
+            expected.insert(name, bytes.len() as u64);
+        }
+        let echoes = fixture.client.send_queue().local_echoes().await.unwrap();
+        assert_eq!(echoes[&*TEST_ROOM1_ID].len(), 4);
+        for echo in &echoes[&*TEST_ROOM1_ID] {
+            let LocalEchoContent::Event { serialized_event, .. } = &echo.content else {
+                panic!("expected attachment echo")
+            };
+            let AnyMessageLikeEventContent::RoomMessage(content) =
+                serialized_event.deserialize().unwrap()
+            else {
+                panic!("expected message content")
+            };
+            let wire = serde_json::to_value(content).unwrap();
+            let name = wire["body"].as_str().unwrap();
+            assert_eq!(
+                wire["info"]["size"].as_u64(),
+                expected.get(name).copied(),
+                "size must survive the SDK's type-specific metadata conversion"
+            );
+            if name.ends_with(".mov") {
+                assert_eq!(wire["msgtype"], "m.video");
+            }
+        }
+        assert!(!fixture.requests.lock().unwrap().iter().any(|(request, _)| {
+            request.starts_with("POST ") &&
+                request.contains("/media/") &&
+                request.contains("/upload")
+        }));
+    }
+
+    fn uploaded_fixture_payloads(fixture: &ReactionFixture) -> Vec<serde_json::Value> {
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(request, _)| {
+                request.starts_with("POST ") &&
+                    request.contains("/media/") &&
+                    request.contains("/upload")
+            })
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    fn fixture_payload(payloads: &[serde_json::Value], uri: &str) -> Vec<u8> {
+        let index: usize = uri.rsplit('-').next().unwrap().parse().unwrap();
+        payloads[index - 1]["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| byte.as_u64().unwrap() as u8)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn video_upload_sends_original_and_png_through_sdk_and_publishes_standard_thumbnail_metadata()
+     {
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        if !super::super::video_poster::extractor_available() {
+            return;
+        }
+        let fixture = reaction_fixture_options(false, true, false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("with-thumbnail.mov");
+        let original = include_bytes!("../../scripts/fixtures/video-smoke.mov");
+        std::fs::write(&path, original).unwrap();
+        let mut updates = fixture.client.send_queue().subscribe();
+        upload(
+            &fixture.client,
+            &ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None },
+            path.to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if matches!(
+                    updates.recv().await.unwrap().update,
+                    RoomSendQueueUpdate::SentEvent { .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("both media objects and the room event should send successfully");
+        let payloads = uploaded_fixture_payloads(&fixture);
+        assert_eq!(payloads.len(), 2);
+        assert!(payloads.iter().all(|payload| payload["authenticated"] == true));
+        let event = fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(request, _)| request.contains("/send/m.room.message/"))
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(event["msgtype"], "m.video");
+        assert_eq!(event["info"]["size"].as_u64(), Some(original.len() as u64));
+        assert_eq!(fixture_payload(&payloads, event["url"].as_str().unwrap()), original);
+        let poster = fixture_payload(&payloads, event["info"]["thumbnail_url"].as_str().unwrap());
+        let image = image::load_from_memory(&poster).unwrap();
+        assert_eq!((image.width(), image.height()), (64, 32));
+        assert_eq!(event["info"]["thumbnail_info"]["w"], 64);
+        assert_eq!(event["info"]["thumbnail_info"]["h"], 32);
+        assert_eq!(event["info"]["thumbnail_info"]["size"].as_u64(), Some(poster.len() as u64));
+        assert_eq!(event["info"]["thumbnail_info"]["mimetype"], "image/png");
+        assert!(payloads.iter().any(|payload| payload["content_type"] == "image/png"));
+    }
+
+    #[tokio::test]
+    async fn encrypted_video_upload_preserves_thumbnail_file_metadata_and_both_payloads_decrypt() {
+        use std::io::Read;
+
+        use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
+        use matrix_sdk::ruma::events::room::EncryptedFile;
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        use matrix_sdk_crypto::AttachmentDecryptor;
+        if !super::super::video_poster::extractor_available() {
+            return;
+        }
+        let fixture = reaction_fixture_options(false, true, true).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("encrypted-thumbnail.mov");
+        let original = include_bytes!("../../scripts/fixtures/video-smoke.mov");
+        std::fs::write(&path, original).unwrap();
+        let mut updates = fixture.client.send_queue().subscribe();
+        upload(
+            &fixture.client,
+            &ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None },
+            path.to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let RoomSendQueueUpdate::ReplacedLocalEvent { new_content, .. } =
+                    updates.recv().await.unwrap().update
+                {
+                    let AnyMessageLikeEventContent::RoomMessage(content) =
+                        new_content.deserialize().unwrap()
+                    else {
+                        continue;
+                    };
+                    let wire = serde_json::to_value(content).unwrap();
+                    if wire["info"].get("thumbnail_file").is_some() {
+                        break wire;
+                    }
+                }
+            }
+        })
+        .await
+        .expect(
+            "SDK encrypted uploads should populate thumbnail_file before room-event encryption",
+        );
+        let payloads = uploaded_fixture_payloads(&fixture);
+        assert_eq!(payloads.len(), 2);
+        assert!(payloads.iter().all(|payload| payload["authenticated"] == true));
+        assert!(event.get("url").is_none());
+        assert!(event["info"].get("thumbnail_url").is_none());
+        let decrypt = |node: &serde_json::Value| {
+            let file: EncryptedFile = serde_json::from_value(node.clone()).unwrap();
+            let bytes = fixture_payload(&payloads, file.url.as_str());
+            let mut input = std::io::Cursor::new(bytes);
+            let mut reader = AttachmentDecryptor::new(&mut input, file.into()).unwrap();
+            let mut plaintext = Vec::new();
+            reader.read_to_end(&mut plaintext).unwrap();
+            plaintext
+        };
+        assert_eq!(decrypt(&event["file"]), original);
+        let poster = decrypt(&event["info"]["thumbnail_file"]);
+        assert_eq!(event["info"]["thumbnail_info"]["size"].as_u64(), Some(poster.len() as u64));
+        assert_eq!(event["info"]["thumbnail_info"]["mimetype"], "image/png");
+        assert_eq!(event["info"]["size"].as_u64(), Some(original.len() as u64));
+        assert_eq!(
+            (
+                image::load_from_memory(&poster).unwrap().width(),
+                image::load_from_memory(&poster).unwrap().height()
+            ),
+            (64, 32)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_generated_thumbnail_can_retry_and_cancel_its_original_and_event_dependencies() {
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        if !super::super::video_poster::extractor_available() {
+            return;
+        }
+        let fixture = reaction_fixture(false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("thumbnail-retry.mov");
+        std::fs::write(&path, include_bytes!("../../scripts/fixtures/video-smoke.mov")).unwrap();
+        let mut updates = fixture.client.send_queue().subscribe();
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        upload(&fixture.client, &view, path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let mut transaction: Option<matrix_sdk::ruma::OwnedTransactionId> = None;
+        for retry in [false, true] {
+            if retry {
+                queue_action(
+                    &fixture.client,
+                    &fixture.store,
+                    &fixture.settings,
+                    &view,
+                    transaction.as_ref().unwrap().as_str(),
+                    QueueAction::Retry,
+                )
+                .await
+                .unwrap();
+            }
+            let failed = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let update = updates.recv().await.unwrap().update;
+                    let failed = match &update {
+                        RoomSendQueueUpdate::SendError { transaction_id, .. } => {
+                            Some(transaction_id.clone())
+                        },
+                        _ => None,
+                    };
+                    crate::worker::apply_sendqueue_update(
+                        &TEST_USER1,
+                        fixture
+                            .store
+                            .lock()
+                            .await
+                            .application
+                            .rooms
+                            .get_mut(&*TEST_ROOM1_ID)
+                            .unwrap(),
+                        update,
+                    );
+                    if let Some(failed) = failed {
+                        break failed;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if let Some(transaction) = &transaction {
+                assert_eq!(transaction, &failed);
+            }
+            transaction = Some(failed);
+            let requests = fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(
+                matches!(&requests[0].kind,matrix_sdk_base::store::QueuedRequestKind::MediaUpload {content_type,..} if content_type=="image/png")
+            );
+            assert_eq!(
+                fixture
+                    .client
+                    .state_store()
+                    .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                    .await
+                    .unwrap()
+                    .len(),
+                2,
+                "original upload and final event must remain dependent on the thumbnail"
+            );
+        }
+        queue_action(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            transaction.as_ref().unwrap().as_str(),
+            QueueAction::Cancel,
+        )
+        .await
+        .unwrap();
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            fixture
+                .store
+                .lock()
+                .await
+                .application
+                .rooms
+                .get(&*TEST_ROOM1_ID)
+                .unwrap()
+                .local_send
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recoverably_paused_room_is_restored_with_a_retryable_head_when_its_error_update_was_missed()
+     {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(false);
+        for body in ["first queued message", "second queued message"] {
+            room.send_queue()
+                .send(RoomMessageEventContent::text_plain(body).into())
+                .await
+                .unwrap();
+        }
+        crate::worker::restore_sendqueue_echoes(&fixture.client, &fixture.store).await;
+        let locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get(&*TEST_ROOM1_ID).unwrap();
+        assert_eq!(info.local_send.len(), 2);
+        let failed: Vec<_> =
+            info.local_send.values().filter(|state| state.error.is_some()).collect();
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].recoverable);
+        assert!(failed[0].error.as_ref().unwrap().contains("paused"));
+    }
+
+    #[tokio::test]
+    async fn restored_failed_media_echo_exposes_failure_and_cancel_removes_sdk_upload_and_dependents()
+     {
+        let (fixture, transaction) = failed_queue_fixture(true).await;
+        let local = crate::message::MessageId::Local(transaction.clone());
+        {
+            let locked = fixture.store.lock().await;
+            let info = locked.application.rooms.get(&*TEST_ROOM1_ID).unwrap();
+            let item = message_item(info.get_message(&local).unwrap(), info, &fixture.settings);
+            assert!(item.id.is_none() && item.pending);
+            let queued = item.send_queue.unwrap();
+            assert_eq!(queued.transaction_id, transaction.as_str());
+            assert!(!queued.recoverable);
+            assert!(queued.error.unwrap().contains("upload limit"));
+        }
+        assert!(
+            !fixture
+                .client
+                .state_store()
+                .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        queue_action(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            transaction.as_str(),
+            QueueAction::Cancel,
+        )
+        .await
+        .unwrap();
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_dependent_queued_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get(&*TEST_ROOM1_ID).unwrap();
+        assert!(info.get_message(&local).is_none());
+        assert!(
+            !info.echo_keys.contains_key(&transaction) &&
+                !info.local_send.contains_key(&transaction)
+        );
+        assert!(fixture.client.get_room(&TEST_ROOM1_ID).unwrap().send_queue().is_enabled());
+        assert!(
+            redacted_ids(&fixture.requests.lock().unwrap()).is_empty(),
+            "a failed paused local must not send a server redaction"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_retry_unwedges_the_sdk_request_reenables_the_room_and_sent_update_retires_the_local()
+     {
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        let (fixture, transaction) = failed_queue_fixture(false).await;
+        let mut updates = fixture.client.send_queue().subscribe();
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        queue_action(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            transaction.as_str(),
+            QueueAction::Retry,
+        )
+        .await
+        .unwrap();
+        assert!(fixture.client.get_room(&TEST_ROOM1_ID).unwrap().send_queue().is_enabled());
+        let sent=tokio::time::timeout(Duration::from_secs(5),async {
+            loop {
+                let update=updates.recv().await.unwrap();
+                if matches!(&update.update,RoomSendQueueUpdate::SentEvent {transaction_id,..} if transaction_id==&transaction) { break update.update; }
+            }
+        }).await.unwrap();
+        let mut locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, sent);
+        assert!(!info.local_send.contains_key(&transaction));
+        assert!(
+            matches!(info.echo_keys.get(&transaction),Some(crate::base::EchoLocation::Replaced(event)) if event.as_str()=="$queued-sent")
+        );
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_error_retry_cancel_and_own_sync_echo_update_only_the_matching_local_transaction()
+    {
+        use matrix_sdk::send_queue::RoomSendQueueUpdate;
+        let (fixture, transaction) = failed_queue_fixture(false).await;
+        let mut locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+        crate::worker::apply_sendqueue_update(&TEST_USER1, info, RoomSendQueueUpdate::RetryEvent {
+            transaction_id: transaction.clone(),
+        });
+        assert!(info.local_send[&transaction].error.is_none());
+        let notice = crate::worker::apply_sendqueue_update(
+            &TEST_USER1,
+            info,
+            RoomSendQueueUpdate::SendError {
+                transaction_id: transaction.clone(),
+                error: Arc::new(matrix_sdk::Error::Io(std::io::Error::other(
+                    "fixture-private-error",
+                ))),
+                is_recoverable: true,
+            },
+        )
+        .unwrap();
+        assert!(info.local_send[&transaction].recoverable);
+        assert!(!notice.contains("fixture-private-error"));
+        let remote = serde_json::from_value(serde_json::json!({
+            "type":"m.room.message","room_id":TEST_ROOM1_ID.as_str(),"event_id":"$sync-echo",
+            "sender":TEST_USER1.as_str(),"origin_server_ts":1700000000000u64,
+            "unsigned":{"transaction_id":transaction.as_str()},"content":{"msgtype":"m.text","body":"isolated queued message"}
+        })).unwrap();
+        info.insert_message(remote, &fixture.settings);
+        assert!(!info.local_send.contains_key(&transaction));
+        assert!(
+            matches!(info.echo_keys.get(&transaction),Some(crate::base::EchoLocation::Replaced(event)) if event.as_str()=="$sync-echo")
+        );
+        assert!(info.get_event("$sync-echo".try_into().unwrap()).is_some());
+    }
+
+    #[tokio::test]
+    async fn toggle_redacts_only_own_reaction_events_and_preserves_other_users_and_other_emoji() {
+        let fixture = reaction_fixture(false).await;
+        {
+            let mut locked = fixture.store.lock().await;
+            locked
+                .application
+                .rooms
+                .get_mut(&*TEST_ROOM1_ID)
+                .unwrap()
+                .reactions
+                .insert(
+                    MSG1_EVID.clone(),
+                    [
+                        ("$own-a".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None)),
+                        ("$own-b".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None)),
+                        ("$other-a".try_into().unwrap(), ("🎉".into(), TEST_USER2.clone(), None)),
+                        ("$own-heart".try_into().unwrap(), ("❤️".into(), TEST_USER1.clone(), None)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+        }
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        assert!(
+            !toggle_reaction(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                MSG1_EVID.as_str(),
+                "🎉"
+            )
+            .await
+            .unwrap()
+        );
+        let requests = fixture.requests.lock().unwrap().clone();
+        assert_eq!(redacted_ids(&requests), ["$own-a", "$own-b"]);
+        assert!(!requests.iter().any(|(path, _)| path.contains("/send/m.reaction/")));
+        let locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get(&*TEST_ROOM1_ID).unwrap();
+        let item = message_item(&mock_message1(), info, &fixture.settings);
+        let party = item.reaction_details.iter().find(|item| item.emoji == "🎉").unwrap();
+        assert_eq!(party.count, 1);
+        assert!(!party.own);
+        assert_eq!(party.users[0].user_id, TEST_USER2.as_str());
+        assert!(item.reaction_details.iter().find(|item| item.emoji == "❤️").unwrap().own);
+    }
+
+    #[tokio::test]
+    async fn toggle_adds_a_new_reaction_with_annotation_json_and_a_real_acknowledged_event_id() {
+        let fixture = reaction_fixture(false).await;
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        assert!(
+            toggle_reaction(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                MSG1_EVID.as_str(),
+                "🚀"
+            )
+            .await
+            .unwrap()
+        );
+        let requests = fixture.requests.lock().unwrap().clone();
+        let (_, body) = requests
+            .iter()
+            .find(|(path, _)| path.contains("/send/m.reaction/"))
+            .unwrap();
+        assert_eq!(body["m.relates_to"]["rel_type"], "m.annotation");
+        assert_eq!(body["m.relates_to"]["event_id"], MSG1_EVID.as_str());
+        assert_eq!(body["m.relates_to"]["key"], "🚀");
+        assert!(redacted_ids(&requests).is_empty());
+        let locked = fixture.store.lock().await;
+        let info = locked.application.rooms.get(&*TEST_ROOM1_ID).unwrap();
+        assert_eq!(own_reaction_ids(info, &MSG1_EVID, "🚀", &TEST_USER1), [
+            OwnedEventId::try_from("$own-added-1").unwrap()
+        ]);
+    }
+
+    #[tokio::test]
+    async fn failed_toggle_redaction_keeps_ownership_for_retry() {
+        let fixture = reaction_fixture(true).await;
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .rooms
+            .get_mut(&*TEST_ROOM1_ID)
+            .unwrap()
+            .reactions
+            .insert(
+                MSG1_EVID.clone(),
+                [("$own-a".try_into().unwrap(), ("🎉".into(), TEST_USER1.clone(), None))]
+                    .into_iter()
+                    .collect(),
+            );
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        assert!(
+            toggle_reaction(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                MSG1_EVID.as_str(),
+                "🎉"
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            fixture
+                .store
+                .lock()
+                .await
+                .application
+                .rooms
+                .get(&*TEST_ROOM1_ID)
+                .unwrap()
+                .user_reactions_contains(&TEST_USER1, &MSG1_EVID, "🎉")
+        );
+        assert_eq!(redacted_ids(&fixture.requests.lock().unwrap()), ["$own-a"]);
+    }
+
+    #[tokio::test]
+    async fn rapid_toggle_commands_are_ordered_add_then_remove_without_waiting_for_sync() {
+        let fixture = reaction_fixture(false).await;
+        let app = opentui::testing::TestApp::new(20, 3);
+        let outcomes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = outcomes.clone();
+        app.on_message(move |_, event: &BackendEvent| {
+            if let BackendEvent::ReactionToggled { result, .. } = event {
+                seen.lock().unwrap().push(result.clone());
+            }
+        });
+        let backend = start(fixture.store.clone(), fixture.settings.clone(), app.proxy());
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        for _ in 0..2 {
+            backend
+                .tx
+                .send(Intent::ToggleReaction {
+                    view: view.clone(),
+                    event: MSG1_EVID.to_string(),
+                    emoji: "🚀".into(),
+                })
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                app.advance(Duration::ZERO);
+                if outcomes.lock().unwrap().len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(*outcomes.lock().unwrap(), [Ok(true), Ok(false)]);
+        assert_eq!(redacted_ids(&fixture.requests.lock().unwrap()), ["$own-added-1"]);
+    }
+
+    #[tokio::test]
+    async fn sdk_sync_messages_reach_an_already_selected_room_without_reopening_it() {
+        live_sync_case(false).await;
+    }
+
+    #[tokio::test]
+    async fn sdk_late_room_key_replaces_a_visible_encrypted_placeholder_without_reopening() {
+        live_sync_case(true).await;
+    }
+
+    async fn live_sync_case(encrypted: bool) {
+        use matrix_sdk::authentication::matrix::MatrixSession;
+        use matrix_sdk::config::SyncSettings;
+        use matrix_sdk::ruma::api::MatrixVersion;
+        use matrix_sdk::{SessionMeta, SessionTokens};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (ciphertext, keys) = if encrypted {
+            use matrix_sdk::ruma::{device_id, room_id, user_id};
+            let source = matrix_sdk_crypto::OlmMachine::new(
+                user_id!("@remote:example.org"),
+                device_id!("SOURCE"),
+            )
+            .await;
+            let room = room_id!("!live:example.org");
+            source
+                .share_room_key(
+                    room,
+                    std::iter::empty(),
+                    matrix_sdk_crypto::EncryptionSettings::default(),
+                )
+                .await
+                .unwrap();
+            let plaintext = matrix_sdk::ruma::serde::Raw::from_json(
+                serde_json::value::to_raw_value(
+                    &serde_json::json!({"msgtype":"m.text","body":"new live message"}),
+                )
+                .unwrap(),
+            );
+            let ciphertext = source
+                .encrypt_room_event_raw(room, "m.room.message", &plaintext)
+                .await
+                .unwrap();
+            let keys = source.store().export_room_keys(|_| true).await.unwrap();
+            (Some(serde_json::to_value(ciphertext.content).unwrap()), keys)
+        } else {
+            (None, Vec::new())
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut sync = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut bytes = [0_u8; 8192];
+                let count = stream.read(&mut bytes).await.unwrap_or_default();
+                let request = String::from_utf8_lossy(&bytes[..count]);
+                let (status, body) = if request
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .contains("/sync?")
+                {
+                    sync += 1;
+                    let first = sync == 1;
+                    let mut state = if first {
+                        serde_json::json!([
+                            {"type":"m.room.create","state_key":"","sender":"@local:example.org","event_id":"$create","origin_server_ts":1,"content":{"creator":"@local:example.org","room_version":"10"}},
+                            {"type":"m.room.member","state_key":"@local:example.org","sender":"@local:example.org","event_id":"$self","origin_server_ts":2,"content":{"membership":"join"}},
+                            {"type":"m.room.member","state_key":"@remote:example.org","sender":"@remote:example.org","event_id":"$remote","origin_server_ts":3,"content":{"membership":"join"}}
+                        ])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    if first && encrypted {
+                        state.as_array_mut().unwrap().push(serde_json::json!({"type":"m.room.encryption","state_key":"","event_id":"$encryption","sender":"@local:example.org","origin_server_ts":4,"content":{"algorithm":"m.megolm.v1.aes-sha2"}}));
+                    }
+                    let mut event = serde_json::json!({
+                        "type":"m.room.message", "event_id": if first {"$initial"} else {"$live"},
+                        "sender":"@remote:example.org","origin_server_ts": if first {10} else {20},
+                        "content":{"msgtype":"m.text","body":if first {"initial message"} else {"new live message"}}
+                    });
+                    if !first && let Some(ciphertext) = &ciphertext {
+                        event["type"] = serde_json::json!("m.room.encrypted");
+                        event["content"] = ciphertext.clone();
+                    }
+                    ("200 OK", serde_json::json!({"next_batch":format!("batch{sync}"), "rooms":{"join":{"!live:example.org":{
+                        "state":{"events":state},"timeline":{"events":[event],"limited":false,"prev_batch":"previous"},
+                        "unread_notifications":{"notification_count":1,"highlight_count":0}
+                    }}}}).to_string())
+                } else if request.contains("/keys/query") {
+                    ("200 OK", r#"{"device_keys":{},"master_keys":{},"self_signing_keys":{},"user_signing_keys":{},"failures":{}}"#.into())
+                } else if request.contains("/keys/upload") {
+                    ("200 OK", r#"{"one_time_key_counts":{}}"#.into())
+                } else {
+                    (
+                        "404 Not Found",
+                        r#"{"errcode":"M_NOT_FOUND","error":"fixture endpoint"}"#.into(),
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let client = Client::builder()
+            .homeserver_url(&url)
+            .server_versions([MatrixVersion::V1_11])
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: "@local:example.org".try_into().unwrap(),
+                    device_id: "LIVE_TEST".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "synthetic-access-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        client.event_cache().subscribe().unwrap();
+        let updates = client.event_cache().subscribe_to_room_generic_updates();
+        let mut program = mock_store().await;
+        program.application.worker.client = client.clone();
+        let store = Arc::new(Mutex::new(program));
+        let bridge = tokio::spawn({
+            let client = client.clone();
+            let store = store.clone();
+            async move { crate::worker::subscribe_event_cache_forever(&client, &store, updates).await }
+        });
+        let app = opentui::testing::TestApp::new(30, 10);
+        let observed = Arc::new(std::sync::Mutex::new(Snapshot::default()));
+        let seen = observed.clone();
+        app.on_message(move |_, event: &BackendEvent| {
+            if let BackendEvent::Snapshot(snapshot) = event {
+                *seen.lock().unwrap() = snapshot.clone();
+            }
+        });
+        let mut backend = start(store, mock_settings(), app.proxy());
+        backend.tasks.extend([bridge, server]);
+        client
+            .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        let view = ViewKey { room: "!live:example.org".into(), thread: None };
+        backend.tx.send(Intent::View(view.clone())).unwrap();
+        let stages = if encrypted {
+            vec![
+                "initial message",
+                "[Unable to decrypt message]",
+                "new live message",
+            ]
+        } else {
+            vec!["initial message", "new live message"]
+        };
+        for (stage, expected) in stages.into_iter().enumerate() {
+            if stage == 1 {
+                client
+                    .sync_once(SyncSettings::default().token("batch1").timeout(Duration::ZERO))
+                    .await
+                    .unwrap();
+            }
+            if encrypted && stage == 2 {
+                let path = std::env::temp_dir().join(format!(
+                    "ode-synthetic-room-key-{}-{}.txt",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                let export = matrix_sdk_crypto::encrypt_room_key_export(
+                    &keys,
+                    "synthetic fixture passphrase",
+                    1,
+                )
+                .unwrap();
+                std::fs::write(&path, export).unwrap();
+                let result = client
+                    .encryption()
+                    .import_room_keys(path.clone(), "synthetic fixture passphrase")
+                    .await;
+                let _ = std::fs::remove_file(path);
+                assert_eq!(result.unwrap().imported_count, 1);
+            }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    app.advance(Duration::ZERO);
+                    let ready = {
+                        let snapshot = observed.lock().unwrap();
+                        snapshot.view.as_ref() == Some(&view) &&
+                            snapshot.messages.iter().any(|message| message.body == expected)
+                    };
+                    if ready {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect(
+                "new SDK sync content must reach the selected view without a second View request",
+            );
+        }
+    }
+
+    #[test]
+    fn favorite_changes_preserve_other_tags_and_existing_order() {
+        let mut favorite = TagInfo::new();
+        favorite.order = Some(0.25);
+        let other = TagInfo::new();
+        let mut tags = Some(
+            [
+                (TagName::Favorite, favorite.clone()),
+                (TagName::LowPriority, other.clone()),
+                (TagName::from("u.custom".to_owned()), other.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(favorite_tag(tags.as_ref()).order, Some(0.25));
+        update_favorite(&mut tags, true, favorite.clone());
+        assert_eq!(tags.as_ref().unwrap().get(&TagName::Favorite), Some(&favorite));
+        update_favorite(&mut tags, false, favorite);
+        let tags = tags.unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags.get(&TagName::LowPriority), Some(&other));
+        assert!(tags.contains_key(&TagName::from("u.custom".to_owned())));
+    }
+
+    #[test]
+    fn space_children_are_live_visible_and_stably_ordered_including_nested_spaces() {
+        use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+        use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, server_name};
+        let mut space = crate::base::SpaceInfo::default();
+        let entries = [
+            ("!last:example.org", None, 9_u32, true),
+            ("!nested:example.org", Some("a"), 4, true),
+            ("!first:example.org", Some("a"), 3, true),
+            ("!removed:example.org", Some("0"), 0, false),
+            ("!notjoined:example.org", Some("0"), 0, true),
+            ("!tie:example.org", None, 9, true),
+        ];
+        for (id, order, timestamp, live) in entries {
+            let mut child = SpaceChildEventContent::new(if live {
+                vec![server_name!("example.org").to_owned()]
+            } else {
+                vec![]
+            });
+            child.order = order.map(|order| order.try_into().unwrap());
+            space.children.insert(
+                id.try_into().unwrap(),
+                (child, MilliSecondsSinceUnixEpoch(timestamp.into())),
+            );
+        }
+        let visible = [
+            "!last:example.org",
+            "!nested:example.org",
+            "!first:example.org",
+            "!removed:example.org",
+            "!tie:example.org",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(space_children(&space, &visible), [
+            "!first:example.org",
+            "!nested:example.org",
+            "!last:example.org",
+            "!tie:example.org"
+        ]);
+    }
+
+    #[tokio::test]
+    async fn sdk_space_avatars_hydrate_change_and_clear_without_losing_children() {
+        use matrix_sdk::authentication::matrix::MatrixSession;
+        use matrix_sdk::config::{RequestConfig, SyncSettings};
+        use matrix_sdk::deserialized_responses::RawSyncOrStrippedState;
+        use matrix_sdk::ruma::api::MatrixVersion;
+        use matrix_sdk::ruma::events::SyncStateEvent;
+        use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+        use matrix_sdk::ruma::{room_id, user_id};
+        use matrix_sdk::{SessionMeta, SessionTokens};
+        use serde_json::json;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn projected(client: &Client) -> Snapshot {
+            let mut program = mock_store().await;
+            program.application.worker.client = client.clone();
+            let room = client.get_room(room_id!("!space:example.org")).unwrap();
+            let space = program.application.spaces.entry(room.room_id().to_owned()).or_default();
+            // Hydrate the same cached child state used by the worker after account restoration.
+            for state in room.get_state_events_static::<SpaceChildEventContent>().await.unwrap() {
+                if let RawSyncOrStrippedState::Sync(raw) = state &&
+                    let SyncStateEvent::Original(event) = raw.deserialize().unwrap()
+                {
+                    space
+                        .children
+                        .insert(event.state_key, (event.content, event.origin_server_ts));
+                }
+            }
+            snapshot(&program, None, PAGE_SIZE)
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let media_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recorded = media_requests.clone();
+        let server = tokio::spawn(async move {
+            let mut phase = 0;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut bytes = [0; 16384];
+                let size = socket.read(&mut bytes).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&bytes[..size]);
+                if request.contains("/media/") {
+                    recorded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                let body = if request.starts_with("GET /_matrix/client/v3/sync?") {
+                    let mut space_state = vec![json!({
+                        "type":"m.room.avatar","state_key":"","sender":"@user:example.org",
+                        "event_id":format!("$avatar-{phase}"),"origin_server_ts":10 + phase,
+                        "content":match phase { 0 => json!({"url":"mxc://example.org/space-first"}), 1 => json!({"url":"mxc://example.org/space-changed"}), _ => json!({}) }
+                    })];
+                    let child = if phase == 0 {
+                        space_state.extend([
+                            json!({"type":"m.room.create","state_key":"","event_id":"$space-create","sender":"@user:example.org","origin_server_ts":1,"content":{"creator":"@user:example.org","room_version":"10","type":"m.space"}}),
+                            json!({"type":"m.room.member","state_key":"@user:example.org","event_id":"$space-self","sender":"@user:example.org","origin_server_ts":2,"content":{"membership":"join"}}),
+                            json!({"type":"m.space.child","state_key":"!child:example.org","event_id":"$space-child","sender":"@user:example.org","origin_server_ts":3,"content":{"via":["example.org"],"order":"a"}}),
+                        ]);
+                        json!({"state":{"events":[
+                            {"type":"m.room.create","state_key":"","event_id":"$child-create","sender":"@user:example.org","origin_server_ts":1,"content":{"creator":"@user:example.org","room_version":"10"}},
+                            {"type":"m.room.member","state_key":"@user:example.org","event_id":"$child-self","sender":"@user:example.org","origin_server_ts":2,"content":{"membership":"join"}},
+                            {"type":"m.room.avatar","state_key":"","event_id":"$child-avatar","sender":"@user:example.org","origin_server_ts":3,"content":{"url":"mxc://example.org/ordinary-room"}}
+                        ]},"timeline":{"events":[],"limited":false}})
+                    } else {
+                        json!({"timeline":{"events":[],"limited":false}})
+                    };
+                    phase += 1;
+                    json!({"next_batch":format!("space-{phase}"),"rooms":{"join":{
+                        "!space:example.org":{"state":{"events":space_state},"timeline":{"events":[],"limited":false}},
+                        "!child:example.org":child
+                    }}}).to_string()
+                } else if request.contains("/keys/upload") {
+                    r#"{"one_time_key_counts":{}}"#.into()
+                } else if request.contains("/keys/query") {
+                    r#"{"device_keys":{},"failures":{}}"#.into()
+                } else {
+                    "{}".into()
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let build_client = || {
+            Client::builder()
+                .homeserver_url(&url)
+                .server_versions([MatrixVersion::V1_11])
+                .request_config(RequestConfig::new().retry_limit(0))
+                .sqlite_store_with_cache_path(
+                    directory.path().join("state"),
+                    directory.path().join("media"),
+                    None,
+                )
+                .build()
+        };
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: user_id!("@user:example.org").to_owned(),
+                device_id: "SPACE_AVATAR".into(),
+            },
+            tokens: SessionTokens {
+                access_token: "synthetic-space-token".into(),
+                refresh_token: None,
+            },
+        };
+        let client = build_client().await.unwrap();
+        client.restore_session(session.clone()).await.unwrap();
+        for expected in [
+            "mxc://example.org/space-first",
+            "mxc://example.org/space-changed",
+        ] {
+            client.sync_once(SyncSettings::default()).await.unwrap();
+            let snapshot = projected(&client).await;
+            let space = snapshot.rooms.iter().find(|room| room.id == "!space:example.org").unwrap();
+            assert_eq!(space.kind, RoomKind::Space);
+            assert_eq!(space.avatar_url.as_deref(), Some(expected));
+            assert_eq!(space.space_children, ["!child:example.org"]);
+            let child = snapshot.rooms.iter().find(|room| room.id == "!child:example.org").unwrap();
+            assert_eq!(child.kind, RoomKind::Room);
+            assert!(child.avatar_url.is_none(), "ordinary room rows stay text-only");
+        }
+        client.media_store().close().await.unwrap();
+        drop(client);
+        let client = build_client().await.unwrap();
+        client.restore_session(session).await.unwrap();
+        let restored = projected(&client).await;
+        let space = restored.rooms.iter().find(|room| room.kind == RoomKind::Space).unwrap();
+        assert_eq!(space.avatar_url.as_deref(), Some("mxc://example.org/space-changed"));
+        assert_eq!(space.space_children, ["!child:example.org"]);
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let cleared = projected(&client).await;
+        let space = cleared.rooms.iter().find(|room| room.kind == RoomKind::Space).unwrap();
+        assert!(space.avatar_url.is_none());
+        assert_eq!(space.space_children, ["!child:example.org"]);
+        assert_eq!(media_requests.load(std::sync::atomic::Ordering::Relaxed), 0);
+        client.media_store().close().await.unwrap();
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[test]
+    fn explicit_mentions_require_complete_joined_ids_and_ignore_code_and_quotes() {
+        let alice: OwnedUserId = "@alice:example.org".try_into().unwrap();
+        let bob: OwnedUserId = "@bob:example.org".try_into().unwrap();
+        let members = [alice.clone(), bob].into_iter().collect();
+        let body = "Hello (@alice:example.org), again @alice:example.org.\n\n\
+            email@bob:example.org @bob:example.org.uk /@bob:example.org\n\n\
+            `@bob:example.org`\n\n```text\n@bob:example.org\n```\n\n\
+            > @bob:example.org\n\n@unknown:example.org";
+        assert_eq!(explicit_mentions(body, &members), [alice].into_iter().collect());
+        assert!(explicit_mentions("@alice:example.org:8448", &members).is_empty());
+    }
+
+    #[test]
+    fn explicit_mentions_survive_reply_thread_and_edit_relations() {
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        let explicit: OwnedUserId = "@notify:example.org".try_into().unwrap();
+        let message = mock_message1();
+        let MessageEvent::Original(original, _) = message.event else {
+            panic!("original fixture")
+        };
+        let content = RoomMessageEventContent::text_plain("Hi @notify:example.org")
+            .add_mentions(Mentions::with_user_ids([explicit.clone()]));
+        let reply =
+            content
+                .clone()
+                .make_reply_to(original.as_ref(), ForwardThread::Yes, AddMentions::Yes);
+        assert!(reply.mentions.as_ref().unwrap().user_ids.contains(&explicit));
+        assert!(reply.mentions.as_ref().unwrap().user_ids.contains(&original.sender));
+        let thread = content.clone().make_for_thread(
+            original.as_ref(),
+            ReplyWithinThread::No,
+            AddMentions::Yes,
+        );
+        assert!(thread.mentions.as_ref().unwrap().user_ids.contains(&explicit));
+        let edit = content.make_replacement(original.as_ref());
+        let json = serde_json::to_value(edit).unwrap();
+        assert_eq!(json["m.new_content"]["m.mentions"]["user_ids"][0], explicit.as_str());
+    }
+
+    #[test]
+    fn edited_text_and_aggregated_reactions_reach_the_widget_model() {
+        let mut settings = mock_settings();
+        settings.user_id = TEST_USER1.clone();
+        let mut info = mock_room();
+        let mut message = mock_message1();
+        if let MessageEvent::Original(_, edits) = &mut message.event {
+            edits.insert(
+                MSG5_KEY.clone(),
+                serde_json::from_value(serde_json::json!({
+                    "msgtype": "m.text", "body": "Updated **message**"
+                }))
+                .unwrap(),
+            );
+        }
+        info.reactions.insert(
+            MSG1_EVID.clone(),
+            [
+                (MSG2_EVID.clone(), ("👍".into(), TEST_USER2.clone(), None)),
+                (MSG3_EVID.clone(), ("👍".into(), TEST_USER3.clone(), None)),
+                (MSG4_EVID.clone(), ("🎉".into(), TEST_USER4.clone(), None)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let item = message_item(&message, &info, &settings);
+        assert_eq!(item.body, "Updated **message**");
+        assert!(item.own);
+        assert!(!item.pending);
+        assert_eq!(item.reactions.iter().find(|(emoji, _)| emoji == "👍").unwrap().1, 2);
+        assert_eq!(item.reactions.len(), 2);
+    }
+
+    #[test]
+    fn an_attachment_without_a_caption_still_has_visible_content() {
+        let content = serde_json::from_value(serde_json::json!({
+            "msgtype": "m.image", "body": "screenshot.png", "url": "mxc://example.org/image"
+        }))
+        .unwrap();
+        let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+        // The original body helper is empty for this case because its old HTML renderer supplied the label.
+        assert!(message.event.body().is_empty());
+        assert_eq!(message_body(&message.event), "[Image: screenshot.png]");
+        assert!(message_item(&message, &mock_room(), &mock_settings()).has_attachment);
+    }
+
+    #[test]
+    fn full_image_descriptor_keeps_the_original_source_and_geometry() {
+        let content = serde_json::from_value(serde_json::json!({
+            "msgtype":"m.image", "body":"landscape.jpg", "url":"mxc://example.org/original",
+            "info":{
+                "w":4000, "h":3000, "mimetype":"image/jpeg", "size":500000,
+                "thumbnail_url":"mxc://example.org/thumbnail",
+                "thumbnail_info":{"w":320,"h":240,"mimetype":"image/png","size":9000}
+            }
+        }))
+        .unwrap();
+        let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+        let item = message_item(&message, &mock_room(), &mock_settings());
+        let inline = item.image.expect("inline image descriptor");
+        let full = item.full_image.expect("full image descriptor");
+        assert_eq!(inline.width, Some(320));
+        assert_eq!(inline.height, Some(240));
+        assert_eq!(full.width, Some(4000));
+        assert_eq!(full.height, Some(3000));
+        assert_eq!(full.mime.as_deref(), Some("image/jpeg"));
+        assert_eq!(full.size, Some(500000));
+        assert!(
+            matches!(&inline.source, MediaSource::Plain(uri) if uri.as_str() == "mxc://example.org/thumbnail")
+        );
+        assert!(
+            matches!(&full.source, MediaSource::Plain(uri) if uri.as_str() == "mxc://example.org/original")
+        );
+    }
+
+    #[test]
+    fn external_video_names_keep_a_media_extension_for_unexpected_sender_filenames() {
+        let mut video = super::super::video::VideoAttachment {
+            source: MediaSource::Plain("mxc://example.org/video".into()),
+            filename: "clip.MOV".into(),
+            thumbnail: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            size: None,
+            mime: Some("video/quicktime".into()),
+        };
+        assert_eq!(external_video_filename(&video), "clip.MOV");
+        video.filename = "../../clip.command".into();
+        assert_eq!(external_video_filename(&video), ".._.._clip.command.mov");
+        video.filename = "clip.exe".into();
+        video.mime = None;
+        assert_eq!(external_video_filename(&video), "clip.exe.video");
+    }
+
+    #[test]
+    fn external_video_copy_is_stable_collision_safe_and_independent_of_temporary_leases() {
+        let directory = tempfile::tempdir().unwrap();
+        let video =
+            super::super::video::VideoFile::from_bytes(b"cached video bytes".to_vec(), "clip.mov")
+                .unwrap();
+        let temporary = video.path().to_owned();
+        let first = save_video_download(directory.path(), "../../clip.mov", &video).unwrap();
+        let second = save_video_download(directory.path(), "../../clip.mov", &video).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(directory.path().canonicalize().unwrap().as_path()));
+        assert_eq!(std::fs::read(&first).unwrap(), b"cached video bytes");
+        drop(video);
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read(&first).unwrap(), b"cached video bytes");
+        assert_eq!(std::fs::read(&second).unwrap(), b"cached video bytes");
+    }
+
+    #[tokio::test]
+    async fn backend_shutdown_drains_command_ownership_even_when_the_ui_queue_is_full() {
+        let store = Arc::new(Mutex::new(mock_store().await));
+        let settings = mock_settings();
+        let app = opentui::testing::TestApp::new(20, 3);
+        for _ in 0..opentui::app::PROXY_CAPACITY {
+            app.proxy().post(|_| {}).unwrap();
+        }
+        let mut backend = start(store, settings, app.proxy());
+        let content = serde_json::from_value(serde_json::json!({
+            "msgtype":"m.video", "body":"clip.mov", "url":"mxc://example.org/video"
+        }))
+        .unwrap();
+        let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+        let video = super::super::video::attachment(&message.event).unwrap();
+        let file =
+            super::super::video::VideoFile::from_bytes(b"fixture-video".to_vec(), "clip.mov")
+                .unwrap();
+        let path = file.path().to_owned();
+        backend
+            .tx
+            .send(Intent::OpenVideoExternally {
+                room: TEST_ROOM1_ID.to_string(),
+                event: MSG1_EVID.to_string(),
+                video,
+                file: Some(file),
+                owner: 3,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), backend.shutdown())
+            .await
+            .unwrap();
+        assert!(!path.exists());
+        assert!(backend.tasks.is_empty() && backend.command.is_none());
+    }
+
+    #[test]
+    fn a_failed_download_copy_removes_its_partial_destination_without_overwriting_collisions() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("clip.mov"), b"existing copy").unwrap();
+        let result = save_download_with(directory.path(), "clip.mov", |destination| {
+            destination.write_all(b"partial copy")?;
+            Err(std::io::Error::other("fixture copy failure"))
+        });
+        assert!(result.is_err());
+        assert!(!directory.path().join("clip-1.mov").exists());
+        assert_eq!(std::fs::read(directory.path().join("clip.mov")).unwrap(), b"existing copy");
+    }
+
+    #[test]
+    fn download_names_stay_inside_the_directory_and_existing_files_are_preserved() {
+        let directory = std::env::temp_dir().join(format!(
+            "ode-download-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = save_download(&directory, "../../screenshot.png", b"first").unwrap();
+        let second = save_download(&directory, "../../screenshot.png", b"second").unwrap();
+        assert_eq!(first.parent(), Some(directory.canonicalize().unwrap().as_path()));
+        assert_eq!(first.parent(), second.parent());
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(safe_filename(".."), "attachment");
+        assert_eq!(safe_filename(""), "attachment");
+        assert!(safe_filename("emoji-🎉.png").contains('🎉'));
+        assert!(safe_filename(&"🎉".repeat(100)).len() <= 200);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_send_result_survives_a_full_ui_queue() {
+        use opentui::app::PROXY_CAPACITY;
+        use opentui::testing::TestApp;
+        let app = TestApp::new(20, 3);
+        let observed = Arc::new(std::sync::Mutex::new(None));
+        let seen = observed.clone();
+        app.on_message(move |_, event: &BackendEvent| {
+            if let BackendEvent::Sent { nonce, result } = event {
+                *seen.lock().unwrap() = Some((*nonce, result.clone()));
+            }
+        });
+        let proxy = app.proxy();
+        for _ in 0..PROXY_CAPACITY {
+            proxy.post(|_| {}).unwrap();
+        }
+        let task = tokio::spawn(async move {
+            deliver(&proxy, BackendEvent::Sent { nonce: 42, result: Err("retry me".into()) }).await
+        });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!task.is_finished(), "the full queue must not silently discard a send outcome");
+        app.advance(Duration::ZERO);
+        assert!(task.await.unwrap());
+        app.advance(Duration::ZERO);
+        assert_eq!(*observed.lock().unwrap(), Some((42, Err("retry me".into()))));
+    }
+
+    #[tokio::test]
+    async fn delivery_stops_when_the_frontend_closes() {
+        let app = opentui::testing::TestApp::new(20, 3);
+        let proxy = app.proxy();
+        drop(app);
+        assert!(!deliver(&proxy, BackendEvent::Notice("closed".into())).await);
+    }
+
+    #[tokio::test]
+    async fn selected_thread_contains_its_root_and_only_its_own_replies() {
+        let mut store = mock_store().await;
+        let info = store.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+        info.get_thread_mut(Some(MSG1_EVID.clone()))
+            .insert(MSG3_KEY.clone(), mock_message3());
+        let view = ViewKey {
+            room: TEST_ROOM1_ID.to_string(),
+            thread: Some(MSG1_EVID.to_string()),
+        };
+        let snapshot = snapshot(&store, Some(view.clone()), PAGE_SIZE);
+        assert_eq!(snapshot.view, Some(view));
+        assert_eq!(snapshot.messages.len(), 2);
+        assert_eq!(snapshot.messages[0].id.as_deref(), Some(MSG1_EVID.as_str()));
+        assert_eq!(snapshot.messages[1].body, "this\nis\na\nmultiline\nmessage");
+        assert!(!snapshot.messages.iter().any(|message| message.body == "helium"));
+    }
+
+    #[tokio::test]
+    async fn history_window_expands_without_reordering_messages() {
+        let store = mock_store().await;
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        let small = snapshot(&store, Some(view.clone()), 2);
+        let expanded = snapshot(&store, Some(view), PAGE_SIZE);
+        assert_eq!(small.messages.len(), 2);
+        assert!(small.can_load_more);
+        assert!(expanded.messages.len() > small.messages.len());
+        assert_eq!(small.messages, expanded.messages[expanded.messages.len() - 2..]);
+    }
+}

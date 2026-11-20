@@ -1,0 +1,124 @@
+.\" ode(1) manual page, mdoc(7) source.
+.Dd November 19, 2026
+.Dt ODE 1
+.Os
+.Sh NAME
+.Nm ode
+.Nd a Matrix client with native terminal widgets
+.Sh SYNOPSIS
+.Nm
+.Op Fl hV
+.Op Fl Fl demo | Fl Fl login
+.Op Fl P Ar profile
+.Op Fl C Ar directory
+.Op Ar URI
+.Sh DESCRIPTION
+.Nm
+is a terminal client for the Matrix communication protocol.
+Its OpenTUI interface supports mouse interaction, keyboard shortcuts, a command
+palette, conversations, Spaces, threads, reactions, attachments, and encryption.
+.Pp
+First launch opens account setup when no account is configured.
+Enter a full Matrix ID and continue to password or browser authentication.
+Saved sessions are restored on later launches.
+The Accounts command switches between saved accounts;
+one account syncs at a time.
+Configuration files are optional; see
+.Xr ode 5
+for advanced settings.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl Fl demo
+Open an offline interactive preview without a Matrix account.
+.It Fl Fl login
+Open the native sign-in and account picker.
+Cannot be combined with
+.Fl Fl demo .
+.It Fl P , Fl Fl profile Ar profile
+Select a named saved profile.
+.It Fl C , Fl Fl config-directory Ar directory
+Use
+.Pa directory/ode
+as the only configuration directory,
+bypassing XDG and platform-specific discovery.
+.It Fl Fl completions Ar shell
+Print shell completions and exit.
+.It Fl h , Fl Fl help
+Show command-line help and exit.
+.It Fl V , Fl Fl version
+Show the version and exit.
+.It Ar URI
+Open a Matrix URI or
+.Sy https://matrix.to
+room link.
+Event links open their conversation; jumping to an older event is not supported.
+.El
+.Sh INTERACTION
+Click rooms to open them, and message cards to reveal contextual actions.
+Use Tab and Shift-Tab to move between controls, Enter or Space to activate them,
+and Escape to cancel a dialog.
+The command palette lists available actions and shortcuts.
+.Bl -tag -width "Alt-Shift-Up/Down"
+.It Ctrl-P
+Open the command palette.
+.It Ctrl-H
+Focus the room list, or return from the right panel.
+.It Ctrl-J
+Focus the message composer.
+.It Ctrl-K
+Focus and select messages.
+Up/Down or j/k move between messages; r replies, e reacts, y copies,
+v opens reader details, and Enter opens message actions.
+Escape returns to the composer without discarding the draft.
+.It Ctrl-L
+Focus the open right panel, or the composer when the panel is closed.
+.It Ctrl-Space
+Switch focus between rooms and composer.
+.It Ctrl-F
+Find text in loaded conversation messages.
+.It Ctrl-B
+Show or hide the room sidebar.
+Within the attachment dialog, open the native file browser.
+.It Ctrl-O
+Choose an attachment path, or browse for a file, then explicitly confirm Attach.
+.It Alt-Up/Down
+Switch conversations.
+.It Alt-Shift-Up/Down
+Switch unread conversations.
+.It Ctrl-Q
+Quit.
+.El
+.Pp
+Enter sends a composed message.
+Shift-Enter inserts a newline when supported by the terminal; Ctrl-Enter is
+also available for a newline, and Alt-Enter sends.
+Emoji and mention suggestions consume Enter or Tab to insert a choice
+without sending.
+.Pp
+Log out, account management, encryption recovery, verification, appearance,
+and help are available through the command palette.
+Logging out signs out the current saved device session while preserving the
+profile and local encryption store.
+Removing an account from the picker does not delete the Matrix account.
+.Sh APPEARANCE
+The default appearance uses the terminal palette and follows system appearance
+when the terminal does.
+The command palette also offers Light and Dark overrides.
+Inline images and video playback use supported terminal graphics protocols;
+avatars use Kitty graphics and otherwise fall back to initials.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa $XDG_CONFIG_HOME/ode/config.toml
+Optional account and advanced settings.
+When
+.Ev XDG_CONFIG_HOME
+is unset, the platform configuration directory is used.
+.It Pa config.json
+Supported as a fallback when no TOML configuration exists.
+.El
+.Sh SEE ALSO
+.Xr ode 5
+.Pp
+See the checkout's
+.Pa docs/opentui.md
+for media limits, terminal support, and the complete native-interface guide.

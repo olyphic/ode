@@ -1,0 +1,780 @@
+//! Shared action names, discovery metadata, and keyboard shortcuts for the widget client.
+use opentui::input::KeyEvent;
+
+use super::appearance::Appearance;
+use super::model::{MessageItem, RoomItem, ViewKey};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Palette,
+    Accounts,
+    Rooms,
+    FocusToggle,
+    ToggleSidebar,
+    ToggleDetails,
+    PreviousRoom,
+    NextRoom,
+    PreviousUnreadRoom,
+    NextUnreadRoom,
+    PageUp,
+    PageDown,
+    Favorite,
+    Room(String),
+    Compose,
+    FocusRight,
+    Messages,
+    Search,
+    Members,
+    Join,
+    Upload,
+    Verify,
+    Recovery,
+    Logout,
+    Image,
+    Video,
+    React,
+    ReactionInfo,
+    ReadBy,
+    MessageActions,
+    RetryQueued,
+    CancelQueued,
+    Appearance(Appearance),
+    Help,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Base,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub action: Action,
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub group: &'static str,
+    pub shortcut: Option<&'static str>,
+    pub palette: bool,
+    pub scope: Scope,
+}
+
+impl Command {
+    pub fn display_description(&self) -> String {
+        match self.shortcut {
+            Some(shortcut) => format!("{shortcut} · {}", self.description),
+            None => self.description.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Context<'a> {
+    pub rooms: &'a [RoomItem],
+    pub view: Option<&'a ViewKey>,
+    pub selected: Option<&'a MessageItem>,
+}
+
+struct Shortcut {
+    display: &'static str,
+    bindings: &'static [&'static str],
+}
+
+struct Definition {
+    action: Option<Action>,
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    group: &'static str,
+    shortcut: Option<Shortcut>,
+    palette: bool,
+    scope: Scope,
+}
+
+impl Definition {
+    const fn new(
+        action: Action,
+        id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        group: &'static str,
+    ) -> Self {
+        Self {
+            action: Some(action),
+            id,
+            title,
+            description,
+            group,
+            shortcut: None,
+            palette: true,
+            scope: Scope::Base,
+        }
+    }
+
+    const fn shortcut(mut self, display: &'static str, bindings: &'static [&'static str]) -> Self {
+        self.shortcut = Some(Shortcut { display, bindings });
+        self
+    }
+
+    const fn global(mut self) -> Self {
+        self.scope = Scope::Global;
+        self
+    }
+
+    const fn hidden(mut self) -> Self {
+        self.palette = false;
+        self
+    }
+
+    // Native widgets own editing and focus keys. Their help belongs in the same declarations,
+    // while shortcut_action deliberately leaves those events to the focused widget.
+    const fn widget(id: &'static str, title: &'static str, shortcut: &'static str) -> Self {
+        Self {
+            action: None,
+            id,
+            title,
+            description: title,
+            group: "Editing",
+            shortcut: Some(Shortcut { display: shortcut, bindings: &[] }),
+            palette: false,
+            scope: Scope::Base,
+        }
+    }
+}
+
+const DEFINITIONS: &[Definition] = &[
+    Definition::new(
+        Action::Palette,
+        "command.palette.show",
+        "Command palette",
+        "Search commands and rooms",
+        "Navigation",
+    )
+    .shortcut("Ctrl+P", &["ctrl+p"])
+    .global()
+    .hidden(),
+    Definition::new(
+        Action::Accounts,
+        "account.switch",
+        "Accounts / Sign in",
+        "Switch saved accounts or add another",
+        "Account",
+    ),
+    Definition::new(
+        Action::Compose,
+        "composer.focus",
+        "Write a message",
+        "Focus message composer",
+        "Navigation",
+    )
+    .shortcut("Ctrl+J", &["ctrl+j", "linefeed"]),
+    Definition::new(
+        Action::FocusRight,
+        "details.focus",
+        "Focus right panel",
+        "Focus the open details panel, or the composer when closed",
+        "Navigation",
+    )
+    .shortcut("Ctrl+L", &["ctrl+l"]),
+    Definition::new(
+        Action::Messages,
+        "messages.focus",
+        "Focus messages",
+        "Select a message to reply, react, or copy",
+        "Navigation",
+    )
+    .shortcut("Ctrl+K", &["ctrl+k"]),
+    Definition::new(
+        Action::Rooms,
+        "rooms.focus",
+        "Focus rooms",
+        "Focus the room list",
+        "Navigation",
+    )
+    .shortcut("Ctrl+H", &["ctrl+h"]),
+    Definition::new(
+        Action::FocusToggle,
+        "focus.toggle",
+        "Switch rooms / composer focus",
+        "Switch between the room list and composer",
+        "Navigation",
+    )
+    .shortcut("Ctrl+Space", &["ctrl+space"])
+    .hidden(),
+    Definition::new(
+        Action::Search,
+        "conversation.search",
+        "Find in conversation",
+        "Search loaded conversation messages",
+        "Conversation",
+    )
+    .shortcut("Ctrl+F", &["ctrl+f"]),
+    Definition::new(
+        Action::ToggleSidebar,
+        "sidebar.toggle",
+        "Toggle room sidebar",
+        "Show or hide the room sidebar",
+        "Navigation",
+    )
+    .shortcut("Ctrl+B", &["ctrl+b"]),
+    Definition::new(
+        Action::ToggleDetails,
+        "context.toggle",
+        "Toggle context panel",
+        "Show or hide the current context, keeping its filter and scroll position",
+        "Navigation",
+    )
+    .shortcut("Ctrl+\\", &["ctrl+\\"]),
+    Definition::new(
+        Action::PreviousRoom,
+        "room.previous",
+        "Previous room",
+        "Switch to the previous room",
+        "Navigation",
+    )
+    .shortcut("Alt+↑", &["alt+up"])
+    .hidden(),
+    Definition::new(
+        Action::NextRoom,
+        "room.next",
+        "Next room",
+        "Switch to the next room",
+        "Navigation",
+    )
+    .shortcut("Alt+↓", &["alt+down"])
+    .hidden(),
+    Definition::new(
+        Action::PreviousUnreadRoom,
+        "room.unread.previous",
+        "Previous unread room",
+        "Open the previous room with unread messages",
+        "Navigation",
+    )
+    .shortcut("Alt+Shift+↑", &["alt+shift+up"]),
+    Definition::new(
+        Action::NextUnreadRoom,
+        "room.unread.next",
+        "Next unread room",
+        "Open the next room with unread messages",
+        "Navigation",
+    )
+    .shortcut("Alt+Shift+↓", &["alt+shift+down"]),
+    Definition::new(
+        Action::PageUp,
+        "conversation.page_up",
+        "Scroll conversation up",
+        "Scroll the conversation up one page",
+        "Conversation",
+    )
+    .shortcut("PageUp", &["pageup"])
+    .hidden(),
+    Definition::new(
+        Action::PageDown,
+        "conversation.page_down",
+        "Scroll conversation down",
+        "Scroll the conversation down one page",
+        "Conversation",
+    )
+    .shortcut("PageDown", &["pagedown"])
+    .hidden(),
+    Definition::new(
+        Action::Members,
+        "room.details",
+        "Room details and members",
+        "Toggle details panel",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::Join,
+        "room.join",
+        "Join a room",
+        "Open a Matrix room ID or alias",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::Upload,
+        "attachment.upload",
+        "Attach a file",
+        "Upload a local file to this room",
+        "Conversation",
+    )
+    .shortcut("Ctrl+O", &["ctrl+o"]),
+    Definition::new(
+        Action::Verify,
+        "device.verify",
+        "Verify devices",
+        "Review requests and compare emoji",
+        "Account",
+    ),
+    Definition::new(
+        Action::Appearance(Appearance::Auto),
+        "appearance.auto",
+        "Appearance: Auto",
+        "Follow terminal / system colors",
+        "Appearance",
+    ),
+    Definition::new(
+        Action::Appearance(Appearance::Light),
+        "appearance.light",
+        "Appearance: Light",
+        "Use a light appearance",
+        "Appearance",
+    ),
+    Definition::new(
+        Action::Appearance(Appearance::Dark),
+        "appearance.dark",
+        "Appearance: Dark",
+        "Use a dark appearance",
+        "Appearance",
+    ),
+    Definition::new(
+        Action::Recovery,
+        "encryption.recovery",
+        "Restore encrypted history",
+        "Use a recovery key or another device",
+        "Account",
+    ),
+    Definition::new(
+        Action::Logout,
+        "account.logout",
+        "Log out",
+        "Sign out of this account on this device",
+        "Account",
+    ),
+    Definition::new(
+        Action::Help,
+        "help.shortcuts",
+        "Keyboard shortcuts",
+        "Help and mouse controls",
+        "Help",
+    ),
+    Definition::new(Action::Quit, "app.quit", "Quit ode", "Quit the application", "Account")
+        .shortcut("Ctrl+Q", &["ctrl+q"])
+        .global(),
+    Definition::new(
+        Action::Favorite,
+        "room.favorite",
+        "Favorite room",
+        "Add or remove this room from Favorites",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::Image,
+        "message.image.view",
+        "View image",
+        "Expand the selected image",
+        "Message",
+    ),
+    Definition::new(
+        Action::Video,
+        "message.video.play",
+        "Play video",
+        "Open the selected video",
+        "Message",
+    ),
+    Definition::new(
+        Action::RetryQueued,
+        "message.send.retry",
+        "Retry send",
+        "Retry the selected failed outgoing message",
+        "Message",
+    ),
+    Definition::new(
+        Action::CancelQueued,
+        "message.send.cancel",
+        "Cancel send",
+        "Remove the selected failed outgoing message from the queue",
+        "Message",
+    ),
+    Definition::new(
+        Action::React,
+        "message.react",
+        "React to message",
+        "Choose an emoji for the selected message",
+        "Message",
+    ),
+    Definition::new(
+        Action::MessageActions,
+        "message.actions.show",
+        "Message actions",
+        "Actions for the selected message",
+        "Message",
+    )
+    .shortcut("Shift+F10", &["shift+f10", "menu"]),
+    Definition::new(
+        Action::ReactionInfo,
+        "message.reactions.show",
+        "Who reacted",
+        "See reactions and the people behind them",
+        "Message",
+    ),
+    Definition::widget("focus.cycle", "Move between controls", "Tab / Shift+Tab"),
+    Definition::new(
+        Action::ReadBy,
+        "message.readers.show",
+        "Who has read",
+        "Known public read positions for the selected message",
+        "Message",
+    ),
+    Definition::widget("rooms.move", "Room list: move selection", "j / k or Up / Down"),
+    Definition::widget(
+        "rooms.disclose",
+        "Room list: collapse / expand folders",
+        "h / l or Left / Right",
+    ),
+    Definition::widget("rooms.search", "Room list: focus room search", "/"),
+    Definition::widget(
+        "rooms.page",
+        "Room list: move a page or jump to either end",
+        "PageUp / PageDown / Home / End",
+    ),
+    Definition::widget(
+        "rooms.search.leave",
+        "Room search: clear filter and return to list",
+        "Escape",
+    ),
+    Definition::widget("messages.move", "Focused message: move selection", "j / k or Down / Up"),
+    Definition::widget(
+        "messages.half_page",
+        "Focused message: jump half a page up / down",
+        "Ctrl+U / Ctrl+D",
+    ),
+    Definition::widget("messages.reply", "Focused message: reply", "r"),
+    Definition::widget("messages.react", "Focused message: choose an emoji reaction", "e"),
+    Definition::widget("messages.copy", "Focused message: copy text", "y"),
+    Definition::widget("messages.readers", "Focused message: public read positions", "v"),
+    Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
+    Definition::widget("composer.submit", "Send message / activate control", "Enter"),
+    Definition::widget(
+        "composer.newline",
+        "Insert newline when the terminal supports enhanced keys",
+        "Shift+Enter",
+    ),
+    Definition::widget(
+        "composer.submit.modified",
+        "Send a multiline message",
+        "Ctrl+Enter / Alt+Enter",
+    ),
+    Definition::widget("overlay.cancel", "Close dialog / cancel reply or edit", "Escape"),
+];
+
+/// Actions and their metadata for the current conversation. Invocation still validates live state.
+pub fn commands(context: Context<'_>) -> Vec<Command> {
+    let current_room = context
+        .view
+        .and_then(|view| context.rooms.iter().find(|room| room.id == view.room));
+    let mut commands: Vec<_> = DEFINITIONS
+        .iter()
+        .filter_map(|definition| {
+            let action = definition.action.as_ref()?;
+            let available = match action {
+                Action::Favorite => current_room.is_some(),
+                Action::Image => {
+                    context.selected.is_some_and(|message| {
+                        message.full_image.is_some() || message.image.is_some()
+                    })
+                },
+                Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
+                Action::React => context.selected.is_some_and(|message| message.id.is_some()),
+                Action::MessageActions => {
+                    context.selected.is_some_and(|message| {
+                        message.id.is_some() ||
+                            message
+                                .send_queue
+                                .as_ref()
+                                .is_some_and(|queue| queue.error.is_some())
+                    })
+                },
+                Action::RetryQueued | Action::CancelQueued => {
+                    context.selected.is_some_and(|message| {
+                        message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
+                    })
+                },
+                Action::ReactionInfo => {
+                    context.selected.is_some_and(|message| {
+                        message.id.is_some() &&
+                            (!message.reaction_details.is_empty() ||
+                                !message.reactions.is_empty())
+                    })
+                },
+                Action::ReadBy => {
+                    context.selected.is_some_and(|message| {
+                        message.id.is_some() && !message.pending && message.send_queue.is_none()
+                    })
+                },
+                _ => true,
+            };
+            if !available {
+                return None;
+            }
+            let mut command = Command {
+                action: action.clone(),
+                id: definition.id.into(),
+                title: definition.title.into(),
+                description: definition.description.into(),
+                group: definition.group,
+                shortcut: definition.shortcut.as_ref().map(|shortcut| shortcut.display),
+                palette: definition.palette,
+                scope: definition.scope,
+            };
+            if let (Action::Favorite, Some(room)) = (action, current_room) {
+                command.title = if room.favorite {
+                    "Remove favorite"
+                } else {
+                    "Favorite room"
+                }
+                .into();
+                command.description = room.name.clone();
+            }
+            Some(command)
+        })
+        .collect();
+    commands.extend(context.rooms.iter().map(|room| {
+        Command {
+            action: Action::Room(room.id.clone()),
+            id: format!("room.open:{}", room.id),
+            title: format!("Open {}", room.name),
+            description: room.id.clone(),
+            group: "Rooms",
+            shortcut: None,
+            palette: true,
+            scope: Scope::Base,
+        }
+    }));
+    commands
+}
+
+pub fn palette(context: Context<'_>, query: &str) -> Vec<Command> {
+    let query = query.trim().to_lowercase();
+    let mut matches: Vec<_> = commands(context)
+        .into_iter()
+        .filter(|command| {
+            command.palette &&
+                (command.title.to_lowercase().contains(&query) ||
+                    command.description.to_lowercase().contains(&query) ||
+                    command.id.to_lowercase().contains(&query) ||
+                    command
+                        .shortcut
+                        .is_some_and(|shortcut| shortcut.to_lowercase().contains(&query)))
+        })
+        .collect();
+    // Named actions should win over incidental words in another command's description.
+    // Stable sorting preserves the familiar order for equally relevant and empty queries.
+    if !query.is_empty() {
+        matches.sort_by_key(|command| {
+            let title = command.title.to_lowercase();
+            if title == query {
+                0
+            } else if title.starts_with(&query) {
+                1
+            } else if title.contains(&query) {
+                2
+            } else {
+                3
+            }
+        });
+    }
+    matches
+}
+
+/// The caller dispatches Global shortcuts before overlays and Base shortcuts only in the chat.
+pub fn shortcut_action(key: &KeyEvent) -> Option<Action> {
+    DEFINITIONS.iter().find_map(|definition| {
+        definition
+            .shortcut
+            .as_ref()
+            .filter(|shortcut| shortcut.bindings.iter().any(|binding| key.matches(*binding)))?;
+        definition.action.clone()
+    })
+}
+
+pub fn shortcut_scope(action: &Action) -> Scope {
+    DEFINITIONS
+        .iter()
+        .find(|definition| definition.action.as_ref() == Some(action))
+        .map_or(Scope::Base, |definition| definition.scope)
+}
+
+pub fn help_text() -> String {
+    let shortcuts = DEFINITIONS
+        .iter()
+        .filter_map(|definition| {
+            definition
+                .shortcut
+                .as_ref()
+                .map(|shortcut| format!("{:<23} {}", shortcut.display, definition.description))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{shortcuts}\n\nClick a room to open it. Click a message for reply, thread, reaction, edit, and copy actions. Drag over text to select it.\n\nAppearance: Auto follows your terminal’s colors. When your terminal follows the operating system, ode follows it too."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::ReactionItem;
+
+    #[test]
+    fn palette_prefers_named_actions_over_keywords_in_navigation_descriptions() {
+        let selected = MessageItem { id: Some("$message".into()), ..Default::default() };
+        let entries = palette(Context { selected: Some(&selected), ..Default::default() }, "React");
+        assert_eq!(entries.first().unwrap().action, Action::React);
+        assert!(entries.iter().any(|entry| entry.action == Action::Messages));
+    }
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn shortcut_lookup_and_help_use_the_same_unique_definitions() {
+        let mut ids = HashSet::new();
+        let mut bindings = HashSet::new();
+        let help = help_text();
+        for definition in DEFINITIONS {
+            assert!(ids.insert(definition.id), "duplicate command ID {}", definition.id);
+            if let Some(shortcut) = &definition.shortcut {
+                assert!(help.contains(shortcut.display));
+                assert!(help.contains(definition.description));
+                for binding in shortcut.bindings {
+                    assert!(bindings.insert(*binding), "ambiguous shortcut {binding}");
+                    let key = KeyEvent::from_shortcut(binding).unwrap();
+                    assert_eq!(shortcut_action(&key).as_ref(), definition.action.as_ref());
+                    assert_eq!(
+                        shortcut_scope(definition.action.as_ref().unwrap()),
+                        definition.scope
+                    );
+                }
+            }
+        }
+        for key in [
+            "enter",
+            "escape",
+            "tab",
+            "shift+enter",
+            "ctrl+enter",
+            "alt+enter",
+            "j",
+            "k",
+            "x",
+        ] {
+            assert_eq!(
+                shortcut_action(&KeyEvent::from_shortcut(key).unwrap()),
+                None,
+                "focused widget must retain {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn established_shortcuts_keep_global_and_base_scope_separate() {
+        for (binding, action) in [
+            ("ctrl+p", Action::Palette),
+            ("ctrl+k", Action::Messages),
+            ("ctrl+h", Action::Rooms),
+            ("ctrl+j", Action::Compose),
+            ("linefeed", Action::Compose),
+            ("ctrl+q", Action::Quit),
+            ("ctrl+l", Action::FocusRight),
+            ("ctrl+f", Action::Search),
+            ("ctrl+o", Action::Upload),
+            ("ctrl+b", Action::ToggleSidebar),
+            ("ctrl+\\", Action::ToggleDetails),
+            ("ctrl+space", Action::FocusToggle),
+            ("alt+up", Action::PreviousRoom),
+            ("alt+down", Action::NextRoom),
+            ("alt+shift+up", Action::PreviousUnreadRoom),
+            ("alt+shift+down", Action::NextUnreadRoom),
+        ] {
+            assert_eq!(shortcut_action(&KeyEvent::from_shortcut(binding).unwrap()), Some(action));
+        }
+        let global: Vec<_> = commands(Context::default())
+            .into_iter()
+            .filter(|command| command.scope == Scope::Global)
+            .map(|command| command.action)
+            .collect();
+        assert_eq!(global, [Action::Palette, Action::Quit]);
+        assert_eq!(shortcut_scope(&Action::Room("!room:example.org".into())), Scope::Base);
+    }
+
+    #[test]
+    fn contextual_metadata_keeps_stable_ids_and_exact_room_targets() {
+        let room = RoomItem {
+            id: "!a:example.org".into(),
+            name: "Same name".into(),
+            ..Default::default()
+        };
+        let mut rooms = vec![room.clone(), RoomItem {
+            id: "!b:example.org".into(),
+            ..room
+        }];
+        let view = ViewKey { room: rooms[0].id.clone(), thread: None };
+        let selected = MessageItem {
+            id: Some("$message".into()),
+            reaction_details: vec![ReactionItem::default()],
+            ..Default::default()
+        };
+        let before = commands(Context {
+            rooms: &rooms,
+            view: Some(&view),
+            selected: Some(&selected),
+        });
+        assert!(before.iter().any(|command| command.action == Action::React));
+        assert!(before.iter().any(|command| command.action == Action::ReactionInfo));
+        assert!(!before.iter().any(|command| command.action == Action::Image));
+        let favorite = before.iter().find(|command| command.action == Action::Favorite).unwrap();
+        assert_eq!(favorite.title, "Favorite room");
+        rooms[0].favorite = true;
+        rooms[0].name = "Renamed room".into();
+        let after = commands(Context {
+            rooms: &rooms,
+            view: Some(&view),
+            selected: Some(&selected),
+        });
+        let changed = after.iter().find(|command| command.action == Action::Favorite).unwrap();
+        assert_eq!(changed.id, favorite.id);
+        assert_eq!(changed.title, "Remove favorite");
+        let before_ids: Vec<_> = before
+            .iter()
+            .filter(|command| matches!(command.action, Action::Room(_)))
+            .map(|command| command.id.clone())
+            .collect();
+        let after_ids: Vec<_> = after
+            .iter()
+            .filter(|command| matches!(command.action, Action::Room(_)))
+            .map(|command| command.id.clone())
+            .collect();
+        assert_eq!(before_ids, after_ids);
+        assert_ne!(before_ids[0], before_ids[1]);
+        assert!(after.iter().any(|command| {
+            command.action == Action::Room("!a:example.org".into()) &&
+                command.title == "Open Renamed room"
+        }));
+    }
+
+    #[test]
+    fn palette_search_includes_shortcuts_and_preserves_existing_workflows() {
+        assert_eq!(palette(Context::default(), "Appearance").len(), 3);
+        assert_eq!(palette(Context::default(), "Ctrl+L")[0].action, Action::FocusRight);
+        assert!(
+            !palette(Context::default(), "")
+                .iter()
+                .any(|command| command.action == Action::Palette)
+        );
+        assert!(!palette(Context::default(), "").iter().any(|command| {
+            matches!(
+                command.action,
+                Action::Favorite |
+                    Action::Image |
+                    Action::React |
+                    Action::ReactionInfo |
+                    Action::MessageActions
+            )
+        }));
+        let compose = palette(Context::default(), "Write a message").remove(0);
+        assert_eq!(compose.shortcut, Some("Ctrl+J"));
+        assert_eq!(compose.display_description(), "Ctrl+J · Focus message composer");
+    }
+}

@@ -1,3 +1,4 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 on:
   push:
     branches:
@@ -26,8 +27,8 @@ jobs:
       uses: dtolnay/rust-toolchain@1.96
       with:
           components: clippy
-    - name: Install Rust (nightly w/ rustfmt)
-      run: rustup toolchain install nightly --component rustfmt
+    - name: Install pinned rustfmt
+      run: rustup toolchain install nightly-2026-11-20 --profile minimal --component rustfmt
     - name: Cache cargo registry
       uses: actions/cache@v3
       with:
@@ -35,10 +36,10 @@ jobs:
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Run sccache-cache
       uses: mozilla-actions/sccache-action@v0.0.9
-    - name: Check formatting
-      run: cargo +nightly fmt --all -- --check
-    - name: Check imports formatting
-      run: find src -name '*.rs' | xargs ./.github/workflows/check-imports-format.sh
+    - name: Install pinned OpenTUI native library
+      run: python3 scripts/setup-opentui.py
+    - name: Check formatting and imports
+      run: cargo +nightly-2026-11-20 fmt --all -- --check
     - name: Check Clippy
       if: matrix.platform == 'ubuntu-latest'
       uses: giraffate/clippy-action@v1
@@ -48,6 +49,10 @@ jobs:
         clippy_flags: --all-targets -- -D warnings
     - name: Run tests
       run: cargo test --locked
+    - name: Test encrypted-store guards
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      run: cargo test --manifest-path vendor/matrix-sdk-sqlite/Cargo.toml --lib --features crypto-store,ode-encrypted-store,bundled crypto_guard::tests
 
   nix-flake-test:
     name: Flake checks ❄️
@@ -61,10 +66,6 @@ jobs:
       - uses: cachix/install-nix-action@v31
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: cachix/cachix-action@v15
-        with:
-          name: iamb-prs
-          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
       - name: Flake check
         run: |
           nix flake show

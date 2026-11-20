@@ -1,3 +1,4 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 [toolchain]
 channel = "1.96"
-components = [ "clippy" ]
+components = [ "clippy", "rustfmt" ]

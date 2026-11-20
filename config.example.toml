@@ -1,10 +1,12 @@
-# ==============================================================================
-# This is an example of a basic `config.toml` for iamb.
-#
-# Reference iamb(5) or <https://iamb.chat> for the options you can set here.
-# ==============================================================================
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
+# Optional advanced configuration. First launch and --login can create a profile
+# through the native sign-in screen; no configuration file is required.
+# Save as $XDG_CONFIG_HOME/ode/config.toml (defaults to ~/.config/ode/config.toml).
+# macOS Application Support/ode and Windows AppData/ode override the XDG file.
+# See ode(5) and docs/opentui.md.
+
 [profiles.default]
 user_id = "@user:matrix.org"
 
 [settings]
-ignorecase = true
+default_markup = "markdown"

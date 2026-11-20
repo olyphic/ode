@@ -1,0 +1,529 @@
+# OpenTUI interface
+
+This checkout uses OpenTUI's native Rust widgets for a desktop-style Matrix
+interface in the terminal. The Matrix backend inherited from iamb still handles
+sessions, sync, encrypted messages, and the local store. The legacy Vim/Ratatui
+frontend has been removed.
+
+## Build and run
+
+Install [rustup](https://rustup.rs/) and Python 3, then run from the repository
+root:
+
+```sh
+python3 scripts/setup-opentui.py
+cargo run -- --demo
+```
+
+Rustup uses this checkout's `rust-toolchain.toml`. The setup script downloads
+the native library matching the exact OpenTUI Git revision pinned in
+`Cargo.toml`: OpenTUI **0.9.2**. It verifies the archive against the official
+release's SHA256 digest and checks the native header against the Rust bindings.
+It preserves the release's license and attribution files. Bun and Zig are not
+needed to build this application with the release artifacts.
+
+If `cargo` comes from Nix or another package manager instead of rustup's shim,
+select the toolchain explicitly with `rustup run 1.96 cargo run -- --demo`.
+After building, `./target/debug/ode --demo` runs the demo directly. Use
+`cargo build --release --locked` for the optimized binary at `target/release/ode`;
+Release builds use optimization level 2, ThinLTO, one codegen unit, symbol
+stripping, and panic unwinding.
+
+The demo is offline, has clearly identified sample conversations, and needs no
+configuration or Matrix account. It is useful for trying the widgets, shortcuts,
+and appearance settings.
+
+For a real account, open the native Sign in screen:
+
+```sh
+cargo run -- --login
+```
+
+First launch opens account setup automatically when no profile exists. You can
+also open **Sign in / Accounts** from the demo. No manual TOML file is required.
+
+Enter your full Matrix ID, such as `@you:example.org`, then choose **Continue**.
+The next step shows the account you are signing into and a password field.
+Password entry stays masked, including pasted passwords.
+
+Server discovery and an automatic account name are the defaults. Expand
+**Connection settings** on the first step to supply a homeserver hostname or
+URL, or choose a different name for the profile on this device. Browser-based sign-in is
+available through a secondary control when your server uses single sign-on or
+OAuth; it opens your browser to finish authentication.
+If the browser does not open, use **Copy link**; **Paste callback…** accepts the
+return URL when automatic handoff is unavailable.
+
+After a successful sign-in, ode saves the account profile and authenticated
+session. Future launches restore the session automatically. To select an
+existing named profile:
+
+```sh
+cargo run --
+cargo run -- -P my-profile
+```
+
+Use **Accounts / Sign in** in the command palette to open the account picker,
+choose a saved account, or add another account. Saved sessions are reused when
+available. One account is active and syncing at a time; conversations and
+unsent drafts are restored when you switch back during the same app session.
+Use **Back to chat** or `Escape` to leave the picker without switching accounts.
+The picker shows saved accounts as clickable cards; choose **Add account** to
+connect a new account. A saved account without an active session opens its
+password step directly.
+
+To log out, press `Ctrl+P`, choose **Log out**, and confirm. This signs out the
+current account and returns to the account picker. It preserves the account
+profile, saved device information, and local encryption store; other accounts'
+saved sessions stay available. Cancelling the confirmation returns to your
+conversation and draft.
+
+To remove a saved account from ode, open **Accounts**, choose **Manage
+accounts**, and select the account to remove. You can also focus an account
+card and press `Delete`. Confirm **Remove account** to sign out its saved
+device session and remove it from the picker. This keeps local encryption
+data and other saved accounts, and does not delete the Matrix account on the
+server. `Escape` or the initially focused **Cancel** leaves it unchanged.
+
+ode uses its own configuration, saved sessions, encryption stores, and cache
+under the `ode` namespace. It reads the XDG config (`~/.config/ode/config.toml`
+by default) first, then merges macOS `~/Library/Application Support/ode/config.toml`
+or Windows `%APPDATA%\ode\config.toml` when present. Platform-specific values
+override XDG values, and relative includes stay relative to their own file.
+Account edits update the highest-priority existing file. First sign-in creates
+the XDG file on Linux/macOS, or the AppData file on Windows, when no files exist.
+`-C DIRECTORY` selects only `DIRECTORY/ode` and disables other config discovery.
+Data and cache locations are unaffected by configuration discovery.
+ode does not automatically reuse an iamb installation;
+sign in and restore encrypted history to set up a fresh device. Existing iamb
+files remain untouched. [Configuration files](../README.md#configuration) are
+available for advanced settings. `-C`, `-P`, and room links remain supported.
+Event links open their conversation; jumping directly to an older linked event
+is not currently available.
+
+## Restore encrypted history
+
+After sign-in, ode checks whether this device needs your existing encryption
+secrets. When recovery is available, **Restore encrypted history** opens with a
+masked recovery-key field. Enter your existing recovery key and choose
+**Restore**, or use **Verify with another device** to continue verification
+with a device that already has access.
+
+You can choose **Skip for now** and keep using the client. Open **Restore
+encrypted history** from the command palette to try again later. An invalid
+key leaves the dialog available for another attempt. Manual recovery remains
+available even when the device already has encryption keys. This flow restores
+existing secrets; it does not create a replacement recovery key or reset your
+encryption identity.
+
+## Navigation and editing
+
+Click a room in the sidebar to open it. The sidebar groups Favorites, direct
+messages, Spaces, rooms, and invitations. Click a group or Space heading's
+**+ / −** control to expand or collapse it; nested Spaces retain their hierarchy.
+On Kitty-capable terminals, Spaces show their room avatar beside the disclosure
+and name. Missing or failed avatars, and other terminals, use initials. Space
+and reader avatars share the same authenticated, per-profile media cache.
+Collapsing a heading keeps the current conversation and draft open. With the
+room list focused, use Left/Right or Enter to change a heading's expansion.
+Use the star in
+the conversation header or the command palette to add or remove a favorite.
+Favorites use your Matrix account's room tags, so they also appear in other
+clients. Use the room search field to narrow the list and the conversation search
+to filter loaded messages. Scroll the
+conversation with the mouse wheel or scrollbar. Click a message to reveal a
+compact action strip beneath it. **Reply** and **React** stay close to the message;
+**More**, a right-click, or **Shift+F10** opens its full action menu, including
+thread, edit, copy, download, and web-link actions when available. Editing is
+limited to your own messages. Message cards and actions support Tab navigation
+and Enter/Space. Text selection and modified link clicks retain their normal
+behavior. Actions keep their message identity through incoming history updates.
+
+Consecutive messages from the same sender share a header when their timestamps
+are unambiguous and within five minutes. Date changes and hidden search results
+break a group. Message text remains literal, including code and formatting
+characters; wrapped web links retain their complete URL.
+
+Choose a message's **React** action to open the emoji picker. Pick a common
+reaction, search by name or shortcode, or paste an emoji. Use **Up/Down** to
+select and **Enter** to apply it, or click a choice; **Escape** or **Close**
+cancels. The command palette's **React to message** action opens the same picker
+for the selected message. Reacting preserves the unsent composer draft.
+
+Click an existing reaction count, or focus it with **Tab** and press **Enter**,
+to add or remove your own reaction. Your reactions show a checkmark. Hover over
+a count to see names; **Alt+Enter** on its focused chip or a right-click opens
+its participant list. The message's **Who reacted** action shows all reaction
+participants, including their Matrix IDs. **Escape** closes the list.
+
+Public read receipts appear as a quiet, right-aligned checkmark at each person's
+latest known read position. Small groups show up to three sets of initials;
+larger groups use a count-only badge such as `✓ +25`. Hover over initials for
+names, or click any indicator to open reader context on the right. With a message selected,
+press `v` or choose **Who has read** from its actions to open the same view.
+
+Kitty-capable terminals can show small circular avatars instead of initials.
+Missing or failed avatars, and other terminals, keep initials; count-only groups
+do not fetch avatars. Avatar images use the signed-in account's authenticated
+media requests and per-profile cache, following the existing retention policy.
+
+The right panel switches between Members and Readers. Reader context shows
+people whose marker is **Here** and those **Further ahead**, with filtering by
+display name or Matrix ID. It updates as receipts arrive. Members returns to the
+room's normal details, and Close or Escape from reader controls returns to the
+conversation with your draft and focus preserved. Narrow terminals use a compact
+dialog for the same reader information.
+
+Members includes **Copy room ID**. Click it, or focus it with `Tab` and press
+`Enter`, to copy the full Matrix room ID while keeping your draft.
+From chat, `Ctrl+L` focuses the open right panel; `Ctrl+H` returns to the previous
+composer or message focus. `Ctrl+J` always focuses the composer. Within the panel,
+`j`/`k`, PageUp/PageDown, and Home/End scroll; Tab moves between its controls.
+`Ctrl+\` shows or hides the context panel, preserving Members or Readers, the
+reader filter, and the scroll position. Reopening keeps focus in chat; `Ctrl+L`
+enters the panel. The same toggle is available in the command palette.
+
+These are public read-up-to markers reported by Matrix clients. Private receipts
+are not shown, your own marker is omitted, and main-room and thread receipts stay
+in their appropriate conversations. Missing receipts do not mean a message is
+unread. The existing `read_receipt_display` setting controls their display.
+
+The shared top row holds the app name, current room, and conversation controls.
+The bottom row shows a connection dot and label separately from contextual
+notices, with `Ctrl+P commands` at the right when space permits. The outlined
+room and member panels fit between these rows. Controls reduce
+at narrower widths so the room title and conversation retain space.
+Room titles use bold text, account and topic details use muted text, and the
+accent marks keyboard focus. The sidebar uses the terminal's normal background
+and highlights its border when the room list has keyboard focus.
+
+The composer uses normal text editing: click it and start typing. Its height
+grows with wrapped and multiline drafts up to a viewport-based limit, keeping
+messages and the Attach/Send footer visible. Reply and edit context stays above
+the input, with the current mode in the Message border title. Normal-height
+windows separate the editor and action row with space; compact windows reduce
+that spacing. Drafts are kept when switching conversations during the current
+session.
+
+Press `Ctrl+O` or choose **Attach** to attach a file. Paste an absolute path, or
+choose **Browse…** to open your desktop's file picker; `Ctrl+B` opens Browse
+while the attachment dialog is active. Cancelling the file picker keeps the
+current path. The dialog shows the selected file's name, size, and type, plus a
+thumbnail for supported images. Choose **Attach** to confirm, or `Escape` to
+cancel and return to your draft. Pasting a path also works in remote sessions
+or when a desktop file picker is unavailable. Browse is included in the default
+`desktop` build; builds without that feature retain path entry.
+
+Attachment review checks the homeserver's upload limit before queuing the file.
+A file above that limit stays in the dialog with its size and the allowed size
+shown. Choose a smaller file to continue.
+
+Queued attachments show **uploading** with a percentage once their transfer
+starts, plus the transferred and total size below the attachment. **Queued**
+means the file is waiting its turn. After all bytes have been transferred,
+**waiting for server** means the upload response is still pending; **sending**
+means the upload was accepted and the Matrix message is being sent. Progress
+does not mark an attachment as sent until that message is accepted.
+
+If a queued send fails, its message shows **failed** and an explanation. Failed
+sends remain available after restarting ode and wait for an explicit retry.
+An attachment rejected for its size or format stays failed while later valid
+attachments and text messages continue sending. It does not need to be retried
+or cancelled to unblock those later messages. Connection and account errors
+still pause sending until they are resolved.
+Press `Ctrl+K` to focus messages, select the failed item with Up/Down, then
+press `r` to retry or `x` to cancel the queued send. Its message actions offer
+the same controls. Cancelling removes the local queued item. If the server
+rejects an attachment as too large, cancel it and attach a smaller file.
+
+Type `@` and part of a member's name or Matrix ID to choose a joined member.
+Use Up/Down to select, Tab or Enter to insert, or click a suggestion. Escape
+dismisses the list. Completion inserts the member's full `@user:server` ID;
+sending an explicit joined member's full ID includes the Matrix mention metadata
+used for notifications. IDs in Markdown code or quoted conversation do not
+create mention notifications.
+
+Type `:` and at least two shortcode characters to search emoji in the composer.
+Use Up/Down and Tab or Enter to insert a choice, or click it; completion keeps
+the message unsent. Escape dismisses suggestions while preserving the draft.
+Finishing a known shortcode such as `:thumbsup:` while typing in prose converts
+it immediately. Pasted exact shortcodes offer an explicit choice, and pasted
+messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+P` | Open the command palette |
+| `Ctrl+Space` | Move between the room list and composer |
+| `Ctrl+F` | Search the conversation |
+| `Ctrl+O` | Open the attachment dialog |
+| `Ctrl+H` | Focus rooms; from the right panel, return to chat (requires distinct Ctrl+H reporting) |
+| `Ctrl+J` | Focus the composer |
+| `Ctrl+L` | From chat, focus the open right panel; otherwise focus the composer |
+| `Ctrl+B` | Toggle the room sidebar; Browse in the attachment dialog |
+| `Ctrl+\` | Show/hide the context panel, preserving its context, filter, and scroll position |
+| `Alt+Up` / `Alt+Down` | Switch rooms |
+| `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next unread room |
+| `Ctrl+K` | Focus messages |
+| `Tab` / `Shift+Tab` | Move between controls |
+| `Shift+F10` / `Menu` | Open actions for the selected message |
+| `Enter` | Insert the selected completion when open; otherwise send the message |
+| `Shift+Enter` | Insert a newline when the terminal reports this key distinctly |
+| `Alt+Enter` / `Ctrl+Enter` | Send a multiline message |
+| `PageUp` / `PageDown` | Scroll the conversation |
+| `Escape` | Close the current overlay or cancel the active message action |
+| `Ctrl+Q` | Quit |
+
+When the room list has focus, `j`/`k` also move the selection and `h`/`l`
+collapse or expand folders, alongside the arrow keys. Press `/` to search rooms;
+Enter or Down returns to the results, and Escape clears the filter and returns
+to the list. Enter opens the selected room and focuses its composer. PageUp,
+PageDown, Home, and End navigate the focused room list. These letter shortcuts
+leave text fields alone, so drafts and search queries work normally.
+
+Unread-room navigation follows the sidebar's room order, wraps around, and
+includes rooms hidden by collapsed spaces or room search. A jump clears room
+search, expands the destination's Space ancestry, and selects and scrolls to its
+row in the sidebar without taking focus away from the composer. Unrelated
+collapsed Spaces stay collapsed. Navigation skips the current
+room, invitations, and spaces. With no other unread rooms, the current view,
+draft, and focus stay in place.
+
+Press `Ctrl+K` to select the latest message. While messages have focus, use Up/Down or
+`k`/`j` to move, `Ctrl+U`/`Ctrl+D` to jump half a viewport up/down, `r` to reply,
+`e` to choose an emoji reaction, and `y` to copy
+the selected message's text. Press `v` to view its known readers. Enter opens its
+More menu. Escape or `Ctrl+J`
+returns to the composer without changing the draft. These actions use the
+selected message's identity, so incoming messages do not change their target.
+
+The visible Send control is an alternative to keyboard shortcuts. Some
+terminals cannot distinguish modified Enter keys; keyboard enhancement support
+depends on the terminal. Bracketed paste preserves pasted text as a single
+editing operation.
+
+The command palette provides room switching and discoverable application
+actions. It can also change the appearance without editing a config file.
+The palette, shortcut dispatch, and keyboard help share the same action
+definitions; the established shortcuts above remain unchanged.
+
+Dialogs use a shared compact layout that fits the terminal. Longer content
+scrolls, and **Tab / Shift+Tab** moves between dialog controls and actions,
+including on small terminals. Actions have consistent primary, secondary, and
+destructive styles, with visible hover, keyboard focus, and disabled states.
+Closing a dialog restores focus to the control that opened it when that control
+is still available; otherwise, focus returns to the composer. Unsent drafts
+are preserved.
+
+## Pictures, videos, and web links
+
+Image messages can show inline previews, including encrypted Matrix media.
+The native renderer automatically selects a graphics protocol supported by the
+terminal, such as Kitty or Sixel, and falls back to colored half-blocks.
+Click a preview to inspect the original in a larger viewer. Use the **mouse wheel**
+or **+ / −** to zoom, **click and drag** or the **arrow keys** to pan,
+**0** or **Fit** to reset, and **Esc** or **Close**
+to return to the conversation. The message’s **View image** action and the
+command palette also open the selected image. The viewer fetches the original
+source, including when its inline preview uses a separate thumbnail. Images
+remain static; **Download** saves the original attachment. Inline previews are
+hidden while a dialog is open, preserving their layout and cached images; they
+reappear when the dialog closes.
+Supported preview formats are PNG, JPEG, WebP, and GIF. Files advertised as larger
+than 10 MiB, images larger than 8192 pixels on either side or 16 megapixels, and
+unsupported formats keep their attachment label and Download action.
+
+Successful thumbnails and original images are cached between launches in the
+account profile's existing Matrix SDK SQLite media cache. Reopening an image
+uses the cached normalized PNG instead of downloading it again while that entry
+is retained. Failed downloads and invalid images are not cached, so **Retry
+image** can fetch them again. The frontend also keeps a bounded memory cache for
+recently viewed images.
+
+Disk caching follows the existing `settings.cache_policy`: by default, the SDK
+retains up to **400 MiB** of media, expires entries after **60 days** without
+access, and skips individual cached files larger than **20 MiB**. Cleanup runs
+periodically, so the size limit can be exceeded temporarily between cleanups.
+These limits cover the profile's shared SDK media cache, including other Matrix
+media. A large original can therefore remain available in memory for the current
+session while exceeding the disk policy's per-file limit. Advanced configuration
+can override `cache_policy`; supplying that object replaces the SDK defaults, so
+include every limit you want to retain. Cache write failures do not prevent an
+otherwise valid image from being displayed.
+
+The SDK already provides eviction: at startup and subsequent media accesses,
+it checks whether the default daily cleanup is due and starts cleanup in the
+background. Cleanup removes oversized or expired entries, then evicts the least
+recently accessed media until the shared per-profile budget is met. Images,
+Matrix thumbnails, and generated video PNGs all use this same budget. Unsent
+uploads are protected from eviction so they remain retryable; successfully sent
+media returns to the normal policy, and cancelling removes the pending data.
+SQLite compaction is best-effort, so the limit is a media-content budget rather
+than a hard limit on the database's physical size. Cleanup does not remove
+account credentials, encryption keys, or message history.
+
+Video messages show their Matrix thumbnail when available. Without one, the two
+most recent clips with a known size up to 32 MiB can generate a silent first-frame
+preview on room entry. Inline previews never autoplay. Choose **Play video** to
+open the player and start playback.
+Matrix-provided thumbnails and generated first-frame PNGs share the persistent
+image-cache policy described above. Cached first frames are checked on room
+entry even for larger videos, so restarting does not require playing or
+downloading the original again just to show its preview.
+New uploads include their actual file size. Older messages without size metadata
+can recover a first frame from the SDK's existing local upload cache. If neither
+a preview nor local upload data remains, choose **Play** once to create the
+persistent preview; unknown-size originals are not downloaded automatically.
+
+Generating a persistent first-frame PNG uses the optional `ffmpeg` executable.
+The app checks `PATH` and common installation locations. Without it, Matrix
+thumbnails and native playback still work, and loaded videos can show a silent
+native first frame for the current session. Only the small preview PNG is
+added to the persistent cache; an existing preview does not need `ffmpeg` to
+display. Downloaded playback videos remain in the temporary session cache.
+
+When sending a video, the app also uses the optional generator to prepare a PNG
+thumbnail from the already-read file and includes it in the standard Matrix
+attachment upload. The SDK supplies `thumbnail_url`/`thumbnail_file` and matching
+PNG dimensions, MIME type, and byte size, so Element and other clients can display
+the preview. Encrypted rooms use the SDK's encrypted attachment pipeline for both
+the video and its thumbnail. If generation is unavailable, fails, or exceeds the
+server's upload limit, the original video still sends without a thumbnail.
+Play is the first video action both beside the message and in its actions
+dialog, where it is selected by default for keyboard activation.
+Use **Space** to pause or resume, **Left / Right** to seek five seconds,
+**Home** or **0** to return to the start, and **M** to mute or unmute. **Tab**
+moves between controls, and **Escape** closes the player and returns to your
+conversation with the unsent draft preserved. Inline media stays hidden behind
+the player and other dialogs.
+
+Native playback supports H.264 video with AAC audio in MP4/MOV containers.
+Other codecs, including HEVC and ProRes, can use **Open externally** or **O**
+to open the downloaded file in the system player. External playback requires an
+explicit action and saves a normal copy in your configured Downloads directory,
+so the external player can keep using it after ode closes. An already cached
+video is copied without downloading it again. Matrix media, including encrypted
+video, is downloaded through the authenticated account.
+
+Video originals are kept in owner-only temporary files for playback, with a
+session cache of up to four clips or 256 MiB. These files are removed when no
+longer in use and are not a persistent cache between launches. Individual
+downloads are limited to 128 MiB; metadata is checked before fetching and the
+received size is checked afterward. Large or unknown-size clips wait for an
+explicit **Play video** action when no cached first-frame PNG is available.
+
+Temporary playback files are deleted when their final player/cache lease is
+released or on normal application shutdown. An abrupt crash can leave temporary
+files for the operating system's temporary-directory cleanup; this is separate
+from SDK media-cache eviction.
+
+Web addresses carry terminal hyperlinks containing the complete URL, including
+when the visible text wraps across lines. Use your terminal's link-opening
+gesture, commonly Command-click or Control-click, or the message's Open link
+action. Addresses longer than the renderer's 512-byte hyperlink limit remain
+complete plain text and can still be opened through the message action.
+
+## Follow the terminal and system appearance
+
+The default **Auto** appearance uses the terminal's default foreground,
+background, and ANSI palette instead of imposing a fixed dark background. A
+terminal configured to follow the operating system's light/dark appearance
+therefore supplies the application's colors as well. This also works with
+custom terminal palettes and remote terminal sessions. The sidebar shares the
+main background in Auto, Light, and Dark appearances.
+
+OpenTUI queries the terminal's colors and handles theme-change notifications
+when the terminal supports them. Changes to the terminal's default and palette
+colors are used by the automatic appearance. This does not read macOS or
+Windows desktop widget styles directly; fonts, window decorations, and native
+desktop controls remain features of the terminal application.
+
+Choose **Auto**, **Light**, or **Dark** from the command palette to override the
+appearance for the current session. Retired theme and key-mapping fields in
+existing configuration files are ignored.
+
+## Native artifacts and supported targets
+
+The setup script supports macOS, Linux with glibc or musl, and Windows on x86-64
+and ARM64, matching the available OpenTUI native release archives. It selects
+the current host by default. Cross-compilation can select an archive explicitly:
+
+```sh
+python3 scripts/setup-opentui.py --target x86_64-unknown-linux-gnu
+```
+
+This installs artifacts, not a compiler or target sysroot. Use a separate
+artifact directory when building for several targets:
+
+```sh
+OPENTUI_LIB_DIR=/absolute/path/to/linux-artifacts \
+  python3 scripts/setup-opentui.py --target x86_64-unknown-linux-gnu
+OPENTUI_LIB_DIR=/absolute/path/to/linux-artifacts \
+  cargo build --target x86_64-unknown-linux-gnu
+```
+
+For a previously downloaded matching archive:
+
+```sh
+python3 scripts/setup-opentui.py --archive /absolute/path/to/opentui-native-v0.9.2-darwin-arm64.zip
+```
+
+Artifacts normally live in the ignored `.opentui/native` directory. An
+`OPENTUI_LIB_DIR` environment variable overrides that destination and Cargo's
+configured path. Running setup again validates and reuses the installation.
+Use `--force` to replace it. On Unix, the default static library is linked into
+the binary; Windows GNU builds need `opentui.dll` alongside the executable.
+Retain the native release's license files when redistributing binaries.
+
+## Migration scope
+
+The interface does not implement every command from upstream iamb. Poll voting,
+account administration, detailed room administration, and custom Vim command
+mappings do not currently have equivalent widgets. The legacy frontend and its
+rendering dependencies are no longer included. Existing profiles, sessions,
+encryption stores, and supported configuration values retain their paths.
+
+Upstream package-manager or crates.io releases differ from this checkout.
+
+## Checks
+
+Frontend changes share control styling and activation in
+[`components.rs`](../src/frontend/components.rs), dialog layout and focus
+restoration in [`dialog.rs`](../src/frontend/dialog.rs), and action metadata,
+shortcuts, palette entries, and help in [`commands.rs`](../src/frontend/commands.rs).
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_setup_opentui.py'
+cargo test frontend
+cargo build
+python3 scripts/smoke-opentui.py --capture /tmp/ode-demo.txt
+python3 scripts/smoke-login.py
+python3 scripts/smoke-login.py --accounts --logout --recovery --remove --images
+```
+
+OpenTUI's headless widget tests cover the frontend without needing a live
+Matrix account. On Unix, the PTY smoke script drives the actual demo binary,
+clicks rooms and Send, searches the reaction picker and reacts to a selected
+message without sending its draft, exercises the palette and search, resizes the terminal,
+and checks that quitting restores the terminal. Its optional capture is a plain
+text view of the final screen. A real account is still required to verify
+end-to-end server behavior and terminal-specific interactions on each platform.
+The login smoke uses a temporary configuration directory and synthetic input
+to check form validation, password masking, and terminal restoration; it does
+not use a real Matrix account.
+Its optional `--accounts` flow starts a local fake homeserver and checks two
+synthetic sign-ins, saved-session switching, and account-specific draft
+restoration entirely in temporary directories.
+`--logout` checks confirmation cancellation, current-session revocation, and
+preservation of other accounts. `--recovery` advertises synthetic secret-storage
+metadata on the local server and checks automatic prompting, masked invalid-key
+errors, retry, skipping, and reopening recovery from the palette. It does not
+claim to decrypt real message history or create new encryption secrets.
+`--remove` checks cancellation and confirmed removal for both an inactive saved
+account and the last active account, preserving local encryption data and
+server-side accounts throughout.
+
+`--images` checks a corrupt thumbnail followed by a successful retry, native
+image rendering, original-image zoom and panning, and draft preservation. It
+then exits without logging out and starts a new process with the same temporary
+profile, checking that both the thumbnail and original render without any
+additional authenticated media downloads.

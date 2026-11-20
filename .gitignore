@@ -1,5 +1,9 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 /target
 /result
 /TODO
 /.envrc
 /.direnv
+/.opentui
+__pycache__/
+*.py[cod]

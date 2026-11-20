@@ -1,16 +1,17 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 use std::iter::FromIterator as _;
+use std::path::PathBuf;
 
 use lazy_static::lazy_static;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
-use matrix_sdk::ruma::{UInt, event_id, server_name, user_id};
-use matrix_sdk::ruma::{assign, owned_room_alias_id};
+use matrix_sdk::ruma::{UInt, event_id, owned_room_alias_id, server_name, user_id};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::base::EventLocation;
 use crate::config::*;
+use crate::message::MessageTimeStamp;
 use crate::prelude::*;
 
 lazy_static! {
@@ -58,7 +59,9 @@ pub fn mock_room1_message(
     key: MessageKey,
 ) -> Message {
     let timestamp = key.ts.0;
-    let event_id = key.id.as_origin().unwrap();
+    let MessageId::Origin(event_id) = &key.id else {
+        panic!("remote message fixture");
+    };
 
     let event = serde_json::from_value(Value::Object(Map::from_iter([
         ("type".to_owned(), Value::String("m.room.message".into())),
@@ -140,7 +143,7 @@ pub fn mock_room() -> RoomInfo {
     let member = MemberSummary {
         user_id: user_id.clone(),
         display_name: Some(name.to_string()),
-        power_level: UserPowerLevel::Int(50.into()),
+        avatar_url: None,
         membership: MembershipState::Join,
     };
     room.memberships.insert(user_id, member);
@@ -158,97 +161,33 @@ pub fn mock_dirs() -> DirectoryValues {
 }
 
 pub fn mock_tunables() -> TunableValues {
-    TunableValues {
-        default_markup: Default::default(),
-        ignorecase: false,
-        default_register: None,
-        default_room: None,
-        default_via: Default::default(),
-        encryption: Encryption::default().values(),
-        input_prompt: None,
+    let mut values = TunableValues {
         log_level: "warn".into(),
-        max_log_files: 7,
-        message_formatted_display: true,
-        message_shortcode_display: false,
-        normal_after_send: true,
-        proxy: Proxy::default().values(),
-        reaction_display: true,
-        reaction_shortcode_display: false,
-        read_receipt_send: true,
-        read_receipt_trigger: Default::default(),
-        read_receipt_display: true,
-        room_labels: Default::default(),
-        request_timeout: 120,
-        sort: SortOverrides::default().values(),
-        state_event_display: true,
         sync_delay_ms: 1000,
-        terminal: Terminal::default().values(),
-        theme: "default".into(),
-        typing_notice_send: true,
-        typing_notice_display: true,
-        rooms: Default::default(),
-        users: vec![(TEST_USER5.clone(), UserDisplayTunables {
-            color: Some(Color::Black),
-            name: Some("USER 5".into()),
-        })]
-        .into_iter()
-        .collect::<HashMap<_, _>>(),
-        open_command: None,
-        external_edit_file_suffix: String::from(".md"),
-        username_display: UserDisplayStyle::Username,
-        message_user_color: false,
-        mouse: Default::default(),
-        notifications: Notifications {
-            enabled: false,
-            via: NotifyVia::default(),
-            show_message: true,
-            sound_hint: None,
-        },
-        image_preview: assign!(ImagePreview::default().values(), {enabled: false}),
-        user_gutter_width: 30,
-        tabstop: 4,
-        members_split: Default::default(),
-        default_split: Default::default(),
-        ssl_verify: true,
-        cache_policy: Default::default(),
-        send_on_enter: true,
-        date_format: "%A, %B %d %Y".to_string(),
-        time_format: "  [%T]".to_string(),
-        time_gutter_width: 12,
-    }
+        ..Default::default()
+    };
+    values.notifications.enabled = false;
+    values
+        .users
+        .insert(TEST_USER5.clone(), UserDisplayTunables { name: Some("USER 5".into()) });
+    values
 }
 
 pub fn mock_settings() -> ApplicationSettings {
     ApplicationSettings {
-        layout_json: PathBuf::new(),
         session_json: PathBuf::new(),
         device_json: PathBuf::new(),
-        session_json_old: PathBuf::new(),
-        sled_dir: PathBuf::new(),
         sqlite_dir: PathBuf::new(),
         sqlite_cache_dir: PathBuf::new(),
-
         profile_name: "test".into(),
         user_id: user_id!("@user:example.com").to_owned(),
         profile: ProfileConfig {
             user_id: Some(user_id!("@user:example.com").to_owned()),
-            password_file: None,
-            url: None,
-            settings: None,
-            dirs: None,
-            layout: None,
-            macros: None,
-            aliases: None,
-            theme: None,
+            ..Default::default()
         },
         tunables: mock_tunables(),
         dirs: mock_dirs(),
-        layout: Default::default(),
-        macros: HashMap::default(),
-        aliases: Aliases::default(),
-        theme: crate::config::theme::default_theme().values().into(),
-        themes: Default::default(),
-        enable_enhanced_keys: false,
+        unlocked: None,
     }
 }
 
@@ -262,7 +201,15 @@ pub async fn mock_store() -> ProgramStore {
         .build()
         .await
         .unwrap();
-    let worker = Requester { tx, receipts, client };
+    let worker = Requester {
+        tx,
+        receipts,
+        client,
+        connection_status: tokio::sync::watch::channel(
+            crate::worker::SyncConnectionState::Connecting,
+        )
+        .1,
+    };
 
     let mut store = ChatStore::new(worker, mock_settings()).unwrap();
 

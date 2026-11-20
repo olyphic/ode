@@ -1,0 +1,290 @@
+//! Message action identities and availability, shared by contextual controls and their menu.
+use super::model::{MessageItem, ViewKey};
+
+pub(super) const KEYBOARD_HINT: &str =
+    "↑/↓ select · r reply · e react · y copy · v readers · Enter actions · Esc compose";
+pub(super) const FAILED_HINT: &str =
+    "↑/↓ select · r retry · x cancel send · y copy · Enter actions · Esc compose";
+
+// A card is created as a View, but WeakWidget upgrades to AnyWidget. This adapter gives that
+// known box the public Container operations without retaining a strong card handle in its callbacks.
+#[derive(Clone)]
+struct Card(opentui::widget::AnyWidget);
+impl opentui::widget::Widget for Card {
+    fn element(&self) -> &opentui::widget::Element {
+        self.0.element()
+    }
+}
+impl opentui::widget::Container for Card {}
+
+pub(super) fn attach_strip(card: &opentui::widget::AnyWidget, strip: &opentui::widget::View) {
+    use opentui::widget::Container;
+    Card(card.clone()).add(strip);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Target {
+    pub view: ViewKey,
+    pub event: String,
+    pub transaction_id: Option<String>,
+}
+impl Target {
+    pub fn new(view: &ViewKey, message: &MessageItem) -> Option<Self> {
+        if let Some(event) = &message.id {
+            Some(Self {
+                view: view.clone(),
+                event: event.clone(),
+                transaction_id: None,
+            })
+        } else {
+            Some(Self {
+                view: view.clone(),
+                event: String::new(),
+                transaction_id: Some(message.send_queue.as_ref()?.transaction_id.clone()),
+            })
+        }
+    }
+
+    pub fn resolve<'a>(
+        &self,
+        view: Option<&ViewKey>,
+        messages: &'a [MessageItem],
+    ) -> Option<(usize, &'a MessageItem)> {
+        if view != Some(&self.view) {
+            return None;
+        }
+        messages.iter().enumerate().find(|(_, message)| {
+            match &self.transaction_id {
+                Some(transaction) => {
+                    message.id.is_none() &&
+                        message
+                            .send_queue
+                            .as_ref()
+                            .is_some_and(|queue| &queue.transaction_id == transaction)
+                },
+                None => message.id.as_deref() == Some(&self.event),
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Reply,
+    Thread,
+    React,
+    Edit,
+    Copy,
+    Download,
+    OpenLink,
+    ViewImage,
+    PlayVideo,
+    ReactionInfo,
+    ReadBy,
+    RetryQueued,
+    CancelQueued,
+}
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reply => "Reply",
+            Self::Thread => "Thread",
+            Self::React => "React",
+            Self::Edit => "Edit",
+            Self::Copy => "Copy",
+            Self::Download => "Download",
+            Self::OpenLink => "Open link",
+            Self::ViewImage => "View image",
+            Self::PlayVideo => "Play video",
+            Self::ReactionInfo => "Who reacted",
+            Self::ReadBy => "Who has read",
+            Self::RetryQueued => "Retry send",
+            Self::CancelQueued => "Cancel send",
+        }
+    }
+}
+
+pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
+    if let Some(queue) = &message.send_queue {
+        return if queue.error.is_some() {
+            vec![Action::RetryQueued, Action::CancelQueued, Action::Copy]
+        } else {
+            vec![Action::Copy]
+        };
+    }
+    let mut actions = Vec::new();
+    if message.video.is_some() {
+        actions.push(Action::PlayVideo);
+    }
+    if message.id.is_some() && !message.pending {
+        actions.extend([Action::Reply, Action::React, Action::Thread]);
+        if message.own {
+            actions.push(Action::Edit);
+        }
+    }
+    actions.push(Action::Copy);
+    if message.id.is_some() && !message.pending {
+        actions.push(Action::ReadBy);
+    }
+    if message.image.is_some() || message.full_image.is_some() {
+        actions.push(Action::ViewImage);
+    }
+    if !message.reactions.is_empty() || !message.reaction_details.is_empty() {
+        actions.push(Action::ReactionInfo);
+    }
+    if message.has_attachment && message.id.is_some() && !message.pending {
+        actions.push(Action::Download);
+    }
+    if first_link(message).is_some() {
+        actions.push(Action::OpenLink);
+    }
+    actions
+}
+
+pub(super) fn navigable(message: &MessageItem) -> bool {
+    (message.id.is_some() && !message.pending) ||
+        message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
+}
+
+pub(super) fn contextual(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Reply |
+            Action::React |
+            Action::ViewImage |
+            Action::PlayVideo |
+            Action::ReactionInfo |
+            Action::RetryQueued |
+            Action::CancelQueued
+    )
+}
+
+pub(super) fn first_link(message: &MessageItem) -> Option<url::Url> {
+    linkify::LinkFinder::new()
+        .links(&message.body)
+        .filter(|link| link.kind() == &linkify::LinkKind::Url)
+        .filter_map(|link| {
+            let text = link.as_str();
+            url::Url::parse(&if text.starts_with("www.") {
+                format!("https://{text}")
+            } else {
+                text.to_owned()
+            })
+            .ok()
+        })
+        .find(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_follow_event_identity_and_exact_conversation_after_history_changes() {
+        let view = ViewKey { room: "!room:example.org".into(), thread: None };
+        let message = MessageItem {
+            id: Some("$target".into()),
+            body: "original".into(),
+            ..Default::default()
+        };
+        let target = Target::new(&view, &message).unwrap();
+        let mut edited = message.clone();
+        edited.body = "latest body".into();
+        let messages = [
+            MessageItem { id: Some("$inserted".into()), ..Default::default() },
+            edited,
+        ];
+        assert_eq!(target.resolve(Some(&view), &messages).unwrap().0, 1);
+        assert_eq!(target.resolve(Some(&view), &messages).unwrap().1.body, "latest body");
+        assert!(
+            target
+                .resolve(
+                    Some(&ViewKey {
+                        room: view.room.clone(),
+                        thread: Some("$thread".into())
+                    }),
+                    &messages
+                )
+                .is_none()
+        );
+        assert!(target.resolve(Some(&view), &messages[..1]).is_none());
+    }
+
+    #[test]
+    fn edit_and_server_actions_require_the_current_message_permissions() {
+        let mut message = MessageItem {
+            id: Some("$target".into()),
+            has_attachment: true,
+            ..Default::default()
+        };
+        assert!(actions(&message).contains(&Action::Reply));
+        assert!(!actions(&message).contains(&Action::Edit));
+        message.own = true;
+        assert!(actions(&message).contains(&Action::Edit));
+        message.pending = true;
+        assert!(!actions(&message).contains(&Action::Edit));
+        assert!(!actions(&message).contains(&Action::Download));
+        assert!(!actions(&message).contains(&Action::Reply));
+        assert!(actions(&message).contains(&Action::Copy));
+    }
+
+    #[test]
+    fn link_actions_only_offer_a_real_http_or_https_destination() {
+        let message = MessageItem {
+            body: "See https://example.org/picture?q=hello#details".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            first_link(&message).unwrap().as_str(),
+            "https://example.org/picture?q=hello#details"
+        );
+        assert!(
+            first_link(&MessageItem {
+                body: "javascript:alert(1) file:///tmp/private".into(),
+                ..Default::default()
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn video_play_leads_both_contextual_and_menu_actions_without_reordering_other_messages() {
+        let mut message = MessageItem {
+            id: Some("$video".into()),
+            own: true,
+            has_attachment: true,
+            body: "See https://example.org".into(),
+            ..Default::default()
+        };
+        let ordinary = vec![
+            Action::Reply,
+            Action::React,
+            Action::Thread,
+            Action::Edit,
+            Action::Copy,
+            Action::ReadBy,
+            Action::Download,
+            Action::OpenLink,
+        ];
+        assert_eq!(actions(&message), ordinary);
+        message.video = Some(super::super::video::VideoAttachment {
+            source: matrix_sdk::ruma::events::room::MediaSource::Plain(
+                "mxc://example.org/video".into(),
+            ),
+            filename: "clip.mov".into(),
+            thumbnail: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            size: None,
+            mime: Some("video/quicktime".into()),
+        });
+        let available = actions(&message);
+        assert_eq!(available.first(), Some(&Action::PlayVideo));
+        assert_eq!(
+            available.iter().copied().find(|action| contextual(*action)),
+            Some(Action::PlayVideo)
+        );
+        assert_eq!(&available[1..], ordinary.as_slice());
+    }
+}

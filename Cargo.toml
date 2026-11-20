@@ -1,28 +1,44 @@
+# Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 [package]
-name = "iamb"
+name = "ode"
 version = "0.14.0-alpha.1"
 edition = "2024"
-authors = ["Ulyssa <git@ulyssa.dev>"]
-repository = "https://github.com/ulyssa/iamb"
-homepage = "https://iamb.chat"
+authors = ["Robb Currall", "Ulyssa <git@ulyssa.dev>"]
 readme = "README.md"
-description = "A Matrix chat client that uses Vim keybindings"
+description = "A minimal Matrix client for the terminal"
 license = "Apache-2.0"
+repository = "https://github.com/rlcurrall/ode"
 exclude = [".github", "CONTRIBUTING.md"]
-keywords = ["matrix", "chat", "tui", "vim"]
+keywords = ["matrix", "chat", "tui"]
 categories = ["command-line-utilities"]
 rust-version = "1.96"
 build = "build.rs"
 
+[workspace]
+members = ["tests/native-credentials"]
+default-members = ["."]
+exclude = ["vendor/matrix-sdk", "vendor/matrix-sdk-sqlite"]
+resolver = "3"
+
+[workspace.dependencies]
+getrandom = "0.4"
+keyring-core = "1.0"
+libc = "0.2"
+serde = "1.0"
+serde_json = "1.0"
+thiserror = "2.0"
+zeroize = "1.9"
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+windows-native-keyring-store = "1.1"
+dbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust", "vendored"] }
+
 [features]
 default = ["bundled", "desktop"]
 bundled = ["matrix-sdk/bundled-sqlite"]
-desktop = ["dep:notify-rust", "modalkit/clipboard"]
+desktop = ["dep:notify-rust", "dep:rfd", "dep:objc2", "dep:objc2-app-kit"]
 max_level_warn = ["tracing/max_level_warn"]
 max_level_error = ["tracing/max_level_error"]
 max_level_off = ["tracing/max_level_off"]
-chafa-dyn = ["ratatui-image/chafa-dyn"]
-chafa-static = ["ratatui-image/chafa-static"]
 
 [build-dependencies.vergen-gitcl]
 version = "10.0"
@@ -31,40 +47,40 @@ features = ["build"]
 
 [dependencies]
 anyhow = "1.0"
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 bitflags = "2.3"
 chrono = "0.4"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "^4.6", features = ["derive", "string"] }
 clap_complete = "^4.6"
-css-color-parser = "0.1.2"
 dirs = "7.0"
-edit = "0.1.4"
 emojis = "0.9"
-palette = "0.7.7"
-feruca = "0.12"
 futures = "0.3"
-gethostname = "1.1"
-html5ever = "0.39.0"
+getrandom = { workspace = true }
+hkdf = "0.13"
 http-serde = "2.1.1"
 humansize = "2.0.0"
-image = {version = "0.25.6", features = ["serde"], default-features = false}
+image = {version = "0.25.6", features = ["serde", "png", "jpeg", "webp", "gif"], default-features = false}
 indexmap = {version = "2.14", features = ["serde"]}
-lazy_static = "1.4.0"
-libc = "0.2"
+keyring-core = { workspace = true }
+libc = { workspace = true }
 linkify = "0.11.0"
-markup5ever_rcdom = "0.39"
 mime = "0.3.16"
 mime_guess = "2.0.4"
 nom = "8.0"
 open = "5.0.0"
-ratatui = { version = "0.30.2", features = ["palette", "serde"] }
-regex = "1.5"
-rpassword = "7.2"
-serde = "1.0"
-serde_json = "1.0"
+opentui = { git = "https://github.com/anomalyco/opentui", rev = "3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80" }
+rfd = { version = "0.18", optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+sha2_11 = { package = "sha2", version = "0.11", features = ["zeroize"] }
 shellexpand = "3.1"
-thiserror = "2.0"
+thiserror = { workspace = true }
+tempfile = "3.27"
 tokio-stream = "0.1.19"
 toml = "1.1"
+toml_edit = "0.25"
 tracing = "0.1.36"
 tracing-appender = "0.2.2"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
@@ -73,6 +89,7 @@ unicode-width = "0.2"
 url = {version = "2.5.8", features = ["serde"]}
 percent-encoding = "2.3.2"
 xdg = "3.0.0"
+zeroize = { workspace = true }
 
 [dependencies.comrak]
 version = "0.55.0"
@@ -83,39 +100,50 @@ features = ["shortcodes"]
 version = "4.12"
 optional = true
 
-[dependencies.modalkit]
-version = "0.0.32"
-default-features = false
-#git = "https://github.com/ulyssa/modalkit"
-#rev = "31158b7b759ef6f4b3c0d56305fa8a68365d8a96"
-
-[dependencies.modalkit-ratatui]
-version = "0.0.32"
-#git = "https://github.com/ulyssa/modalkit"
-#rev = "31158b7b759ef6f4b3c0d56305fa8a68365d8a96"
-
 [dependencies.matrix-sdk-base]
 version = "0.19.0"
+
+[dependencies.matrix-sdk-sqlite]
+version = "0.19.1"
+features = ["crypto-store", "state-store", "event-cache-store", "media-store", "ode-encrypted-store"]
 
 [dependencies.matrix-sdk]
 version = "0.19.0"
 default-features = false
-features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs"]
+features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs", "ode-skip-failed-uploads", "ode-upload-progress"]
+
+[patch.crates-io]
+matrix-sdk = { path = "vendor/matrix-sdk" }
+matrix-sdk-sqlite = { path = "vendor/matrix-sdk-sqlite" }
 
 [dependencies.matrix-sdk-crypto]
 version = "0.19.0"
 
 [dependencies.tokio]
 version = "1.24.1"
-features = ["io-std", "macros", "net", "rt-multi-thread", "sync", "time"]
-
-[dependencies.ratatui-image]
-version = "11.0.8"
-default-features = false
-features = ["serde", "crossterm", "image-defaults"]
+features = ["io-std", "macros", "net", "process", "rt-multi-thread", "sync", "time"]
 
 [dev-dependencies]
+lazy_static = "1.4.0"
 pretty_assertions = "1.4.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { workspace = true }
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSRunningApplication", "NSWorkspace"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service-keyring-store = { workspace = true }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
 
 [profile.release-lto]
 inherits = "release"
@@ -133,36 +161,34 @@ section = "net"
 license-file = ["LICENSE", "0"]
 assets = [
     # Binary:
-    ["target/release/iamb", "usr/bin/iamb", "755"],
+    ["target/release/ode", "usr/bin/ode", "755"],
     # Manual pages:
-    ["docs/iamb.1", "usr/share/man/man1/iamb.1", "644"],
-    ["docs/iamb.5", "usr/share/man/man5/iamb.5", "644"],
-    # Packaged themes:
-    [ "themes/*.toml", "usr/share/iamb/themes/", "644" ],
+    ["docs/ode.1", "usr/share/man/man1/ode.1", "644"],
+    ["docs/ode.5", "usr/share/man/man5/ode.5", "644"],
     # Other assets:
-    ["iamb.desktop", "usr/share/applications/iamb.desktop", "644"],
-    ["config.example.toml", "usr/share/iamb/config.example.toml", "644"],
-    ["config.full.toml", "usr/share/iamb/config.full.toml", "644"],
-    ["docs/iamb.svg", "usr/share/icons/hicolor/scalable/apps/iamb.svg", "644"],
-    ["docs/iamb.metainfo.xml", "usr/share/metainfo/iamb.metainfo.xml", "644"],
+    ["NOTICE", "usr/share/doc/ode/NOTICE", "644"],
+    ["ode.desktop", "usr/share/applications/ode.desktop", "644"],
+    ["config.example.toml", "usr/share/ode/config.example.toml", "644"],
+    ["config.full.toml", "usr/share/ode/config.full.toml", "644"],
+    ["docs/ode.svg", "usr/share/icons/hicolor/scalable/apps/ode.svg", "644"],
+    ["docs/ode.metainfo.xml", "usr/share/metainfo/ode.metainfo.xml", "644"],
 ]
 
 [package.metadata.generate-rpm]
 version = "0.14.0_alpha.1"
 assets = [
     # Binary:
-    { source = "target/release/iamb", dest = "/usr/bin/iamb", mode = "755" },
+    { source = "target/release/ode", dest = "/usr/bin/ode", mode = "755" },
     # Manual pages:
-    { source = "docs/iamb.1", dest = "/usr/share/man/man1/iamb.1", mode = "644" },
-    { source = "docs/iamb.5", dest = "/usr/share/man/man5/iamb.5", mode = "644" },
-    # Packaged themes:
-    { source = "themes/*.toml", dest = "/usr/share/iamb/themes/", mode = "644" },
+    { source = "docs/ode.1", dest = "/usr/share/man/man1/ode.1", mode = "644" },
+    { source = "docs/ode.5", dest = "/usr/share/man/man5/ode.5", mode = "644" },
     # Other assets:
-    { source = "iamb.desktop", dest = "/usr/share/applications/iamb.desktop", mode = "644" },
-    { source = "config.example.toml", dest = "/usr/share/iamb/config.example.toml", mode = "644"},
-    { source = "config.full.toml", dest = "/usr/share/iamb/config.full.toml", mode = "644"},
-    { source = "docs/iamb.svg", dest = "/usr/share/icons/hicolor/scalable/apps/iamb.svg", mode = "644"},
-    { source = "docs/iamb.metainfo.xml", dest = "/usr/share/metainfo/iamb.metainfo.xml", mode = "644"},
+    { source = "NOTICE", dest = "/usr/share/doc/ode/NOTICE", mode = "644" },
+    { source = "ode.desktop", dest = "/usr/share/applications/ode.desktop", mode = "644" },
+    { source = "config.example.toml", dest = "/usr/share/ode/config.example.toml", mode = "644"},
+    { source = "config.full.toml", dest = "/usr/share/ode/config.full.toml", mode = "644"},
+    { source = "docs/ode.svg", dest = "/usr/share/icons/hicolor/scalable/apps/ode.svg", mode = "644"},
+    { source = "docs/ode.metainfo.xml", dest = "/usr/share/metainfo/ode.metainfo.xml", mode = "644"},
 ]
 
 [package.metadata.tar]
@@ -170,15 +196,14 @@ format = "tar.gz"
 assets = [
     # License:
     { source = "LICENSE", dest = "LICENSE", mode = "644" },
+    { source = "NOTICE", dest = "NOTICE", mode = "644" },
     # Manual pages:
-    { source = "docs/iamb.1", dest = "docs/iamb.1", mode = "644" },
-    { source = "docs/iamb.5", dest = "docs/iamb.5", mode = "644" },
-    # Packaged themes:
-    { source = "themes/*.toml", dest = "themes/", mode = "644" },
+    { source = "docs/ode.1", dest = "docs/ode.1", mode = "644" },
+    { source = "docs/ode.5", dest = "docs/ode.5", mode = "644" },
     # Other assets:
-    { source = "iamb.desktop", dest = "assets/iamb.desktop", mode = "644" },
+    { source = "ode.desktop", dest = "assets/ode.desktop", mode = "644" },
     { source = "config.example.toml", dest = "assets/config.example.toml", mode = "644"},
     { source = "config.full.toml", dest = "assets/config.full.toml", mode = "644"},
-    { source = "docs/iamb.svg", dest = "assets/iamb.svg", mode = "644"},
-    { source = "docs/iamb.metainfo.xml", dest = "assets/iamb.metainfo.xml", mode = "644"},
+    { source = "docs/ode.svg", dest = "assets/ode.svg", mode = "644"},
+    { source = "docs/ode.metainfo.xml", dest = "assets/ode.metainfo.xml", mode = "644"},
 ]

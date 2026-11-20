@@ -1,0 +1,13 @@
+[Desktop Entry]
+Categories=Network;InstantMessaging;Chat;
+Comment=A Matrix client with clickable terminal widgets
+Exec=ode %u
+MimeType=x-scheme-handler/matrix
+GenericName=Matrix Client
+Keywords=Matrix;matrix.org;chat;communications;talk;
+Name=ode
+Icon=ode
+StartupNotify=false
+Terminal=true
+TryExec=ode
+Type=Application
