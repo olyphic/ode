@@ -132,9 +132,18 @@ mod native_tests {
     }
 
     async fn assert_listener_closed(address: std::net::SocketAddr) {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        // Windows can take over a second to report a refused localhost connection.
+        // A timed-out connect is not proof of shutdown: require an actual refusal.
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if tokio::net::TcpStream::connect(address).await.is_err() {
+                if matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        tokio::net::TcpStream::connect(address),
+                    )
+                    .await,
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused
+                ) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

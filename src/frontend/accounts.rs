@@ -756,7 +756,7 @@ mod tests {
             fs::create_dir_all(native.join("ode")).unwrap();
             let location =
                 ConfigLocation::from_bases(None, Some(xdg.clone()), Some(native.clone())).unwrap();
-            (location, xdg.join("ode/config.toml"), native.join("ode/config.toml"))
+            (location, xdg.join("ode").join("config.toml"), native.join("ode").join("config.toml"))
         }
     }
     impl Drop for Fixture {

@@ -31,11 +31,19 @@ jobs:
     - name: Install pinned rustfmt
       run: rustup toolchain install nightly-2026-11-20 --profile minimal --component rustfmt
     - name: Cache cargo registry
+      if: runner.os != 'Windows'
       uses: actions/cache@v4
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+    - name: Cache Windows compiled dependencies
+      if: runner.os == 'Windows'
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: windows-main-ci
+        cache-on-failure: true
     - name: Run sccache-cache
+      if: runner.os != 'Windows'
       uses: mozilla-actions/sccache-action@v0.0.9
     - name: Install Linux desktop build dependencies
       if: runner.os == 'Linux'

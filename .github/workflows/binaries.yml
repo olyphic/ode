@@ -51,12 +51,19 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y build-essential pkg-config libwayland-dev libxkbcommon-dev
     - name: Cache cargo registry
+      if: runner.os != 'Windows'
       uses: actions/cache@v4
       with:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
         key: ${{ runner.os }}-${{ runner.arch }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+    - name: Cache Windows compiled dependencies
+      if: runner.os == 'Windows'
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: windows-native-binaries
+        cache-on-failure: true
     - name: Run sccache-cache
       if: runner.os != 'Windows'
       uses: mozilla-actions/sccache-action@v0.0.9

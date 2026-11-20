@@ -2170,6 +2170,7 @@ mod tests {
                         break (end + 4, length);
                     }
                 };
+                let body_started = tokio::time::Instant::now();
                 while request.len() < header_end + length {
                     let count = stream.read(&mut buffer).await.unwrap_or_default();
                     if count == 0 {
@@ -2177,7 +2178,12 @@ mod tests {
                     }
                     request.extend_from_slice(&buffer[..count]);
                     if length >= 1024 * 1024 {
-                        tokio::time::sleep(Duration::from_millis(2)).await;
+                        // Pace cumulative bytes rather than adding a short sleep for every
+                        // socket read. Windows can round each sleep to a full timer tick.
+                        let received = request.len().saturating_sub(header_end);
+                        let elapsed =
+                            Duration::from_secs_f64(received as f64 / (2 * 1024 * 1024) as f64);
+                        tokio::time::sleep_until(body_started + elapsed).await;
                     }
                 }
                 let first = String::from_utf8_lossy(&request[..header_end])
