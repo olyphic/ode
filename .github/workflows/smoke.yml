@@ -1,0 +1,99 @@
+name: Terminal smoke tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux terminal workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev python3
+      - name: Cache Rust dependencies and debug build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: terminal-smoke-linux
+      - name: Install verified pinned OpenTUI library
+        run: python3 scripts/setup-opentui.py
+      - name: Build application once
+        timeout-minutes: 20
+        run: cargo build --locked --bin ode
+      - name: Check smoke runner safety and syntax
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_terminal_smoke.py'
+          python3 -m py_compile scripts/run-terminal-smoke.py scripts/smoke-*.py
+      - name: Run synthetic terminal workflows
+        timeout-minutes: 22
+        run: python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
+      - name: Run Rust terminal harness
+        timeout-minutes: 18
+        env:
+          ODE_TEST_BINARY: ${{ github.workspace }}/target/debug/ode
+          ODE_TEST_ARTIFACTS: ${{ github.workspace }}/target/terminal-artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p target/terminal-artifacts
+          previous_target=""
+          cases=(
+            widget_client/demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft
+            widget_client/login_validation_masks_pasted_password_and_saves_no_credentials
+            accounts_storage/onboarding_and_returning_account_use_native_forms_without_writes
+            accounts_storage/accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts
+            accounts_storage/inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft
+            accounts_storage/recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage
+            accounts_storage/vault_setup_retry_restart_and_process_lock_preserve_private_credentials
+            upload_queue/preflight_limit_blocks_upload_and_send_without_losing_the_draft
+            upload_queue/permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft
+            upload_queue/multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart
+            upload_queue/genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure
+          )
+          for specification in "${cases[@]}"; do
+            target="${specification%%/*}"
+            name="${specification#*/}"
+            listing="target/terminal-artifacts/$target-list.txt"
+            if [[ "$target" != "$previous_target" ]]; then
+              timeout 180s cargo test -p ode-terminal-harness --locked --test "$target" -- --ignored --list --format terse > "$listing"
+              previous_target="$target"
+            fi
+            if ! grep -Fxq "$name: test" "$listing"; then
+              echo "Expected ignored terminal regression is missing: $target/$name" >&2
+              exit 1
+            fi
+            log="target/terminal-artifacts/$target-$name.log"
+            timeout 240s cargo test -p ode-terminal-harness --locked --test "$target" "$name" -- --ignored --exact --test-threads=1 | tee "$log"
+            if ! grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$log"; then
+              echo "The exact terminal regression did not report one passing test." >&2
+              exit 1
+            fi
+          done
+      - name: Retain sanitized failure summaries
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-smoke-summaries
+          path: |
+            target/terminal-smoke-results/*.json
+            target/terminal-artifacts/**/screen.txt
+            target/terminal-artifacts/**/transcript.txt
+          if-no-files-found: ignore
+          retention-days: 7

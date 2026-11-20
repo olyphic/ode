@@ -15,7 +15,7 @@ rust-version = "1.96"
 build = "build.rs"
 
 [workspace]
-members = ["tests/native-credentials"]
+members = ["tests/native-credentials", "tests/terminal-harness", "tests/tuwunel"]
 default-members = ["."]
 exclude = ["vendor/matrix-sdk", "vendor/matrix-sdk-sqlite"]
 resolver = "3"
@@ -28,6 +28,8 @@ serde = "1.0"
 serde_json = "1.0"
 thiserror = "2.0"
 zeroize = "1.9"
+matrix-sdk = { version = "0.19.0", default-features = false, features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs", "ode-skip-failed-uploads", "ode-upload-progress"] }
+matrix-sdk-sqlite = { version = "0.19.1", features = ["crypto-store", "state-store", "event-cache-store", "media-store", "ode-encrypted-store"] }
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 windows-native-keyring-store = "1.1"
 dbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust", "vendored"] }
@@ -104,13 +106,10 @@ optional = true
 version = "0.19.0"
 
 [dependencies.matrix-sdk-sqlite]
-version = "0.19.1"
-features = ["crypto-store", "state-store", "event-cache-store", "media-store", "ode-encrypted-store"]
+workspace = true
 
 [dependencies.matrix-sdk]
-version = "0.19.0"
-default-features = false
-features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs", "ode-skip-failed-uploads", "ode-upload-progress"]
+workspace = true
 
 [patch.crates-io]
 matrix-sdk = { path = "vendor/matrix-sdk" }

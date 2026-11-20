@@ -2,8 +2,10 @@
 """Check native sign-in validation and password masking in an isolated Unix PTY.
 
 Usage: python3 scripts/smoke-login.py [target/debug/ode]
-This uses temporary directories and synthetic input. With --accounts it also
+This uses temporary directories and synthetic input. With --images it also
 signs in to a local fake homeserver; it never contacts a real Matrix server.
+Account, recovery, logout/removal and vault scenarios now live in the Rust
+terminal harness; helpers here remain for unmigrated media/configuration tests.
 """
 
 import argparse
@@ -158,7 +160,6 @@ class LoginSmoke:
                              + self.terminal.screen.text().replace(self.password, "[redacted]"))
 
 
-
 def isolate_directories(root):
     # Global directory overrides only; native UI still creates all account metadata.
     config_dir = root / "config" / "ode"
@@ -168,23 +169,6 @@ def isolate_directories(root):
         key + " = " + json.dumps(str(root / key)) + "\n"
         for key in ("data", "cache", "logs")))
     return config
-
-
-
-def assert_encrypted_sessions(root, password, storage_passphrase, tokens):
-    sessions = list(root.rglob("session.json"))
-    if not sessions:
-        raise AssertionError("no encrypted fixture session was saved")
-    for path in sessions:
-        value = json.loads(path.read_text())
-        if value.get("format") != "ode-session" or "sealed" not in value or "access_token" in value:
-            raise AssertionError("saved session is not an encrypted session envelope")
-    needles = [password.encode(), storage_passphrase.encode(), *[token.encode() for token in tokens]]
-    for path in root.rglob("*"):
-        if path.is_file() and path.name != ".ode-profile.lock":
-            contents = path.read_bytes()
-            if any(needle and needle in contents for needle in needles):
-                raise AssertionError("a credential was stored in plaintext inside the isolated profile")
 
 
 def smoke(executable):
@@ -259,72 +243,6 @@ def smoke(executable):
     finally:
         if terminal is not None:
             terminal.close()
-    return 0
-
-
-
-
-def smoke_onboarding(executable, from_demo=False):
-    terminal = None
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-onboarding-smoke-") as temp:
-            arguments = ["-C", str(Path(temp) / "config")]
-            if from_demo:
-                arguments.insert(0, "--demo")
-            terminal = pty_support.DemoPty(executable, columns=120, rows=40,
-                arguments=arguments)
-            if from_demo:
-                terminal.wait_text("OFFLINE DEMO")
-                terminal.wait_text("Sign in / Accounts")
-                terminal.click("Sign in / Accounts")
-            terminal.wait_text("Matrix ID")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("first-launch onboarding did not quit cleanly")
-            print("PASS: demo Sign in / Accounts opens native setup" if from_demo
-                  else "PASS: ordinary first launch opens native setup without a config file")
-    except (OSError, AssertionError) as error:
-        print("FAIL: " + str(error), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
-    return 0
-
-
-
-def smoke_returning_account(executable):
-    terminal = None
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-returning-smoke-") as temp:
-            root = Path(temp)
-            config = isolate_directories(root)
-            with config.open("a") as output:
-                output.write('\n[profiles.returning]\nuser_id = "@returning:example.invalid"\nurl = "http://127.0.0.1:9"\n')
-            terminal = pty_support.DemoPty(executable, columns=120, rows=40,
-                arguments=["--login", "-C", str(root / "config")])
-            terminal.wait_text("@returning:example.invalid")
-            terminal.click("@returning:example.invalid")
-            check = LoginSmoke(terminal, "not-a-secret-never-entered")
-            check.password_step()
-            if "@returning:example.invalid" not in terminal.screen.text():
-                raise AssertionError("returning-account summary was not visible")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("returning-account screen did not quit cleanly")
-            print("PASS: returning account opens its summary and password without editable connection fields")
-    except (OSError, AssertionError) as error:
-        print("FAIL: " + str(error), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
     return 0
 
 
@@ -579,329 +497,6 @@ class MockMatrix:
         self.thread.join(timeout=2)
 
 
-def smoke_accounts(executable, logout=False):
-    password = secrets.token_urlsafe(20)
-    terminal = None
-    fixture = MockMatrix()
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-accounts-smoke-") as temp:
-            root = Path(temp)
-            isolate_directories(root)
-            terminal = pty_support.DemoPty(executable, columns=120, rows=40,
-                arguments=["--login", "-C", str(root / "config")])
-            check = LoginSmoke(terminal, password)
-
-            def sign_in(name):
-                check.wait("Matrix ID")
-                check.field("Matrix ID", "@" + name + ":example.invalid")
-                check.connection_settings()
-                check.field("Homeserver", fixture.url)
-                check.account_name(name)
-                check.click_last("Continue", padding=True)
-                check.password_step()
-                check.field("Password", password, replace=False)
-                check.click_last("Sign in")
-                check.wait("Local conversation for " + name, timeout=30)
-
-            sign_in("alice")
-            terminal.send(b"\x0c")
-            terminal.paste("Unsent Alice draft")
-            check.click_last("Accounts")
-            check.wait("Add account")
-            check.click_last("Back to chat")
-            check.wait("Unsent Alice draft")
-            print("PASS: cancelling account selection returns to the current chat and draft")
-            check.click_last("Accounts")
-            check.wait("Add account")
-            check.click_last("+ Add account")
-            sign_in("bob")
-            terminal.send(b"\x0c")
-            terminal.paste("Unsent Bob draft")
-            check.click_last("Accounts")
-            check.wait("Add account")
-            terminal.click("@alice:example.invalid")
-            check.wait("Local conversation for alice", timeout=30)
-            check.wait("Unsent Alice draft")
-            if "Unsent Bob draft" in terminal.screen.text():
-                raise AssertionError("draft from another account appeared in the conversation")
-            if fixture.logins != {"@alice:example.invalid": 1, "@bob:example.invalid": 1}:
-                raise AssertionError("switching accounts performed an unexpected password login")
-            print("PASS: two local accounts sign in and saved sessions switch without a password")
-            print("PASS: unsent drafts restore to the correct account")
-            for path in list(root.rglob("config.toml")) + list(root.rglob("session.json")):
-                if password.encode() in path.read_bytes():
-                    raise AssertionError("password was persisted in account metadata or a session")
-            assert_encrypted_sessions(root, password, check.storage_passphrase, fixture.tokens)
-            print("PASS: account metadata has no password and saved sessions are encrypted")
-            if logout:
-                alice_session = root / "data" / "profiles" / "alice" / "session.json"
-                bob_session = root / "data" / "profiles" / "bob" / "session.json"
-                alice_before = alice_session.read_bytes()
-                bob_before = bob_session.read_bytes()
-                crypto = root / "data" / "profiles" / "alice" / "sqlite"
-                if not crypto.is_dir() or not any(crypto.iterdir()):
-                    raise AssertionError("local encryption store was not created for the fixture")
-
-                def open_logout():
-                    terminal.send(b"\x10")
-                    check.wait("Command palette")
-                    terminal.paste("Log out")
-                    terminal.send(b"\r")
-                    check.wait("Cancel")
-
-                open_logout()
-                check.click_last("Cancel")
-                check.wait("Unsent Alice draft")
-                if fixture.logouts or alice_session.read_bytes() != alice_before:
-                    raise AssertionError("cancelling logout revoked or changed the active session")
-                print("PASS: cancelling Ctrl+P logout preserves the conversation and draft")
-                open_logout()
-                check.click_last("Log out")
-                check.wait("Add account", timeout=15)
-                if fixture.logouts != ["@alice:example.invalid"] or "fixture-@alice:example.invalid" in fixture.tokens:
-                    raise AssertionError("logout did not revoke exactly the current synthetic session")
-                if alice_session.exists() or not (alice_session.parent / "device.json").is_file():
-                    raise AssertionError("logout did not remove the session while preserving the device")
-                if not crypto.is_dir() or not any(crypto.iterdir()):
-                    raise AssertionError("logout removed the local encryption store")
-                metadata = (root / "config" / "ode" / "config.toml").read_text()
-                if "@alice:example.invalid" not in metadata or "@bob:example.invalid" not in metadata:
-                    raise AssertionError("logout removed account profiles")
-                print("PASS: confirmed logout revokes only the current session and keeps profile/device/crypto")
-                if bob_session.read_bytes() != bob_before:
-                    raise AssertionError("logout changed another account's saved session")
-                terminal.click("@bob:example.invalid")
-                check.wait("Unsent Bob draft", timeout=30)
-                if fixture.logins["@bob:example.invalid"] != 1:
-                    raise AssertionError("another account lost its reusable saved session")
-                print("PASS: another account keeps its saved session and draft after logout")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("account-switch smoke did not exit cleanly and restore the terminal")
-            check.masked()
-    except (OSError, AssertionError) as error:
-        print("FAIL: " + str(error).replace(password, "[redacted]"), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
-        fixture.close()
-    return 0
-
-
-
-def smoke_recovery(executable):
-    password = secrets.token_urlsafe(20)
-    recovery_key = "invalid-recovery-" + secrets.token_urlsafe(28)
-    terminal = None
-    fixture = MockMatrix(recovery=True)
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-recovery-smoke-") as temp:
-            root = Path(temp)
-            isolate_directories(root)
-            terminal = pty_support.DemoPty(executable, columns=120, rows=40,
-                arguments=["--login", "-C", str(root / "config")])
-            check = LoginSmoke(terminal, password)
-            check.wait("Matrix ID")
-            check.field("Matrix ID", "@carol:example.invalid")
-            check.connection_settings()
-            check.field("Homeserver", fixture.url)
-            check.account_name("carol")
-            check.click_last("Continue", padding=True)
-            check.password_step()
-            check.field("Password", password, replace=False)
-            check.click_last("Sign in")
-            check.wait("Restore encrypted history", timeout=30)
-            check.wait("Skip for now")
-            print("PASS: configured secret storage automatically opens encrypted-history recovery")
-            sensitive_baseline = len(fixture.sensitive_writes)
-            key_check = LoginSmoke(terminal, recovery_key)
-            key_check.field("Recovery key", recovery_key, replace=False)
-            if not any(mark * 3 in terminal.screen.text() for mark in ("•", "●", "*")):
-                raise AssertionError("recovery-key mask was not visible")
-            key_check.masked()
-            first_fetches = fixture.recovery_fetches
-            key_check.click_last("Restore")
-            key_check.wait_error(("try again", "check your", "invalid", "could not", "couldn’t", "couldn't", "unable"))
-            if fixture.recovery_fetches <= first_fetches:
-                raise AssertionError("invalid-key recovery did not reach the existing secret-store metadata")
-            print("PASS: invalid recovery key stays masked and offers another attempt")
-
-            # Retry the same invalid synthetic key through the real SDK path.
-            key_check.field("Recovery key", recovery_key, replace=False)
-            retry_fetches = fixture.recovery_fetches
-            key_check.click_last("Restore")
-            deadline = time.monotonic() + 5
-            while fixture.recovery_fetches <= retry_fetches and time.monotonic() < deadline:
-                terminal.read(0.05)
-            if fixture.recovery_fetches <= retry_fetches:
-                raise AssertionError("recovery retry did not reach the existing secret store")
-            # The second error may intentionally have the same text as the first.
-            key_check.before_submit = set()
-            key_check.wait_error(("try again", "check your", "invalid", "could not", "couldn’t", "couldn't", "unable"))
-            key_check.click_last("Skip for now")
-            terminal.read(0.8)
-            if "Skip for now" in terminal.screen.text():
-                raise AssertionError("skipped recovery immediately reopened itself")
-            print("PASS: recovery can be retried and skipped without blocking chat")
-
-            terminal.send(b"\x10")
-            check.wait("Command palette")
-            terminal.paste("Restore encrypted history")
-            terminal.send(b"\r")
-            check.wait("Skip for now")
-            key_check.masked()
-            check.click_last("Skip for now")
-            print("PASS: Ctrl+P can reopen recovery after skipping")
-            if len(fixture.sensitive_writes) != sensitive_baseline:
-                raise AssertionError("recovery attempted to replace secret storage or create/delete a backup")
-            for path in (item for item in root.rglob("*") if item.is_file()):
-                contents = path.read_bytes()
-                if password.encode() in contents or recovery_key.encode() in contents:
-                    raise AssertionError("a password or recovery key was persisted in a local file")
-            print("PASS: failed recovery preserves existing secret storage and saves no recovery key")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            check.masked()
-            key_check.masked()
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("recovery smoke did not restore the terminal")
-    except (OSError, AssertionError) as error:
-        message = str(error).replace(password, "[redacted]").replace(recovery_key, "[redacted]")
-        print("FAIL: " + message, file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
-        fixture.close()
-    return 0
-
-
-
-def smoke_removal(executable):
-    password = secrets.token_urlsafe(20)
-    terminal = None
-    fixture = MockMatrix()
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-removal-smoke-") as temp:
-            root = Path(temp)
-            isolate_directories(root)
-            terminal = pty_support.DemoPty(executable, columns=120, rows=40,
-                arguments=["--login", "-C", str(root / "config")])
-            check = LoginSmoke(terminal, password)
-
-            def sign_in(name):
-                check.wait("Matrix ID")
-                check.field("Matrix ID", "@" + name + ":example.invalid")
-                check.connection_settings()
-                check.field("Homeserver", fixture.url)
-                check.account_name(name)
-                check.click_last("Continue", padding=True)
-                check.password_step()
-                check.field("Password", password, replace=False)
-                check.click_last("Sign in")
-                check.wait("Local conversation for " + name, timeout=30)
-
-            sign_in("alice")
-            check.click_last("Accounts")
-            check.wait("Add account")
-            check.click_last("+ Add account")
-            sign_in("bob")
-            terminal.send(b"\x0c")
-            terminal.paste("Unsent Bob removal draft")
-            alice_session = root / "data" / "profiles" / "alice" / "session.json"
-            bob_session = root / "data" / "profiles" / "bob" / "session.json"
-            alice_before, bob_before = alice_session.read_bytes(), bob_session.read_bytes()
-            crypto = root / "data" / "profiles" / "alice" / "sqlite"
-            check.click_last("Accounts")
-            check.wait("Add account")
-            check.click_last("Manage accounts")
-            terminal.click("@alice:example.invalid")
-            check.wait("Remove saved account?")
-            # Cancel starts focused, so Enter must not remove anything.
-            terminal.send(b"\r")
-            check.wait("Done managing")
-            if fixture.logouts or alice_session.read_bytes() != alice_before:
-                raise AssertionError("initial Enter removed or signed out the selected account")
-            print("PASS: account-removal confirmation initially focuses Cancel and Enter preserves the account")
-
-            terminal.send(b"\x1b[3~")  # Delete on the selected Alice card.
-            check.wait("Remove saved account?")
-            terminal.send(b"\t\r")  # Tab from Cancel to Remove account, then confirm.
-            deadline = time.monotonic() + 15
-            while alice_session.exists() and time.monotonic() < deadline:
-                terminal.read(0.05)
-                check.handle_storage_prompt()
-            check.wait("Done managing")
-            if fixture.logouts != ["@alice:example.invalid"] or alice_session.exists():
-                raise AssertionError("removing the inactive account did not revoke its saved session")
-            if "@alice:example.invalid" in terminal.screen.text():
-                raise AssertionError("removed account is still visible in the picker")
-            if not (alice_session.parent / "device.json").is_file() or not crypto.is_dir() or not any(crypto.iterdir()):
-                raise AssertionError("account removal deleted the saved device or encryption store")
-            metadata = (root / "config" / "ode" / "config.toml").read_text()
-            if "@alice:example.invalid" in metadata or "@bob:example.invalid" not in metadata:
-                raise AssertionError("account removal did not preserve the remaining profile correctly")
-            print("PASS: Delete and confirm remove the inactive saved account while keeping device and encryption data")
-            if fixture.account_deactivations or "@alice:example.invalid" not in fixture.server_accounts:
-                raise AssertionError("saved-account removal deleted the synthetic Matrix account")
-            if bob_session.read_bytes() != bob_before or "fixture-@bob:example.invalid" not in fixture.tokens:
-                raise AssertionError("removal changed another account's saved session")
-            print("PASS: removing a saved account preserves its server account and another saved session")
-            check.click_last("Done managing")
-            check.click_last("Back to chat")
-            check.wait("Unsent Bob removal draft")
-            if fixture.logins["@bob:example.invalid"] != 1:
-                raise AssertionError("active account was unexpectedly reauthenticated during removal")
-            print("PASS: the current conversation and draft remain available after removing another account")
-
-            # Remove the remaining active account as well; this exercises the serial worker logout path.
-            bob_crypto = root / "data" / "profiles" / "bob" / "sqlite"
-            check.click_last("Accounts")
-            check.wait("Manage accounts")
-            check.click_last("Manage accounts")
-            terminal.click("@bob:example.invalid")
-            check.wait("Remove saved account?")
-            terminal.send(b"\x1b")
-            check.wait("Done managing")
-            if fixture.logouts != ["@alice:example.invalid"] or bob_session.read_bytes() != bob_before:
-                raise AssertionError("cancelling active-account removal changed its session")
-            print("PASS: Escape cancels current-account removal without revoking the live session")
-            terminal.send(b"\x1b[3~")
-            check.wait("Remove saved account?")
-            check.click_last("Remove account")
-            check.wait("Matrix ID", timeout=15)
-            if fixture.logouts != ["@alice:example.invalid", "@bob:example.invalid"] or bob_session.exists():
-                raise AssertionError("active-account removal did not revoke its saved device session")
-            if not (bob_session.parent / "device.json").is_file() or not bob_crypto.is_dir() or not any(bob_crypto.iterdir()):
-                raise AssertionError("active-account removal deleted local encryption or device data")
-            if fixture.account_deactivations or fixture.server_accounts != {"@alice:example.invalid", "@bob:example.invalid"}:
-                raise AssertionError("active-account removal deleted a server-side account")
-            if "@bob:example.invalid" in (root / "config" / "ode" / "config.toml").read_text():
-                raise AssertionError("last removed account remained in saved profile metadata")
-            print("PASS: removing the last active account returns to fresh sign-in and preserves local keys and server accounts")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            check.masked()
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("account-removal smoke did not restore the terminal")
-    except (OSError, AssertionError) as error:
-        print("FAIL: " + str(error).replace(password, "[redacted]"), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
-        fixture.close()
-    return 0
-
-
 def smoke_images(executable):
     password = secrets.token_urlsafe(20)
     terminal = None
@@ -1074,25 +669,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", nargs="?", type=Path,
                         default=Path(__file__).resolve().parent.parent / "target/debug/ode")
-    parser.add_argument("--accounts", action="store_true", help="also sign in and switch two synthetic accounts on a local fake homeserver")
-    parser.add_argument("--logout", action="store_true", help="also check current-account logout cancellation/revocation and another saved account")
-    parser.add_argument("--recovery", action="store_true", help="also test masked invalid-key recovery against local synthetic secret-storage metadata")
-    parser.add_argument("--remove", "--removeaccount", dest="remove", action="store_true", help="also remove an inactive synthetic saved account without deleting its server account or encryption data")
     parser.add_argument("--images", action="store_true", help="also verify inline PNG retry, original viewer, zoom/pan, and persistent image caching across a saved-session process restart on a local Matrix fixture")
     args = parser.parse_args()
     result = smoke(args.executable.resolve())
-    if result == 0:
-        result = smoke_onboarding(args.executable.resolve())
-    if result == 0:
-        result = smoke_onboarding(args.executable.resolve(), from_demo=True)
-    if result == 0:
-        result = smoke_returning_account(args.executable.resolve())
-    if result == 0 and (args.accounts or args.logout):
-        result = smoke_accounts(args.executable.resolve(), logout=args.logout)
-    if result == 0 and args.recovery:
-        result = smoke_recovery(args.executable.resolve())
-    if result == 0 and args.remove:
-        result = smoke_removal(args.executable.resolve())
     if result == 0 and args.images:
         result = smoke_images(args.executable.resolve())
     return result

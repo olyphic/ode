@@ -1,0 +1,967 @@
+//! Local HTTP responses shared by account/storage and upload PTY tests.
+//!
+//! This deliberately implements only the endpoints of the previous Python MockMatrix fixture.
+//! It is not a homeserver; real protocol integration belongs in tests/tuwunel. No HTTP passwords,
+//! authorization headers, or session response bodies are logged or exposed by Debug.
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
+use percent_encoding::percent_decode_str;
+use serde_json::{Value, json};
+use tokio::runtime::Builder;
+use tokio::sync::{Notify, oneshot};
+use tokio::time::{sleep, timeout};
+
+const MAX_BODY: u64 = 128 * 1024 * 1024;
+const GATE_TIMEOUT: Duration = Duration::from_secs(15);
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct Media {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatrixOptions {
+    pub recovery: bool,
+    pub upload_limit: u64,
+    pub reject_uploads: bool,
+    pub echo_sent_messages: bool,
+    pub extra_messages: Vec<Value>,
+    pub media: BTreeMap<String, Media>,
+}
+
+impl Default for MatrixOptions {
+    fn default() -> Self {
+        Self {
+            recovery: false,
+            upload_limit: MAX_BODY,
+            reject_uploads: false,
+            echo_sent_messages: false,
+            extra_messages: Vec::new(),
+            media: BTreeMap::new(),
+        }
+    }
+}
+
+/// A response gate captured by an individual request. Replacing a control does not release the
+/// previous request; call release on its cloned handle. Fixture shutdown cancels all requests.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    released: AtomicBool,
+    changed: Notify,
+}
+
+impl Gate {
+    pub fn closed() -> Self {
+        Self::default()
+    }
+
+    pub fn release(&self) {
+        self.0.released.store(true, Ordering::Release);
+        self.0.changed.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        let _ = timeout(GATE_TIMEOUT, async {
+            loop {
+                // Register first, then check the flag, so release cannot be lost between them.
+                let changed = self.0.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.0.released.load(Ordering::Acquire) {
+                    break;
+                }
+                changed.await;
+            }
+        })
+        .await;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadAttempt {
+    pub authorized: bool,
+    pub size: u64,
+    pub filename: Option<String>,
+    pub rejected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadRead {
+    pub total: u64,
+    pub received: u64,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageRequest {
+    pub authorized: bool,
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentMessage {
+    pub sender: String,
+    pub content: Value,
+    pub event_id: String,
+    pub transaction_id: String,
+    pub timestamp: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub path: String,
+    pub authorized: bool,
+    pub status: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaTransaction {
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub response_keys: Vec<String>,
+}
+
+/// Coherent, owned observations. Session tokens and request passwords are deliberately absent.
+#[derive(Clone, Debug, Default)]
+pub struct MatrixSnapshot {
+    pub logins: BTreeMap<String, usize>,
+    pub logouts: Vec<String>,
+    pub server_accounts: BTreeSet<String>,
+    pub account_deactivations: Vec<String>,
+    pub sensitive_writes: Vec<(String, String)>,
+    pub recovery_fetches: usize,
+    pub uploads: Vec<UploadAttempt>,
+    pub upload_reads: Vec<UploadRead>,
+    pub message_requests: Vec<MessageRequest>,
+    pub message_sends: Vec<bool>,
+    pub message_contents: Vec<SentMessage>,
+    pub media_configs: Vec<(String, bool)>,
+    pub media_requests: BTreeMap<String, Vec<bool>>,
+    pub media_transactions: Vec<MediaTransaction>,
+    pub requests: Vec<HttpRequest>,
+    pub sequence: u64,
+}
+
+struct Controls {
+    upload_gate: Option<Gate>,
+    message_gate: Option<Gate>,
+    upload_read_delay: Duration,
+    upload_read_chunk: usize,
+    logout_failure: bool,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            upload_gate: None,
+            message_gate: None,
+            upload_read_delay: Duration::ZERO,
+            upload_read_chunk: 16 * 1024,
+            logout_failure: false,
+        }
+    }
+}
+
+struct Inner {
+    options: MatrixOptions,
+    controls: Controls,
+    snapshot: MatrixSnapshot,
+    tokens: BTreeMap<String, String>,
+}
+
+type Shared = Arc<Mutex<Inner>>;
+
+fn locked(inner: &Shared) -> MutexGuard<'_, Inner> {
+    // An assertion in a caller cannot poison fixture state while a request holds its lock.
+    inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub struct MatrixFixture {
+    url: String,
+    state: Shared,
+    shutdown: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MatrixFixture {
+    pub fn start(options: MatrixOptions) -> Result<Self> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let state = Arc::new(Mutex::new(Inner {
+            snapshot: MatrixSnapshot {
+                media_requests: options.media.keys().map(|key| (key.clone(), Vec::new())).collect(),
+                ..Default::default()
+            },
+            options,
+            controls: Controls::default(),
+            tokens: BTreeMap::new(),
+        }));
+        let server_state = state.clone();
+        let (shutdown, stopped) = oneshot::channel();
+        let (ready, startup) = std::sync::mpsc::sync_channel(1);
+        let thread = thread::Builder::new().name("ode-matrix-fixture".into()).spawn(move || {
+            let runtime = match Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                },
+            };
+            runtime.block_on(async {
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    },
+                };
+                let router = Router::new().fallback(respond).with_state(server_state);
+                let _ = ready.send(Ok(()));
+                tokio::select! {
+                    _ = axum::serve(listener, router) => {},
+                    _ = stopped => {},
+                }
+            });
+            // Cancels body streams and gated requests, rather than waiting for HTTP graceful drain.
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        })?;
+        startup
+            .recv_timeout(Duration::from_secs(5))
+            .context("Matrix fixture did not start")??;
+        Ok(Self {
+            url,
+            state,
+            shutdown: Some(shutdown),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn snapshot(&self) -> MatrixSnapshot {
+        locked(&self.state).snapshot.clone()
+    }
+
+    /// Synthetic token formula, usable for redaction before the first sign-in attempt.
+    pub fn token_for(&self, user: &str) -> String {
+        format!("fixture-{user}")
+    }
+
+    /// Active synthetic tokens only. Register with the terminal redactor; never print this list.
+    pub fn tokens(&self) -> Vec<String> {
+        locked(&self.state).tokens.keys().cloned().collect()
+    }
+
+    pub fn revoke_sessions(&self, user: &str) {
+        locked(&self.state).tokens.retain(|_, owner| owner != user);
+    }
+
+    pub fn set_logout_failure(&self, failure: bool) {
+        locked(&self.state).controls.logout_failure = failure;
+    }
+
+    pub fn set_upload_limit(&self, limit: u64) {
+        locked(&self.state).options.upload_limit = limit;
+    }
+
+    pub fn set_reject_uploads(&self, reject: bool) {
+        locked(&self.state).options.reject_uploads = reject;
+    }
+
+    pub fn set_upload_gate(&self, gate: Option<Gate>) {
+        locked(&self.state).controls.upload_gate = gate;
+    }
+
+    pub fn set_message_gate(&self, gate: Option<Gate>) {
+        locked(&self.state).controls.message_gate = gate;
+    }
+
+    pub fn set_upload_read_delay(&self, delay: Duration) {
+        locked(&self.state).controls.upload_read_delay = delay;
+    }
+
+    pub fn set_upload_read_chunk(&self, bytes: usize) {
+        locked(&self.state).controls.upload_read_chunk = bytes.clamp(1, 1024 * 1024);
+    }
+}
+
+impl Drop for MatrixFixture {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+async fn read_body(body: Body, shared: &Shared, upload: bool, length: u64) -> Result<Vec<u8>> {
+    anyhow::ensure!(length <= MAX_BODY, "fixture request exceeds its bounded body limit");
+    let (delay, chunk, progress) = {
+        let mut inner = locked(shared);
+        let delay = if upload {
+            inner.controls.upload_read_delay
+        } else {
+            Duration::ZERO
+        };
+        let progress = if upload && !delay.is_zero() {
+            let index = inner.snapshot.upload_reads.len();
+            inner.snapshot.upload_reads.push(UploadRead {
+                total: length,
+                received: 0,
+                done: false,
+            });
+            Some(index)
+        } else {
+            None
+        };
+        (delay, inner.controls.upload_read_chunk, progress)
+    };
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::with_capacity(length.min(1024 * 1024) as usize);
+    while let Some(frame) = stream.next().await {
+        let frame = frame?;
+        anyhow::ensure!(
+            (bytes.len() as u64) + frame.len() as u64 <= MAX_BODY,
+            "fixture request exceeds its bounded body limit"
+        );
+        for part in frame.chunks(chunk) {
+            bytes.extend_from_slice(part);
+            if let Some(index) = progress {
+                locked(shared).snapshot.upload_reads[index].received = bytes.len() as u64;
+            }
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+        }
+    }
+    if let Some(index) = progress {
+        locked(shared).snapshot.upload_reads[index].done = true;
+    }
+    Ok(bytes)
+}
+
+fn json_response(status: StatusCode, value: &Value) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONNECTION, "close"),
+        ],
+        value.to_string(),
+    )
+        .into_response()
+}
+
+fn unknown_token() -> Value {
+    json!({"errcode":"M_UNKNOWN_TOKEN","error":"Synthetic session revoked"})
+}
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn sync_snapshot(inner: &mut Inner, user: &str) -> Value {
+    inner.snapshot.sequence += 1;
+    let sequence = inner.snapshot.sequence;
+    let name = user.trim_start_matches('@').split(':').next().unwrap_or("alice");
+    let display_name = name
+        .chars()
+        .enumerate()
+        .map(|(index, letter)| {
+            if index == 0 {
+                letter.to_uppercase().collect::<String>()
+            } else {
+                letter.to_string()
+            }
+        })
+        .collect::<String>();
+    let event = |kind: &str, content: Value, key: Option<&str>| {
+        let mut event = json!({"type":kind,"content":content,"sender":user,
+            "event_id":format!("${name}-{kind}"),"origin_server_ts":1_700_000_000_000u64});
+        if let Some(key) = key {
+            event["state_key"] = key.into();
+        }
+        event
+    };
+    let state = vec![
+        event("m.room.create", json!({"creator":user,"room_version":"10"}), Some("")),
+        event("m.room.name", json!({"name":format!("Mock {display_name}")}), Some("")),
+        event("m.room.member", json!({"membership":"join","displayname":display_name}), Some(user)),
+    ];
+    let mut timeline = vec![event(
+        "m.room.message",
+        json!({"msgtype":"m.text","body":format!("Local conversation for {name}")}),
+        None,
+    )];
+    for (index, content) in inner.options.extra_messages.iter().enumerate() {
+        let mut extra = event("m.room.message", content.clone(), None);
+        extra["event_id"] = format!("${name}-extra-{index}").into();
+        timeline.push(extra);
+    }
+    if inner.options.echo_sent_messages {
+        for sent in inner.snapshot.message_contents.iter().filter(|sent| sent.sender == user) {
+            timeline.push(json!({"type":"m.room.message","content":sent.content,"sender":user,
+                "event_id":sent.event_id,"origin_server_ts":sent.timestamp,
+                "unsigned":{"transaction_id":sent.transaction_id}}));
+        }
+    }
+    let account_data = if inner.options.recovery {
+        vec![
+            json!({"type":"m.secret_storage.default_key","content":{"key":"fixture-recovery-key"}}),
+        ]
+    } else {
+        Vec::new()
+    };
+    json!({"next_batch":format!("s{sequence}"),"rooms":{"join":{format!("!{name}:example.invalid"):{
+        "state":{"events":state},"timeline":{"events":timeline,"limited":false,"prev_batch":"t0"},
+        "summary":{"m.joined_member_count":1},"unread_notifications":{"notification_count":0,"highlight_count":0}}}},
+        "account_data":{"events":account_data},"to_device":{"events":[]},
+        "device_lists":{"changed":[],"left":[]},"device_one_time_keys_count":{"signed_curve25519":50}})
+}
+
+async fn respond(State(shared): State<Shared>, request: Request) -> Response {
+    let method = request.method().as_str().to_owned();
+    let path = request.uri().path().to_owned();
+    let decoded_path = percent_decode_str(&path).decode_utf8_lossy().into_owned();
+    let query: BTreeMap<String, String> =
+        url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .into_owned()
+            .collect();
+    let headers = request.headers().clone();
+    let length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .strip_prefix("Bearer ")
+        .unwrap_or("")
+        .to_owned();
+    let upload = path.ends_with("/upload") && path.contains("/media/");
+    let body = match timeout(BODY_TIMEOUT, read_body(request.into_body(), &shared, upload, length))
+        .await
+    {
+        Ok(Ok(body)) => body,
+        _ => {
+            return json_response(
+                StatusCode::REQUEST_TIMEOUT,
+                &json!({"errcode":"M_UNKNOWN","error":"Synthetic request body exceeded fixture bounds"}),
+            );
+        },
+    };
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    if path.ends_with("/sync") && query.contains_key("since") {
+        sleep(Duration::from_millis(200)).await;
+    }
+    let (user, authorized) = {
+        let inner = locked(&shared);
+        (
+            inner
+                .tokens
+                .get(&token)
+                .cloned()
+                .unwrap_or_else(|| "@alice:example.invalid".into()),
+            inner.tokens.contains_key(&token),
+        )
+    };
+    if method != "GET" &&
+        [
+            "/account_data/m.secret_storage.",
+            "/room_keys/version",
+            "/keys/device_signing/upload",
+        ]
+        .iter()
+        .any(|part| decoded_path.contains(part))
+    {
+        locked(&shared)
+            .snapshot
+            .sensitive_writes
+            .push((method.clone(), path.clone()));
+    }
+    let mut status = StatusCode::OK;
+    let mut result = json!({});
+    let mut media_reply = None;
+    if path.contains("/media/download/") {
+        let id = decoded_path.rsplit('/').next().unwrap_or_default();
+        let mut inner = locked(&shared);
+        if let Some(media) = inner.options.media.get(id).cloned() {
+            inner
+                .snapshot
+                .media_requests
+                .entry(id.to_owned())
+                .or_default()
+                .push(authorized);
+            media_reply = Some(media);
+        }
+    } else if path.ends_with("/config") && path.contains("/media/") {
+        let mut inner = locked(&shared);
+        inner.snapshot.media_configs.push((path.clone(), authorized));
+        result = json!({"m.upload.size":inner.options.upload_limit});
+    } else if upload {
+        let (rejected, gate, index) = {
+            let mut inner = locked(&shared);
+            let rejected = inner.options.reject_uploads;
+            inner.snapshot.uploads.push(UploadAttempt {
+                authorized,
+                size: length,
+                filename: query.get("filename").cloned(),
+                rejected,
+            });
+            (rejected, inner.controls.upload_gate.clone(), inner.snapshot.uploads.len())
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        if rejected {
+            status = StatusCode::PAYLOAD_TOO_LARGE;
+            result = json!({"errcode":"M_TOO_LARGE","error":"Synthetic attachment too large."});
+        } else {
+            let id = format!("fixture-upload-{index}");
+            let content_type = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let mut inner = locked(&shared);
+            inner.options.media.insert(id.clone(), Media { content_type, bytes: body });
+            inner.snapshot.media_requests.insert(id.clone(), Vec::new());
+            result = json!({"content_uri":format!("mxc://example.invalid/{id}")});
+        }
+    } else if path.contains("/send/m.room.message/") && method == "PUT" {
+        let gate = {
+            let mut inner = locked(&shared);
+            inner.snapshot.message_requests.push(MessageRequest {
+                authorized,
+                body: payload.get("body").and_then(Value::as_str).map(str::to_owned),
+            });
+            inner.controls.message_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        let mut inner = locked(&shared);
+        inner.snapshot.message_sends.push(authorized);
+        let event_id = format!("$fixture-sent-{}", inner.snapshot.message_sends.len());
+        inner.snapshot.message_contents.push(SentMessage {
+            sender: user.clone(),
+            content: payload,
+            event_id: event_id.clone(),
+            transaction_id: decoded_path.rsplit('/').next().unwrap_or_default().to_owned(),
+            timestamp: timestamp(),
+        });
+        result = json!({"event_id":event_id});
+    } else if path.ends_with("/versions") {
+        result = json!({"versions":["v1.11"],"unstable_features":{}});
+    } else if path.ends_with("/login") && method == "POST" {
+        let login_user = payload
+            .pointer("/identifier/user")
+            .and_then(Value::as_str)
+            .unwrap_or("@alice:example.invalid")
+            .to_owned();
+        let login_token = format!("fixture-{login_user}");
+        let mut inner = locked(&shared);
+        inner.tokens.insert(login_token.clone(), login_user.clone());
+        inner.snapshot.server_accounts.insert(login_user.clone());
+        *inner.snapshot.logins.entry(login_user.clone()).or_default() += 1;
+        result = json!({"user_id":login_user,"device_id":"SMOKEDEVICE","access_token":login_token});
+    } else if path.ends_with("/login") {
+        result = json!({"flows":[{"type":"m.login.password"}]});
+    } else if path.ends_with("/account/deactivate") {
+        let mut inner = locked(&shared);
+        inner.snapshot.account_deactivations.push(user.clone());
+        inner.snapshot.server_accounts.remove(&user);
+    } else if path.ends_with("/logout") && method == "POST" {
+        let mut inner = locked(&shared);
+        if inner.controls.logout_failure {
+            status = StatusCode::INTERNAL_SERVER_ERROR;
+            result = json!({"errcode":"M_UNKNOWN","error":"Synthetic logout failed"});
+        } else {
+            inner.snapshot.logouts.push(user.clone());
+            inner.tokens.remove(&token);
+        }
+    } else if path.ends_with("/account/whoami") {
+        if authorized {
+            result = json!({"user_id":user,"device_id":"SMOKEDEVICE"});
+        } else {
+            status = StatusCode::UNAUTHORIZED;
+            result = unknown_token();
+        }
+    } else if path.ends_with("/capabilities") {
+        result = json!({"capabilities":{}});
+    } else if path.ends_with("/sync") {
+        result = sync_snapshot(&mut locked(&shared), &user);
+    } else if path.ends_with("/keys/upload") {
+        result = json!({"one_time_key_counts":{"signed_curve25519":50}});
+    } else if path.ends_with("/keys/query") {
+        result = json!({"device_keys":{},"failures":{}});
+    } else if path.ends_with("/keys/claim") {
+        result = json!({"one_time_keys":{},"failures":{}});
+    } else if path.ends_with("/filter") {
+        result = json!({"filter_id":"0"});
+    } else if path.ends_with("/joined_members") {
+        result = json!({"joined":{&user:{"display_name":user.trim_start_matches('@').split(':').next().unwrap_or("alice")}}});
+    } else if path.ends_with("/members") {
+        result = json!({"chunk":[]});
+    } else if path.ends_with("/messages") {
+        result = json!({"start":"t0","end":"t0","chunk":[]});
+    } else if decoded_path.trim_end_matches('/').ends_with("/state/m.room.encryption") {
+        status = StatusCode::NOT_FOUND;
+        result = json!({"errcode":"M_NOT_FOUND","error":"Synthetic room is not encrypted"});
+    } else if method == "GET" &&
+        locked(&shared).options.recovery &&
+        path.ends_with("/account_data/m.secret_storage.default_key")
+    {
+        result = json!({"key":"fixture-recovery-key"});
+    } else if method == "GET" &&
+        locked(&shared).options.recovery &&
+        path.ends_with("/account_data/m.secret_storage.key.fixture-recovery-key")
+    {
+        locked(&shared).snapshot.recovery_fetches += 1;
+        result = json!({"algorithm":"m.secret_storage.v1.aes-hmac-sha2","iv":"AAAAAAAAAAAAAAAAAAAAAA","mac":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
+    } else if method == "GET" && (path.contains("/account_data/") || path.contains("/room_keys/")) {
+        status = StatusCode::NOT_FOUND;
+        result = json!({"errcode":"M_NOT_FOUND","error":"No fixture data"});
+    }
+    {
+        let mut inner = locked(&shared);
+        inner.snapshot.requests.push(HttpRequest {
+            method: method.clone(),
+            path: path.clone(),
+            authorized,
+            status: status.as_u16(),
+        });
+        if path.contains("/media/") || path.contains("/state/") {
+            let response_keys = if media_reply.is_some() {
+                vec!["binary".into()]
+            } else {
+                result
+                    .as_object()
+                    .map(|object| object.keys().cloned().collect())
+                    .unwrap_or_default()
+            };
+            inner.snapshot.media_transactions.push(MediaTransaction {
+                method,
+                path,
+                status: status.as_u16(),
+                response_keys,
+            });
+        }
+    }
+    if let Some(media) = media_reply {
+        let mut headers = HeaderMap::new();
+        if let Ok(content_type) = media.content_type.parse() {
+            headers.insert(header::CONTENT_TYPE, content_type);
+        }
+        headers.insert(header::CONNECTION, "close".parse().unwrap());
+        (status, headers, media.bytes).into_response()
+    } else {
+        json_response(status, &result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Instant;
+
+    use super::*;
+
+    struct Reply {
+        status: u16,
+        body: Vec<u8>,
+    }
+
+    impl Reply {
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.body).unwrap()
+        }
+    }
+
+    fn request(url: &str, method: &str, path: &str, token: &str, body: &[u8]) -> Result<Reply> {
+        let address = url.strip_prefix("http://").context("not a local fixture URL")?;
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )?;
+        if !token.is_empty() {
+            write!(stream, "Authorization: Bearer {token}\r\n")?;
+        }
+        stream.write_all(b"\r\n")?;
+        stream.write_all(body)?;
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes)?;
+        let split = bytes
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .context("fixture closed without a response")?;
+        let status = std::str::from_utf8(&bytes[..split])?
+            .split_whitespace()
+            .nth(1)
+            .context("missing HTTP status")?
+            .parse()?;
+        Ok(Reply { status, body: bytes[split + 4..].to_vec() })
+    }
+
+    fn login(server: &MatrixFixture) -> String {
+        let token = server.token_for("@alice:example.invalid");
+        let response = request(server.url(), "POST", "/_matrix/client/v3/login", "", br#"{"identifier":{"user":"@alice:example.invalid"},"password":"synthetic-never-logged"}"#).unwrap();
+        assert_eq!(response.status, 200);
+        assert!(response.json()["access_token"] == token);
+        token
+    }
+
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "fixture condition did not become true");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn login_logout_recovery_and_sensitive_routes_keep_coherent_observations() {
+        let server =
+            MatrixFixture::start(MatrixOptions { recovery: true, ..Default::default() }).unwrap();
+        let token = login(&server);
+        let who =
+            request(server.url(), "GET", "/_matrix/client/v3/account/whoami", &token, b"").unwrap();
+        assert_eq!(who.status, 200);
+        assert_eq!(who.json()["user_id"], "@alice:example.invalid");
+        let sync = request(server.url(), "GET", "/_matrix/client/v3/sync", &token, b"")
+            .unwrap()
+            .json();
+        assert_eq!(
+            sync["rooms"]["join"]["!alice:example.invalid"]["timeline"]["events"][0]["content"]["body"],
+            "Local conversation for alice"
+        );
+        assert_eq!(sync["account_data"]["events"][0]["content"]["key"], "fixture-recovery-key");
+        let key = request(
+            server.url(),
+            "GET",
+            "/_matrix/client/v3/user/alice/account_data/m.secret_storage.key.fixture-recovery-key",
+            &token,
+            b"",
+        )
+        .unwrap()
+        .json();
+        assert_eq!(key["algorithm"], "m.secret_storage.v1.aes-hmac-sha2");
+        for path in [
+            "/_matrix/client/v3/user/alice/account_data/m.secret_storage.default_key",
+            "/_matrix/client/v3/room_keys/version",
+            "/_matrix/client/v3/keys/device_signing/upload",
+        ] {
+            assert_eq!(request(server.url(), "PUT", path, &token, b"{}").unwrap().status, 200);
+        }
+        let before = server.snapshot();
+        assert_eq!(before.recovery_fetches, 1);
+        assert_eq!(before.sensitive_writes.len(), 3);
+        assert_eq!(before.logins.get("@alice:example.invalid"), Some(&1));
+        assert!(format!("{before:?}").find("synthetic-never-logged").is_none());
+        assert!(format!("{before:?}").find(&token).is_none());
+        server.set_logout_failure(true);
+        assert_eq!(
+            request(server.url(), "POST", "/_matrix/client/v3/logout", &token, b"{}")
+                .unwrap()
+                .status,
+            500
+        );
+        assert!(server.snapshot().logouts.is_empty());
+        assert_eq!(server.tokens().len(), 1);
+        server.set_logout_failure(false);
+        assert_eq!(
+            request(server.url(), "POST", "/_matrix/client/v3/logout", &token, b"{}")
+                .unwrap()
+                .status,
+            200
+        );
+        assert_eq!(
+            request(server.url(), "GET", "/_matrix/client/v3/account/whoami", &token, b"")
+                .unwrap()
+                .status,
+            401
+        );
+        let snapshot = server.snapshot();
+        assert_eq!(snapshot.logouts, ["@alice:example.invalid"]);
+        assert!(snapshot.server_accounts.contains("@alice:example.invalid"));
+        assert!(snapshot.account_deactivations.is_empty());
+        assert!(server.tokens().is_empty());
+    }
+
+    #[test]
+    fn rejected_upload_captures_its_response_and_later_upload_download_is_authenticated() {
+        let server =
+            MatrixFixture::start(MatrixOptions { reject_uploads: true, ..Default::default() })
+                .unwrap();
+        let token = login(&server);
+        let gate = Gate::closed();
+        server.set_upload_gate(Some(gate.clone()));
+        let url = server.url().to_owned();
+        let request_token = token.clone();
+        let pending = thread::spawn(move || {
+            request(
+                &url,
+                "POST",
+                "/_matrix/media/v3/upload?filename=first%20fixture.bin",
+                &request_token,
+                b"first fixture",
+            )
+        });
+        wait_for(|| server.snapshot().uploads.len() == 1);
+        assert!(!pending.is_finished());
+        assert_eq!(server.snapshot().uploads[0], UploadAttempt {
+            authorized: true,
+            size: 13,
+            filename: Some("first fixture.bin".into()),
+            rejected: true
+        });
+        server.set_reject_uploads(false);
+        server.set_upload_gate(None);
+        gate.release();
+        assert_eq!(pending.join().unwrap().unwrap().status, 413);
+        let uploaded = request(
+            server.url(),
+            "POST",
+            "/_matrix/media/v3/upload?filename=accepted.bin",
+            &token,
+            b"accepted bytes",
+        )
+        .unwrap();
+        assert_eq!(uploaded.status, 200);
+        assert_eq!(uploaded.json()["content_uri"], "mxc://example.invalid/fixture-upload-2");
+        let downloaded = request(
+            server.url(),
+            "GET",
+            "/_matrix/client/v1/media/download/example.invalid/fixture-upload-2",
+            &token,
+            b"",
+        )
+        .unwrap();
+        assert_eq!(downloaded.body, b"accepted bytes");
+        assert_eq!(server.snapshot().media_requests["fixture-upload-2"], [true]);
+        assert_eq!(
+            server
+                .snapshot()
+                .uploads
+                .iter()
+                .map(|attempt| attempt.rejected)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn gated_message_only_echoes_after_ack_with_its_exact_transaction_id() {
+        let server =
+            MatrixFixture::start(MatrixOptions { echo_sent_messages: true, ..Default::default() })
+                .unwrap();
+        let token = login(&server);
+        let gate = Gate::closed();
+        server.set_message_gate(Some(gate.clone()));
+        let url = server.url().to_owned();
+        let request_token = token.clone();
+        let pending = thread::spawn(move || {
+            request(
+                &url,
+                "PUT",
+                "/_matrix/client/v3/rooms/room/send/m.room.message/transaction%2Bwith%3Asuffix",
+                &request_token,
+                br#"{"msgtype":"m.text","body":"held fixture message"}"#,
+            )
+        });
+        wait_for(|| !server.snapshot().message_requests.is_empty());
+        assert!(!pending.is_finished());
+        assert!(server.snapshot().message_contents.is_empty());
+        let before = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s1", &token, b"")
+            .unwrap()
+            .json();
+        assert_eq!(
+            before["rooms"]["join"]["!alice:example.invalid"]["timeline"]["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        server.set_message_gate(None);
+        gate.release();
+        assert_eq!(pending.join().unwrap().unwrap().json()["event_id"], "$fixture-sent-1");
+        let after = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s2", &token, b"")
+            .unwrap()
+            .json();
+        let event = &after["rooms"]["join"]["!alice:example.invalid"]["timeline"]["events"][1];
+        assert_eq!(event["unsigned"]["transaction_id"], "transaction+with:suffix");
+        assert_eq!(event["content"]["body"], "held fixture message");
+        let snapshot = server.snapshot();
+        assert_eq!(snapshot.message_contents.len(), 1);
+        assert_eq!(snapshot.message_sends, [true]);
+        assert_eq!(snapshot.message_requests[0].body.as_deref(), Some("held fixture message"));
+        assert_eq!(snapshot.sequence, 2);
+    }
+
+    #[test]
+    fn partial_upload_progress_reads_actual_body_and_drop_cancels_a_held_response() {
+        let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
+        let token = login(&server);
+        server.set_upload_read_delay(Duration::from_millis(10));
+        server.set_upload_read_chunk(4096);
+        server.set_upload_gate(Some(Gate::closed()));
+        let url = server.url().to_owned();
+        let pending = thread::spawn(move || {
+            request(&url, "POST", "/_matrix/media/v3/upload", &token, &vec![b'P'; 256 * 1024])
+        });
+        wait_for(|| {
+            server
+                .snapshot()
+                .upload_reads
+                .first()
+                .is_some_and(|read| read.received > 0 && read.received < read.total)
+        });
+        assert!(server.snapshot().uploads.is_empty());
+        wait_for(|| server.snapshot().upload_reads[0].done);
+        let read = server.snapshot().upload_reads[0].clone();
+        assert_eq!(read.received, 256 * 1024);
+        assert_eq!(read.total, read.received);
+        assert!(!pending.is_finished());
+        let start = Instant::now();
+        drop(server);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "fixture shutdown waited for a held response"
+        );
+        assert!(pending.join().unwrap().is_err());
+    }
+}

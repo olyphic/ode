@@ -101,14 +101,18 @@ user_id = "@you:example.org"
 ## Development
 
 ```sh
-cargo test --locked
-cargo clippy --all-targets -- -D warnings
-python3 scripts/smoke-opentui.py target/release/ode
-python3 scripts/smoke-config-layers.py target/release/ode
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --locked --bin ode
+python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode"
+ODE_TEST_BINARY="$PWD/target/debug/ode" cargo test -p ode-terminal-harness --locked -- --ignored --test-threads=1
+bash scripts/test-tuwunel.sh # requires Docker
 ```
 
-The PTY smoke scripts use isolated temporary directories and local synthetic
-Matrix servers. They do not require real credentials. See
+The terminal smoke tests use isolated temporary directories and local synthetic
+Matrix servers. The Tuwunel suite uses a disposable real server and ode's encrypted
+store implementation. Neither requires personal credentials. Rust account,
+storage, and upload scenarios run alongside the remaining Python coverage in CI. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [PACKAGING.md](PACKAGING.md).
 
 ## License and upstream

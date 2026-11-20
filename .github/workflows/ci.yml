@@ -20,7 +20,7 @@ jobs:
       RUSTC_WRAPPER: "sccache"
     steps:
     - name: Checkout code
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
       with:
         submodules: true
     - name: Install Rust (1.96 w/ clippy)
@@ -30,12 +30,17 @@ jobs:
     - name: Install pinned rustfmt
       run: rustup toolchain install nightly-2026-11-20 --profile minimal --component rustfmt
     - name: Cache cargo registry
-      uses: actions/cache@v3
+      uses: actions/cache@v4
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Run sccache-cache
       uses: mozilla-actions/sccache-action@v0.0.9
+    - name: Install Linux desktop build dependencies
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
     - name: Install pinned OpenTUI native library
       run: python3 scripts/setup-opentui.py
     - name: Check formatting and imports
@@ -46,9 +51,9 @@ jobs:
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         reporter: 'github-check'
-        clippy_flags: --all-targets -- -D warnings
+        clippy_flags: --workspace --all-targets -- -D warnings
     - name: Run tests
-      run: cargo test --locked
+      run: cargo test --workspace --locked
     - name: Test encrypted-store guards
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target

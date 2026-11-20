@@ -1,0 +1,20 @@
+[package]
+name = "ode-tuwunel-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+description = "Opt-in integration tests against a disposable real Tuwunel homeserver"
+
+[dependencies]
+anyhow = "1.0"
+matrix-sdk = { workspace = true, features = ["bundled-sqlite"] }
+matrix-sdk-sqlite = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3.27"
+tokio = { version = "1.24.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+url = "2.5.8"
+
+[[test]]
+name = "real_server"
+path = "tests/real_server.rs"

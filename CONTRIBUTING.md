@@ -23,7 +23,7 @@ You can generate an HTML report with [cargo-tarpaulin] by running:
 
 ## Tests
 
-You can run the unit tests and documentation tests using `cargo test`.
+You can run the unit tests and documentation tests using `cargo test --workspace --locked`.
 
 Formatting uses a pinned nightly rustfmt, including the shared import-grouping
 rules. Use the same version as CI:
@@ -41,9 +41,95 @@ CARGO_TARGET_DIR="$PWD/target" cargo test --manifest-path vendor/matrix-sdk-sqli
   --lib --features crypto-store,ode-encrypted-store,bundled crypto_guard::tests
 ```
 
+### Automated integration coverage
+
+Integration coverage has three layers: unit/widget tests for precise UI behavior,
+terminal tests driving the compiled ode executable, and real-server tests against
+a disposable Tuwunel container. Mocks remain useful for deterministic failures,
+slow uploads, and malformed responses; a real server covers protocol interactions
+that a fake server can accidentally simplify.
+
+The `ode-terminal-harness` Rust workspace member covers accounts, logout/removal,
+recovery, encrypted storage and locking, upload failures/queue progress, and
+selected offline interactions. It uses `portable-pty`, `vt100`, and a small Axum
+localhost HTTP fixture; the scenario tests do not depend on the Matrix SDK.
+Python remains for the unmigrated form/file-flag, demo, image/video, receipt,
+avatar, and configuration scenarios. Native credential-store tests remain
+separate. The initial CI terminal suite runs on Linux.
+
+Build ode once, then run the same bounded Python suites used by the
+`Terminal smoke tests` workflow:
+
+```sh
+cargo build --locked --bin ode
+python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode"
+# A narrower run while developing:
+python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --suite kitty-images
+```
+
+The three remaining Python suites cover demo interactions, form validation and
+images, and Kitty image placement. Each has a four-minute
+deadline and uses a fresh HOME/XDG tree. The runner saves static check summaries
+and safe traceback locations under `target/terminal-smoke-results`; arbitrary
+terminal output is not retained by this wrapper.
+
+Run the Rust terminal scenarios explicitly (they are ignored during
+ordinary unit-test runs because they launch the application):
+
+```sh
+ODE_TEST_BINARY="$PWD/target/debug/ode" \
+  cargo test --locked -p ode-terminal-harness -- --ignored --test-threads=1
+# Focused account/storage or upload work:
+ODE_TEST_BINARY="$PWD/target/debug/ode" \
+  cargo test --locked -p ode-terminal-harness --test accounts_storage -- --ignored --test-threads=1
+ODE_TEST_BINARY="$PWD/target/debug/ode" \
+  cargo test --locked -p ode-terminal-harness --test upload_queue -- --ignored --test-threads=1
+```
+
+The Python account/storage and upload-queue scenarios were removed after the Rust
+replacements passed against the built application. The per-assertion mappings are
+in [account/storage coverage](tests/terminal-harness/accounts-storage-coverage.md)
+and [upload coverage](tests/terminal-harness/upload-coverage.md). CI verifies every
+expected ignored test is registered and runs each by exact name; zero-test
+successes fail the job.
+
+All terminal fixtures must use isolated configuration, data, cache, and log
+directories and synthetic credentials. They use the passphrase storage provider
+so automation never opens a developer's desktop keychain. Do not point these
+tests at an existing ode profile or a personal homeserver.
+
+Prefer waiting for an observable screen or server condition with a deadline over
+fixed sleeps. Terminal output arrives in chunks: for dialog transitions, wait for
+the new controls and the old controls' absence together rather than only a new
+heading. Each test must clean up its child processes and disposable files,
+including on failure. Keep failure artifacts to redacted output and screen
+captures; never upload account databases, session files, or entire fixture homes.
+
+Tuwunel tests pin the container image and create a fresh, federation-disabled
+server for each invocation. Registration and account secrets belong only to that
+fixture. These tests cover that server implementation, not every Matrix server or
+browser/SSO provider.
+
+With Docker running, use the same command as the `Matrix integration tests`
+workflow:
+
+```sh
+bash scripts/test-tuwunel.sh
+```
+
+The driver builds the Rust integration executable, starts a pinned official
+Tuwunel image on a random loopback port with a temporary database, registers two
+accounts, and removes the server/data when finished. The test checks real
+invite/join and sync delivery, authenticated attachment upload/download, Space
+child state, encrypted messages, and historical decryption after reopening ode's
+production encrypted SQLite stores. Diagnostics are saved under
+`target/test-artifacts/ode-tuwunel-*`; profile databases are never uploaded.
+This exercises the SDK and production store opener, rather than the full sign-in
+UI. Terminal tests cover that UI separately.
+
 ### Native credential providers
 
-`python3 scripts/smoke-secrets.py target/debug/ode` checks setup, unlock, and
+The Rust `accounts_storage` terminal target checks setup, unlock, and
 cross-process locking using temporary passphrase profiles and a localhost Matrix
 fixture. It never accesses the OS credential store.
 

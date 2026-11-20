@@ -1,0 +1,47 @@
+name: Matrix integration tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tuwunel-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-server:
+    name: Disposable Tuwunel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - name: Cache integration dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tuwunel-linux
+      - name: Check fixture driver syntax
+        run: bash -n scripts/test-tuwunel.sh
+      - name: Exercise real Matrix workflows
+        timeout-minutes: 35
+        run: bash scripts/test-tuwunel.sh
+      - name: Retain fixture diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tuwunel-failure-diagnostics
+          path: |
+            target/test-artifacts/ode-tuwunel-*/image.txt
+            target/test-artifacts/ode-tuwunel-*/server.log
+            target/test-artifacts/ode-tuwunel-*/tests.log
+          if-no-files-found: ignore
+          retention-days: 7
