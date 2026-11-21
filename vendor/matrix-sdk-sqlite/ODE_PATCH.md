@@ -1,6 +1,9 @@
 # Ode encrypted crypto-store guard
 
 This is the crates.io `matrix-sdk-sqlite` 0.19.1 source, retained under its Apache-2.0 license.
+The complete source/manifest delta is recorded in
+[`../matrix-sdk-sqlite.patch`](../matrix-sdk-sqlite.patch). The checksum-pinned
+inventory and Rust reproduction check are documented in [`../README.md`](../README.md).
 The opt-in `ode-encrypted-store` feature adds `crypto_guard.rs` and two public helpers:
 
 - `SqliteCryptoStore::has_encrypted_store(directory)` probes existing cipher metadata read-only.

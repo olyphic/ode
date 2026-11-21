@@ -80,6 +80,77 @@ coverage includes upload policy/progress/retry/cancel and account lifecycle.
 `matrix-sdk.patch` alongside this directory records code and manifest changes relative to the
 published crate, for review and rebasing.
 
+## Reproducing and reviewing the patches
+
+[`patches.json`](patches.json) pins the exact published `.crate` archive SHA-256,
+modified-file inventory, opt-in feature names, and explained packaging exclusions
+for both vendored crates. [`matrix-sdk-sqlite.patch`](matrix-sdk-sqlite.patch)
+records the SQLite backend changes as well. The Rust verifier applies each patch
+to its pinned published archive in a temporary directory, then compares the
+complete maintained tree byte for byte, including unchanged files and manifests.
+Missing files, unrecorded modifications, stale patches, checksum mismatches, and
+missing feature declarations fail the check. It rejects archive links, duplicate
+entries, and unsafe paths; extraction, subprocess duration, and file sizes are
+bounded. It never executes or builds downloaded crate contents.
+
+Use existing Cargo archive downloads when available:
+
+```sh
+cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- \
+  --archives "$HOME/.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f"
+```
+
+The registry directory name can differ for custom registries or Cargo homes.
+Alternatively download the two published archives into a disposable directory;
+the verifier does not access the network:
+
+```sh
+mkdir -p target/sdk-patch-archives
+curl --fail --location --max-time 60 --max-filesize 16777216 \
+  https://static.crates.io/crates/matrix-sdk/matrix-sdk-0.19.1.crate \
+  --output target/sdk-patch-archives/matrix-sdk-0.19.1.crate
+curl --fail --location --max-time 60 --max-filesize 16777216 \
+  https://static.crates.io/crates/matrix-sdk-sqlite/matrix-sdk-sqlite-0.19.1.crate \
+  --output target/sdk-patch-archives/matrix-sdk-sqlite-0.19.1.crate
+cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- \
+  --archives "$PWD/target/sdk-patch-archives"
+```
+
+The reviewed exclusions are packaging differences only: locally copied upstream
+licenses, the omitted SDK crate lockfile, and Ode's SQLite patch notes. Source,
+migrations, upstream documentation, and manifests are compared. The workspace
+lockfile controls the application's dependencies. The SQLite crate's original
+lockfile is retained and compared, since its standalone guard tests use it.
+
+For an SDK update, obtain and checksum the intended published archives, review
+upstream changes, port each remaining local behavior, and regenerate the two
+unified patches against pristine extracted sources (`a/` to `b/` paths, or
+`/dev/null` for new files). Update the versions, hashes, and exact changed-file
+lists in the inventory as one reviewed change. Never refresh an inventory merely
+to silence a failing verification: first account for every tree difference.
+Keep any new exclusions limited to explained packaging files. Then run the
+verifier and the behavioral regressions above and below. No SDK upgrade is part
+of the current timeline hardening work.
+
+| Opt-in behavior | Production regression coverage |
+| --- | --- |
+| `ode-owned-refresh` | `src/refresh_ownership_tests.rs`: cancelled successful/failed refreshes, encrypted persistence, and Matrix/OAuth callers queued behind retirement; `src/worker_teardown_tests.rs`: profile ownership through issued sync/member/send/pagination work. |
+| `ode-send-queue-drain` | `src/worker_teardown_tests.rs`: queued-send refresh settles before profile release; `tests/terminal-harness/tests/upload_queue.rs`: graceful shutdown preserves later queued events across restart. |
+| `ode-skip-failed-uploads` | `tests/terminal-harness/tests/upload_queue.rs`: permanent rejection, retry/cancel, multiple failed heads, and later upload/text ordering across restart. |
+| `ode-upload-progress` | The same terminal target checks real preparing/queued/waiting/sending/completion/failure transitions; `video_uploads.rs` checks thumbnail-plus-original upload behavior. |
+| `ode-encrypted-store` | `vendor/matrix-sdk-sqlite/src/crypto_guard.rs` and `src/secure_store.rs`: encrypted reopen, wrong account/key, plaintext rejection, and cryptographic material roundtrips. |
+
+Patch reproduction is a source-integrity check; it does not replace these runtime
+regressions or prove behavior for every feature combination. In particular, the
+application regression suite exercises the enabled Ode features. Review disabled
+branches against upstream when changing a patch.
+
+Verifier fixture regressions run without network access:
+
+```sh
+cargo test -p ode-test-driver --locked --bin verify-sdk-patches
+```
+
 `matrix-sdk-sqlite/` is the published 0.19.1 SQLite backend, with a small
 encrypted-only opening guard. See its [patch notes](matrix-sdk-sqlite/ODE_PATCH.md).
 Both vendored components retain their upstream licenses and copyright notices.

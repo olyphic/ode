@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "crates": [
+    {
+      "name": "matrix-sdk",
+      "version": "0.19.1",
+      "sha256": "2afc652a144822f6fbe24084e08bc59cb483fd0b504396d492131dec0749396e",
+      "patch": "matrix-sdk.patch",
+      "patched_files": [
+        "Cargo.toml",
+        "Cargo.toml.orig",
+        "src/authentication/matrix/mod.rs",
+        "src/authentication/mod.rs",
+        "src/authentication/oauth/mod.rs",
+        "src/client/futures.rs",
+        "src/client/mod.rs",
+        "src/send_queue/mod.rs",
+        "src/send_queue/progress.rs",
+        "src/send_queue/upload.rs"
+      ],
+      "excluded_files": {
+        "LICENSE": "Upstream Apache-2.0 license copied into the published crate directory.",
+        "Cargo.lock": "Published crate lockfile omitted; the application workspace lockfile controls dependencies."
+      },
+      "features": [
+        "ode-owned-refresh",
+        "ode-send-queue-drain",
+        "ode-skip-failed-uploads",
+        "ode-upload-progress"
+      ]
+    },
+    {
+      "name": "matrix-sdk-sqlite",
+      "version": "0.19.1",
+      "sha256": "8d4271e06d52a17bc6ec39b5a2985b65dcced737969fac3678967783656edb34",
+      "patch": "matrix-sdk-sqlite.patch",
+      "patched_files": [
+        "Cargo.toml",
+        "Cargo.toml.orig",
+        "src/crypto_guard.rs",
+        "src/lib.rs"
+      ],
+      "excluded_files": {
+        "LICENSE": "Upstream Apache-2.0 license copied into the published crate directory.",
+        "ODE_PATCH.md": "Ode-specific patch and privacy documentation."
+      },
+      "features": [
+        "ode-encrypted-store"
+      ]
+    }
+  ]
+}
