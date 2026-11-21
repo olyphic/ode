@@ -1,6 +1,8 @@
 # Backend hardening plan
 
-Status: Planned. No implementation worktrees or agents have been started for this plan.
+Status: Wave 0 baseline work and Wave 1 implementation are in progress. Later
+waves have not started. Initial measurements and the scenario acceptance matrix
+are recorded in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -42,6 +44,18 @@ The coordinator owns interface decisions, task sequencing, integration, review,
 and the full validation run. Implementation agents own their assigned production
 files and regression tests. The coordinator maintains a worktree and branch
 inventory and updates this plan after each wave.
+
+Current Wave 1 worktrees share the plan commit `77d5acf` as their starting point:
+
+| Branch | Worktree sibling of the main checkout | Owner |
+| --- | --- | --- |
+| `hardening/notifications` | `ode-hardening-notifications` | Notifications agent |
+| `hardening/sessions` | `ode-hardening-sessions` | Session lifecycle agent |
+| `hardening/command-limits` | `ode-hardening-command-limits` | Command limits agent |
+
+The coordinator retains `iamb` on `main`. Baseline source changes remain there
+until integration. Cargo builds using the shared target directory run one agent
+at a time; terminal scenarios run against the coordinator's integrated binary.
 
 - Create each worktree from the same integrated commit for that wave. Suggested
   branch names appear below; they are not existing branches.

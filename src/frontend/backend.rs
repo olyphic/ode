@@ -42,6 +42,10 @@ use crate::prelude::{
 const PAGE_SIZE: usize = 200;
 const METHODS: [VerificationMethod; 1] = [VerificationMethod::SasV1];
 
+#[cfg(test)]
+#[path = "backend_baseline.rs"]
+mod baseline;
+
 /// Keeps tasks alive for exactly as long as the frontend. Dropping the UI stops polling and commands.
 pub struct Backend {
     pub tx: mpsc::UnboundedSender<Intent>,
