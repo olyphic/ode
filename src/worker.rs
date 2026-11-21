@@ -1757,7 +1757,7 @@ async fn settle_worker(
         let _ = request.await;
     }
     client.encryption().wait_for_e2ee_initialization_tasks().await;
-    client.wait_for_pending_refresh().await;
+    client.close_refresh_admission().await;
     if !signed_out && let Some(persistence) = &settings.persistence {
         if persistence.checkpoint(&client).is_err() {
             // The controller owns retries and its lease independently of this worker.

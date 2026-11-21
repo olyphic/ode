@@ -514,6 +514,10 @@ impl MatrixAuth {
             return refresh_token_lock.lock().await.clone();
         };
         #[cfg(feature = "ode-owned-refresh")]
+        if self.client.auth_ctx().refresh_admission_closed() {
+            return Err(RefreshTokenError::RefreshTokenRequired);
+        }
+        #[cfg(feature = "ode-owned-refresh")]
         {
             let this = self.clone();
             matrix_sdk_common::executor::spawn(async move {

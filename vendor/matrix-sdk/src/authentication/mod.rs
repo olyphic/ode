@@ -88,6 +88,8 @@ pub(crate) struct AuthCtx {
 
     /// Lock making sure we're only doing one token refresh at a time.
     refresh_token_lock: Arc<AsyncMutex<Result<(), RefreshTokenError>>>,
+    #[cfg(feature = "ode-owned-refresh")]
+    refresh_closed: std::sync::atomic::AtomicBool,
 
     /// Session change publisher. Allows the subscriber to handle changes to the
     /// session such as logging out when the access token is invalid or
@@ -122,6 +124,8 @@ impl AuthCtx {
         Self {
             handle_refresh_tokens,
             refresh_token_lock: Arc::new(AsyncMutex::new(Ok(()))),
+            #[cfg(feature = "ode-owned-refresh")]
+            refresh_closed: std::sync::atomic::AtomicBool::new(false),
             session_change_sender: broadcast::Sender::new(1),
             auth_data: OnceCell::default(),
             tokens: OnceCell::default(),
@@ -129,6 +133,18 @@ impl AuthCtx {
             save_session_callback: OnceCell::default(),
             oauth: OAuthCtx::new(allow_insecure_oauth),
         }
+    }
+
+    /// Permanently seal refresh admission while holding the exchange lock.
+    #[cfg(feature = "ode-owned-refresh")]
+    pub(crate) async fn close_refresh_admission(&self) {
+        let _refresh = self.refresh_token_lock.lock().await;
+        self.refresh_closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "ode-owned-refresh")]
+    pub(crate) fn refresh_admission_closed(&self) -> bool {
+        self.refresh_closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Wait until an admitted refresh has installed and saved its result.

@@ -135,11 +135,17 @@ impl Fixture {
     }
 
     async fn finish(&self) {
+        let seal = self.client.close_refresh_admission();
+        tokio::pin!(seal);
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut seal).await.is_err());
         self.release.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(3), &mut seal).await.unwrap();
         tokio::time::timeout(Duration::from_secs(3), self.client.wait_for_pending_refresh())
             .await
             .unwrap();
         self.supervisor.drain().await;
+        assert!(self.client.matrix_auth().refresh_access_token().await.is_err());
+        assert_eq!(self.admitted.available_permits(), 0, "sealed client issued another refresh");
     }
 }
 

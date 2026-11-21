@@ -1250,6 +1250,11 @@ impl OAuth {
             return res;
         };
 
+        #[cfg(feature = "ode-owned-refresh")]
+        if client.auth_ctx().refresh_admission_closed() {
+            fail!(refresh_status_guard, RefreshTokenError::RefreshTokenRequired);
+        }
+
         debug!("no other refresh happening in background, starting.");
 
         // Fetch the authorization server metadata *before* taking the cross-process

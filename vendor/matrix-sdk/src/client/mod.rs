@@ -1643,6 +1643,16 @@ impl Client {
         Ok(())
     }
 
+    /// Permanently stop token refresh for a retiring client and wait for admitted refreshes.
+    ///
+    /// Call only after disabling request producers and settling owned operations. The seal
+    /// prevents SDK background tasks from starting a new rotation after credential ownership
+    /// is released. Keep the profile lease until this returns; it cannot be reopened.
+    #[cfg(feature = "ode-owned-refresh")]
+    pub async fn close_refresh_admission(&self) {
+        self.auth_ctx().close_refresh_admission().await;
+    }
+
     /// Wait for an admitted refresh to finish installing and saving its result.
     ///
     /// Stop new request admission and settle application-owned work first. This barrier
