@@ -1,8 +1,9 @@
 # Backend hardening plan
 
-Status: Wave 0 baseline work and Wave 1 implementation are in progress. Later
-waves have not started. Initial measurements and the scenario acceptance matrix
-are recorded in [the baseline record](backend-hardening-baseline.md).
+Status: Initial Wave 1 changes are integrated locally. The session durability
+follow-up and remaining Wave 0 scale measurements precede Wave 2; later waves
+have not started. Measurements and the scenario acceptance matrix are recorded
+in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -23,6 +24,7 @@ and upstream iamb at `fbc4700`. Upstream issue and PR status below reflects the
 | Finding | Origin | Planned response |
 | --- | --- | --- |
 | Token persistence listener exits on broadcast lag | Inherited | Recover by persisting the current session and continuing; preserve logout ordering. |
+| Rotated credentials can be lost if startup fails or auth is cancelled before persistence | Mixed lifecycle risk confirmed during Wave 1 review | Give refresh persistence and failure/cancellation cleanup an owner throughout restored-session authentication and worker startup. |
 | Notification filtering misses structured mentions and keywords; disabling message previews suppresses notifications | Inherited | Adapt the post-fork upstream fix, with regression tests. |
 | Timestamp-first message ordering | Inherited | Preserve authoritative timeline order through sync, pagination, and local-echo replacement. |
 | Shared mutable store and periodic room refresh | Inherited | Measure contention and allocation costs; narrow shared state and update only changed projections. |
@@ -45,7 +47,7 @@ and the full validation run. Implementation agents own their assigned production
 files and regression tests. The coordinator maintains a worktree and branch
 inventory and updates this plan after each wave.
 
-Current Wave 1 worktrees share the plan commit `77d5acf` as their starting point:
+Wave 1 worktrees share the plan commit `77d5acf` as their starting point:
 
 | Branch | Worktree sibling of the main checkout | Owner |
 | --- | --- | --- |
@@ -53,9 +55,11 @@ Current Wave 1 worktrees share the plan commit `77d5acf` as their starting point
 | `hardening/sessions` | `ode-hardening-sessions` | Session lifecycle agent |
 | `hardening/command-limits` | `ode-hardening-command-limits` | Command limits agent |
 
-The coordinator retains `iamb` on `main`. Baseline source changes remain there
-until integration. Cargo builds using the shared target directory run one agent
-at a time; terminal scenarios run against the coordinator's integrated binary.
+The coordinator retains `iamb` on `main` and integrates the agent commits there.
+Cargo builds using the shared target directory run one agent at a time; terminal
+scenarios run against the coordinator's integrated binary.
+All three temporary worktrees were removed after integration and validation;
+their local branches remain available for reviewing the original agent commits.
 
 - Create each worktree from the same integrated commit for that wave. Suggested
   branch names appear below; they are not existing branches.
@@ -72,6 +76,30 @@ at a time; terminal scenarios run against the coordinator's integrated binary.
   upstream PR ideas against ode's changed code rather than blindly applying them.
 - If tasks cannot be separated safely, serialize them instead of filling every
   agent slot.
+
+## Initial implementation record
+
+| Slice | Integrated commits | Result |
+| --- | --- | --- |
+| Baseline and acceptance matrix | `5805a4f` | Opt-in production snapshot measurements, synthetic workloads, and explicit follow-up scenarios. |
+| Session listener | `a29588b`, `69c6202` | Recover from lag; subscribe before startup requests; retain refresh/logout ordering. Five new regressions. |
+| Notifications | `445bb8d` | Structured mentions, Matrix keyword patterns, and private notification previews without suppressing delivery. Four additional regressions. |
+| Command and attachment limits | `917d8fc`, `0a09250`, `0330b58` | Bounded admission and concurrency, fair FIFO read delivery, retained drafts/attachment previews on rejection, serialized preparation with a 128 MiB cap. Thirteen new regressions. |
+
+Independent review caught synchronous rejection reentering timeline rendering,
+attachment rejection clearing the reviewed path, and global read coalescing
+replacing other rooms' reads. These were corrected before final validation.
+The review also confirmed the broader startup credential durability gap described
+below; that follow-up remains open.
+
+Integrated validation on macOS passed 606 workspace unit/helper tests, all 33
+applicable terminal scenarios against the rebuilt debug binary, the disposable
+real Tuwunel SDK scenario, strict workspace Clippy, and pinned formatting. The
+snapshot benchmark was run explicitly before integration. Hosted CI and native
+Windows validation were not run. Changes are committed locally and have not been
+pushed. Native test artifacts are under `target/backend-hardening-terminal-final`
+and `target/backend-hardening-tuwunel`; command logs are under
+`target/backend-hardening-baseline`.
 
 ## Wave 0 Baselines and acceptance criteria
 
@@ -113,9 +141,58 @@ The coordinator owns shared test-runner changes if more than one agent needs
 them. Disposable requests may be coalesced; user sends must retain explicit
 completion, rejection, retry, or cancellation outcomes. Resource limits must not
 restore the behavior where a rejected attachment blocks unrelated queued work.
+Read requests are effects scoped to a room/thread, so a global latest-value slot
+must not replace reads for other views. Preserve distinct accepted reads and keep
+their scheduling fair alongside user commands.
 
 Exit: focused regressions and the integrated validation checks pass. Reassess
 Wave 2 scope against the baseline results.
+
+### Session durability follow up
+
+Wave 1 review identified an additional startup failure/cancellation gap. The
+restored-session `whoami()` request may rotate credentials before the subsequent
+save. Later, worker startup awaits `first_sync` before running its persistence
+command loop; an error drops queued token-save requests. Cancelling the auth task
+can also drop the owner before it checkpoints the latest credentials. The lag
+listener and early-subscription fixes do not close these lifetime gaps.
+
+Prioritize this follow-up before the larger timeline refactor. Design an owned
+persistence/cleanup path covering both auth restore and worker startup. Test a
+successful refresh followed by failed retried `whoami`/sync, and cancellation
+after refresh but before startup completes. Checkpoint failures need a surviving
+retry owner and a visible error. A flush on the ordinary error path alone must
+not be presented as a cancellation fix. Preserve logout serialization and profile
+locking throughout cleanup.
+
+The follow-up design is a small app-owned session supervisor with guarded SDK
+save callbacks. Establish it after unlocking a restored session and before
+authenticated restore/`whoami` requests. Preserve fresh-login identity validation
+before writes to an existing profile. The pinned SDK invokes callbacks immediately
+after installing refreshed tokens but only logs callback failures, so callbacks
+need an independent retry owner. They also cannot recover a refresh response
+discarded by aborting its HTTP future.
+
+- Treat UI cancellation as a stop request: stop further work and UI publication,
+  let issued authenticated requests settle within their request timeout, and
+  checkpoint credentials before releasing ownership. Graceful app shutdown must
+  drain these supervisors before stopping Tokio.
+- Use one account/generation-scoped persistence gate for callbacks, worker saves,
+  dirty retries, and local credential deletion. Avoid capturing a `Client` in the
+  controller, which would risk an ownership cycle through the SDK callback.
+- Retain the latest protected session snapshot and unlocked-account/profile-lock
+  owner after write failure, with an app-owned retry task and visible status.
+- Keep persistence active while remote logout is pending. After confirmed logout,
+  make the generation terminal, invalidate pending saves, and remove credentials
+  through the same gate. Retain a cleanup retry owner if deletion fails; failed
+  remote logout keeps the session active. Old generations cannot overwrite a
+  replacement connection.
+
+Exercise Matrix and OAuth separately. Include a server-held refresh response
+during cancellation, failed retried `whoami`, failed initial sync, storage recovery
+after cancellation, dirty-save/callback races with logout, and eventual profile
+lock release. Existing worker commands can route through the controller; this
+does not require a wholesale backend actor rewrite.
 
 ## Wave 2 Timeline ownership and regressions
 

@@ -47,6 +47,15 @@ with the same toolchain, build profile, and workload, without concurrent Cargo
 compilation or other load. Setup, fixture assertions, and teardown failures fail
 the test. Each local listener is aborted and joined after its case.
 
+## Native demo idle observation
+
+A freshly built debug binary at `445bb8d` ran `ode --demo` in an 80 by 24 pseudo
+terminal. At elapsed 27 seconds, `ps` reported 26,112 KiB RSS and 0.07 seconds of
+total process CPU time. At 66 seconds, RSS was unchanged and total CPU time was
+0.08 seconds; reported CPU utilization rounded to 0.0 percent. Ctrl+Q exited
+cleanly. This measures the offline native UI only, without Matrix sync, snapshot
+polling, or account media; it cannot establish live-account idle cost.
+
 ## Behavior acceptance matrix
 
 | Behavior | Current evidence | Required next check |
@@ -58,6 +67,7 @@ the test. Each local listener is aborted and joined after its case.
 | Read receipts | Existing public/private and scoped receipt tests pass | Add hidden state-only updates and thread unread clearing scenarios. |
 | Upload failure, progress, retry, and cancel | Existing backend/widget tests pass; terminal scenarios require explicit execution | Wave 1 must retain queue behavior while bounding admission and preparation. |
 | Refresh persistence and logout | Existing encrypted-session persistence failure/retry and logout tests pass | Wave 1 adds lag, subscription startup, and listener shutdown regressions. |
+| Refresh followed by auth/startup failure or cancellation | Source review confirmed queued or not-yet-saved rotated tokens can lose their owner | Follow-up must cover restored-session `whoami`, initial sync, cancellation, and checkpoint failure without weakening logout guards. |
 | Notification previews and mentions | Source review confirms the inherited preview/filter bugs | Wave 1 adds supported-event, structured mention, keyword, and hidden-preview regressions. |
 | Account isolation and profile locks | Existing workspace regressions pass | Re-run terminal account/storage scenarios after integration. |
 
@@ -86,3 +96,19 @@ pending commands, attachment preparation, and loaded history need explicit bound
 Before integrating Wave 1, `cargo test --workspace --locked` passed with the new
 benchmark ignored. The benchmark was also run explicitly and all three scenarios
 passed. Native Windows behavior and hosted CI are separate validation tasks.
+
+After integration through code commit `0330b58`, validation passed:
+
+- 606 workspace unit/helper tests with `cargo test --workspace --locked`.
+- All 33 applicable terminal cases against a freshly rebuilt `target/debug/ode`,
+  including accounts, recovery, read receipts, upload failure/progress/retry,
+  images, and video playback/uploads.
+- The disposable real Tuwunel SDK integration scenario.
+- Strict workspace Clippy and pinned formatting checks.
+
+The read-queue follow-up preserves separate room/thread effects with bounded FIFO
+delivery, alternates read and user-command priority, and drains accepted requests
+on producer closure. Its four added regressions are included in the final count.
+The startup failure/cancellation credential-durability follow-up remains open;
+these results do not establish its safety. No release rebuild or hosted CI run
+was performed for this wave.
