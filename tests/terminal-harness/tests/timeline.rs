@@ -205,8 +205,15 @@ fn timeline_reconnects_and_paginates_overlapping_limited_history() -> Result<()>
     )?;
     server.set_sync_unavailable(false);
     terminal.wait_text_for(WAIT, "Gap anchor DELTA")?;
-    terminal.send(b"\x0b")?; // Ctrl+K focuses messages; PageUp requests missing cached history.
+    terminal.send(b"\x0b")?; // Ctrl+K focuses messages; PageUp scrolls to the history control.
     terminal.wait_text("Esc compose")?;
+    terminal.wait_text("Load earlier messages")?;
+    terminal.click("Load earlier messages")?;
+    wait_observed(
+        &mut terminal,
+        "the explicit history control retrieves overlapping events",
+        || server.snapshot().history_events_served >= 3,
+    )?;
     let deadline = Instant::now() + WAIT;
     loop {
         if ordered_once(&terminal.text(), &[
