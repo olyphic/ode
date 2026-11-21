@@ -22,6 +22,8 @@ pub struct Limits {
     pub cancel: Arc<AtomicBool>,
     /// Bounded fixture teardown must still run after the CLI receives an interrupt.
     pub cleanup: bool,
+    /// Retain bounded stderr in memory only for callers that explicitly sanitize fixture logs.
+    pub capture_stderr: bool,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for Limits {
             output_bytes: 4 * 1024 * 1024,
             cancel: Arc::new(AtomicBool::new(false)),
             cleanup: false,
+            capture_stderr: false,
         }
     }
 }
@@ -355,7 +358,7 @@ pub fn run(command: &mut Command, limits: &Limits) -> Result<Capture> {
                 (stdout, Some(bytes)) => {
                     received_bytes = received_bytes.saturating_add(bytes.len());
                     if received_bytes <= limits.output_bytes {
-                        if stdout {
+                        if stdout || limits.capture_stderr {
                             output.extend_from_slice(&bytes);
                         }
                     } else if stop.is_none() {
