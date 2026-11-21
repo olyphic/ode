@@ -202,22 +202,19 @@ fn effective_origins(effective: &Value, loaded: &LoadedConfig) -> BTreeMap<Strin
         .into_iter()
         .map(|path| {
             let name = path.join(".");
-            let direct = loaded.origins.get(&name);
+            // Replacement-root markers cover explicit empty tables and values
+            // reset to defaults. Resolve them before considering global fallback.
+            let origin = |path: &[String]| {
+                (1..=path.len())
+                    .rev()
+                    .find_map(|length| loaded.origins.get(&path[..length].join(".")))
+            };
+            let direct = origin(&path);
             let inherited = if path.len() >= 4 &&
                 path[0] == "profiles" &&
                 matches!(path[2].as_str(), "settings" | "dirs")
             {
-                // Proxy tables replace atomically; a profile proxy never inherits global secrets.
-                let own_proxy = path[2] == "settings" &&
-                    path[3] == "proxy" &&
-                    loaded.origins.keys().any(|key| {
-                        key.starts_with(&format!("profiles.{}.settings.proxy.", path[1]))
-                    });
-                if own_proxy {
-                    None
-                } else {
-                    loaded.origins.get(&path[2..].join("."))
-                }
+                origin(&path[2..])
             } else {
                 None
             };
@@ -308,6 +305,79 @@ url = "https://matrix.example.org/"
                 assert!(!output.contains(secret), "leaked {secret}");
             }
             assert!(output.contains("[redacted]"));
+        }
+    }
+
+    #[test]
+    fn origins_follow_empty_replacements_and_case_insensitive_headers() {
+        let directory = tempfile::tempdir().unwrap();
+        let globals = directory.path().join("global.toml");
+        let root = directory.path().join("config.toml");
+        std::fs::write(
+            &globals,
+            r#"
+[settings.proxy]
+url = "https://proxy.example.org/"
+auth = "Bearer private-proxy-auth"
+[settings.proxy.headers]
+X-Secret = "private-header-value"
+[settings.security]
+provider = "passphrase"
+[settings.users."@alice:example.org"]
+name = "Alice global"
+[settings.users."@bob:example.org"]
+name = "Bob global"
+[settings.rooms."!room:example.org"]
+name = "Room global"
+[settings.rooms."!other:example.org"]
+name = "Other global"
+[settings.notifications]
+enabled = true
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &root,
+            r#"
+include = ["global.toml"]
+[profiles.work]
+user_id = "@alice:example.org"
+[profiles.work.settings]
+proxy = {}
+security = {}
+users = { "@alice:example.org" = {} }
+rooms = { "!room:example.org" = {} }
+[profiles.reader]
+user_id = "@reader:example.org"
+"#,
+        )
+        .unwrap();
+        let output = inspect(directory.path(), ConfigCommand::Show { sources: true }).unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        let settings = &output["config"]["profiles"]["work"]["settings"];
+        assert_eq!(settings["security"]["provider"], "keyring");
+        assert!(settings["proxy"]["url"].is_null());
+        assert!(settings["proxy"]["auth"].is_null());
+        assert!(settings["users"]["@alice:example.org"]["name"].is_null());
+        assert!(settings["rooms"]["!room:example.org"]["name"].is_null());
+        for field in [
+            "profiles.work.settings.proxy.url",
+            "profiles.work.settings.proxy.auth",
+            "profiles.work.settings.proxy.headers",
+            "profiles.work.settings.security.provider",
+            "profiles.work.settings.users.@alice:example.org.name",
+            "profiles.work.settings.rooms.!room:example.org.name",
+        ] {
+            assert_eq!(output["origins"][field], root.to_str().unwrap(), "{field}");
+        }
+        for field in [
+            "profiles.work.settings.users.@bob:example.org.name",
+            "profiles.work.settings.rooms.!other:example.org.name",
+            "profiles.work.settings.notifications.enabled",
+            "settings.proxy.headers.x-secret",
+            "profiles.reader.settings.proxy.headers.x-secret",
+        ] {
+            assert_eq!(output["origins"][field], globals.to_str().unwrap(), "{field}");
         }
     }
 
