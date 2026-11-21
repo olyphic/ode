@@ -17,6 +17,7 @@ regex = "1"
 strip-ansi-escapes = "0.2"
 flate2 = "1.1"
 tar = "0.4"
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

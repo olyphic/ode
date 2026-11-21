@@ -1,0 +1,251 @@
+//! SDK-to-model regressions for timeline identity, encryption, and thread routing.
+use std::sync::Arc;
+use std::time::Duration;
+
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::config::{RequestConfig, SyncSettings};
+use matrix_sdk::ruma::api::MatrixVersion;
+use matrix_sdk::ruma::{device_id, event_id, room_id, user_id};
+use matrix_sdk::{Client, SessionMeta, SessionTokens};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Mutex, mpsc};
+
+use crate::base::AsyncProgramStore;
+
+struct Fixture {
+    client: Client,
+    store: AsyncProgramStore,
+    sync: mpsc::Sender<Value>,
+    server: tokio::task::JoinHandle<()>,
+    bridge: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.bridge.abort();
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (sync, receive) = mpsc::channel::<Value>(8);
+        let receive = Arc::new(Mutex::new(receive));
+        let server = tokio::spawn(async move {
+            let mut requests = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _)) = accepted else { return };
+                        let receive = receive.clone();
+                        requests.spawn(async move {
+                            let mut header = Vec::new();
+                            let mut bytes = [0; 4096];
+                            while !header.windows(4).any(|part| part == b"\r\n\r\n") {
+                                let n = stream.read(&mut bytes).await.unwrap_or(0);
+                                if n == 0 || header.len() + n > 64 * 1024 { return }
+                                header.extend_from_slice(&bytes[..n]);
+                            }
+                            let line = String::from_utf8_lossy(&header);
+                            let body = if line.starts_with("GET /_matrix/client/v3/sync?") {
+                                let Some(body) = receive.lock().await.recv().await else { return };
+                                body
+                            } else if line.contains("/keys/upload") {
+                                json!({"one_time_key_counts":{}})
+                            } else if line.contains("/keys/query") {
+                                json!({"device_keys":{},"failures":{}})
+                            } else {
+                                json!({})
+                            }.to_string();
+                            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                            let _ = stream.write_all(reply.as_bytes()).await;
+                        });
+                    },
+                    _ = requests.join_next(), if !requests.is_empty() => {},
+                }
+            }
+        });
+        let client = Client::builder()
+            .homeserver_url(url)
+            .server_versions([MatrixVersion::V1_11])
+            .request_config(RequestConfig::new().retry_limit(0).timeout(Duration::from_secs(3)))
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: user_id!("@local:example.org").to_owned(),
+                    device_id: "CONTRACT".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "synthetic-timeline-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        client.event_cache().subscribe().unwrap();
+        let updates = client.event_cache().subscribe_to_room_generic_updates();
+        let mut program = crate::tests::mock_store().await;
+        program.application.worker.client = client.clone();
+        program.application.settings.tunables.state_event_display = false;
+        let store = Arc::new(Mutex::new(program));
+        let bridge = tokio::spawn({
+            let client = client.clone();
+            let store = store.clone();
+            async move { crate::worker::subscribe_event_cache_forever(&client, &store, updates).await }
+        });
+        Self { client, store, sync, server, bridge }
+    }
+
+    async fn sync(&self, batch: &str, events: Vec<Value>, first: bool) {
+        let state = if first {
+            json!([
+                {"type":"m.room.create","event_id":"$create","sender":"@local:example.org","state_key":"","origin_server_ts":1,"content":{"creator":"@local:example.org","room_version":"10"}},
+                {"type":"m.room.member","event_id":"$self","sender":"@local:example.org","state_key":"@local:example.org","origin_server_ts":2,"content":{"membership":"join"}},
+                {"type":"m.room.member","event_id":"$remote","sender":"@remote:example.org","state_key":"@remote:example.org","origin_server_ts":3,"content":{"membership":"join"}},
+                {"type":"m.room.encryption","event_id":"$encryption","sender":"@local:example.org","state_key":"","origin_server_ts":4,"content":{"algorithm":"m.megolm.v1.aes-sha2"}}
+            ])
+        } else {
+            json!([])
+        };
+        self.sync.send(json!({"next_batch":batch,"rooms":{"join":{"!contract:example.org":{
+            "state":{"events":state},"timeline":{"events":events,"limited":false,"prev_batch":"before"}
+        }}}})).await.unwrap();
+        let mut settings = SyncSettings::default().timeout(Duration::ZERO);
+        if let Some(token) = self.client.sync_token().await {
+            settings = settings.token(token);
+        }
+        self.client.sync_once(settings).await.unwrap();
+    }
+
+    async fn wait_for(&self, predicate: impl Fn(&crate::base::RoomInfo) -> bool) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                {
+                    let store = self.store.lock().await;
+                    if store
+                        .application
+                        .rooms
+                        .get(room_id!("!contract:example.org"))
+                        .is_some_and(&predicate)
+                    {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("SDK cache update must converge to the expected room projection");
+    }
+}
+
+fn message(id: &str, ts: u64, content: Value) -> Value {
+    json!({"type":"m.room.message","event_id":id,"sender":"@remote:example.org","origin_server_ts":ts,"content":content})
+}
+
+#[tokio::test]
+async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicating_it() {
+    let room = room_id!("!contract:example.org");
+    let source =
+        matrix_sdk_crypto::OlmMachine::new(user_id!("@remote:example.org"), device_id!("SOURCE"))
+            .await;
+    source
+        .share_room_key(room, std::iter::empty(), matrix_sdk_crypto::EncryptionSettings::default())
+        .await
+        .unwrap();
+    let content = json!({"msgtype":"m.text","body":"decrypted thread reply","m.relates_to":{
+        "rel_type":"m.thread","event_id":"$root","is_falling_back":true,"m.in_reply_to":{"event_id":"$root"}
+    }});
+    let plaintext =
+        matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&content).unwrap());
+    let encrypted = source
+        .encrypt_room_event_raw(room, "m.room.message", &plaintext)
+        .await
+        .unwrap();
+    let keys = source.store().export_room_keys(|_| true).await.unwrap();
+    let mut reply =
+        message("$encrypted-reply", 1, serde_json::to_value(encrypted.content).unwrap());
+    reply["type"] = json!("m.room.encrypted");
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "first",
+            vec![
+                message("$root", 9000, json!({"msgtype":"m.text","body":"thread root"})),
+                reply,
+                message("$last", 2, json!({"msgtype":"m.text","body":"last main message"})),
+            ],
+            true,
+        )
+        .await;
+    fixture
+        .wait_for(|info| info.get_message_key(event_id!("$encrypted-reply")).is_some())
+        .await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("synthetic-keys.txt");
+    std::fs::write(
+        &path,
+        matrix_sdk_crypto::encrypt_room_key_export(&keys, "synthetic passphrase", 1).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture
+            .client
+            .encryption()
+            .import_room_keys(path, "synthetic passphrase")
+            .await
+            .unwrap()
+            .imported_count,
+        1
+    );
+    fixture
+        .wait_for(|info| {
+            info.get_thread(Some(event_id!("$root"))).is_some_and(|thread| {
+                thread.values().any(|msg| msg.event.body() == "decrypted thread reply")
+            })
+        })
+        .await;
+    {
+        let store = fixture.store.lock().await;
+        let info = &store.application.rooms[room];
+        let main = info.get_thread(None).unwrap();
+        assert_eq!(main.keys().map(|key| key.id.to_string()).collect::<Vec<_>>(), [
+            "$root", "$last"
+        ]);
+        let thread = info.get_thread(Some(event_id!("$root"))).unwrap();
+        assert_eq!(thread.len(), 1);
+        assert_eq!(thread.keys().next().unwrap().id.to_string(), "$encrypted-reply");
+    }
+    // Rebuilding the cache for an unrelated arrival must preserve decryption and routing.
+    fixture
+        .sync(
+            "second",
+            vec![message(
+                "$later",
+                0,
+                json!({"msgtype":"m.text","body":"later main message"}),
+            )],
+            false,
+        )
+        .await;
+    fixture
+        .wait_for(|info| info.get_message_key(event_id!("$later")).is_some())
+        .await;
+    let store = fixture.store.lock().await;
+    let info = &store.application.rooms[room];
+    assert_eq!(info.get_thread(Some(event_id!("$root"))).unwrap().len(), 1);
+    assert_eq!(
+        info.get_thread(None)
+            .unwrap()
+            .keys()
+            .map(|key| key.id.to_string())
+            .collect::<Vec<_>>(),
+        ["$root", "$last", "$later"]
+    );
+}

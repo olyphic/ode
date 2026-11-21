@@ -33,6 +33,8 @@ mod secure_store;
 mod session_persistence;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timeline_contract_tests;
 mod verifications;
 mod worker;
 
