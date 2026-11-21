@@ -84,7 +84,7 @@ pub fn demo() -> opentui::Result<bool> {
 }
 
 pub async fn launch(
-    cli: crate::config::Ode,
+    cli: crate::cli::Ode,
     initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
 ) -> std::result::Result<(), String> {
     let supervisor = crate::session_persistence::SessionSupervisor::default();
@@ -123,7 +123,7 @@ pub async fn launch(
 }
 
 async fn launch_inner(
-    mut cli: crate::config::Ode,
+    mut cli: crate::cli::Ode,
     mut initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
     supervisor: &crate::session_persistence::SessionSupervisor,
 ) -> std::result::Result<(), String> {

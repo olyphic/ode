@@ -20,7 +20,7 @@ use super::components::{
     primary_foreground,
 };
 use super::secret_field::SecretField as PasswordField;
-use crate::config::Ode;
+use crate::cli::Ode;
 use crate::session_persistence::SessionSupervisor;
 
 #[path = "unlock_ui.rs"]

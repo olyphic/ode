@@ -1,6 +1,5 @@
 // Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 //! Loading shared account, storage, and Matrix settings.
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, btree_map};
 use std::fmt;
 use std::fs::File;
@@ -9,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::anyhow;
-use clap::Parser;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::authentication::oauth::{ClientId, OAuthSession, UserSession};
 use matrix_sdk::media::MediaRetentionPolicy;
@@ -149,45 +147,6 @@ pub(crate) fn load_config_includes(mut config: OdeConfig, config_dir: &Path) -> 
     }
 
     config
-}
-
-struct OdeVersion;
-
-impl From<OdeVersion> for clap::builder::Str {
-    fn from(_: OdeVersion) -> Self {
-        let version: Cow<'static, str> = match option_env!("VERGEN_GIT_SHA") {
-            None => env!("CARGO_PKG_VERSION").into(),
-            Some(sha) => format!("{} ({sha})", env!("CARGO_PKG_VERSION")).into(),
-        };
-
-        version.into()
-    }
-}
-
-#[derive(Parser)]
-#[clap(version = OdeVersion, about, long_about = None)]
-#[clap(propagate_version = true)]
-pub struct Ode {
-    /// Open an offline, interactive preview without a Matrix account.
-    #[clap(long)]
-    pub demo: bool,
-
-    /// Open account setup and sign in through the TUI.
-    #[clap(long, conflicts_with = "demo")]
-    pub login: bool,
-
-    #[clap(long, value_parser)]
-    pub completions: Option<clap_complete::Shell>,
-
-    #[clap(short = 'P', long, value_parser)]
-    pub profile: Option<String>,
-
-    /// Load only DIRECTORY/ode, bypassing other configuration locations.
-    #[clap(short = 'C', long, value_parser, value_name = "DIRECTORY")]
-    pub config_directory: Option<PathBuf>,
-
-    /// `matrix:` uri or `https://matrix.to` link to open
-    pub uri: Option<String>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -1060,6 +1019,7 @@ mod tests {
     use matrix_sdk::ruma::user_id;
 
     use super::*;
+    use crate::cli::Ode;
 
     #[test]
     fn test_profile_name_invalid() {

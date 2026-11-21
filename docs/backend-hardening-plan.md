@@ -2,9 +2,10 @@
 
 Status: Initial Wave 1 changes and the startup credential-durability follow-up
 are implemented and validated locally.
+Wave 1.5, configuration and CLI cleanup, is the next execution wave.
 Remaining Wave 0 scale measurements and active-worker cancellation ownership
-still need attention before Wave 2. Measurements and the scenario acceptance
-matrix are recorded in [the baseline record](backend-hardening-baseline.md).
+remain prerequisites for Wave 2 after that cleanup. Measurements and the scenario
+acceptance matrix are recorded in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -36,6 +37,7 @@ and upstream iamb at `fbc4700`. Upstream issue and PR status below reflects the
 | Custom scrollback without an explicit memory eviction policy | Inherited structure retained in ode | Bound inactive-room and history memory without breaking reload or pagination. |
 | Vendored SDK behavior changes | New ode responsibility | Make patch review, rebasing, and regression checks reproducible. |
 | State, event, and media caches opened without encryption | Inherited policy retained in ode | Document the privacy boundary; treat changes to cache encryption as a separate product decision. |
+| Config mixes frontend account metadata, remembered selection, SDK representations, and inconsistent loading/override behavior | Mixed; confirmed by the post-Wave 1 config/CLI audit | Execute Wave 1.5 before further backend refactoring; establish one public schema and explicit config/state ownership. |
 
 The snapshot and memory concerns describe identifiable scaling mechanisms.
 Wave 0 establishes their measured impact. Upstream bug reports require local
@@ -212,6 +214,164 @@ through cancellation, while stopping new requests and preserving prompt shutdown
 Test switching accounts and quitting while a server holds a rotated refresh
 response. Do not present the startup supervisor as proof that these active-worker
 paths are already safe.
+
+## Wave 1.5 Configuration and CLI cleanup — next
+
+Status: Planned; execute this wave next, before Wave 2. This is a deliberate
+breaking cleanup. Do not implement migrations, legacy schema readers, deprecated
+aliases, dual writes, or compatibility fallbacks. Remove the old contracts from
+code, examples, documentation, and fixtures together. Existing configuration that
+uses removed keys should receive an actionable validation error, not be silently
+accepted. Do not rewrite personal configuration or touch credentials as part of
+development or validation.
+
+### Configuration and state contracts
+
+- Remove `[opentui]` and its special parsing/writing paths. Rendering libraries
+  must not appear in the public configuration schema. Keep one authoritative
+  top-level `default_profile`.
+- Separate configured preferences from remembered account state. Startup
+  selection precedence is explicit `--profile`, configured `default_profile`,
+  remembered last-used account, then the account picker. An explicitly selected
+  or configured nonexistent profile must produce a clear error. Stale remembered
+  selection may fall back to the picker. Connecting, restoring, or switching
+  accounts must not rewrite `default_profile`.
+- Store last-used selection and account-removal masks in a separate app-owned,
+  non-secret state file with atomic writes. Preserve masking of accounts inherited
+  from lower-priority config layers. Define its path and isolation rules before
+  implementation branches diverge; explicit config scopes and disposable tests
+  must not modify normal account state. Public profile identity metadata remains
+  distinct from encrypted credentials; account creation, logout, removal, and
+  profile-lock guarantees must continue to work.
+- Reject unknown or retired fields with the source path and field location.
+  Propagate missing/unreadable/malformed includes and expansion failures to a
+  visible startup error before authentication. Keep the documented configuration
+  layer and include ordering, with one-level includes and explicit diagnostics
+  for unsupported nesting. Use one typed loading path for both supported TOML
+  and JSON configuration formats.
+- Merge notification overrides per property so setting `show_message` does not
+  reset inherited `enabled` or delivery settings. Preserve map merging for users
+  and rooms. Keep proxy configuration an atomic replacement so credentials and
+  headers cannot be inherited from a different proxy definition.
+- Introduce an ode-owned media-cache policy with readable size/duration values.
+  Omitted properties inherit ode's documented defaults; translate to Matrix SDK
+  policy internally. Keep disk media retention separate from Wave 3's in-memory
+  history retention. Remove direct exposure of SDK serialization fields.
+- Rename `sync_delay_ms` to `sync_retry_delay_ms` and document that it controls
+  retry after the sync loop exits, without changing healthy sync behavior.
+- Make logging application-wide rather than profile-specific, matching the
+  process-wide logger. Use a top-level `[logging]` table and reject profile-level
+  logging settings. Resolve relative directory values against their declaring
+  config file, including includes. Loading, validation, and inspection must not
+  create cache/data/log/download directories; runtime services create them when
+  needed.
+
+### CLI contract
+
+- Make `-C/--config-directory DIRECTORY` use that exact directory, without
+  appending `ode`, and bypass normal discovery. Add `--config FILE` for an exact
+  supported config file, mutually exclusive with `--config-directory`. Keep normal
+  XDG/platform discovery when neither is supplied. Update test-driver arguments
+  and isolation assumptions with the new behavior.
+- Validate positional `matrix:` and `https://matrix.to` links before launching
+  the TUI. Invalid input must return a helpful nonzero error rather than being
+  ignored. Preserve existing valid-link behavior without expanding URI feature
+  scope in this wave.
+- Explain `--profile` and `--completions` in help, use consistent account/profile
+  terminology, and reject incompatible action modes. Retain useful `--demo`,
+  `--login`, profile selection, and completion generation behavior.
+- Add `ode config path`, `ode config check`, and `ode config show --sources`.
+  Inspection reports discovery order, effective configuration, and field origins
+  without authentication, opening credential stores, or creating directories.
+  Redact sensitive settings, including proxy authentication and secret-bearing
+  headers/URLs. Invalid configuration must be diagnosed consistently by startup
+  and these commands.
+
+### Worktree split and integration order
+
+The coordinator first freezes the public schema, selection precedence, state
+location/isolation, provenance model, and loader/CLI interfaces. Start worktrees
+from that shared contract commit; do not have multiple agents rewrite the loader.
+
+| Agent and suggested branch | Ownership | Deliverable |
+| --- | --- | --- |
+| Config schema and loader — `cleanup/config` | `src/config/`, typed loading/merging, diagnostics and provenance, focused unit tests | Strict public schema, include errors, notification inheritance, cache policy, global logging, and pure path resolution. |
+| Account state — `cleanup/account-state` | `src/frontend/accounts.rs`, account-selection/persistence callers, dedicated account tests | Remove frontend config namespace and duplicate defaults; persist remembered state separately; preserve account identity and removal semantics. |
+| CLI and inspection — `cleanup/cli` | `src/main.rs`, a dedicated CLI module, config inspection/help/completions, dedicated CLI tests | Exact config path options, typed URI validation, action-mode checks, and redacted config inspection through the agreed loader API. |
+
+The config agent owns edits to the existing CLI declaration in `src/config/mod.rs`
+until extraction to the dedicated CLI module; the coordinator sequences that
+handoff before the CLI agent edits it. Logging initialization and shared module
+declarations also go through the coordinator. Documentation, example configs,
+existing harness/runner argument changes, and integrated terminal validation are
+coordinator-owned. Serialize actual Cargo runs when sharing build artifacts.
+
+Integrate schema/loader first, account state second, and CLI/inspection third.
+Update documentation, examples, and existing fixtures with the final contract;
+remove tests that only preserve retired config compatibility rather than adding
+a legacy mode. Do not broaden this wave into an SDK upgrade, credential-format
+change, appearance redesign, or lifecycle/timeline refactor.
+
+### Execution contracts (2026-11-21)
+
+- CLI types live in `src/cli.rs`; configuration owns loading and validation,
+  independently of frontend account discovery. `Ode` has `config_directory`,
+  `config_file`, and optional `config` inspection subcommands.
+- `config::ConfigLocation::from_cli(&Ode) -> Result<Self, String>` resolves the
+  scope. `load() -> Result<LoadedConfig, String>` is shared by startup and CLI;
+  `write_path() -> PathBuf`, `state_path() -> PathBuf`, and
+  `paths() -> Vec<PathBuf>` expose persistence/discovery locations without writes.
+  Keep `from_bases(explicit_directory, xdg, native)` available for deterministic
+  cross-platform tests. Exact-file selection is handled by `from_cli`.
+- `LoadedConfig` exposes `config: OdeConfig`, `sources: Vec<PathBuf>`, and
+  `origins: BTreeMap<String, PathBuf>` (winning configured leaf paths, including
+  profiles and includes). CLI inspection supplies effective defaults, marks
+  default-origin values, and redacts sensitive values before output.
+- Normal account state lives at the platform local-data root under
+  `ode/account-state.json`. Explicit `--config` or `-C` scopes instead use
+  `account-state.json` beside that scope's config file. Loading is read-only;
+  missing state is empty, malformed state is a visible error, and writes are
+  atomic. The state contains only remembered selection and removed profile names.
+- `[logging]` uses `level`, `max_files`, and `directory`; runtime values are
+  carried in `ApplicationSettings.logging`, independently of profile directories.
+  Keep the default level `off` and seven retained files. No `dirs.logs`,
+  `settings.log_level`, or `settings.max_log_files` fields remain.
+- `[settings.cache_policy]` keeps its table name with ode-owned fields
+  `max_size`, `max_file_size`, `max_idle`, and `cleanup_interval`, using readable
+  strings such as `400MiB`, `20MiB`, `60d`, and `1d`. Missing properties retain
+  defaults; explicit `"unlimited"` for size/idle or `"disabled"` for cleanup is
+  the opt-out. No SDK `secs`/`nanos` structures are accepted.
+- The schema agent owns typed loader/schema and existing config tests. The
+  account-state agent removes the old frontend `ConfigLocation` implementation
+  and consumes the shared API. The CLI agent owns `src/cli.rs`, `src/main.rs`,
+  and inspection tests, consuming `LoadedConfig` and public resolved settings.
+  The coordinator owns frontend logging integration, worker setting renames,
+  shared mock settings, docs, and terminal-harness updates.
+
+### Acceptance and exit
+
+- Focused regressions cover selection precedence and no default rewrites on
+  restore/switch/`-P`; account removal across layers; isolated atomic state writes;
+  unknown keys; source-aware include errors; per-property notification overrides;
+  proxy replacement; cache defaults; logging scope; and relative paths.
+- CLI checks exercise normal discovery, exact directory/file overrides, invalid
+  URIs and mode combinations, useful help/completions, consistent inspection
+  output, and sensitive-value redaction. Loading and inspection leave disposable
+  filesystem fixtures unchanged and do not unlock credentials.
+- Run workspace tests, formatting, strict Clippy, headless compilation, and the
+  affected account/login/config terminal scenarios against the rebuilt binary.
+  Exercise supported platform path rules in deterministic tests; distinguish
+  native execution from cross-platform logic coverage. Use the existing local
+  integration checks where production account/storage behavior changes; report
+  hosted CI and unavailable native checks separately.
+- Search production code, docs, examples, and fixtures for removed namespaces,
+  keys, compatibility paths, and old `-C` assumptions. No migration or legacy
+  acceptance machinery remains for these changes.
+
+Exit: the documented schema, runtime behavior, CLI diagnostics, and tests agree,
+and the integrated checks pass. Resume the remaining baseline measurements and
+active-worker request-ownership work before starting Wave 2; this cleanup does
+not waive those prerequisites.
 
 ## Wave 2 Timeline ownership and regressions
 

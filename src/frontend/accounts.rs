@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use matrix_sdk::ruma::OwnedUserId;
 use url::Url;
 
+use crate::cli::Ode;
 use crate::config::{
     ApplicationSettings,
-    Ode,
     OdeConfig,
     load_config_includes,
     validate_profile_name,

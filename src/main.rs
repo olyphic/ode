@@ -14,10 +14,11 @@ use tracing::Level;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
-use crate::config::Ode;
+use crate::cli::Ode;
 use crate::prelude::*;
 
 mod base;
+mod cli;
 mod config;
 mod frontend;
 mod message;
