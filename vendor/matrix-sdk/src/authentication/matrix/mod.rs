@@ -511,7 +511,12 @@ impl MatrixAuth {
         // Admit before spawning so shutdown also sees a refresh not yet scheduled.
         let refresh_token_lock = self.client.auth_ctx().refresh_token_lock.clone();
         let Ok(guard) = refresh_token_lock.clone().try_lock_owned() else {
-            return refresh_token_lock.lock().await.clone();
+            let result = refresh_token_lock.lock().await.clone();
+            #[cfg(feature = "ode-owned-refresh")]
+            if self.client.auth_ctx().refresh_admission_closed() {
+                return Err(RefreshTokenError::RefreshTokenRequired);
+            }
+            return result;
         };
         #[cfg(feature = "ode-owned-refresh")]
         if self.client.auth_ctx().refresh_admission_closed() {

@@ -1,3 +1,6 @@
 *.rs text eol=lf
 *.toml text eol=lf
 *.md text eol=lf
+
+# Empty context lines in unified patches contain a meaningful space.
+vendor/*.patch -whitespace

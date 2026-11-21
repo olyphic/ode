@@ -26,12 +26,17 @@ struct Fixture {
 
 impl Fixture {
     async fn new(success: bool) -> Self {
+        Self::new_auth(success, false).await
+    }
+
+    async fn new_auth(success: bool, oauth: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let admitted = Arc::new(Semaphore::new(0));
         let release = Arc::new(Semaphore::new(0));
         let server_admitted = admitted.clone();
         let server_release = release.clone();
+        let issuer = format!("{url}/");
         let server = tokio::spawn(async move {
             let mut requests = tokio::task::JoinSet::new();
             loop {
@@ -40,6 +45,7 @@ impl Fixture {
                         let Ok((mut stream, _)) = accepted else { break };
                         let admitted = server_admitted.clone();
                         let release = server_release.clone();
+                        let issuer = issuer.clone();
                         requests.spawn(async move {
                             let mut header = Vec::new();
                             let mut buffer = [0; 4096];
@@ -48,15 +54,19 @@ impl Fixture {
                                 if size == 0 || header.len() + size > 64 * 1024 { return; }
                                 header.extend_from_slice(&buffer[..size]);
                             }
-                            let refresh = header.starts_with(b"POST /_matrix/client/v3/refresh ");
+                            let refresh = header.starts_with(b"POST /_matrix/client/v3/refresh ") || header.starts_with(b"POST /oauth2/token ");
                             let (status, body) = if refresh {
                                 admitted.add_permits(1);
                                 release.acquire().await.unwrap().forget();
                                 if success {
-                                    ("200 OK", json!({"access_token":"owned-after","refresh_token":"owned-refresh-after"}))
+                                    ("200 OK", json!({"access_token":"owned-after","refresh_token":"owned-refresh-after","token_type":"Bearer","expires_in":3600}))
                                 } else {
                                     ("400 Bad Request", json!({"errcode":"M_UNKNOWN_TOKEN","error":"synthetic failure"}))
                                 }
+                            } else if String::from_utf8_lossy(&header).contains("auth_metadata") {
+                                ("200 OK", json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}oauth2/authorize"),
+                                "token_endpoint":format!("{issuer}oauth2/token"),"response_types_supported":["code"],"response_modes_supported":["query","fragment"],
+                                "grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"revocation_endpoint":format!("{issuer}oauth2/revoke")}))
                             } else if header.windows(12).any(|part| part == b"/keys/upload") {
                                 ("200 OK", json!({"one_time_key_counts":{}}))
                             } else {
@@ -90,19 +100,30 @@ impl Fixture {
         settings.unlock_for_test();
         let supervisor = SessionSupervisor::default();
         supervisor.install(&mut settings, &client).unwrap();
-        client
-            .restore_session(MatrixSession {
-                meta: SessionMeta {
-                    user_id: settings.user_id.clone(),
-                    device_id: "OWNED".into(),
-                },
-                tokens: SessionTokens {
-                    access_token: "owned-before".into(),
-                    refresh_token: Some("owned-refresh-before".into()),
-                },
-            })
-            .await
-            .unwrap();
+        if oauth {
+            let session: crate::config::Session = serde_json::from_value(json!({
+                "user_id":settings.user_id.as_str(),"device_id":"OWNED","access_token":"owned-before",
+                "refresh_token":"owned-refresh-before","client_id":"owned-client"
+            })).unwrap();
+            client
+                .restore_session(matrix_sdk::AuthSession::from(session))
+                .await
+                .unwrap();
+        } else {
+            client
+                .restore_session(MatrixSession {
+                    meta: SessionMeta {
+                        user_id: settings.user_id.clone(),
+                        device_id: "OWNED".into(),
+                    },
+                    tokens: SessionTokens {
+                        access_token: "owned-before".into(),
+                        refresh_token: Some("owned-refresh-before".into()),
+                    },
+                })
+                .await
+                .unwrap();
+        }
         client.encryption().wait_for_e2ee_initialization_tasks().await;
         settings.persistence.as_ref().unwrap().checkpoint(&client).unwrap();
         Self {
@@ -117,8 +138,8 @@ impl Fixture {
     }
 
     async fn cancelled_refresh(&self) {
-        let auth = self.client.matrix_auth();
-        let caller = tokio::spawn(async move { auth.refresh_access_token().await });
+        let client = self.client.clone();
+        let caller = tokio::spawn(async move { client.refresh_access_token().await });
         tokio::time::timeout(Duration::from_secs(3), self.admitted.acquire())
             .await
             .unwrap()
@@ -144,7 +165,7 @@ impl Fixture {
             .await
             .unwrap();
         self.supervisor.drain().await;
-        assert!(self.client.matrix_auth().refresh_access_token().await.is_err());
+        assert!(self.client.refresh_access_token().await.is_err());
         assert_eq!(self.admitted.available_permits(), 0, "sealed client issued another refresh");
     }
 }
@@ -184,4 +205,30 @@ async fn failed_cancelled_refresh_releases_barrier_without_replacing_saved_token
     fixture.finish().await;
     assert_eq!(fixture.client.access_token().as_deref(), Some("owned-before"));
     assert_eq!(std::fs::read(&fixture.settings.session_json).unwrap(), before);
+}
+
+#[tokio::test]
+async fn refresh_callers_queued_behind_a_seal_are_rejected_for_matrix_and_oauth() {
+    for oauth in [false, true] {
+        let fixture = Fixture::new_auth(true, oauth).await;
+        fixture.cancelled_refresh().await;
+        let seal = fixture.client.close_refresh_admission();
+        tokio::pin!(seal);
+        assert!(futures::poll!(&mut seal).is_pending());
+        let waiter = fixture.client.refresh_access_token();
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending());
+        fixture.release.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(3), &mut seal).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), &mut waiter)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(fixture.client.refresh_access_token().await.is_err());
+        assert_eq!(fixture.client.access_token().as_deref(), Some("owned-after"));
+        assert_eq!(fixture.admitted.available_permits(), 0);
+        fixture.supervisor.drain().await;
+    }
 }

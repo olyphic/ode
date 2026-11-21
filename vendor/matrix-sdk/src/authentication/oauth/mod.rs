@@ -1246,6 +1246,10 @@ impl OAuth {
             // There's already a request to refresh happening in the same process. Wait for
             // it to finish.
             let res = client.auth_ctx().refresh_token_lock.lock().await.clone();
+            #[cfg(feature = "ode-owned-refresh")]
+            if client.auth_ctx().refresh_admission_closed() {
+                return Err(RefreshTokenError::RefreshTokenRequired);
+            }
             debug!("other refresh is a {}", if res.is_ok() { "success" } else { "failure " });
             return res;
         };

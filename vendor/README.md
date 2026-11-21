@@ -38,9 +38,44 @@ is combined with its file using the SDK's existing original-size estimates.
 The application enables reporting before restoring queued sends and snapshots
 only the matching local attachment's state.
 
-Upstream behavior is unchanged without these features. When updating the SDK,
-reapply these decisions (or replace them with an upstream policy API), then run
-the app's Rust tests and `python3 scripts/smoke-upload-queue.py`.
+The opt-in `ode-owned-refresh` feature makes native Matrix refresh exchanges
+survive cancellation of their caller, matching the OAuth exchange's existing
+ownership behavior. The refresh-status mutex is acquired before detaching, and
+covers token installation and the synchronous save-session callback.
+`Client::wait_for_pending_refresh()` is a nonterminal barrier;
+`Client::close_refresh_admission()` is a permanent retirement seal that waits for
+admitted exchanges and prevents later Matrix/OAuth rotations. Queued callers
+recheck the seal before reporting success, so they cannot use stale refresh
+success to replay a request after retirement. Applications must retain their
+credential/profile owner through the barrier and final checkpoint; the SDK does
+not own application credential storage. A sealed Client must not be reused for
+refreshing a new session.
+
+The opt-in `ode-send-queue-drain` feature adds
+`SendQueue::disable_and_wait()`. It disables global admission, then waits for
+already admitted room operations and their durable results. Each room checks the
+global flag under its activity guard, including before dependent edits and
+redactions, and releases the guard before idle waits. New rooms inherit the same
+global gate. The queue-map lock is never held across asynchronous waiting.
+Pending sends stay in durable storage; explicit user upload cancellation retains
+its existing semantics. A caller must stop other queue producers and keep its
+Client alive until drain finishes.
+
+Upstream behavior is preserved without these opt-in features. When updating the
+SDK, reapply these decisions (or replace them with upstream APIs), then run:
+
+```sh
+cargo test --workspace --locked
+cargo test --locked --bin ode refresh_ownership_tests
+cargo test --locked --bin ode worker::teardown_tests
+cargo build --locked --bin ode
+cargo run -p ode-test-driver --locked -- terminal \
+  --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/sdk-patch-terminal"
+```
+
+These Rust regressions cover real refresh responses, cancellation, encrypted
+persistence, profile-lock retention/release, and send-queue quiescence. Terminal
+coverage includes upload policy/progress/retry/cancel and account lifecycle.
 
 `matrix-sdk.patch` alongside this directory records the changes relative to the
 published crate, for review and rebasing.
