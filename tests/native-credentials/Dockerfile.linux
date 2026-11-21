@@ -3,7 +3,7 @@ FROM rust:1.96.1-bookworm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential ca-certificates dbus dbus-x11 gnome-keyring \
-        libglib2.0-bin pkg-config python3 \
+        libglib2.0-bin pkg-config \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --user-group --uid 10001 fixture \
     && mkdir -p /work/cargo /work/target \
@@ -11,10 +11,10 @@ RUN apt-get update \
 
 ENV CARGO_HOME=/work/cargo \
     CARGO_TARGET_DIR=/work/target \
-    CARGO_BUILD_JOBS=4 \
+    CARGO_BUILD_JOBS=2 \
     RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_TOOLCHAIN=1.96.1
 
 USER fixture
 WORKDIR /src
-ENTRYPOINT ["bash", "/src/scripts/test-native-credentials-linux.sh"]
+ENTRYPOINT ["timeout", "--kill-after=10s", "900s", "cargo", "run", "-p", "ode-test-driver", "--locked", "--", "linux-credentials", "--artifacts", "/work/target/native-credential-results"]
