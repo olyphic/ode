@@ -234,7 +234,7 @@ async fn snapshot_scaling_baseline() {
             reader_entries = value.messages.iter().map(|message| message.read_by.len()).sum();
             let compared = Instant::now();
             if let Some(previous) = &previous {
-                assert_eq!(previous, &value, "unchanged fixture produced a different projection");
+                assert!(previous == &value, "unchanged fixture produced a different projection");
             }
             let compare_time = compared.elapsed();
             // Production compares unchanged snapshots and clones only when publication changes.
