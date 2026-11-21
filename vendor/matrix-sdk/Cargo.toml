@@ -48,6 +48,7 @@ rustdoc-args = [
 ]
 
 [features]
+ode-owned-refresh = []
 ode-skip-failed-uploads = []
 ode-upload-progress = []
 automatic-room-key-forwarding = [

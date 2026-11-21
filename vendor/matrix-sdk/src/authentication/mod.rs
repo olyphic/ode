@@ -131,6 +131,12 @@ impl AuthCtx {
         }
     }
 
+    /// Wait until an admitted refresh has installed and saved its result.
+    #[cfg(feature = "ode-owned-refresh")]
+    pub(crate) async fn wait_for_pending_refresh(&self) {
+        drop(self.refresh_token_lock.lock().await);
+    }
+
     /// The current session tokens.
     pub(crate) fn session_tokens(&self) -> Option<SessionTokens> {
         Some(self.tokens.get()?.lock().inner.clone())

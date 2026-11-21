@@ -121,8 +121,12 @@ dynamically printed checkpoints from the former Python suites.
 CI verifies every
 expected ignored test is registered and runs each by exact name; zero-test
 successes fail the job.
-Add every new ignored terminal scenario to `tests/terminal-harness/cases.json`
-in the same change, with the correct platform applicability.
+Add every new routine ignored terminal scenario to `tests/terminal-harness/cases.json`
+in the same change, with the correct platform applicability. Expensive opt-in
+performance measurements instead belong in the separate
+`tests/terminal-harness/baseline-cases.json` inventory, executed explicitly with
+the driver's `--cases` option. Keep these measurements out of routine CI and run
+them without concurrent compilation or stress workloads.
 
 All terminal fixtures must use isolated configuration, data, cache, and log
 directories and synthetic credentials. They use the passphrase storage provider

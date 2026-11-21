@@ -1643,6 +1643,16 @@ impl Client {
         Ok(())
     }
 
+    /// Wait for an admitted refresh to finish installing and saving its result.
+    ///
+    /// Stop new request admission and settle application-owned work first. This barrier
+    /// does not prevent a later refresh. Keep credential ownership until it returns,
+    /// including after cancellation of a native Matrix or OAuth request caller.
+    #[cfg(feature = "ode-owned-refresh")]
+    pub async fn wait_for_pending_refresh(&self) {
+        self.auth_ctx().wait_for_pending_refresh().await;
+    }
+
     /// Log out the current session using the proper authentication API.
     ///
     /// # Errors

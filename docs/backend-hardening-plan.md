@@ -214,6 +214,24 @@ Test switching accounts and quitting while a server holds a rotated refresh
 response. Do not present the startup supervisor as proof that these active-worker
 paths are already safe.
 
+
+The next execution slice uses these worktrees from `4f433a9`:
+
+| Branch | Worktree | Ownership |
+| --- | --- | --- |
+| `hardening/active-worker` | `ode-active-worker` | Worker cancellation and task ownership, persistence handoff, dedicated lifecycle regressions, and the minimal SDK send-queue quiescence API required to retain in-flight request ownership. |
+| `hardening/scale-baselines` | `ode-scale-baselines` | Opt-in production snapshot, lock contention, and room/history growth fixtures in `backend_baseline.rs`. |
+| `hardening/live-baselines` | `ode-live-baselines` | Opt-in isolated live-terminal CPU/RSS, startup/reconnect, and navigation/media measurements; additive fixture controls and a separate baseline inventory. |
+
+The coordinator owns integration, SDK contract review, serial Cargo execution,
+quiet-host measurement runs, result interpretation, and the final plan/baseline
+records. No measurements run while compilation or other stress fixtures run.
+The lifecycle patch must disable send-queue admission before waiting for existing
+finite operations; disabling a queue flag alone is not proof that its currently
+issued HTTP future has finished. Retain the client/profile lease through
+quiescence and credential checkpointing. This is a narrowly scoped SDK patch,
+not an SDK version upgrade.
+
 ## Wave 1.5 Configuration and CLI cleanup
 
 Status: Complete; implemented and validated locally before Wave 2.

@@ -26,6 +26,8 @@ mod message;
 mod notifications;
 mod oauth;
 mod prelude;
+#[cfg(test)]
+mod refresh_ownership_tests;
 mod secrets;
 mod secure_store;
 mod session_persistence;

@@ -508,6 +508,28 @@ impl MatrixAuth {
     /// [restore the session]: Client::restore_session
     /// [`ClientBuilder::handle_refresh_tokens()`]: crate::ClientBuilder::handle_refresh_tokens
     pub async fn refresh_access_token(&self) -> Result<(), RefreshTokenError> {
+        // Admit before spawning so shutdown also sees a refresh not yet scheduled.
+        let refresh_token_lock = self.client.auth_ctx().refresh_token_lock.clone();
+        let Ok(guard) = refresh_token_lock.clone().try_lock_owned() else {
+            return refresh_token_lock.lock().await.clone();
+        };
+        #[cfg(feature = "ode-owned-refresh")]
+        {
+            let this = self.clone();
+            matrix_sdk_common::executor::spawn(async move {
+                this.refresh_access_token_with_guard(guard).await
+            })
+            .await
+            .expect("joining token refresh")
+        }
+        #[cfg(not(feature = "ode-owned-refresh"))]
+        self.refresh_access_token_with_guard(guard).await
+    }
+
+    async fn refresh_access_token_with_guard(
+        &self,
+        mut guard: tokio::sync::OwnedMutexGuard<std::result::Result<(), RefreshTokenError>>,
+    ) -> Result<(), RefreshTokenError> {
         macro_rules! fail {
             ($lock:expr, $err:expr) => {
                 let error = $err;
@@ -515,12 +537,6 @@ impl MatrixAuth {
                 return Err(error);
             };
         }
-
-        let refresh_token_lock = &self.client.auth_ctx().refresh_token_lock;
-        let Ok(mut guard) = refresh_token_lock.try_lock() else {
-            // Somebody else is also doing a token refresh; wait for it to finish first.
-            return refresh_token_lock.lock().await.clone();
-        };
 
         let Some(mut session_tokens) = self.client.session_tokens() else {
             fail!(guard, RefreshTokenError::RefreshTokenRequired);
