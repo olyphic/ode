@@ -205,7 +205,7 @@ type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
 type ReceiptUpdate = (OwnedRoomId, ReceiptThread, ReceiptType, OwnedEventId);
 
 type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>);
-type MessageFetchResult = OdeResult<(bool, Vec<MessageAndReceipts>)>;
+type MessageFetchResult = OdeResult<bool>;
 
 fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
     let AnyTimelineEvent::MessageLike(item) = item else {
@@ -492,19 +492,19 @@ async fn get_receipts_for_timeline_events(
 
 async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchResult {
     if stop.stopped() {
-        return Ok((false, Vec::new()));
+        return Ok(false);
     }
     // Update cached encryption state. This is a noop if the state is already cached.
     let _ = room.request_encryption_state().await;
     if stop.stopped() {
-        return Ok((false, Vec::new()));
+        return Ok(false);
     }
 
     let (cache, _drop_handle) = room.event_cache().await.map_err(OdeError::from)?;
     // Keep one subscriber alive until every admitted page settles. Dropping the last UI observer
     // on shutdown otherwise auto-shrinks the cache mid-request, making the SDK retry a reset page.
     let (_, _pagination_pin) = cache.subscribe().await.map_err(OdeError::from)?;
-    let mut events = Vec::new();
+    let mut event_count = 0usize;
     let mut reached_start = false;
     // SDK run_backwards_until loops internally, including on an empty/nonprogressing page.
     // Own each page so shutdown can stop before another authenticated request. A bounded pass
@@ -520,18 +520,13 @@ async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchRes
             .await
             .map_err(OdeError::from)?;
         reached_start = outcome.reached_start;
-        events.extend(outcome.events);
-        if reached_start || events.len() >= MIN_MSG_LOAD as usize {
+        event_count += outcome.events.len();
+        if reached_start || event_count >= MIN_MSG_LOAD as usize {
             break;
         }
     }
-    // Received pages remain in the SDK cache. A retiring view need not begin new decryption or
-    // receipt work; a later connection will rebuild its projection from that durable cache.
-    if stop.stopped() {
-        return Ok((reached_start, Vec::new()));
-    }
-    // The room cache subscriber is the only remote timeline projection writer.
-    Ok((reached_start, Vec::new()))
+    // Received pages remain in the SDK cache; its subscriber is the only projection writer.
+    Ok(reached_start)
 }
 
 fn insert_msgs_and_receipts(
@@ -657,7 +652,7 @@ fn load_insert(
     info.fetching = false;
 
     match res {
-        Ok((reached_start, _)) => {
+        Ok(reached_start) => {
             info.reached_timeline_start = reached_start;
 
             // check if more are needed
@@ -793,7 +788,7 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
                 let Some(permit) = stop.idle(permits.acquire()).await else { return; };
                 if stop.stopped() { return; }
 
-                let (reached_start, _) = match load_older_one(room, &stop).await {
+                let reached_start = match load_older_one(room, &stop).await {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::warn!(room_id = ?room.room_id(), "failed to paginate cached events: {e}");

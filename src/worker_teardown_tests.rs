@@ -449,7 +449,7 @@ async fn empty_repeated_pagination_tokens_cannot_make_worker_shutdown_endless() 
     let (store, worker) =
         ClientWorker::spawn_authenticated(client.clone(), settings).await.unwrap();
     let room = client.get_room(room_id!("!teardown:example.org")).unwrap();
-    let (reached_start, _) =
+    let reached_start =
         tokio::time::timeout(Duration::from_secs(3), load_older_one(&room, &WorkerStop::default()))
             .await
             .expect("nonprogressing pagination must have a bounded pass")
