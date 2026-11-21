@@ -163,5 +163,20 @@
     "target": "video_uploads",
     "name": "optional_video_encoder_failure_preserves_one_clean_video_only_send",
     "platform": "all"
+  },
+  {
+    "target": "timeline",
+    "name": "timeline_preserves_server_order_and_reconciles_edits_redactions",
+    "platform": "all"
+  },
+  {
+    "target": "timeline",
+    "name": "timeline_reconnects_and_paginates_overlapping_limited_history",
+    "platform": "all"
+  },
+  {
+    "target": "timeline",
+    "name": "timeline_reconciles_local_echo_once_in_server_order",
+    "platform": "all"
   }
 ]

@@ -57,6 +57,7 @@ clap = { version = "^4.6", features = ["derive", "string"] }
 clap_complete = "^4.6"
 dirs = "7.0"
 emojis = "0.9"
+eyeball-im = "0.9.1"
 futures = "0.3"
 getrandom = { workspace = true }
 hkdf = "0.13"

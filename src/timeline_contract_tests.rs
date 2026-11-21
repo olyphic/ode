@@ -70,6 +70,9 @@ impl Fixture {
         });
         let client = Client::builder()
             .homeserver_url(url)
+            .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
+                with_subscriptions: false,
+            })
             .server_versions([MatrixVersion::V1_11])
             .request_config(RequestConfig::new().retry_limit(0).timeout(Duration::from_secs(3)))
             .build()
@@ -248,4 +251,43 @@ async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicati
             .collect::<Vec<_>>(),
         ["$root", "$last", "$later"]
     );
+    drop(store);
+    fixture
+        .sync(
+            "third",
+            vec![message(
+                "$reply-edit",
+                100,
+                json!({"msgtype":"m.text","body":"* edited thread reply",
+                    "m.new_content":{"msgtype":"m.text","body":"edited thread reply"},
+                    "m.relates_to":{"rel_type":"m.replace","event_id":"$encrypted-reply"}}),
+            )],
+            false,
+        )
+        .await;
+    fixture
+        .wait_for(|info| {
+            info.get_event(event_id!("$encrypted-reply"))
+                .is_some_and(|message| message.event.body() == "edited thread reply")
+        })
+        .await;
+    fixture
+        .sync(
+            "fourth",
+            vec![json!({"type":"m.room.redaction","event_id":"$redact-edit",
+                "sender":"@remote:example.org","origin_server_ts":101,
+                "redacts":"$reply-edit","content":{}})],
+            false,
+        )
+        .await;
+    fixture
+        .wait_for(|info| {
+            info.get_event(event_id!("$encrypted-reply"))
+                .is_some_and(|message| message.event.body() == "decrypted thread reply")
+        })
+        .await;
+    let store = fixture.store.lock().await;
+    let info = &store.application.rooms[room];
+    assert_eq!(info.get_thread(Some(event_id!("$root"))).unwrap().len(), 1);
+    assert_eq!(info.get_thread(None).unwrap().len(), 3);
 }

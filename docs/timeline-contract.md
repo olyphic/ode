@@ -41,3 +41,12 @@ ordering, gaps and pagination, and the disposable Tuwunel integration scenario.
 Existing account/storage, upload, media, receipt, and shutdown checks remain
 required. Performance checks use the recorded Wave 0 fixtures; projection caching
 and retention limits belong to Wave 3.
+
+The source review included upstream iamb's [room cache PR](https://github.com/ulyssa/iamb/pull/871)
+and [thread cache PR](https://github.com/ulyssa/iamb/pull/858). The room implementation
+at [f1c62ae](https://github.com/ulyssa/iamb/blob/f1c62ae/src/worker.rs) is useful
+subscription guidance, but its changed-item collection discards removal operations
+and its receive loop exits on errors. Ode must preserve ordered removals/resets
+and explicitly recover from lag rather than copying that behavior. The pinned
+SDK's room cache includes thread events; enabled-threading regressions protect
+that assumption without introducing a second writer for the same events.

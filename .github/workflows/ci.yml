@@ -10,6 +10,24 @@ on:
 name: CI
 
 jobs:
+  sdk-patches:
+    name: Verify vendored SDK patches
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@1.96
+    - name: Download pinned published SDK archives
+      shell: bash
+      run: |
+        mkdir -p target/sdk-archives
+        for crate in matrix-sdk matrix-sdk-sqlite; do
+          curl --fail --silent --show-error --location --max-time 60 --max-filesize 16777216 \
+            "https://static.crates.io/crates/${crate}/${crate}-0.19.1.crate" \
+            --output "target/sdk-archives/${crate}-0.19.1.crate"
+        done
+    - name: Verify checksums and reproduce complete vendor trees
+      run: cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- --archives target/sdk-archives
+
   test:
     strategy:
       fail-fast: false
