@@ -88,6 +88,9 @@ fn create_runtime() -> tokio::runtime::Runtime {
 
 fn main() {
     let mut ode = Ode::parse();
+    if let Err(error) = ode.validate_modes() {
+        error.exit();
+    }
     if let Some(shell) = ode.completions {
         clap_complete::generate(shell, &mut Ode::command(), "ode", &mut std::io::stdout());
         return;

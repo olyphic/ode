@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use matrix_sdk::ruma::matrix_uri::MatrixId;
 use matrix_sdk::ruma::{MatrixToUri, MatrixUri, OwnedServerName};
 
@@ -45,7 +45,7 @@ impl FromStr for MatrixLink {
 
 #[derive(Parser)]
 #[clap(version = OdeVersion, about, long_about = None)]
-#[clap(propagate_version = true, args_conflicts_with_subcommands = true)]
+#[clap(propagate_version = true)]
 pub struct Ode {
     /// Open an offline, interactive preview without a Matrix account.
     #[clap(long, conflicts_with_all = ["login", "completions", "uri"])]
@@ -82,6 +82,27 @@ pub struct Ode {
 
     /// Open a matrix: URI or https://matrix.to link.
     pub uri: Option<MatrixLink>,
+}
+
+impl Ode {
+    /// Config path flags are global and may precede subcommands. Validate action
+    /// modes separately because Clap's broad subcommand conflict setting also
+    /// rejects those legitimate global options.
+    pub(crate) fn validate_modes(&self) -> Result<(), clap::Error> {
+        if self.command.is_some() &&
+            (self.demo ||
+                self.login ||
+                self.completions.is_some() ||
+                self.profile.is_some() ||
+                self.uri.is_some())
+        {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "config commands cannot be combined with TUI, profile, URI, or completion actions",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -127,6 +148,42 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.config_file, Some(PathBuf::from("/tmp/custom.json")));
+        for args in [
+            vec!["ode", "-C", "/tmp/exact", "config", "show", "--sources"],
+            vec!["ode", "config", "-C", "/tmp/exact", "show", "--sources"],
+            vec!["ode", "config", "show", "--sources", "-C", "/tmp/exact"],
+            vec![
+                "ode",
+                "--config",
+                "/tmp/custom.json",
+                "config",
+                "show",
+                "--sources",
+            ],
+            vec![
+                "ode",
+                "config",
+                "--config",
+                "/tmp/custom.json",
+                "show",
+                "--sources",
+            ],
+            vec![
+                "ode",
+                "config",
+                "show",
+                "--sources",
+                "--config",
+                "/tmp/custom.json",
+            ],
+        ] {
+            let cli = Ode::try_parse_from(&args).unwrap();
+            cli.validate_modes().unwrap();
+            assert!(matches!(
+                cli.command,
+                Some(Command::Config { command: ConfigCommand::Show { sources: true } })
+            ));
+        }
         assert!(
             Ode::try_parse_from(["ode", "-C", "/tmp/config", "--config", "/tmp/a.toml"]).is_err()
         );
@@ -144,7 +201,11 @@ mod tests {
             vec!["ode", "--completions", "bash", "config", "check"],
             vec!["ode", "--profile", "work", "config", "show"],
         ] {
-            assert!(Ode::try_parse_from(&args).is_err(), "accepted incompatible modes: {args:?}");
+            let result = Ode::try_parse_from(&args).and_then(|cli| {
+                cli.validate_modes()?;
+                Ok(cli)
+            });
+            assert!(result.is_err(), "accepted incompatible modes: {args:?}");
         }
         assert!(Ode::try_parse_from(["ode", "--login", "-P", "work"]).is_ok());
         assert!(Ode::try_parse_from(["ode", "--demo", "-C", "/tmp/config"]).is_ok());
