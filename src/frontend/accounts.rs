@@ -114,6 +114,8 @@ pub struct Accounts {
     pub selected: Option<String>,
     location: ConfigLocation,
     config: OdeConfig,
+    // Retain raw identities for idempotent cleanup of a profile hidden by removal state.
+    configured_identities: HashMap<String, Identity>,
     // Reusing a failed sign-in's new store is safe only for exactly the same account/server.
     drafts: Rc<RefCell<HashMap<String, Identity>>>,
 }
@@ -130,6 +132,13 @@ impl Accounts {
     fn at(location: ConfigLocation, requested: Option<&str>) -> Result<Self, String> {
         let mut config = location.load()?.config;
         let state = AccountState::read(&location)?;
+        let configured_identities = config
+            .profiles
+            .iter()
+            .filter_map(|(name, entry)| {
+                Some((name.clone(), (entry.user_id.clone()?, entry.url.clone())))
+            })
+            .collect();
         state.apply(&mut config);
         let entries: Vec<_> = config
             .profiles
@@ -166,6 +175,7 @@ impl Accounts {
             selected,
             location,
             config,
+            configured_identities,
             drafts: Rc::new(RefCell::new(HashMap::new())),
         })
     }
@@ -294,37 +304,63 @@ impl Accounts {
     /// Remove public account metadata after its saved device session has been revoked.
     /// Encryption stores, device metadata, and included configuration files are preserved.
     pub fn remove(&mut self, profile: &str) -> Result<(), String> {
+        self.remove_with_writer(profile, write_config)
+    }
+
+    fn remove_with_writer(
+        &mut self,
+        profile: &str,
+        write: impl FnOnce(&Path, Option<&str>, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         check_profile(profile)?;
         let _lock = edit_lock(&self.location)?;
-        let mut latest = self.location.load()?.config;
+        let latest = self.location.load()?.config;
         let mut state = AccountState::read(&self.location)?;
-        state.apply(&mut latest);
-        let expected = self.config.profiles.get(profile);
-        if expected.is_none() ||
-            latest.profiles.get(profile).map(|entry| (&entry.user_id, &entry.url)) !=
-                expected.map(|entry| (&entry.user_id, &entry.url))
-        {
+        let expected = self.configured_identities.get(profile);
+        let current = latest
+            .profiles
+            .get(profile)
+            .and_then(|entry| Some((entry.user_id.clone()?, entry.url.clone())));
+        if expected.is_none() && current.is_none() && state.removed_profiles.contains(profile) {
+            return Ok(());
+        }
+        if expected.is_none() || current.as_ref() != expected {
             return Err("This account changed while removal was in progress. Reopen accounts and try again.".into());
         }
-        let path = self.location.write_path();
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-        };
-        let output = if path.extension().is_some_and(|extension| extension == "json") {
-            remove_json(&source, profile)?
-        } else {
-            remove_toml(&source, profile)?
-        };
-        if output != source {
-            atomic_write(&path, output.as_bytes())?;
-        }
+        // Persist the logical removal before optional config cleanup: an interruption must not
+        // expose a same-name profile inherited from an include or lower-priority config file.
         state.removed_profiles.insert(profile.to_owned());
         if state.last_used.as_deref() == Some(profile) {
             state.last_used = None;
         }
         state.write(&self.location)?;
+        let path = self.location.write_path();
+        let source = read_config_snapshot(&path)?;
+        if let Some(source) = source.as_deref() {
+            let writable: OdeConfig =
+                if path.extension().is_some_and(|extension| extension == "json") {
+                    serde_json::from_str(source)
+                        .map_err(|error| format!("Could not read {}: {error}", path.display()))?
+                } else {
+                    toml::from_str(source)
+                        .map_err(|error| format!("Could not read {}: {error}", path.display()))?
+                };
+            let expected = expected.expect("validated identity");
+            if let Some(entry) = writable.profiles.get(profile) &&
+                (entry.user_id.as_ref().is_some_and(|user| user != &expected.0) ||
+                    entry.url.as_ref().is_some_and(|url| Some(url) != expected.1.as_ref()))
+            {
+                return Err("This account changed while removal was in progress. Reopen accounts and try again.".into());
+            }
+        }
+        let output = if path.extension().is_some_and(|extension| extension == "json") {
+            remove_json(source.as_deref().unwrap_or_default(), profile)?
+        } else {
+            remove_toml(source.as_deref().unwrap_or_default(), profile)?
+        };
+        if output != source.as_deref().unwrap_or_default() {
+            write(&path, source.as_deref(), &output)?;
+        }
         let drafts = self.drafts.clone();
         drafts.borrow_mut().remove(profile);
         *self = Self::at(self.location.clone(), None)?;
@@ -334,6 +370,16 @@ impl Accounts {
 
     /// Persist metadata only after the Matrix worker reports an authenticated connection.
     pub fn save(&mut self, profile: &str, user_id: &str, homeserver: &str) -> Result<(), String> {
+        self.save_with_writer(profile, user_id, homeserver, write_config)
+    }
+
+    fn save_with_writer(
+        &mut self,
+        profile: &str,
+        user_id: &str,
+        homeserver: &str,
+        write: impl FnOnce(&Path, Option<&str>, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let identity = parse_identity(user_id, homeserver)?;
         let profile = self.profile_name(profile, user_id, homeserver)?;
         self.check_identity(&profile, &identity)?;
@@ -352,23 +398,23 @@ impl Accounts {
         // Restoring or switching only updates remembered state, never the configured default.
         if !latest.profiles.contains_key(&profile) {
             let path = self.location.write_path();
-            let source = match fs::read_to_string(&path) {
-                Ok(source) => source,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-            };
+            let source = read_config_snapshot(&path)?;
             let output = if path.extension().is_some_and(|extension| extension == "json") {
-                update_json(&source, &profile, &identity)?
+                update_json(source.as_deref().unwrap_or_default(), &profile, &identity)?
             } else {
-                update_toml(&source, &profile, &identity)?
+                update_toml(source.as_deref().unwrap_or_default(), &profile, &identity)?
             };
-            atomic_write(&path, output.as_bytes())?;
+            write(&path, source.as_deref(), &output)?;
         }
+        let verified = self.location.load()?.config;
+        verify_saved_identity(&verified, &profile, &identity)?;
         state.last_used = Some(profile.clone());
         state.removed_profiles.remove(&profile);
         state.write(&self.location)?;
         let drafts = self.drafts.clone();
-        *self = Self::at(self.location.clone(), Some(&profile))?;
+        let reloaded = Self::at(self.location.clone(), Some(&profile))?;
+        verify_saved_identity(&reloaded.config, &profile, &identity)?;
+        *self = reloaded;
         self.drafts = drafts;
         Ok(())
     }
@@ -443,8 +489,55 @@ fn has_account_data(settings: &ApplicationSettings) -> bool {
     .any(|path| path.exists())
 }
 
+fn identity_changed(profile: &str) -> String {
+    format!("Profile {profile:?} changed while signing in. Choose a new profile name.")
+}
+
+fn verify_saved_identity(
+    config: &OdeConfig,
+    profile: &str,
+    identity: &Identity,
+) -> Result<(), String> {
+    match config.profiles.get(profile) {
+        Some(entry) if entry.user_id.as_ref() == Some(&identity.0) && entry.url == identity.1 => {
+            Ok(())
+        },
+        _ => Err(identity_changed(profile)),
+    }
+}
+
+fn validate_source_identity(
+    config: &OdeConfig,
+    profile: &str,
+    identity: &Identity,
+) -> Result<(), String> {
+    if let Some(entry) = config.profiles.get(profile) &&
+        (entry.user_id.as_ref().is_some_and(|user| user != &identity.0) ||
+            entry.url.as_ref().is_some_and(|url| Some(url) != identity.1.as_ref()) ||
+            (entry.user_id.is_some() && entry.url != identity.1))
+    {
+        return Err(identity_changed(profile));
+    }
+    Ok(())
+}
+
+fn read_config_snapshot(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(source) => Ok(Some(source)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+    }
+}
+
+fn write_config(path: &Path, source: Option<&str>, output: &str) -> Result<(), String> {
+    atomic_write_checked(path, output.as_bytes(), Some(source.map(str::as_bytes)))
+}
+
 fn update_toml(source: &str, profile: &str, identity: &Identity) -> Result<String, String> {
     use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
+    let parsed: OdeConfig =
+        toml::from_str(source).map_err(|error| format!("Could not update TOML: {error}"))?;
+    validate_source_identity(&parsed, profile, identity)?;
     let mut document: DocumentMut =
         source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
     if document.get("profiles").is_none() {
@@ -459,13 +552,17 @@ fn update_toml(source: &str, profile: &str, identity: &Identity) -> Result<Strin
         } else {
             Item::Table(Table::new())
         };
-        document["profiles"][profile]["user_id"] = value(identity.0.as_str());
-        if let Some(url) = &identity.1 {
-            document["profiles"][profile]["url"] = value(url.as_str());
-        }
     }
     if !document["profiles"][profile].is_table_like() {
         return Err(format!("Profile {profile:?} must be a table."));
+    }
+    if document["profiles"][profile].get("user_id").is_none() {
+        document["profiles"][profile]["user_id"] = value(identity.0.as_str());
+    }
+    if let Some(url) = &identity.1 &&
+        document["profiles"][profile].get("url").is_none()
+    {
+        document["profiles"][profile]["url"] = value(url.as_str());
     }
     let output = document.to_string();
     let _: OdeConfig = toml::from_str(&output)
@@ -480,19 +577,25 @@ fn update_json(source: &str, profile: &str, identity: &Identity) -> Result<Strin
     } else {
         serde_json::from_str(source).map_err(|error| format!("Could not update JSON: {error}"))?
     };
+    let parsed: OdeConfig = serde_json::from_value(document.clone())
+        .map_err(|error| format!("Could not update JSON: {error}"))?;
+    validate_source_identity(&parsed, profile, identity)?;
     let root = document.as_object_mut().ok_or("Configuration must be a JSON object.")?;
     root.entry("profiles").or_insert_with(|| Value::Object(Map::new()));
     if !root["profiles"].is_object() {
         return Err("Configuration profiles must be an object.".into());
     }
     let profiles = root.get_mut("profiles").and_then(Value::as_object_mut).unwrap();
-    if !profiles.contains_key(profile) {
-        let mut entry = Map::new();
-        entry.insert("user_id".into(), Value::String(identity.0.to_string()));
-        if let Some(url) = &identity.1 {
-            entry.insert("url".into(), Value::String(url.to_string()));
-        }
-        profiles.insert(profile.to_owned(), Value::Object(entry));
+    let entry = profiles
+        .entry(profile)
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("Profile {profile:?} must be an object."))?;
+    entry
+        .entry("user_id")
+        .or_insert_with(|| Value::String(identity.0.to_string()));
+    if let Some(url) = &identity.1 {
+        entry.entry("url").or_insert_with(|| Value::String(url.to_string()));
     }
     let _: OdeConfig =
         serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
@@ -508,13 +611,27 @@ fn remove_toml(source: &str, profile: &str) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item};
     let mut document: DocumentMut =
         source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
+    let mut preserved_prefix = String::new();
+    if let Some(table) = document
+        .get("profiles")
+        .and_then(|item| item.get(profile))
+        .and_then(Item::as_table) &&
+        let Some(prefix) = table.decor().prefix().and_then(|prefix| prefix.as_str())
+    {
+        preserved_prefix.push_str(prefix);
+    }
     if let Some(profiles) = document.get_mut("profiles").and_then(Item::as_table_like_mut) {
         profiles.remove(profile);
     }
     if document.get("default_profile").and_then(Item::as_str) == Some(profile) {
+        if let Some((key, _)) = document.as_table().get_key_value("default_profile") &&
+            let Some(prefix) = key.leaf_decor().prefix().and_then(|prefix| prefix.as_str())
+        {
+            preserved_prefix.push_str(prefix);
+        }
         document.remove("default_profile");
     }
-    Ok(document.to_string())
+    Ok(format!("{preserved_prefix}{document}"))
 }
 
 fn remove_json(source: &str, profile: &str) -> Result<String, String> {
@@ -546,6 +663,14 @@ fn remove_json(source: &str, profile: &str) -> Result<String, String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_checked(path, bytes, None)
+}
+
+fn atomic_write_checked(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<Option<&[u8]>>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Configuration path has no parent directory.")?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -576,6 +701,18 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         created = true;
         file.write_all(bytes)?;
         file.sync_all()?;
+        if let Some(expected) = expected {
+            let current = match fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if current.as_deref() != expected {
+                return Err(std::io::Error::other(
+                    "Configuration changed while editing. Retry the account operation.",
+                ));
+            }
+        }
         fs::rename(&temporary, path)
     })();
     if result.is_err() && created {
@@ -1429,5 +1566,118 @@ typing_notice_send = false
         let state = AccountState::read(&fixture.location()).unwrap();
         assert_eq!(state.removed_profiles, BTreeSet::from(["first".into(), "second".into()]));
         assert!(fixture.accounts().entries.is_empty());
+    }
+    #[test]
+    fn failed_config_cleanup_keeps_removal_mask_and_retry_cannot_resurrect_inherited_identity() {
+        let fixture = Fixture::new();
+        let (location, lower, upper) = fixture.layers();
+        fs::write(&lower, "[profiles.work]\nuser_id='@other:example.org'\n").unwrap();
+        fs::write(
+            &upper,
+            "default_profile='work'\n[profiles.work]\nuser_id='@alice:example.org'\n",
+        )
+        .unwrap();
+        let mut accounts = Accounts::at(location.clone(), None).unwrap();
+        accounts.save("work", "@alice:example.org", "").unwrap();
+        let original = fs::read(&upper).unwrap();
+        let error = accounts
+            .remove_with_writer("work", |_, _, _| Err("injected config cleanup failure".into()))
+            .unwrap_err();
+        assert!(error.contains("injected config cleanup failure"));
+        assert_eq!(fs::read(&upper).unwrap(), original);
+        let state = AccountState::read(&location).unwrap();
+        assert!(state.removed_profiles.contains("work"));
+        assert!(state.last_used.is_none());
+        let mut restarted = Accounts::at(location.clone(), None).unwrap();
+        assert!(
+            restarted.entries.is_empty(),
+            "the durable mask applies even before config cleanup"
+        );
+        restarted.remove("work").unwrap();
+        restarted.remove("work").unwrap();
+        assert!(!fs::read_to_string(&upper).unwrap().contains("@alice:example.org"));
+        assert_eq!(
+            location.load().unwrap().config.profiles["work"]
+                .user_id
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "@other:example.org"
+        );
+        assert!(
+            Accounts::at(location, None).unwrap().entries.is_empty(),
+            "cleanup must not reveal the lower-layer account"
+        );
+    }
+
+    #[test]
+    fn metadata_updates_reject_foreign_identities_in_the_writable_snapshot() {
+        let identity = parse_identity("@alice:example.org", "https://matrix.example.org").unwrap();
+        for source in [
+            "[profiles.work]\nuser_id='@other:example.org'\nurl='https://matrix.example.org'\n",
+            "[profiles.work]\nuser_id='@alice:example.org'\nurl='https://elsewhere.example.org'\n",
+            "[profiles.work]\nuser_id='@alice:example.org'\n",
+        ] {
+            assert!(
+                update_toml(source, "work", &identity)
+                    .unwrap_err()
+                    .contains("changed while signing in")
+            );
+        }
+        for source in [
+            r#"{"profiles":{"work":{"user_id":"@other:example.org","url":"https://matrix.example.org"}}}"#,
+            r#"{"profiles":{"work":{"user_id":"@alice:example.org","url":"https://elsewhere.example.org"}}}"#,
+        ] {
+            assert!(
+                update_json(source, "work", &identity)
+                    .unwrap_err()
+                    .contains("changed while signing in")
+            );
+        }
+    }
+
+    #[test]
+    fn save_detects_config_edits_before_replacement_without_overwriting_them() {
+        let fixture = Fixture::new();
+        fixture.write("");
+        let mut accounts = fixture.accounts();
+        let changed = format!(
+            "# concurrent editor\n[profiles.work]\nuser_id='@other:example.org'\n{}",
+            fixture.directories()
+        );
+        let error = accounts
+            .save_with_writer("work", "@alice:example.org", "", |path, source, output| {
+                fs::write(path, &changed).unwrap();
+                write_config(path, source, output)
+            })
+            .unwrap_err();
+        assert!(error.contains("Configuration changed while editing"), "{error}");
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), changed);
+        assert!(!fixture.location().state_path().exists());
+        assert!(
+            fs::read_dir(fixture.base.join("ode"))
+                .unwrap()
+                .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        );
+    }
+
+    #[test]
+    fn save_verifies_resolved_identity_after_writing_and_before_remembering_it() {
+        let fixture = Fixture::new();
+        fixture.write("");
+        let mut accounts = fixture.accounts();
+        let changed =
+            format!("[profiles.work]\nuser_id='@other:example.org'\n{}", fixture.directories());
+        let error = accounts
+            .save_with_writer("work", "@alice:example.org", "", |path, source, output| {
+                write_config(path, source, output)?;
+                fs::write(path, &changed).unwrap();
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("changed while signing in"), "{error}");
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), changed);
+        assert!(!fixture.location().state_path().exists());
+        assert!(accounts.entries.is_empty());
     }
 }
