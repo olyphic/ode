@@ -36,6 +36,7 @@ struct Fixture {
     refresh_seen: UnboundedReceiver<()>,
     release_refresh: Arc<Semaphore>,
     send_attempts: Arc<AtomicUsize>,
+    logouts: Arc<AtomicUsize>,
     _server: TestTask,
     _directory: tempfile::TempDir,
 }
@@ -47,6 +48,8 @@ impl Fixture {
         let (refresh_tx, refresh_seen) = unbounded_channel();
         let release_refresh = Arc::new(Semaphore::new(0));
         let send_attempts = Arc::new(AtomicUsize::new(0));
+        let logouts = Arc::new(AtomicUsize::new(0));
+        let server_logouts = logouts.clone();
         let server_release = release_refresh.clone();
         let server_sends = send_attempts.clone();
         let sync_count = Arc::new(AtomicUsize::new(0));
@@ -78,6 +81,7 @@ impl Fixture {
                         let refresh_tx = refresh_tx.clone();
                         let release = server_release.clone();
                         let send_attempts = server_sends.clone();
+                        let logouts = server_logouts.clone();
                         let sync_count = sync_count.clone();
                         let initial = initial.clone();
                         let member = member.clone();
@@ -102,7 +106,10 @@ impl Fixture {
                                 HeldRequest::Send => sending,
                                 HeldRequest::Idle => false,
                             };
-                            let (status, body) = if first.starts_with("POST /_matrix/client/v3/refresh ") {
+                            let (status, body) = if first.starts_with("POST /_matrix/client/v3/logout ") {
+                                logouts.fetch_add(1, Ordering::SeqCst);
+                                ("200 OK",json!({}))
+                            } else if first.starts_with("POST /_matrix/client/v3/refresh ") {
                                 let _ = refresh_tx.send(());
                                 release.acquire().await.unwrap().forget();
                                 ("200 OK", json!({"access_token":"teardown-after","refresh_token":"teardown-refresh-after"}))
@@ -180,6 +187,7 @@ impl Fixture {
             refresh_seen,
             release_refresh,
             send_attempts,
+            logouts,
             _server: server,
             _directory: directory,
         }
@@ -195,6 +203,7 @@ async fn held_refresh_finishes_after_guard_drop(held: HeldRequest) {
         mut refresh_seen,
         release_refresh,
         send_attempts,
+        logouts: _,
         _server,
         _directory,
     } = Fixture::new(held).await;
@@ -346,4 +355,52 @@ async fn cancelling_a_drain_preserves_worker_ownership_for_the_next_drain() {
         .await
         .unwrap();
     assert!(finished.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn signed_out_command_worker_can_retry_local_cleanup_without_remote_logout_again() {
+    let Fixture {
+        client,
+        settings,
+        supervisor,
+        logouts,
+        _server,
+        _directory,
+        ..
+    } = Fixture::new(HeldRequest::Idle).await;
+    let path = settings.session_json.clone();
+    let (store, worker) =
+        ClientWorker::spawn_authenticated(client.clone(), settings).await.unwrap();
+    let requester = store.lock().await.application.worker.clone();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let first = requester.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || first.logout(USER.into())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(result.is_err());
+    assert_eq!(logouts.load(Ordering::SeqCst), 1);
+    assert!(!client.send_queue().is_enabled());
+    std::fs::remove_dir(&path).unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || requester.logout(USER.into())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(result.is_ok(), "signed-out worker must accept a local-cleanup retry");
+    assert_eq!(logouts.load(Ordering::SeqCst), 1);
+    assert!(!path.exists());
+    drop(worker);
+    drop(store);
+    tokio::time::timeout(Duration::from_secs(5), supervisor.drain())
+        .await
+        .unwrap();
+    drop(_server);
+    drop(_directory);
 }

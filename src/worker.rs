@@ -1724,6 +1724,7 @@ impl EventHandlerContext for WorkerStore {
 }
 
 pub struct ClientWorker {
+    lifetime_stop: WorkerStop,
     stop: WorkerStop,
     initialized: bool,
     signed_out: bool,
@@ -1776,9 +1777,13 @@ fn supervise_worker(
 ) {
     if let Some(persistence) = &settings.persistence {
         persistence.supervise(future);
-    } else {
+    } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         // Only uncredentialled test workers omit the application's persistence controller.
-        tokio::spawn(future);
+        runtime.spawn(future);
+    } else {
+        // Synchronous test fixtures may outlive their already stopped runtime. They have no
+        // persisted credential generation to drain. Production uses the captured owner above.
+        drop(future);
     }
 }
 
@@ -1822,7 +1827,7 @@ pub struct WorkerGuard {
 
 impl WorkerGuard {
     fn spawn(mut worker: ClientWorker, rx: UnboundedReceiver<WorkerTask>) -> Self {
-        let stop = worker.stop.clone();
+        let stop = worker.lifetime_stop.clone();
         let settings = worker.settings.clone();
         let worker = tokio::spawn(async move {
             worker.work(rx).await;
@@ -1874,6 +1879,7 @@ impl ClientWorker {
         let program = ProgramStore::new(chat);
         let store = Arc::new(tokio::sync::Mutex::new(program));
         let mut worker = ClientWorker {
+            lifetime_stop: WorkerStop::default(),
             stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,
@@ -1906,7 +1912,7 @@ impl ClientWorker {
         loop {
             tokio::select! {
                 biased;
-                _ = self.stop.cancelled() => break,
+                _ = self.lifetime_stop.cancelled() => break,
                 task = rx.recv() => match task {
                     Some(task) => self.run(task).await,
                     None => break,
@@ -2527,7 +2533,9 @@ impl ClientWorker {
         self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
         self.credentials_dirty = false;
-        self.settings.clear_session()?;
+        let cleanup = self.settings.clear_session();
+        self.client.send_queue().set_enabled(false).await;
+        cleanup?;
 
         Ok(Some("Successfully logged out".into()))
     }
@@ -2674,6 +2682,7 @@ mod native_lifetime_tests {
         let mut worker_settings = crate::tests::mock_settings();
         worker_settings.tunables.state_event_display = false;
         let mut worker = ClientWorker {
+            lifetime_stop: WorkerStop::default(),
             stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,
@@ -3019,6 +3028,7 @@ mod native_lifetime_tests {
         std::fs::write(directory.join("other-account-session"), "other account token").unwrap();
         LogoutFixture {
             worker: ClientWorker {
+                lifetime_stop: WorkerStop::default(),
                 stop: WorkerStop::default(),
                 initialized: false,
                 signed_out: false,
@@ -3253,6 +3263,7 @@ mod native_lifetime_tests {
         let (_receipt_tx, receipt_rx) = unbounded_channel();
         let (_tx, rx) = unbounded_channel();
         let mut worker = ClientWorker {
+            lifetime_stop: WorkerStop::default(),
             stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,

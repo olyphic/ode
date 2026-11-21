@@ -266,7 +266,7 @@ impl Persistence {
     /// The application's existing final drain owns the task even after its UI guard is dropped.
     pub(crate) fn supervise(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static) {
         let lease = self.clone();
-        self.inner.supervisor.spawn(async move {
+        self.inner.supervisor.spawn_on(&self.inner.runtime, async move {
             let _lease = lease;
             future.await;
         });
