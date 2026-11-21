@@ -1,1 +1,74 @@
-fn main() {}
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use ode_test_driver::{process, terminal};
+
+fn main() -> std::process::ExitCode {
+    match entry() {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(_) => {
+            eprintln!(
+                "FAIL: test driver could not complete; child diagnostics are intentionally private"
+            );
+            std::process::ExitCode::FAILURE
+        },
+    }
+}
+fn entry() -> Result<bool> {
+    let mut arguments = std::env::args_os().skip(1);
+    match arguments.next().as_deref().and_then(|value| value.to_str()) {
+        Some("--help" | "-h") => {
+            println!(
+                "ode-test-driver terminal --binary ABS --artifacts ABS [--cases FILE] [--timeout SECONDS] [--offline]"
+            );
+            return Ok(true);
+        },
+        Some("terminal") => {},
+        _ => bail!("Expected terminal command"),
+    }
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|path| path.parent())
+        .context("No workspace")?
+        .to_path_buf();
+    let mut binary = None;
+    let mut artifacts = None;
+    let mut inventory = workspace.join("tests/terminal-harness/cases.json");
+    let mut timeout = Duration::from_secs(240);
+    let mut offline = false;
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--binary") => {
+                binary = Some(PathBuf::from(arguments.next().context("Missing binary")?))
+            },
+            Some("--artifacts") => {
+                artifacts = Some(PathBuf::from(arguments.next().context("Missing artifacts")?))
+            },
+            Some("--cases") => {
+                inventory = PathBuf::from(arguments.next().context("Missing inventory")?)
+            },
+            Some("--timeout") => {
+                let seconds = arguments
+                    .next()
+                    .context("Missing timeout")?
+                    .to_str()
+                    .context("Invalid timeout")?
+                    .parse::<u64>()?;
+                timeout = Duration::from_secs(seconds);
+            },
+            Some("--offline") => offline = true,
+            _ => bail!("Unknown argument"),
+        }
+    }
+    process::install_interrupt_handlers();
+    terminal::run(&terminal::Options {
+        workspace,
+        binary: binary.context("Missing binary")?,
+        artifacts: artifacts.context("Missing artifacts")?,
+        inventory,
+        timeout,
+        offline,
+    })
+}
