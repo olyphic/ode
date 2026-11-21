@@ -347,13 +347,17 @@ impl ClientUi {
             },
             None => {},
         }
-        if let Some(error) = feedback {
-            self.modal_body
-                .add(&Text::new(app, error).fg(theme.error).wrap(WrapMode::Word).shrink(0.0));
+        let preparing = self.attachment.borrow().preparing;
+        if let Some(feedback) = feedback {
+            self.modal_body.add(
+                &Text::new(app, feedback)
+                    .fg(if preparing { theme.muted } else { theme.error })
+                    .wrap(WrapMode::Word)
+                    .shrink(0.0),
+            );
             rows += 3;
         }
         self.attachment.borrow_mut().rows = rows;
-        let preparing = self.attachment.borrow().preparing;
         self.modal_input.focusable(!preparing);
         components::set_action_enabled(app, &self.upload_browse, ActionRole::Secondary, !preparing);
         for (control, role, _) in self.dialog_actions.borrow().iter() {
