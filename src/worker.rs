@@ -2682,15 +2682,11 @@ mod native_lifetime_tests {
             })
             .await
             .unwrap();
-        let directory = std::env::temp_dir().join(format!(
-            "ode-logout-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("ode-logout-test-")
+            .tempdir()
+            .unwrap()
+            .keep();
         let mut settings = crate::tests::mock_settings();
         settings.session_json = directory.join("session.json");
         settings.device_json = directory.join("device.json");

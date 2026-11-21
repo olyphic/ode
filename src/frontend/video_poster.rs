@@ -609,7 +609,8 @@ mod tests {
     fn executable_fixture(directory: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = directory.join("ffmpeg-fixture");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let shell = std::env::var_os("ODE_TEST_SHELL").unwrap_or_else(|| "/bin/sh".into());
+        std::fs::write(&path, format!("#!{}\n{body}\n", Path::new(&shell).display())).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
@@ -618,10 +619,8 @@ mod tests {
     #[tokio::test]
     async fn cancellation_kills_and_reaps_the_extractor_before_releasing_its_video_file() {
         let directory = tempfile::tempdir().unwrap();
-        let binary = executable_fixture(
-            directory.path(),
-            "printf '%s' \"$$\" > \"$0.pid\"\nexec /bin/sleep 30",
-        );
+        let binary =
+            executable_fixture(directory.path(), "printf '%s' \"$$\" > \"$0.pid\"\nexec sleep 30");
         let file = VideoFile::from_bytes(b"fixture".to_vec(), "fixture.mov").unwrap();
         let (cancel, receiver) = watch::channel(false);
         let task = tokio::spawn(async move { extract(&binary, &file, receiver).await });
@@ -658,8 +657,7 @@ mod tests {
     #[tokio::test]
     async fn excessive_extractor_output_is_bounded_and_terminated() {
         let directory = tempfile::tempdir().unwrap();
-        let binary =
-            executable_fixture(directory.path(), "exec /usr/bin/head -c 4194305 /dev/zero");
+        let binary = executable_fixture(directory.path(), "exec head -c 4194305 /dev/zero");
         let file = VideoFile::from_bytes(b"fixture".to_vec(), "fixture.mov").unwrap();
         let (_cancel, receiver) = watch::channel(false);
         assert!(extract(&binary, &file, receiver).await.unwrap_err().contains("too large"));
@@ -711,8 +709,7 @@ mod tests {
     #[tokio::test]
     async fn excessive_optional_upload_thumbnail_output_falls_back_to_video_only() {
         let directory = tempfile::tempdir().unwrap();
-        let binary =
-            executable_fixture(directory.path(), "exec /usr/bin/head -c 4194305 /dev/zero");
+        let binary = executable_fixture(directory.path(), "exec head -c 4194305 /dev/zero");
         assert!(
             upload_thumbnail_with(
                 Some(&binary),
@@ -732,7 +729,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let binary = executable_fixture(
             directory.path(),
-            "printf '%s' \"$$\" > \"$0.pid\"\nprevious=''\nfor argument in \"$@\"; do\n  if [ \"$previous\" = '-i' ]; then printf '%s' \"$argument\" > \"$0.input\"; break; fi\n  previous=$argument\ndone\nexec /bin/sleep 30",
+            "printf '%s' \"$$\" > \"$0.pid\"\nprevious=''\nfor argument in \"$@\"; do\n  if [ \"$previous\" = '-i' ]; then printf '%s' \"$argument\" > \"$0.input\"; break; fi\n  previous=$argument\ndone\nexec sleep 30",
         );
         let task = tokio::spawn(async move {
             upload_thumbnail_with(

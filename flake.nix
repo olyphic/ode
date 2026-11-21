@@ -127,8 +127,42 @@
         # all of that work (e.g. via cachix) when running in CI
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
+        # Production HTTP clients initialize the native trust store even for localhost HTTP.
+        # Supply normal CA roots only while running checks, without changing dependency builds.
+        withLinuxCheckEnvironment = args: args // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          preCheck = ''
+            if [[ -v SSL_CERT_FILE ]]; then
+              odeCheckHadCaBundle=1
+              odeCheckPreviousCaBundle="$SSL_CERT_FILE"
+            else
+              odeCheckHadCaBundle=0
+            fi
+            if [[ -v ODE_TEST_SHELL ]]; then
+              odeCheckHadShell=1
+              odeCheckPreviousShell="$ODE_TEST_SHELL"
+            else
+              odeCheckHadShell=0
+            fi
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            export ODE_TEST_SHELL="${pkgs.runtimeShell}"
+          '' + "\n" + (args.preCheck or "");
+          postCheck = (args.postCheck or "") + "\n" + ''
+            if [[ "$odeCheckHadCaBundle" == 1 ]]; then
+              export SSL_CERT_FILE="$odeCheckPreviousCaBundle"
+            else
+              unset SSL_CERT_FILE
+            fi
+            if [[ "$odeCheckHadShell" == 1 ]]; then
+              export ODE_TEST_SHELL="$odeCheckPreviousShell"
+            else
+              unset ODE_TEST_SHELL
+            fi
+            unset odeCheckHadCaBundle odeCheckPreviousCaBundle odeCheckHadShell odeCheckPreviousShell
+          '';
+        };
+
         # Build the actual crate
-        ode = craneLib.buildPackage (commonArgs // {
+        ode = craneLib.buildPackage (withLinuxCheckEnvironment (commonArgs // {
           inherit cargoArtifacts;
 
           nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
@@ -156,7 +190,7 @@
             mainProgram = "ode";
             license = lib.licenses.asl20;
           };
-        });
+        }));
       in
       {
         checks = {
@@ -175,12 +209,13 @@
             cargoExtraArgs = "--all";
           };
 
-          ode-nextest = craneLib.cargoNextest (commonArgs
+          ode-nextest = craneLib.cargoNextest (withLinuxCheckEnvironment (commonArgs
             // {
               inherit cargoArtifacts;
               partitions = 1;
               partitionType = "count";
-            });
+              cargoNextestExtraArgs = "--no-fail-fast";
+            }));
         };
 
         packages.default = ode;

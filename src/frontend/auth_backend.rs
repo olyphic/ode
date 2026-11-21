@@ -788,8 +788,8 @@ mod tests {
             Ok(_) => panic!("another user's response must be rejected"),
             Err(error) => error,
         };
-        assert!(error.contains("@user:example.com"));
-        assert!(error.contains("@other:example.com"));
+        assert!(error.contains("@user:example.com"), "unexpected auth error: {error}");
+        assert!(error.contains("@other:example.com"), "unexpected auth error: {error}");
         assert!(
             !directory.exists(),
             "rejected identities must not create any selected-profile files"
@@ -945,15 +945,11 @@ mod tests {
         use matrix_sdk::ruma::owned_device_id;
         use matrix_sdk::{SessionMeta, SessionTokens};
         let mut settings = crate::tests::mock_settings();
-        let directory = std::env::temp_dir().join(format!(
-            "ode-remove-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("ode-remove-test-")
+            .tempdir()
+            .unwrap()
+            .keep();
         settings.profile.url = Some(Url::parse(&server.url).unwrap());
         settings.session_json = directory.join("session.json");
         settings.device_json = directory.join("device.json");
