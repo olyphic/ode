@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Check native sign-in validation and password masking in an isolated Unix PTY.
+"""Shared Matrix/sign-in fixtures for unmigrated Python media tests.
 
-Usage: python3 scripts/smoke-login.py [target/debug/ode]
-This uses temporary directories and synthetic input. With --images it also
-signs in to a local fake homeserver; it never contacts a real Matrix server.
-Account, recovery, logout/removal and vault scenarios now live in the Rust
-terminal harness; helpers here remain for unmigrated media/configuration tests.
+Image scenarios now live in the Rust terminal harness; this module retains
+only fixture and sign-in support for videos.
 """
 
-import argparse
 import importlib.util
 import json
 import struct
@@ -17,15 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 from urllib.parse import urlsplit, parse_qs, unquote
 from pathlib import Path
-import secrets
-import sys
-import tempfile
-import termios
 import time
-import fcntl
-import os
 
-SPEC = importlib.util.spec_from_file_location("opentui_smoke", Path(__file__).with_name("smoke-opentui.py"))
+SPEC = importlib.util.spec_from_file_location("ode_media_pty_support", Path(__file__).with_name("smoke-pty-support.py"))
 pty_support = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pty_support)
 
@@ -171,79 +161,6 @@ def isolate_directories(root):
     return config
 
 
-def smoke(executable):
-    password = secrets.token_urlsafe(20)
-    terminal = None
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-login-smoke-") as temp:
-            root = Path(temp)
-            config = isolate_directories(root)
-            original_config = config.read_bytes()
-            terminal = pty_support.DemoPty(
-                executable, columns=120, rows=40,
-                arguments=["--login", "-C", str(root / "config")],
-                extra_env={"XDG_CONFIG_HOME": str(root / "config"),
-                           "XDG_CACHE_HOME": str(root / "cache"),
-                           "XDG_DATA_HOME": str(root / "data"),
-                           "XDG_STATE_HOME": str(root / "state")},
-            )
-            check = LoginSmoke(terminal, password)
-            check.wait("Matrix ID")
-            check.field("Matrix ID", "local-username")
-            check.click_last("Continue")
-            check.wait_error(("full Matrix ID", "start with @", "@user:server", "@user:example", "invalid Matrix"))
-            print("PASS: local-only username is rejected inside the form")
-
-            check.field("Matrix ID", "@smoke:example.invalid")
-            check.connection_settings()
-            check.account_name("smoke")
-            check.field("Homeserver", "ftp://example.invalid")
-            check.click_last("Continue")
-            check.wait_error(("http or https", "http:// or https://", "invalid server", "invalid homeserver", "must use HTTP"))
-            print("PASS: invalid homeserver URL is rejected inside the form")
-
-            check.field("Homeserver", "http://127.0.0.1:9")
-            check.click_last("Continue", padding=True)
-            check.password_step()
-            print("PASS: Continue padding advances once to a focused password step")
-            check.field("Password", password, replace=False)
-            print("PASS: pasted password stays masked")
-
-            # Tab and Shift+Tab stay responsive after a rejected submission.
-            terminal.send(b"\t\x1b[Z")
-            terminal.read(0.2)
-            check.masked()
-            if not any(mark * 3 in terminal.screen.text() for mark in ("•", "●", "*")):
-                raise AssertionError("password mask was not visible after keyboard navigation")
-            if config.read_bytes() != original_config or any(root.rglob("session.json")):
-                raise AssertionError("rejected sign-in unexpectedly saved a profile or session")
-            print("PASS: Tab navigation preserves masking and rejected forms save no account")
-
-            terminal.send(b"\x11")  # Ctrl+Q
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            check.masked()
-            if terminal.process.poll() != 0:
-                raise AssertionError(f"Ctrl+Q exit code: {terminal.process.poll()}")
-            if (pty_support.ENTER_ALT not in terminal.output
-                    or pty_support.LEAVE_ALT not in terminal.output
-                    or terminal.output.rfind(pty_support.LEAVE_ALT) < terminal.output.rfind(pty_support.ENTER_ALT)):
-                raise AssertionError("sign-in did not restore the alternate screen")
-            if termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("sign-in did not restore terminal termios")
-            if any(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NONBLOCK for fd in (terminal.slave, terminal.input)):
-                raise AssertionError("sign-in did not restore terminal file flags")
-            print("PASS: Ctrl+Q restores the terminal from native sign-in")
-    except (OSError, AssertionError) as error:
-        # Never include synthetic password text in diagnostic output, even if masking regresses.
-        print("FAIL: " + str(error).replace(password, "[redacted]"), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None:
-            terminal.close()
-    return 0
 
 
 def fixture_png(width=32, height=16):
@@ -495,187 +412,3 @@ class MockMatrix:
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
-
-
-def smoke_images(executable):
-    password = secrets.token_urlsafe(20)
-    terminal = None
-    fixture = MockMatrix(images=True)
-    try:
-        with tempfile.TemporaryDirectory(prefix="ode-images-smoke-") as temp:
-            root = Path(temp)
-            isolate_directories(root)
-            terminal = pty_support.DemoPty(executable, columns=120, rows=44,
-                arguments=["--login", "-C", str(root / "config")])
-            check = LoginSmoke(terminal, password)
-            check.wait("Matrix ID")
-            check.field("Matrix ID", "@alice:example.invalid")
-            check.connection_settings()
-            check.field("Homeserver", fixture.url)
-            check.account_name("alice")
-            check.click_last("Continue")
-            check.password_step()
-            check.field("Password", password, replace=False)
-            check.click_last("Sign in")
-            check.wait("fixture-preview.png", timeout=30)
-            check.wait("Retry image", timeout=15)
-            if fixture.image_requests != [True]:
-                raise AssertionError(f"initial inline preview expected one authenticated Matrix download; flags={fixture.image_requests!r}, paths={fixture.image_paths!r}")
-            print("PASS: corrupt inline image shows an actionable fallback without crashing")
-            check.click_last("Retry image")
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                terminal.read(0.1)
-                if len(fixture.image_requests) >= 2 and any(glyph in terminal.screen.text() for glyph in "▀▄█"):
-                    break
-            else:
-                raise AssertionError("retried image did not paint native terminal blocks\n" + terminal.screen.text())
-            if fixture.image_requests != [True, True]:
-                raise AssertionError("image retry did not issue exactly one fresh authenticated request")
-            if "Retry image" in terminal.screen.text() or "Image preview unavailable" in terminal.screen.text():
-                raise AssertionError("successful image preview retained its error fallback")
-            # These RGB values belong to the fixture rather than the interface theme.
-            if not any(color in terminal.output for color in (b";240;40;20", b";20;100;240")):
-                raise AssertionError("native block preview emitted no fixture image colors")
-            if fixture.original_image_requests:
-                raise AssertionError("inline preview fetched the full original instead of its supplied thumbnail")
-            print("PASS: Retry image fetches again and paints real PNG colors through the native Blocks fallback")
-            terminal.send(b"\x0c")
-            terminal.paste("Unsent image inspection draft")
-            # Click the actual picture area, not its surrounding message or a toolbar fallback.
-            blocks = [(x, y) for y, row in enumerate(terminal.screen.cells)
-                      for x, character in enumerate(row) if character in "▀▄█"]
-            if not blocks:
-                raise AssertionError("inline picture disappeared before opening it")
-            x, y = blocks[len(blocks) // 2]
-            terminal.send(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m".encode())
-            check.wait("Esc close")
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                terminal.read(0.1)
-                painted_rows = sum(any(character in "▀▄█" for character in row)
-                                   for row in terminal.screen.cells)
-                if (fixture.original_image_requests == [True]
-                        and "Loading original image" not in terminal.screen.text()
-                        and painted_rows > 12):
-                    break
-            else:
-                raise AssertionError("clicking preview did not show the authenticated full original\n"
-                                     + terminal.screen.text())
-            print("PASS: clicking the picture fetches its distinct original and opens a larger native image")
-            terminal.send(b"+")
-            check.wait("2× fit")
-            terminal.send(b"\x1b[C\x1b[B\x1b[6~")
-            terminal.read(0.3)
-            check.wait("2× fit")
-            terminal.send(b"0")
-            terminal.read(0.3)
-            if "2× fit" in terminal.screen.text():
-                raise AssertionError("zero did not reset the image viewer to fit")
-            terminal.send(b"\x1b")
-            check.wait("Unsent image inspection draft")
-            if "Esc close" in terminal.screen.text():
-                raise AssertionError("Escape left the image viewer open")
-            if fixture.original_image_requests != [True]:
-                raise AssertionError("zooming or panning unexpectedly redownloaded the original")
-            print("PASS: keyboard zoom, pan, fit, and Escape preserve the unsent conversation draft")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            check.masked()
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("image preview smoke did not restore the terminal")
-            print("PASS: image preview exits cleanly and restores the terminal")
-
-            # The next process must reuse this exact saved account, SDK SQLite cache,
-            # thumbnail source, and original source. Quit above deliberately did not log out.
-            media_requests = (list(fixture.image_requests), list(fixture.original_image_requests))
-            login_requests = dict(fixture.logins)
-            if not any(root.rglob("session.json")) or fixture.logouts:
-                raise AssertionError("image-cache restart lost or revoked the saved session")
-            terminal.close()
-            terminal = None
-            terminal = pty_support.DemoPty(executable, columns=120, rows=44,
-                arguments=["-C", str(root / "config")])
-            # A new PTY owns a new Screen and output buffer: old image pixels cannot satisfy
-            # these assertions, and ordinary startup exercises saved-session restoration.
-            check = LoginSmoke(terminal, password)
-            check.wait("fixture-preview.png", timeout=30)
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                terminal.read(0.1)
-                screen = terminal.screen.text()
-                if (any(glyph in screen for glyph in "▀▄█")
-                        and any(color in terminal.output for color in (b";240;40;20", b";20;100;240"))
-                        and "Loading image" not in screen and "Retry image" not in screen):
-                    break
-            else:
-                raise AssertionError("cached thumbnail did not paint after a fresh process restart\n"
-                                     + terminal.screen.text())
-            if ((fixture.image_requests, fixture.original_image_requests) != media_requests
-                    or fixture.logins != login_requests or fixture.logouts):
-                raise AssertionError("saved-session restart redownloaded cached media or signed in again; "
-                                     f"thumbnail={fixture.image_requests!r}, original={fixture.original_image_requests!r}")
-            print("PASS: a fresh process restores the saved session and paints its cached thumbnail without downloading")
-
-            terminal.send(b"\x0c")
-            terminal.paste("Cached original inspection draft")
-            blocks = [(x, y) for y, row in enumerate(terminal.screen.cells)
-                      for x, character in enumerate(row) if character in "▀▄█"]
-            if not blocks:
-                raise AssertionError("cached thumbnail disappeared before opening its original")
-            x, y = blocks[len(blocks) // 2]
-            terminal.send(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m".encode())
-            check.wait("Esc close")
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                terminal.read(0.1)
-                painted_rows = sum(any(character in "▀▄█" for character in row)
-                                   for row in terminal.screen.cells)
-                if "Loading original image" not in terminal.screen.text() and painted_rows > 12:
-                    break
-            else:
-                raise AssertionError("cached original did not paint after a fresh process restart\n"
-                                     + terminal.screen.text())
-            terminal.send(b"+")
-            check.wait("2× fit")
-            terminal.send(b"\x1b")
-            check.wait("Cached original inspection draft")
-            terminal.read(0.3)
-            if (fixture.image_requests, fixture.original_image_requests) != media_requests:
-                raise AssertionError("opening the original after restart redownloaded media; "
-                                     f"thumbnail={fixture.image_requests!r}, original={fixture.original_image_requests!r}")
-            print("PASS: original image cache survives restart, supports zoom, and avoids another authenticated fetch")
-            terminal.send(b"\x11")
-            deadline = time.monotonic() + 6
-            while terminal.process.poll() is None and time.monotonic() < deadline:
-                terminal.read(0.05)
-            terminal.read(0.1)
-            check.masked()
-            if terminal.process.poll() != 0 or termios.tcgetattr(terminal.slave) != terminal.before:
-                raise AssertionError("restarted image-cache smoke did not restore the terminal")
-    except (OSError, AssertionError) as error:
-        print("FAIL: " + str(error).replace(password, "[redacted]"), file=sys.stderr)
-        return 1
-    finally:
-        if terminal is not None: terminal.close()
-        fixture.close()
-    return 0
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", nargs="?", type=Path,
-                        default=Path(__file__).resolve().parent.parent / "target/debug/ode")
-    parser.add_argument("--images", action="store_true", help="also verify inline PNG retry, original viewer, zoom/pan, and persistent image caching across a saved-session process restart on a local Matrix fixture")
-    args = parser.parse_args()
-    result = smoke(args.executable.resolve())
-    if result == 0 and args.images:
-        result = smoke_images(args.executable.resolve())
-    return result
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

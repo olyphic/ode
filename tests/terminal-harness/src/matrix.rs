@@ -33,6 +33,15 @@ pub struct Media {
     pub bytes: Vec<u8>,
 }
 
+/// Optional joined-room fixture data shared by /sync and member hydration endpoints.
+/// Empty MatrixOptions.rooms preserves the original account/upload fixture behavior.
+#[derive(Clone, Debug, Default)]
+pub struct Room {
+    pub state: Vec<Value>,
+    pub timeline: Vec<Value>,
+    pub ephemeral: Vec<Value>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MatrixOptions {
     pub recovery: bool,
@@ -41,6 +50,8 @@ pub struct MatrixOptions {
     pub echo_sent_messages: bool,
     pub extra_messages: Vec<Value>,
     pub media: BTreeMap<String, Media>,
+    pub unavailable_media: BTreeSet<String>,
+    pub rooms: BTreeMap<String, Room>,
 }
 
 impl Default for MatrixOptions {
@@ -52,6 +63,8 @@ impl Default for MatrixOptions {
             echo_sent_messages: false,
             extra_messages: Vec::new(),
             media: BTreeMap::new(),
+            unavailable_media: BTreeSet::new(),
+            rooms: BTreeMap::new(),
         }
     }
 }
@@ -140,6 +153,17 @@ pub struct MediaTransaction {
     pub response_keys: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvatarRequest {
+    pub id: String,
+    pub authorized: bool,
+    pub route: String,
+    pub status: u16,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub method: Option<String>,
+}
+
 /// Coherent, owned observations. Session tokens and request passwords are deliberately absent.
 #[derive(Clone, Debug, Default)]
 pub struct MatrixSnapshot {
@@ -157,6 +181,8 @@ pub struct MatrixSnapshot {
     pub media_configs: Vec<(String, bool)>,
     pub media_requests: BTreeMap<String, Vec<bool>>,
     pub media_transactions: Vec<MediaTransaction>,
+    pub avatar_requests: Vec<AvatarRequest>,
+    pub receipt_posts: Vec<HttpRequest>,
     pub requests: Vec<HttpRequest>,
     pub sequence: u64,
 }
@@ -167,6 +193,8 @@ struct Controls {
     upload_read_delay: Duration,
     upload_read_chunk: usize,
     logout_failure: bool,
+    media_unavailable: bool,
+    corrupt_media: BTreeMap<String, Vec<u8>>,
 }
 
 impl Default for Controls {
@@ -177,6 +205,8 @@ impl Default for Controls {
             upload_read_delay: Duration::ZERO,
             upload_read_chunk: 16 * 1024,
             logout_failure: false,
+            media_unavailable: false,
+            corrupt_media: BTreeMap::new(),
         }
     }
 }
@@ -195,6 +225,21 @@ fn locked(inner: &Shared) -> MutexGuard<'_, Inner> {
     inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn check_room_events(events: &[Value], maximum: usize) -> Result<()> {
+    anyhow::ensure!(events.len() <= maximum, "Too many fixture room events");
+    let size: usize = events.iter().map(|event| event.to_string().len()).sum();
+    anyhow::ensure!(size <= 16 * 1024 * 1024, "Fixture room events exceed size bound");
+    Ok(())
+}
+
+fn room_members(room: &Room) -> Vec<Value> {
+    room.state
+        .iter()
+        .filter(|event| event["type"] == "m.room.member")
+        .cloned()
+        .collect()
+}
+
 pub struct MatrixFixture {
     url: String,
     state: Shared,
@@ -204,6 +249,12 @@ pub struct MatrixFixture {
 
 impl MatrixFixture {
     pub fn start(options: MatrixOptions) -> Result<Self> {
+        anyhow::ensure!(options.rooms.len() <= 256, "Too many fixture rooms");
+        for room in options.rooms.values() {
+            check_room_events(&room.state, 512)?;
+            check_room_events(&room.timeline, 512)?;
+            check_room_events(&room.ephemeral, 32)?;
+        }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let url = format!("http://{}", listener.local_addr()?);
@@ -280,6 +331,51 @@ impl MatrixFixture {
 
     pub fn set_logout_failure(&self, failure: bool) {
         locked(&self.state).controls.logout_failure = failure;
+    }
+
+    /// Replace exactly the next successful response for an existing media ID. Authentication and
+    /// request observations remain real; later responses return the original fixture bytes.
+    pub fn corrupt_next_media(&self, id: &str, bytes: Vec<u8>) -> Result<()> {
+        anyhow::ensure!(
+            bytes.len() as u64 <= MAX_BODY,
+            "Corrupt media response exceeds fixture bound"
+        );
+        let mut inner = locked(&self.state);
+        anyhow::ensure!(inner.options.media.contains_key(id), "Unknown fixture media ID");
+        inner.controls.corrupt_media.insert(id.to_owned(), bytes);
+        Ok(())
+    }
+
+    /// Fail downloads while leaving account/sync endpoints available for saved-profile tests.
+    pub fn set_media_downloads_unavailable(&self, unavailable: bool) {
+        locked(&self.state).controls.media_unavailable = unavailable;
+    }
+
+    pub fn set_media_available(&self, id: &str, available: bool) -> Result<()> {
+        let mut inner = locked(&self.state);
+        anyhow::ensure!(inner.options.media.contains_key(id), "Unknown fixture media ID");
+        if available {
+            inner.options.unavailable_media.remove(id);
+        } else {
+            inner.options.unavailable_media.insert(id.to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn set_room_ephemeral(&self, id: &str, events: Vec<Value>) -> Result<()> {
+        check_room_events(&events, 32)?;
+        let mut inner = locked(&self.state);
+        let room = inner.options.rooms.get_mut(id).context("Unknown fixture room ID")?;
+        room.ephemeral = events;
+        Ok(())
+    }
+
+    pub fn set_room_state(&self, id: &str, events: Vec<Value>) -> Result<()> {
+        check_room_events(&events, 512)?;
+        let mut inner = locked(&self.state);
+        let room = inner.options.rooms.get_mut(id).context("Unknown fixture room ID")?;
+        room.state = events;
+        Ok(())
     }
 
     pub fn set_upload_limit(&self, limit: u64) {
@@ -439,11 +535,39 @@ fn sync_snapshot(inner: &mut Inner, user: &str) -> Value {
     } else {
         Vec::new()
     };
-    json!({"next_batch":format!("s{sequence}"),"rooms":{"join":{format!("!{name}:example.invalid"):{
+    let mut response = json!({"next_batch":format!("s{sequence}"),"rooms":{"join":{format!("!{name}:example.invalid"):{
         "state":{"events":state},"timeline":{"events":timeline,"limited":false,"prev_batch":"t0"},
         "summary":{"m.joined_member_count":1},"unread_notifications":{"notification_count":0,"highlight_count":0}}}},
         "account_data":{"events":account_data},"to_device":{"events":[]},
-        "device_lists":{"changed":[],"left":[]},"device_one_time_keys_count":{"signed_curve25519":50}})
+        "device_lists":{"changed":[],"left":[]},"device_one_time_keys_count":{"signed_curve25519":50}});
+    if !inner.options.rooms.is_empty() {
+        let joined = inner
+            .options
+            .rooms
+            .iter()
+            .map(|(id, room)| {
+                let members = room
+                    .state
+                    .iter()
+                    .filter(|event| {
+                        event["type"] == "m.room.member" && event["content"]["membership"] == "join"
+                    })
+                    .count();
+                (
+                    id.clone(),
+                    json!({
+                        "state":{"events":room.state},
+                        "timeline":{"events":room.timeline,"limited":false,"prev_batch":"t0"},
+                        "ephemeral":{"events":room.ephemeral},
+                        "summary":{"m.joined_member_count":members},
+                        "unread_notifications":{"notification_count":0,"highlight_count":0}
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        response["rooms"]["join"] = Value::Object(joined);
+    }
+    response
 }
 
 async fn respond(State(shared): State<Shared>, request: Request) -> Response {
@@ -454,6 +578,10 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .into_owned()
             .collect();
+    let room_id = decoded_path
+        .split("/rooms/")
+        .nth(1)
+        .and_then(|suffix| suffix.split('/').next());
     let headers = request.headers().clone();
     let length = headers
         .get(header::CONTENT_LENGTH)
@@ -511,17 +639,44 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     let mut status = StatusCode::OK;
     let mut result = json!({});
     let mut media_reply = None;
-    if path.contains("/media/download/") {
+    if path.contains("/media/download/") ||
+        path.contains("/media/v3/download/") ||
+        path.contains("/media/thumbnail/") ||
+        path.contains("/media/v3/thumbnail/")
+    {
         let id = decoded_path.rsplit('/').next().unwrap_or_default();
         let mut inner = locked(&shared);
-        if let Some(media) = inner.options.media.get(id).cloned() {
+        if let Some(mut media) = inner.options.media.get(id).cloned() {
             inner
                 .snapshot
                 .media_requests
                 .entry(id.to_owned())
                 .or_default()
                 .push(authorized);
-            media_reply = Some(media);
+            if inner.controls.media_unavailable || inner.options.unavailable_media.contains(id) {
+                status = StatusCode::NOT_FOUND;
+                result = json!({"errcode":"M_NOT_FOUND","error":"Fixture media is unavailable"});
+            } else {
+                if let Some(bytes) = inner.controls.corrupt_media.remove(id) {
+                    media.bytes = bytes;
+                }
+                media_reply = Some(media);
+            }
+            if id.starts_with("receipt-avatar-") || path.contains("/thumbnail/") {
+                inner.snapshot.avatar_requests.push(AvatarRequest {
+                    id: id.to_owned(),
+                    authorized,
+                    route: if path.contains("/thumbnail/") {
+                        "thumbnail".into()
+                    } else {
+                        "download".into()
+                    },
+                    status: status.as_u16(),
+                    width: query.get("width").and_then(|value| value.parse().ok()),
+                    height: query.get("height").and_then(|value| value.parse().ok()),
+                    method: query.get("method").cloned(),
+                });
+            }
         }
     } else if path.ends_with("/config") && path.contains("/media/") {
         let mut inner = locked(&shared);
@@ -629,9 +784,30 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     } else if path.ends_with("/filter") {
         result = json!({"filter_id":"0"});
     } else if path.ends_with("/joined_members") {
-        result = json!({"joined":{&user:{"display_name":user.trim_start_matches('@').split(':').next().unwrap_or("alice")}}});
+        let inner = locked(&shared);
+        if let Some(room) = room_id.and_then(|id| inner.options.rooms.get(id)) {
+            let joined = room_members(room)
+                .iter()
+                .filter(|event| event["content"]["membership"] == "join")
+                .filter_map(|event| {
+                    let id = event["state_key"].as_str()?;
+                    let mut member = serde_json::Map::new();
+                    if let Some(name) = event["content"].get("displayname") {
+                        member.insert("display_name".into(), name.clone());
+                    }
+                    if let Some(avatar) = event["content"].get("avatar_url") {
+                        member.insert("avatar_url".into(), avatar.clone());
+                    }
+                    Some((id.to_owned(), Value::Object(member)))
+                })
+                .collect::<serde_json::Map<_, _>>();
+            result = json!({"joined":joined});
+        } else {
+            result = json!({"joined":{&user:{"display_name":user.trim_start_matches('@').split(':').next().unwrap_or("alice")}}});
+        }
     } else if path.ends_with("/members") {
-        result = json!({"chunk":[]});
+        let inner = locked(&shared);
+        result = json!({"chunk":room_id.and_then(|id| inner.options.rooms.get(id)).map(room_members).unwrap_or_default()});
     } else if path.ends_with("/messages") {
         result = json!({"start":"t0","end":"t0","chunk":[]});
     } else if decoded_path.trim_end_matches('/').ends_with("/state/m.room.encryption") {
@@ -660,6 +836,16 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             authorized,
             status: status.as_u16(),
         });
+        if method == "POST" &&
+            (decoded_path.contains("/receipt/") || decoded_path.ends_with("/read_markers"))
+        {
+            inner.snapshot.receipt_posts.push(HttpRequest {
+                method: method.clone(),
+                path: path.clone(),
+                authorized,
+                status: status.as_u16(),
+            });
+        }
         if path.contains("/media/") || path.contains("/state/") {
             let response_keys = if media_reply.is_some() {
                 vec!["binary".into()]
@@ -751,6 +937,145 @@ mod tests {
             assert!(Instant::now() < deadline, "fixture condition did not become true");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn room_overrides_receipts_profiles_and_avatar_routes_share_coherent_http_state() {
+        let room_id = "!receipts:example.invalid";
+        let bob = "@bob:example.invalid";
+        let members = vec![json!({"type":"m.room.member","state_key":bob,
+            "sender":"@alice:example.invalid","event_id":"$member-bob","origin_server_ts":1,
+            "content":{"membership":"join","displayname":"Bob Baker","avatar_url":"mxc://example.invalid/receipt-avatar-bob"}})];
+        let initial = json!({"type":"m.receipt","content":{"$one":{"m.read":{bob:{"ts":2,"thread_id":"main"}}}}});
+        let server = MatrixFixture::start(MatrixOptions {
+            rooms:BTreeMap::from([
+                (room_id.into(),Room {
+                    state:members.clone(),
+                    timeline:vec![json!({"type":"m.room.message","event_id":"$one","sender":"@alice:example.invalid","origin_server_ts":1,"content":{"msgtype":"m.text","body":"First anchor"}})],
+                    ephemeral:vec![initial.clone()],
+                }),
+                ("!space:example.invalid".into(),Room {state:vec![json!({"type":"m.room.create","state_key":"","content":{"type":"m.space"}})],..Default::default()}),
+            ]),
+            media:BTreeMap::from([
+                ("receipt-avatar-bob".into(),Media {content_type:"image/png".into(),bytes:b"Bob PNG bytes".to_vec()}),
+                ("receipt-avatar-carol".into(),Media {content_type:"image/png".into(),bytes:vec![]}),
+            ]),
+            unavailable_media:BTreeSet::from(["receipt-avatar-carol".into()]),
+            ..Default::default()
+        }).unwrap();
+        let token = login(&server);
+        let sync = request(server.url(), "GET", "/_matrix/client/v3/sync", &token, b"")
+            .unwrap()
+            .json();
+        let room = &sync["rooms"]["join"][room_id];
+        assert_eq!(sync["rooms"]["join"].as_object().unwrap().len(), 2);
+        assert_eq!(room["summary"]["m.joined_member_count"], 1);
+        assert_eq!(room["state"]["events"], json!(members));
+        assert_eq!(room["ephemeral"]["events"], json!([initial]));
+        let members_path = "/_matrix/client/v3/rooms/%21receipts%3Aexample.invalid/members";
+        let joined_path = "/_matrix/client/v3/rooms/%21receipts%3Aexample.invalid/joined_members";
+        assert_eq!(
+            request(server.url(), "GET", members_path, &token, b"").unwrap().json()["chunk"],
+            json!(members)
+        );
+        let joined = request(server.url(), "GET", joined_path, &token, b"").unwrap().json();
+        assert_eq!(joined["joined"][bob]["display_name"], "Bob Baker");
+        assert_eq!(joined["joined"][bob]["avatar_url"], "mxc://example.invalid/receipt-avatar-bob");
+
+        let moved = json!({"type":"m.receipt","content":{"$two":{"m.read":{bob:{"ts":3,"thread_id":"main"}}}}});
+        server.set_room_ephemeral(room_id, vec![moved.clone()]).unwrap();
+        let next = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s1", &token, b"")
+            .unwrap()
+            .json();
+        assert_eq!(next["rooms"]["join"][room_id]["ephemeral"]["events"], json!([moved]));
+        assert_eq!(next["rooms"]["join"][room_id]["timeline"], room["timeline"]);
+        let mut changed = members;
+        changed[0]["content"] = json!({"membership":"join","displayname":"Bob Updated"});
+        changed[0]["event_id"] = "$member-bob-updated".into();
+        server.set_room_state(room_id, changed).unwrap();
+        let updated = request(server.url(), "GET", joined_path, &token, b"").unwrap().json();
+        assert_eq!(updated["joined"][bob]["display_name"], "Bob Updated");
+        assert!(updated["joined"][bob].get("avatar_url").is_none());
+        server.set_room_ephemeral(room_id, vec![]).unwrap();
+        let stopped = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s2", &token, b"")
+            .unwrap()
+            .json();
+        assert_eq!(stopped["rooms"]["join"][room_id]["ephemeral"]["events"], json!([]));
+        assert!(server.set_room_ephemeral("!missing:example.invalid", vec![]).is_err());
+        assert!(server.set_room_ephemeral(room_id, vec![json!({}); 33]).is_err());
+
+        let avatar = "/_matrix/client/v1/media/thumbnail/example.invalid/receipt-avatar-bob?width=64&height=64&method=crop";
+        assert_eq!(
+            request(server.url(), "GET", avatar, &token, b"").unwrap().body,
+            b"Bob PNG bytes"
+        );
+        assert_eq!(request(server.url(),"GET","/_matrix/client/v1/media/thumbnail/example.invalid/receipt-avatar-carol?width=64&height=64&method=crop",&token,b"").unwrap().status,404);
+        server.set_media_available("receipt-avatar-bob", false).unwrap();
+        assert_eq!(request(server.url(), "GET", avatar, &token, b"").unwrap().status, 404);
+        for path in [
+            "/_matrix/client/v3/rooms/%21receipts%3Aexample.invalid/receipt/m.read/%24one",
+            "/_matrix/client/v3/rooms/%21receipts%3Aexample.invalid/read_markers",
+        ] {
+            assert_eq!(request(server.url(), "POST", path, &token, b"{}").unwrap().status, 200);
+        }
+        let snapshot = server.snapshot();
+        assert_eq!(snapshot.avatar_requests.len(), 3);
+        assert!(snapshot.avatar_requests.iter().all(|item| {
+            item.authorized &&
+                item.route == "thumbnail" &&
+                item.width == Some(64) &&
+                item.height == Some(64) &&
+                item.method.as_deref() == Some("crop")
+        }));
+        assert_eq!(snapshot.avatar_requests.iter().map(|item| item.status).collect::<Vec<_>>(), [
+            200, 404, 404
+        ]);
+        assert_eq!(snapshot.media_requests["receipt-avatar-bob"], [true, true]);
+        assert_eq!(snapshot.receipt_posts.len(), 2);
+        assert!(snapshot.receipt_posts.iter().all(|request| {
+            request.authorized && request.method == "POST" && request.status == 200
+        }));
+    }
+
+    #[test]
+    fn corrupt_media_is_one_shot_and_disabled_downloads_still_record_real_attempts() {
+        let server = MatrixFixture::start(MatrixOptions {
+            media: BTreeMap::from([("fixture-png".into(), Media {
+                content_type: "image/png".into(),
+                bytes: b"original PNG bytes".to_vec(),
+            })]),
+            ..Default::default()
+        })
+        .unwrap();
+        let token = login(&server);
+        let path = "/_matrix/client/v1/media/download/example.invalid/fixture-png";
+        assert!(server.corrupt_next_media("missing", vec![]).is_err());
+        server
+            .corrupt_next_media("fixture-png", b"corrupt PNG bytes".to_vec())
+            .unwrap();
+        let first = request(server.url(), "GET", path, &token, b"").unwrap();
+        assert_eq!((first.status, first.body), (200, b"corrupt PNG bytes".to_vec()));
+        let second = request(server.url(), "GET", path, &token, b"").unwrap();
+        assert_eq!((second.status, second.body), (200, b"original PNG bytes".to_vec()));
+        server.set_media_downloads_unavailable(true);
+        let unavailable = request(server.url(), "GET", path, &token, b"").unwrap();
+        assert_eq!(unavailable.status, 404);
+        assert_eq!(unavailable.json()["errcode"], "M_NOT_FOUND");
+        server.set_media_downloads_unavailable(false);
+        assert_eq!(
+            request(server.url(), "GET", path, "", b"").unwrap().body,
+            b"original PNG bytes"
+        );
+        let snapshot = server.snapshot();
+        assert_eq!(snapshot.media_requests["fixture-png"], [true, true, true, false]);
+        assert_eq!(
+            snapshot
+                .media_transactions
+                .iter()
+                .map(|entry| entry.status)
+                .collect::<Vec<_>>(),
+            [200, 200, 404, 200]
+        );
     }
 
     #[test]

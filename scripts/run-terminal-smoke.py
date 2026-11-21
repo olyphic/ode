@@ -34,9 +34,8 @@ class Suite:
 
 
 SUITES = (
-    Suite("demo", SCRIPTS / "smoke-opentui.py"),
-    Suite("login-images", SCRIPTS / "smoke-login.py", ("--images",)),
-    Suite("kitty-images", SCRIPTS / "smoke-kitty-images.py"),
+    Suite("videos", SCRIPTS / "smoke-videos.py"),
+    Suite("video-upload", SCRIPTS / "smoke-video-upload.py"),
 )
 
 
@@ -247,10 +246,12 @@ def main():
     parser.add_argument("--binary", type=Path, default=SCRIPTS.parent / "target/debug/ode")
     parser.add_argument("--artifacts", type=Path, default=SCRIPTS.parent / "target/terminal-smoke-results")
     parser.add_argument("--suite", action="append", choices=[suite.name for suite in SUITES],
-                        help="repeat to select suites; defaults to all three")
+                        help="repeat to select suites; defaults to all remaining media suites")
     parser.add_argument("--timeout", type=float, default=240,
                         help="seconds per suite, followed by bounded interrupt/kill cleanup")
     arguments = parser.parse_args()
+    if not SUITES:
+        parser.error("No Python scenarios remain; use the Rust terminal harness.")
     binary = arguments.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("--binary must name an existing executable")

@@ -19,7 +19,7 @@ import tempfile
 import termios
 import time
 
-SPEC = importlib.util.spec_from_file_location("ode_kitty_smoke", Path(__file__).with_name("smoke-kitty-images.py"))
+SPEC = importlib.util.spec_from_file_location("ode_kitty_smoke", Path(__file__).with_name("smoke-graphics-support.py"))
 graphics = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(graphics)
 login = graphics.login

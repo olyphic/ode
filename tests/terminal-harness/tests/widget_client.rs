@@ -1,4 +1,4 @@
-//! Initial migrations from the Python smoke suite. Run explicitly against a built binary.
+//! Offline widget and sign-in regressions. Run explicitly against a built binary.
 use std::fs;
 use std::time::Duration;
 
@@ -21,7 +21,27 @@ fn sidebar_text(screen: &vt100::Screen) -> String {
         .join("\n")
 }
 
-fn composer(screen: &vt100::Screen) -> Option<String> {
+fn click_sidebar(terminal: &mut Terminal, label: &str) -> Result<()> {
+    let screen = terminal.screen();
+    let (rows, columns) = screen.size();
+    let mut position = None;
+    for row in 0..rows.get() {
+        for column in 0..29.min(columns.get()) {
+            if row_text(screen, row, column, 29.min(columns.get())).starts_with(label) {
+                position = Some((column, row));
+                break;
+            }
+        }
+        if position.is_some() {
+            break;
+        }
+    }
+    terminal.require(position.is_some(), "the requested room/Space is visible in the sidebar")?;
+    let (column, row) = position.unwrap();
+    terminal.click_at(column, row)
+}
+
+fn composer_bounds(screen: &vt100::Screen) -> Option<(u16, u16, u16, u16)> {
     let (rows, columns) = screen.size();
     for top in (0..rows.get()).rev() {
         let row = row_text(screen, top, 0, columns.get());
@@ -40,21 +60,117 @@ fn composer(screen: &vt100::Screen) -> Option<String> {
             if screen.cell(bottom, left).is_some_and(|cell| cell.contents() == "╰") &&
                 screen.cell(bottom, right).is_some_and(|cell| cell.contents() == "╯")
             {
-                return Some(
-                    (top + 1..bottom)
-                        .map(|row| row_text(screen, row, left + 1, right))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
+                return Some((left, right, top, bottom));
             }
         }
     }
     None
 }
 
+fn composer(screen: &vt100::Screen) -> Option<String> {
+    let (left, right, top, bottom) = composer_bounds(screen)?;
+    Some(
+        (top + 1..bottom)
+            .map(|row| row_text(screen, row, left + 1, right))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+fn conversation_row(screen: &vt100::Screen, text: &str) -> Option<u16> {
+    let (left, _, top, _) = composer_bounds(screen)?;
+    let (_, columns) = screen.size();
+    (0..top).find(|row| row_text(screen, *row, left, columns.get()).contains(text))
+}
+
+fn wait_conversation(terminal: &mut Terminal, text: &str) -> Result<()> {
+    terminal.wait("the expected message is painted in the conversation", |screen| {
+        conversation_row(screen, text).is_some()
+    })
+}
+
 fn wait_draft(terminal: &mut Terminal, draft: &str) -> Result<()> {
     terminal.wait("the unsent draft remains inside the composer", |screen| {
         composer(screen).is_some_and(|value| value.contains(draft))
+    })
+}
+
+fn demo(fixture: &Fixture, name: &str) -> Result<Terminal> {
+    let mut terminal = Terminal::spawn(fixture, name, &["--demo"], 120, 40)?;
+    terminal.set_session_timeout(Duration::from_secs(120));
+    terminal.wait_text("OFFLINE DEMO")?;
+    terminal.wait_text("Nothing leaves your machine.")?;
+    Ok(terminal)
+}
+
+fn clear_composer(terminal: &mut Terminal) -> Result<()> {
+    terminal.send(b"\x0a\x1b[F\x15")?;
+    terminal.wait("clearing the composer restores its placeholder", |screen| {
+        composer(screen).is_some_and(|value| value.contains("Write a message…"))
+    })
+}
+
+fn space_disclosure(screen: &vt100::Screen, name: &str, expanded: bool) -> bool {
+    let marker = if expanded { '−' } else { '+' };
+    sidebar_text(screen).lines().any(|line| {
+        line.contains(name) &&
+            line.trim_start_matches(|character: char| {
+                character.is_whitespace() || character == '│'
+            })
+            .starts_with(marker)
+    })
+}
+
+#[derive(Clone)]
+struct EmojiChoice {
+    emoji: String,
+    alias: String,
+    column: u16,
+    row: u16,
+}
+
+fn emoji_choices(screen: &vt100::Screen) -> Vec<EmojiChoice> {
+    let Some((_, _, top, _)) = composer_bounds(screen) else {
+        return vec![];
+    };
+    let (_, columns) = screen.size();
+    let mut choices = Vec::new();
+    for row in top.saturating_sub(8)..top {
+        for column in 0..columns.get() {
+            if screen.cell(row, column).is_none_or(|cell| cell.contents() != ":") {
+                continue;
+            }
+            let mut alias = String::new();
+            for end in column + 1..columns.get() {
+                let value = screen.cell(row, end).map(|cell| cell.contents()).unwrap_or_default();
+                if value == ":" && !alias.is_empty() {
+                    let prefix = row_text(screen, row, 0, column);
+                    if let Some(emoji) =
+                        prefix.split_whitespace().last().filter(|value| !value.is_ascii())
+                    {
+                        choices.push(EmojiChoice { emoji: emoji.to_owned(), alias, column, row });
+                    }
+                    break;
+                }
+                if value.len() == 1 &&
+                    value
+                        .as_bytes()
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_+-".contains(byte))
+                {
+                    alias.push_str(value);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    choices
+}
+
+fn wait_emoji(terminal: &mut Terminal, alias: &str) -> Result<()> {
+    terminal.wait("the expected shortcode is inside the completion popup", |screen| {
+        emoji_choices(screen).iter().any(|choice| choice.alias == alias)
     })
 }
 
@@ -110,6 +226,9 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.resize(82, 28)?;
     wait_draft(&mut terminal, "Rust PTY unsent canary!?")?;
     terminal.resize(120, 40)?;
+    terminal.wait("widening repaints the composer to the new viewport", |screen| {
+        composer_bounds(screen).is_some_and(|(_, right, _, _)| right > 82)
+    })?;
     wait_draft(&mut terminal, "Rust PTY unsent canary!?")?;
     terminal.require(
         !terminal.text().contains("Message queued"),
@@ -135,7 +254,8 @@ fn login_validation_masks_pasted_password_and_saves_no_credentials() -> Result<(
     terminal.click("Continue")?;
     terminal.wait_text("Homeservers need an HTTP or HTTPS URL.")?;
     terminal.set_input("Homeserver", "http://127.0.0.1:9")?;
-    terminal.click("Continue")?;
+    let (column, row) = terminal.locate_last("Continue").expect("Continue is visible");
+    terminal.click_at(column, row.checked_sub(1).expect("primary action has top padding"))?;
     terminal.wait_text("Password")?;
     let text = terminal.text();
     terminal.require(
@@ -172,5 +292,382 @@ fn login_validation_masks_pasted_password_and_saves_no_credentials() -> Result<(
         !fixture.root().join("data/profiles").exists(),
         "a form-only test created saved credential data",
     )?;
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "prebuilt ode; offline unread navigation, native Space rows, and room drafts"]
+fn demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-unread-disclosure")?;
+    terminal.send(b"\x1b[1;4B")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.send(b"\x1b[1;4B")?;
+    wait_conversation(&mut terminal, "Welcome in.")?;
+    terminal.send(b"\x1b[1;4A")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    click_sidebar(&mut terminal, "Design & ideas")?;
+    wait_conversation(&mut terminal, "Welcome in.")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("Sidebar disclosure draft")?;
+    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+    for collapsed in [true, false, true, false] {
+        click_sidebar(&mut terminal, "Workspace")?;
+        terminal.wait("the clicked Space changes its own disclosure state", |screen| {
+            space_disclosure(screen, "Workspace", !collapsed)
+        })?;
+        wait_conversation(&mut terminal, "Welcome in.")?;
+        wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+        let sidebar = sidebar_text(terminal.screen());
+        terminal.require(
+            sidebar.contains("Design & ideas") != collapsed,
+            "Space disclosure failed to hide/show its child room",
+        )?;
+        terminal.require(
+            !sidebar.contains('▶'),
+            "pointer disclosure enabled an unexpected selection triangle",
+        )?;
+    }
+    terminal.send(b"\x00h")?;
+    terminal.wait("keyboard h collapses the selected Space", |screen| {
+        space_disclosure(screen, "Workspace", false)
+    })?;
+    terminal.send(b"l")?;
+    terminal.wait("keyboard l expands the selected Space", |screen| {
+        space_disclosure(screen, "Workspace", true)
+    })?;
+    terminal.send(b"/")?;
+    terminal.paste("Design")?;
+    terminal.wait("slash filters actual sidebar rooms", |screen| {
+        let sidebar = sidebar_text(screen);
+        sidebar.contains("Design & ideas") && !sidebar.contains("Maya Chen")
+    })?;
+    terminal.send(b"\rj\r")?;
+    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+    terminal.send(b"\x00/\x1b")?;
+    terminal.wait("Escape restores all sidebar rooms", |screen| {
+        sidebar_text(screen).contains("Maya Chen")
+    })?;
+    terminal.send(b"\x00")?;
+    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.require(
+        !composer(terminal.screen())
+            .unwrap_or_default()
+            .contains("Sidebar disclosure draft"),
+        "switching rooms leaked another room's draft",
+    )?;
+    click_sidebar(&mut terminal, "Design & ideas")?;
+    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "prebuilt ode; native keyboard/pointer shortcode and mention completion, no sends"]
+fn demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-completion")?;
+    for (prefix, key) in [
+        ("Emoji Tab ", b"\t".as_slice()),
+        ("Emoji Enter ", b"\r".as_slice()),
+    ] {
+        clear_composer(&mut terminal)?;
+        terminal.send(format!("{prefix}:tada").as_bytes())?;
+        wait_emoji(&mut terminal, "tada")?;
+        terminal.send(key)?;
+        wait_draft(&mut terminal, &format!("{prefix}🎉"))?;
+    }
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Emoji arrows :grin")?;
+    terminal.wait("the emoji popup contains two to six named choices", |screen| {
+        (2..=6).contains(&emoji_choices(screen).len())
+    })?;
+    let choices = emoji_choices(terminal.screen());
+    let selected = choices
+        .iter()
+        .enumerate()
+        .find(|(index, choice)| *index > 0 && choice.emoji != choices[0].emoji)
+        .map(|(index, _)| index);
+    terminal.require(selected.is_some(), "the popup has a distinct nonfirst emoji choice")?;
+    let selected = selected.unwrap();
+    for _ in 0..selected {
+        terminal.send(b"\x1b[B")?;
+    }
+    terminal.send(b"\t")?;
+    wait_draft(&mut terminal, &format!("Emoji arrows {}", choices[selected].emoji))?;
+
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Emoji click :tada")?;
+    wait_emoji(&mut terminal, "tada")?;
+    let choice = emoji_choices(terminal.screen())
+        .into_iter()
+        .find(|choice| choice.alias == "tada")
+        .unwrap();
+    terminal.click_at(choice.column, choice.row)?;
+    wait_draft(&mut terminal, "Emoji click 🎉")?;
+
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Emoji Escape :tada")?;
+    wait_emoji(&mut terminal, "tada")?;
+    terminal.send(b"\x1b")?;
+    wait_draft(&mut terminal, "Emoji Escape :tada")?;
+    terminal.wait("Escape dismisses completion without editing the literal", |screen| {
+        emoji_choices(screen).is_empty()
+    })?;
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Emoji typed :thumbsup:")?;
+    wait_draft(&mut terminal, "Emoji typed 👍")?;
+    terminal.require(
+        !composer(terminal.screen()).unwrap_or_default().contains(":thumbsup:"),
+        "typed closing colon left the exact shortcode unconverted",
+    )?;
+
+    for literal in [
+        "`:tada:`",
+        "https://example.org/:tada:",
+        "12:30",
+        r"\:tada:",
+    ] {
+        clear_composer(&mut terminal)?;
+        terminal.send(literal.as_bytes())?;
+        wait_draft(&mut terminal, literal)?;
+        terminal.require(
+            emoji_choices(terminal.screen()).is_empty(),
+            "literal code/URL/time/escaped text opened emoji completion",
+        )?;
+    }
+    clear_composer(&mut terminal)?;
+    terminal.paste("Pasted message :tada: stays literal")?;
+    wait_draft(&mut terminal, "Pasted message :tada: stays literal")?;
+    terminal.require(
+        emoji_choices(terminal.screen()).is_empty(),
+        "pasting a full message triggered an unrelated completion",
+    )?;
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Emoji pasted ")?;
+    terminal.paste(":thumbsup:")?;
+    wait_draft(&mut terminal, "Emoji pasted :thumbsup:")?;
+    wait_emoji(&mut terminal, "thumbsup")?;
+    terminal.send(b"\r")?;
+    wait_draft(&mut terminal, "Emoji pasted 👍")?;
+
+    clear_composer(&mut terminal)?;
+    terminal.send(b"Hello @ma")?;
+    terminal.wait_text("@maya:example.org")?;
+    terminal.send(b"\t")?;
+    wait_draft(&mut terminal, "Hello @maya:example.org")?;
+    for prefix in [
+        "Emoji Tab",
+        "Emoji Enter",
+        "Emoji arrows",
+        "Emoji click",
+        "Emoji Escape",
+        "Emoji typed",
+        "Pasted message",
+        "Emoji pasted",
+        "Hello @maya",
+    ] {
+        terminal.require(
+            conversation_row(terminal.screen(), prefix).is_none(),
+            "completion accidentally submitted a draft into the conversation",
+        )?;
+    }
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "prebuilt ode; local PNG review/cancel/confirmation and offline Send control"]
+fn demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-attachment-review")?;
+    let path = fixture.root().join("attachment-preview-smoke.png");
+    let bytes = include_bytes!("../fixtures/tiny.png");
+    fs::write(&path, bytes)?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("Attachment confirmation draft")?;
+    wait_draft(&mut terminal, "Attachment confirmation draft")?;
+    terminal.send(b"\x0f")?;
+    terminal.wait_text("Attach a file")?;
+    terminal.wait_text("Browse…")?;
+    terminal.paste(&path.to_string_lossy())?;
+    terminal.wait_text("image/png")?;
+    terminal.wait_text("32 × 16")?;
+    terminal.wait_text(&format!("{} B", bytes.len()))?;
+    terminal.wait_text("attachment-preview-smoke.png")?;
+    terminal.pump(Duration::from_millis(200))?;
+    terminal.require(
+        terminal.text().contains("Attach a file") &&
+            !terminal.text().contains("This action needs a Matrix account"),
+        "pasted PNG escaped review or attempted an upload before confirmation",
+    )?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Escape closes attachment review", |screen| {
+        !screen.contents().contains("Attach a file")
+    })?;
+    wait_draft(&mut terminal, "Attachment confirmation draft")?;
+    terminal.send(b"\x0f")?;
+    terminal.wait_text("Attach a file")?;
+    terminal.paste(&path.to_string_lossy())?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("This action needs a Matrix account")?;
+    terminal.require(
+        !terminal.text().contains("Attach a file"),
+        "early Enter left validated attachment review open",
+    )?;
+    wait_draft(&mut terminal, "Attachment confirmation draft")?;
+    terminal.require(
+        conversation_row(terminal.screen(), "Attachment confirmation draft").is_none(),
+        "attachment confirmation submitted its composer draft",
+    )?;
+    clear_composer(&mut terminal)?;
+    terminal.paste("PTY demo message")?;
+    terminal.click("Send")?;
+    terminal.wait_text("Message queued")?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    terminal.require(
+        !composer(terminal.screen())
+            .unwrap_or_default()
+            .contains("PTY demo message"),
+        "the Send button left its sent text in the composer",
+    )?;
+    terminal.quit_cleanly()
+}
+
+fn half_page_number(screen: &vt100::Screen) -> Option<u32> {
+    let text = screen.contents();
+    text.lines()
+        .filter_map(|line| {
+            line.split_once("Half-page fixture line ")?
+                .1
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .min()
+}
+
+#[test]
+#[ignore = "prebuilt ode; native message actions, clipboard, reaction participants, search and paging"]
+fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-message-actions")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("PTY demo message")?;
+    terminal.click("Send")?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("Unsent reaction draft")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.send(b"\x0b")?;
+    terminal.wait_text("r reply")?;
+    terminal.send(b"y")?;
+    terminal.wait_text("Copied message")?;
+    terminal.wait_state("copy emits the selected message through terminal OSC52", |terminal| {
+        terminal.clipboard_matches("PTY demo message")
+    })?;
+    terminal.send(b"r")?;
+    terminal.wait_text("Message · reply")?;
+    terminal.send(b"\x1b")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.send(b"\x0be")?;
+    terminal.wait_text("React to message")?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Escape closes the keyboard reaction picker", |screen| {
+        !screen.contents().contains("React to message")
+    })?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Message actions")?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Escape closes message actions", |screen| {
+        !screen.contents().contains("Message actions")
+    })?;
+    terminal.send(b"\x1b")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.click("PTY demo message")?;
+    terminal.wait_text("React")?;
+    terminal.click("React")?;
+    terminal.wait_text("React to message")?;
+    terminal.paste("tada")?;
+    terminal.wait_text("🎉")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("🎉 1")?;
+    terminal.require(
+        !terminal.text().contains("React to message"),
+        "choosing a reaction left its picker open",
+    )?;
+    let message_row = conversation_row(terminal.screen(), "PTY demo message");
+    let reaction_row = conversation_row(terminal.screen(), "🎉 1");
+    terminal.require(matches!((message_row,reaction_row), (Some(message),Some(reaction)) if reaction > message && reaction-message <=2), "the chosen reaction was not attached to the selected message")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.click("Who reacted")?;
+    terminal.wait_text("@you:example.org")?;
+    terminal.wait_text("includes you")?;
+    let (_, row) = terminal.locate_last("@you:example.org").unwrap();
+    terminal.require(
+        row > 0 &&
+            row_text(terminal.screen(), row - 1, 0, terminal.screen().size().1.get())
+                .contains("You"),
+        "reaction participant Matrix ID was not paired with its display name",
+    )?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Escape closes reaction participants", |screen| {
+        !screen.contents().contains("@you:example.org")
+    })?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.click("🎉 1")?;
+    terminal.wait_text("Reaction removed")?;
+    terminal.require(
+        !terminal.text().contains("🎉 1"),
+        "clicking my existing reaction failed to remove its chip",
+    )?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+
+    terminal.send(b"\x06")?;
+    terminal.paste("no-match-pty-12876")?;
+    terminal.wait_text("No messages match your search.")?;
+    terminal.send(b"\x1b")?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.resize(82, 28)?;
+    terminal.wait_text("Maya Chen")?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.resize(120, 40)?;
+    terminal.wait("widening repaints the conversation composer", |screen| {
+        composer_bounds(screen).is_some_and(|(_, right, _, _)| right > 82)
+    })?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
+    wait_draft(&mut terminal, "Unsent reaction draft")?;
+
+    clear_composer(&mut terminal)?;
+    let tall = (0..160)
+        .map(|line| format!("Half-page fixture line {line:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    terminal.paste(&tall)?;
+    terminal.send(b"\x1b[13;5u")?;
+    wait_conversation(&mut terminal, "Half-page fixture line 159")?;
+    terminal.require(
+        !composer(terminal.screen())
+            .unwrap_or_default()
+            .contains("Half-page fixture line"),
+        "Ctrl+Enter left the multiline message in the composer",
+    )?;
+    terminal.send(b"\x0b")?;
+    terminal.wait_text("Half-page fixture line 000")?;
+    let before = half_page_number(terminal.screen()).unwrap();
+    terminal.send(b"\x04")?;
+    terminal
+        .wait("Ctrl+D jumps multiple rendered rows in the selected tall message", |screen| {
+            half_page_number(screen).is_some_and(|after| after.saturating_sub(before) >= 5)
+        })?;
+    terminal.send(b"\x15")?;
+    terminal.wait_text("Half-page fixture line 000")?;
     terminal.quit_cleanly()
 }

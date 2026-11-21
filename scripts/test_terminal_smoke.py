@@ -52,6 +52,12 @@ raise AssertionError('fixture failed validation: ' + detail)
             self.assertFalse(self.run_fixture(suite, root))
             self.assertEqual(json.loads((root / "logs/fixture.json").read_text())["passed_checks"], [])
 
+    def test_empty_cli_suite_configuration_cannot_report_a_green_run(self):
+        with patch.object(runner, "SUITES", ()), patch.object(sys, "argv", ["smoke-runner"]), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as result:
+                runner.main()
+        self.assertEqual(result.exception.code, 2)
+
     def test_timeout_interrupts_fixture_and_runs_its_cleanup(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -50,11 +50,17 @@ slow uploads, and malformed responses; a real server covers protocol interaction
 that a fake server can accidentally simplify.
 
 The `ode-terminal-harness` Rust workspace member covers accounts, logout/removal,
-recovery, encrypted storage and locking, upload failures/queue progress, and
-selected offline interactions. It uses `portable-pty`, `vt100`, and a small Axum
+recovery, encrypted storage and locking, upload failures/queue progress, offline
+widget interactions, form validation, config discovery/restart, and terminal
+blocking-state restoration. It uses `portable-pty`, `vt100`, and a small Axum
 localhost HTTP fixture; the scenario tests do not depend on the Matrix SDK.
-Python remains for the unmigrated form/file-flag, demo, image/video, receipt,
-avatar, and configuration scenarios. Native credential-store tests remain
+A bounded Kitty inspector decodes real pixels and tracks graphics placements.
+Rust image scenarios cover corrupt-response retry, Blocks colors, original
+viewing, mouse/keyboard zoom and pan, modal cleanup, and offline cache restart.
+Rust also covers live/public read receipts, readers context/filter keyboard
+interactions, receipt/Space avatars, clipping and shared persistent avatar caches.
+Python remains for video playback and video-upload scenarios.
+Native credential-store tests remain
 separate. The initial CI terminal suite runs on Linux.
 
 Build ode once, then run the same bounded Python suites used by the
@@ -64,11 +70,12 @@ Build ode once, then run the same bounded Python suites used by the
 cargo build --locked --bin ode
 python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode"
 # A narrower run while developing:
-python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --suite kitty-images
+python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --suite videos
 ```
 
-The three remaining Python suites cover demo interactions, form validation and
-images, and Kitty image placement. Each has a four-minute
+The two remaining Python CI suites cover videos and video uploads.
+The video-upload checks require `ffmpeg` in PATH; CI installs
+it explicitly. Each suite has a four-minute
 deadline and uses a fresh HOME/XDG tree. The runner saves static check summaries
 and safe traceback locations under `target/terminal-smoke-results`; arbitrary
 terminal output is not retained by this wrapper.
@@ -86,10 +93,21 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test --locked -p ode-terminal-harness --test upload_queue -- --ignored --test-threads=1
 ```
 
-The Python account/storage and upload-queue scenarios were removed after the Rust
+The Python account/storage, upload-queue, demo, form, config, image, read-receipt,
+and Space-avatar scenarios were removed after the Rust
 replacements passed against the built application. The per-assertion mappings are
 in [account/storage coverage](tests/terminal-harness/accounts-storage-coverage.md)
-and [upload coverage](tests/terminal-harness/upload-coverage.md). CI verifies every
+and [upload coverage](tests/terminal-harness/upload-coverage.md),
+[widget/form coverage](tests/terminal-harness/widget-coverage.md), and
+[config discovery coverage](tests/terminal-harness/config-layers-coverage.md).
+The [image coverage map](tests/terminal-harness/images-coverage.md) and
+[graphics inspection](tests/terminal-harness/graphics-coverage.md) describe the
+shared inspector and the native-renderer behavior the assertions allow.
+The [read receipt](tests/terminal-harness/read-receipts-coverage.md) and
+[Space avatar](tests/terminal-harness/space-avatars-coverage.md) maps document
+public/private boundaries, live context interactions, decoded avatar pixels and
+offline cache reuse.
+CI verifies every
 expected ignored test is registered and runs each by exact name; zero-test
 successes fail the job.
 

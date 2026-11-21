@@ -9,14 +9,77 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+pub mod kitty;
 pub mod matrix;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageProtocol {
+    #[default]
+    Blocks,
+    Kitty,
+}
+
+#[derive(Default)]
+pub struct SpawnOptions {
+    /// Exercise platform config discovery instead of passing the fixture's explicit -C.
+    pub discover_config: bool,
+    pub image_protocol: ImageProtocol,
+    /// Explicitly exercise graphics-capable avatar rendering or text-only fallbacks.
+    pub graphics: Option<bool>,
+    /// Emulate terminals that report cell counts but no physical pixel resolution.
+    pub unknown_pixel_size: bool,
+    /// A test-only launcher that retains independent stdin/stdout file descriptions.
+    pub stdio_probe: Option<PathBuf>,
+}
+
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const RAW_OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(8);
+
+/// Discard APC payloads incrementally: native images may contain megabytes of base64,
+/// but neither masking assertions nor sanitized failure artifacts need to retain them.
+/// Ordinary text and escape sequences (including clipboard output) remain inspectable.
+#[derive(Default)]
+struct Capture {
+    escape: bool,
+    apc: bool,
+}
+
+impl Capture {
+    fn append(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        for &byte in bytes {
+            if self.apc {
+                if self.escape && byte == b'\\' {
+                    self.apc = false;
+                    self.escape = false;
+                } else {
+                    self.escape = byte == 0x1b;
+                }
+            } else if self.escape {
+                self.escape = false;
+                if byte == b'_' {
+                    self.apc = true;
+                } else {
+                    output.push(0x1b);
+                    if byte == 0x1b {
+                        self.escape = true;
+                    } else {
+                        output.push(byte);
+                    }
+                }
+            } else if byte == 0x1b {
+                self.escape = true;
+            } else {
+                output.push(byte);
+            }
+        }
+    }
+}
 
 /// No real account metadata, keychain or profile is used by a fixture.
 pub struct Fixture {
@@ -30,6 +93,7 @@ impl Fixture {
         let config = directory.path().join("config/ode/config.toml");
         fs::create_dir_all(config.parent().context("Missing fixture config parent")?)?;
         fs::create_dir_all(directory.path().join("home"))?;
+        fs::create_dir_all(directory.path().join("tmp"))?;
         let mut source = "[settings.security]\nprovider = \"passphrase\"\n\n[dirs]\n".to_owned();
         for name in ["data", "cache", "logs", "downloads"] {
             source.push_str(&format!(
@@ -97,6 +161,7 @@ impl Redactor {
 #[derive(Default)]
 struct Queries {
     tail: Vec<u8>,
+    unknown_pixel_size: bool,
 }
 
 impl Queries {
@@ -122,6 +187,9 @@ impl Queries {
         ];
         let mut found = Vec::new();
         for (request, reply) in requests {
+            if self.unknown_pixel_size && *request == b"\x1b[14t" {
+                continue;
+            }
             for (offset, part) in self.tail.windows(request.len()).enumerate() {
                 if part == *request && offset + request.len() > previous {
                     found.push((offset, reply.clone()));
@@ -145,8 +213,12 @@ pub struct Terminal {
     reader: Option<JoinHandle<()>>,
     parser: vt100::Parser,
     transcript: Zeroizing<Vec<u8>>,
+    capture: Capture,
+    output_bytes: usize,
+    unknown_pixel_size: bool,
     redactor: Redactor,
     queries: Queries,
+    kitty: Option<kitty::Kitty>,
     name: String,
     deadline: Instant,
     artifact: Option<PathBuf>,
@@ -163,6 +235,17 @@ impl Terminal {
         columns: u16,
         rows: u16,
     ) -> Result<Self> {
+        Self::spawn_with_options(fixture, name, arguments, columns, rows, SpawnOptions::default())
+    }
+
+    pub fn spawn_with_options(
+        fixture: &Fixture,
+        name: &str,
+        arguments: &[&str],
+        columns: u16,
+        rows: u16,
+        options: SpawnOptions,
+    ) -> Result<Self> {
         let binary = std::env::var_os("ODE_TEST_BINARY")
             .map(PathBuf::from)
             .context("Set ODE_TEST_BINARY to the absolute path of a prebuilt ode binary")?;
@@ -174,19 +257,39 @@ impl Terminal {
         let pair = portable_pty::native_pty_system().openpty(PtySize {
             rows,
             cols: columns,
-            pixel_width: columns * 8,
-            pixel_height: rows * 16,
+            pixel_width: if options.unknown_pixel_size {
+                0
+            } else {
+                columns * 8
+            },
+            pixel_height: if options.unknown_pixel_size {
+                0
+            } else {
+                rows * 16
+            },
         })?;
         #[cfg(unix)]
         let original_termios =
             format!("{:?}", pair.master.get_termios().context("PTY has no termios snapshot")?);
-        let mut command = CommandBuilder::new(&binary);
+        let mut command = if let Some(launcher) = &options.stdio_probe {
+            if !launcher.is_absolute() || !launcher.is_file() {
+                bail!("The stdio probe must name an existing absolute file");
+            }
+            let mut command = CommandBuilder::new(launcher);
+            command.arg(fixture.root().join("stdio-flags.json"));
+            command.arg(&binary);
+            command
+        } else {
+            CommandBuilder::new(&binary)
+        };
         command.args(arguments);
-        command.arg("-C");
-        command.arg(fixture.root().join("config"));
+        if !options.discover_config {
+            command.arg("-C");
+            command.arg(fixture.root().join("config"));
+        }
         command.cwd(fixture.root());
         command.env_clear();
-        for name in ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"] {
+        for name in ["PATH", "SystemRoot", "WINDIR"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
@@ -200,13 +303,22 @@ impl Terminal {
             ("XDG_DATA_HOME", fixture.root().join("xdg-data")),
             ("XDG_CACHE_HOME", fixture.root().join("xdg-cache")),
             ("XDG_STATE_HOME", fixture.root().join("state")),
+            ("TMPDIR", fixture.root().join("tmp")),
+            ("TEMP", fixture.root().join("tmp")),
+            ("TMP", fixture.root().join("tmp")),
         ] {
             command.env(name, value);
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("LANG", "C.UTF-8");
-        command.env("OPENTUI_IMAGE_PROTOCOL", "blocks");
+        command.env("OPENTUI_IMAGE_PROTOCOL", match options.image_protocol {
+            ImageProtocol::Blocks => "blocks",
+            ImageProtocol::Kitty => "kitty",
+        });
+        if let Some(graphics) = options.graphics {
+            command.env("OPENTUI_GRAPHICS", if graphics { "true" } else { "false" });
+        }
         command.env("SSH_CONNECTION", "192.0.2.1 54231 192.0.2.2 22");
         // Acquire fallible PTY handles before spawning a process that would need cleanup.
         let mut reader = pair.master.try_clone_reader()?;
@@ -237,8 +349,16 @@ impl Terminal {
             reader: Some(reader),
             parser: vt100::Parser::new(rows_nonzero, columns_nonzero, 0),
             transcript: Zeroizing::new(Vec::new()),
+            capture: Capture::default(),
+            output_bytes: 0,
+            unknown_pixel_size: options.unknown_pixel_size,
             redactor: Redactor::default(),
-            queries: Queries::default(),
+            queries: Queries {
+                unknown_pixel_size: options.unknown_pixel_size,
+                ..Default::default()
+            },
+            kitty: (options.image_protocol == ImageProtocol::Kitty)
+                .then(|| kitty::Kitty::new(rows, columns)),
             name: name.into(),
             deadline: Instant::now() + Duration::from_secs(45),
             artifact: None,
@@ -264,8 +384,27 @@ impl Terminal {
     pub fn screen(&self) -> &vt100::Screen {
         self.parser.screen()
     }
+
+    pub fn kitty(&self) -> Option<&kitty::Kitty> {
+        self.kitty.as_ref()
+    }
     pub fn text(&self) -> String {
         self.screen().contents()
+    }
+
+    /// Inspect only the expected synthetic clipboard value, never expose a raw capture.
+    pub fn clipboard_matches(&self, expected: &str) -> bool {
+        let value = base64::engine::general_purpose::STANDARD.encode(expected);
+        [
+            format!("\x1b]52;c;{value}\x07"),
+            format!("\x1b]52;c;{value}\x1b\\"),
+        ]
+        .iter()
+        .any(|command| {
+            self.transcript
+                .windows(command.len())
+                .any(|part| part == command.as_bytes())
+        })
     }
 
     pub fn send(&mut self, bytes: &[u8]) -> Result<()> {
@@ -290,13 +429,29 @@ impl Terminal {
             }
             match self.output.recv_timeout(remaining.min(Duration::from_millis(30))) {
                 Ok(bytes) => {
-                    if self.transcript.len() + bytes.len() > OUTPUT_LIMIT {
+                    if bytes.len() > RAW_OUTPUT_LIMIT - self.output_bytes {
+                        return Err(
+                            self.failure("Terminal raw output exceeded its bounded stream limit")
+                        );
+                    }
+                    self.output_bytes += bytes.len();
+                    self.capture.append(&bytes, &mut self.transcript);
+                    if self.transcript.len() > OUTPUT_LIMIT {
                         return Err(
                             self.failure("Terminal output exceeded the bounded transcript limit")
                         );
                     }
-                    self.transcript.extend_from_slice(&bytes);
                     self.parser.process(&bytes);
+                    let mut graphics_replies = Vec::new();
+                    if let Some(kitty) = &mut self.kitty {
+                        if let Err(error) = kitty.feed(&bytes) {
+                            return Err(self.failure(&format!("Invalid Kitty graphics: {error}")));
+                        }
+                        graphics_replies = kitty.take_replies();
+                    }
+                    for reply in graphics_replies {
+                        self.send(&reply)?;
+                    }
                     let (rows, columns) = self.screen().size();
                     let cursor = self.screen().cursor_position();
                     for reply in self.queries.responses(&bytes, rows.get(), columns.get(), cursor) {
@@ -324,10 +479,27 @@ impl Terminal {
         description: &str,
         predicate: impl Fn(&vt100::Screen) -> bool,
     ) -> Result<()> {
+        self.wait_state_for(duration, description, |terminal| predicate(terminal.screen()))
+    }
+
+    pub fn wait_state(
+        &mut self,
+        description: &str,
+        predicate: impl Fn(&Self) -> bool,
+    ) -> Result<()> {
+        self.wait_state_for(WAIT, description, predicate)
+    }
+
+    pub fn wait_state_for(
+        &mut self,
+        duration: Duration,
+        description: &str,
+        predicate: impl Fn(&Self) -> bool,
+    ) -> Result<()> {
         let until = (Instant::now() + duration).min(self.deadline);
         while Instant::now() < until {
             self.pump(Duration::from_millis(30))?;
-            if predicate(self.screen()) {
+            if predicate(self) {
                 return Ok(());
             }
             if self.child.try_wait()?.is_some() {
@@ -435,13 +607,24 @@ impl Terminal {
         self.master.resize(PtySize {
             rows,
             cols: columns,
-            pixel_width: columns * 8,
-            pixel_height: rows * 16,
+            pixel_width: if self.unknown_pixel_size {
+                0
+            } else {
+                columns * 8
+            },
+            pixel_height: if self.unknown_pixel_size {
+                0
+            } else {
+                rows * 16
+            },
         })?;
         self.parser.screen_mut().set_size(
             NonZeroU16::new(rows).context("Positive rows required")?,
             NonZeroU16::new(columns).context("Positive columns required")?,
         );
+        if let Some(kitty) = &mut self.kitty {
+            kitty.resize(rows, columns);
+        }
         self.pump(Duration::from_millis(150))
     }
 
@@ -534,6 +717,13 @@ impl Drop for Terminal {
             let _ = self.save_artifacts();
         }
         if self.child.try_wait().ok().flatten().is_none() {
+            #[cfg(unix)]
+            if let Some(pid) = self.child.process_id() {
+                // portable-pty establishes an owned session; also reap probe-launched children.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
             let _ = self.child.kill();
             let until = Instant::now() + Duration::from_secs(2);
             while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
@@ -579,5 +769,49 @@ mod tests {
         assert!(queries.responses(b"\x1b[", 24, 80, (0, 0)).is_empty());
         assert_eq!(queries.responses(b"6n", 24, 80, (0, 0)), vec![b"\x1b[1;1R".to_vec()]);
         assert!(queries.responses(b"text", 24, 80, (0, 0)).is_empty());
+    }
+
+    #[test]
+    fn unknown_pixel_geometry_answers_cell_queries_without_fabricating_pixel_resolution() {
+        let mut queries = Queries { unknown_pixel_size: true, ..Default::default() };
+        assert_eq!(queries.responses(b"\x1b[14t\x1b[18t\x1b[6n", 24, 80, (0, 0)), vec![
+            b"\x1b[8;24;80t".to_vec(),
+            b"\x1b[1;1R".to_vec()
+        ]);
+        let mut known = Queries::default();
+        assert_eq!(known.responses(b"\x1b[14t", 24, 80, (0, 0)), vec![b"\x1b[4;384;640t".to_vec()]);
+    }
+
+    #[test]
+    fn graphics_and_clipboard_payloads_are_omitted_from_failure_artifacts() {
+        let output = b"before\x1b_Ga=t,f=100,i=9;synthetic-image-payload\x1b\\between\x1b]52;c;c3ludGhldGljLWNsaXBib2FyZA==\x07after";
+        assert_eq!(Redactor::default().sanitize(output), "beforebetweenafter");
+    }
+
+    #[test]
+    fn capture_omits_graphics_at_every_chunk_boundary_but_preserves_text_and_clipboard() {
+        let stream = b"before\x1b[31mred\x1b[0m\x1b_Ga=t,i=9;image-payload\x1b\\after\x1b]52;c;c3ludGhldGlj\x1b\\";
+        let expected = b"before\x1b[31mred\x1b[0mafter\x1b]52;c;c3ludGhldGlj\x1b\\";
+        for split in 0..=stream.len() {
+            let mut capture = Capture::default();
+            let mut transcript = Vec::new();
+            capture.append(&stream[..split], &mut transcript);
+            capture.append(&stream[split..], &mut transcript);
+            assert_eq!(transcript, expected);
+        }
+    }
+
+    #[test]
+    fn large_chunked_graphics_do_not_consume_retained_transcript_space() {
+        let mut capture = Capture::default();
+        let mut transcript = Vec::new();
+        capture.append(b"before\x1b_Ga=t,i=9;", &mut transcript);
+        let payload = [b'A'; 8192];
+        for _ in 0..1024 {
+            capture.append(&payload, &mut transcript);
+            assert_eq!(transcript, b"before");
+        }
+        capture.append(b"\x1b\\after", &mut transcript);
+        assert_eq!(transcript, b"beforeafter");
     }
 }
