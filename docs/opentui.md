@@ -215,8 +215,15 @@ or when a desktop file picker is unavailable. Browse is included in the default
 `desktop` build; builds without that feature retain path entry.
 
 Attachment review checks the homeserver's upload limit before queuing the file.
-A file above that limit stays in the dialog with its size and the allowed size
-shown. Choose a smaller file to continue.
+ode also limits attachments to **128 MiB** and prepares one file at a time to
+bound memory use. The lower limit applies, including when the server limit is
+unavailable. A file above that limit stays in the dialog with its size and the
+allowed size shown. Choose a smaller file to continue.
+
+After confirmation, the dialog shows **Preparing attachment…** until the file
+enters the durable send queue. Preparation or admission errors retain the path
+and preview so you can retry. Other commands remain usable while preparation
+runs; an overloaded command queue reports an error and preserves unsent drafts.
 
 Queued attachments show **uploading** with a percentage once their transfer
 starts, plus the transferred and total size below the attachment. **Queued**

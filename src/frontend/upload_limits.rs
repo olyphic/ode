@@ -5,6 +5,8 @@ use matrix_sdk::Client;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const UNAVAILABLE: &str = "Could not check this server’s upload limit. Try again when connected.";
+/// File preparation is serialized; this also bounds buffering when server discovery is unavailable.
+pub(super) const MAX_ATTACHMENT_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Unknown/unavailable configuration is an error, not a fabricated limit. Callers may choose to
 /// continue without a limit, but must still check a known limit before adding work to the send queue.
@@ -52,6 +54,19 @@ pub fn check(size: u64, maximum: Option<u64>) -> Result<(), String> {
         },
         _ => Ok(()),
     }
+}
+
+/// The effective limit is the lower of ode's preparation cap and the homeserver's limit.
+pub(super) fn check_attachment(size: u64, maximum: Option<u64>) -> Result<(), String> {
+    check(size, maximum)?;
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "File exceeds ode’s {} attachment limit (file: {}).",
+            binary_size(MAX_ATTACHMENT_BYTES),
+            binary_size(size),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

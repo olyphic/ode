@@ -7,7 +7,7 @@ use super::*;
 fn setup(width: u16, height: u16) -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(width, height, appearance::options());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let view = ViewKey { room: "!emoji:example.org".into(), thread: None };
     ui.select_view(&app, view.clone());
     ui.receive(

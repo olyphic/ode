@@ -28,7 +28,7 @@ fn clip(name: &str, thumbnail: bool) -> VideoAttachment {
 fn setup(video: VideoAttachment) -> (TestApp, ClientUi, UnboundedReceiver<Intent>, String) {
     let app = TestApp::with_options(110, 38, appearance::options());
     let (tx, rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let mut snapshot = super::super::super::demo::snapshot();
     let room = snapshot
         .rooms

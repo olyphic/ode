@@ -29,7 +29,7 @@ fn png() -> Arc<Vec<u8>> {
 fn setup() -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(100, 50, appearance::options());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     ui.receive(
         &app,
         BackendEvent::Snapshot(Snapshot {

@@ -38,7 +38,7 @@ enum Outcome {
 
 /// Owns the recovery actor and every in-flight status/import request for one connected account.
 pub(super) struct Service {
-    tx: mpsc::UnboundedSender<Command>,
+    tx: mpsc::Sender<Command>,
     task: JoinHandle<()>,
 }
 
@@ -50,7 +50,7 @@ impl Drop for Service {
 
 impl Service {
     pub(super) fn start(client: Client, proxy: AppProxy) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(4);
         let task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(15));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -177,11 +177,11 @@ impl Service {
     }
 
     pub(super) fn check(&self) -> Result<(), ()> {
-        self.tx.send(Command::Check(true)).map_err(|_| ())
+        self.tx.try_send(Command::Check(true)).map_err(|_| ())
     }
 
     pub(super) fn recover(&self, key: RecoveryKey) -> Result<(), ()> {
-        self.tx.send(Command::Recover(key)).map_err(|_| ())
+        self.tx.try_send(Command::Recover(key)).map_err(|_| ())
     }
 }
 

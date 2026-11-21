@@ -1,4 +1,6 @@
 //! End-to-end widget interactions against OpenTUI's actual parser and renderer.
+use std::time::Duration;
+
 use opentui::native::Capture;
 use opentui::testing::TestApp;
 
@@ -212,7 +214,7 @@ fn narrow_initial_startup_hides_the_sidebar_before_the_first_resize() {
 fn failed_send_is_kept_when_new_typing_and_room_switches_follow_it() {
     let app = TestApp::with_options(120, 36, appearance::options());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let mut snapshot = super::super::demo::snapshot();
     let studio = ViewKey { room: "!studio:example.org".into(), thread: None };
     ui.select_view(&app, studio.clone());
@@ -236,6 +238,47 @@ fn failed_send_is_kept_when_new_typing_and_room_switches_follow_it() {
     let text = ui.composer.text();
     assert!(text.contains("Failed message"), "failed draft disappeared: {text:?}");
     assert!(text.contains("New typing"), "new typing disappeared: {text:?}");
+}
+
+#[test]
+fn saturated_command_admission_restores_the_draft_and_releases_pending_reactions() {
+    let app = TestApp::with_options(120, 36, appearance::options());
+    let (tx, _rx) = super::super::command_queue::channel();
+    for _ in 0..super::super::command_queue::CAPACITY {
+        tx.send(Intent::Join("queued".into())).unwrap();
+    }
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.clone()), false);
+    let mut snapshot = super::super::demo::snapshot();
+    let studio = ViewKey { room: "!studio:example.org".into(), thread: None };
+    ui.select_view(&app, studio.clone());
+    snapshot.view = Some(studio.clone());
+    snapshot.messages = super::super::demo::messages(&studio.room);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.type_text("Do not lose this draft");
+    app.press("enter");
+    app.advance(Duration::ZERO);
+    assert_eq!(ui.composer.text(), "Do not lose this draft");
+    assert!(ui.model.borrow().pending.is_empty());
+
+    let event = ui
+        .model
+        .borrow()
+        .snapshot
+        .messages
+        .iter()
+        .find_map(|message| message.id.clone())
+        .unwrap();
+    ui.toggle_reaction(&app, &studio, &event, "🎉");
+    app.advance(Duration::ZERO);
+    assert!(ui.model.borrow().pending_reactions.is_empty());
+    assert!(app.render().text().contains("Too many requests"));
+
+    // UI admission completes after a producer releases its model borrow, just like a normal
+    // backend event; overload must not introduce a RefCell re-entrancy panic.
+    let model = ui.model.borrow();
+    ui.emit(&app, Intent::CheckUploadLimit { owner: model.dialog_epoch });
+    drop(model);
+    app.advance(Duration::ZERO);
 }
 
 #[test]
@@ -384,7 +427,7 @@ fn connected_app(
 ) -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(width, height, appearance::options());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@alice:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@alice:example.org", Some(tx.into()), false);
     app.render();
     (app, ui, rx)
 }

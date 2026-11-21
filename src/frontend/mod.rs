@@ -4,6 +4,7 @@ mod appearance;
 mod attachment;
 mod auth_backend;
 mod backend;
+mod command_queue;
 mod commands;
 mod components;
 mod demo;

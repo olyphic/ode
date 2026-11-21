@@ -224,6 +224,7 @@ pub enum Intent {
     Upload {
         view: ViewKey,
         path: String,
+        owner: u64,
     },
     Download {
         view: ViewKey,
@@ -244,6 +245,10 @@ pub enum Intent {
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    UploadPrepared {
+        owner: u64,
+        result: Result<(), String>,
+    },
     AvatarLoaded {
         uri: String,
         result: Result<std::sync::Arc<Vec<u8>>, String>,

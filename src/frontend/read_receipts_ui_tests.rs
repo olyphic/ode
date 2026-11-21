@@ -65,7 +65,7 @@ fn setup(width: u16) -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
     app.session().setup_terminal(Default::default()).unwrap();
     finish_native_setup(&app);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     ui.select_view(&app, target().view);
     ui.receive(
         &app,

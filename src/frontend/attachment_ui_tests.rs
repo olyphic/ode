@@ -36,7 +36,7 @@ impl Drop for Files {
 fn setup() -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(110, 36, appearance::options());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), true);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), true);
     ui.receive(&app, BackendEvent::Snapshot(super::super::super::demo::snapshot()));
     app.render();
     while rx.try_recv().is_ok() {}
@@ -59,7 +59,7 @@ fn complete(ui: &ClientUi, app: &App) {
 fn uploaded(rx: &mut UnboundedReceiver<Intent>) -> Vec<(ViewKey, String)> {
     let mut uploads = vec![];
     while let Ok(intent) = rx.try_recv() {
-        if let Intent::Upload { view, path } = intent {
+        if let Intent::Upload { view, path, .. } = intent {
             uploads.push((view, path));
         }
     }
@@ -309,7 +309,7 @@ fn attachment_shortcut_rejects_unsupported_targets_before_opening_a_picker() {
 fn real_setup() -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(110, 36, appearance::options());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let snapshot = super::super::super::demo::snapshot();
     let room = snapshot
         .rooms
@@ -396,6 +396,9 @@ fn oversized_movie_is_blocked_and_browsing_a_small_replacement_reuses_the_confir
     let uploads = uploaded(&mut rx);
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0].1, small.to_str().unwrap());
+    assert!(ui.model.borrow().dialog == Some(Dialog::Upload));
+    assert!(ui.attachment.borrow().preparing);
+    ui.receive(&app, BackendEvent::UploadPrepared { owner, result: Ok(()) });
     assert!(ui.model.borrow().dialog.is_none());
     assert_eq!(ui.composer.text(), "Keep my draft across attachment validation");
 }
@@ -442,6 +445,7 @@ fn early_confirmation_waits_for_both_results_and_old_limits_cannot_authorize_a_r
             1,
             "only the current owner's checked limit releases explicit confirmation"
         );
+        ui.receive(&app, BackendEvent::UploadPrepared { owner: current_owner, result: Ok(()) });
         assert!(ui.model.borrow().dialog.is_none());
     }
 }
@@ -463,5 +467,69 @@ fn unavailable_server_limit_releases_a_pending_normal_upload_instead_of_hanging(
     let uploads = uploaded(&mut rx);
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0].1, files.image().to_str().unwrap());
+    ui.receive(&app, BackendEvent::UploadPrepared { owner, result: Ok(()) });
     assert!(ui.model.borrow().dialog.is_none());
+}
+
+#[test]
+fn overload_keeps_the_reviewed_attachment_and_reenables_confirmation() {
+    let files = Files::new();
+    let app = TestApp::with_options(110, 36, appearance::options());
+    let (tx, _rx) = super::super::super::command_queue::channel();
+    for _ in 0..super::super::super::command_queue::CAPACITY {
+        tx.send(Intent::Join("queued".into())).unwrap();
+    }
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let snapshot = super::super::super::demo::snapshot();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    ui.select_view(&app, ViewKey { room: "!studio:example.org".into(), thread: None });
+    app.press("ctrl+o");
+    app.advance(Duration::ZERO);
+    assert!(ui.attachment.borrow().limit_checked);
+    let path = files.image();
+    app.paste(path.to_str().unwrap());
+    complete(&ui, &app);
+    app.press("enter");
+    app.advance(Duration::ZERO);
+    assert!(ui.model.borrow().dialog == Some(Dialog::Upload));
+    assert_eq!(ui.modal_input.value(), path.to_str().unwrap());
+    assert!(!ui.attachment.borrow().preparing);
+    assert!(attach_action(&ui).is_focusable());
+    assert!(app.render().text().contains("Too many requests"));
+
+    // A rejection after admission (the ordered upload lane or file preparation) has the same
+    // recovery behavior and never clears a newer attachment dialog.
+    let owner = ui.model.borrow().dialog_epoch;
+    ui.attachment.borrow_mut().preparing = true;
+    ui.receive(&app, BackendEvent::UploadPrepared {
+        owner,
+        result: Err("fixture: preparation failed".into()),
+    });
+    assert!(!ui.attachment.borrow().preparing);
+    assert_eq!(ui.modal_input.value(), path.to_str().unwrap());
+    ui.receive(&app, BackendEvent::UploadPrepared { owner: owner.wrapping_sub(1), result: Ok(()) });
+    assert!(ui.model.borrow().dialog == Some(Dialog::Upload));
+}
+
+#[test]
+fn unknown_server_limit_still_explains_the_local_attachment_cap() {
+    let files = Files::new();
+    let path = files.0.join("large.mov");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(super::super::super::upload_limits::MAX_ATTACHMENT_BYTES + 1)
+        .unwrap();
+    let (app, ui, mut rx) = real_setup();
+    let owner = open_limit_check(&app, &ui, &mut rx);
+    app.paste(path.to_str().unwrap());
+    complete(&ui, &app);
+    ui.receive(&app, BackendEvent::UploadLimit {
+        owner,
+        result: Err("fixture unavailable".into()),
+    });
+    let screen = app.render().text();
+    assert!(screen.contains("ode’s 128 MiB attachment limit"), "{screen}");
+    assert!(!attach_action(&ui).is_focusable());
+    app.press("enter");
+    assert!(uploaded(&mut rx).is_empty());
 }

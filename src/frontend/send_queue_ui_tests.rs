@@ -26,7 +26,7 @@ fn failed() -> MessageItem {
 fn setup() -> (TestApp, ClientUi, UnboundedReceiver<Intent>, ViewKey) {
     let app = TestApp::with_options(120, 36, appearance::options());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let mut snapshot = super::super::super::demo::snapshot();
     let view = ViewKey {
         room: snapshot

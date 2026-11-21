@@ -18,7 +18,7 @@ use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk_crypto::{SasState, format_emojis};
 use opentui::app::{AppProxy, ProxyError};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::model::*;
@@ -41,6 +41,15 @@ use crate::prelude::{
 
 const PAGE_SIZE: usize = 200;
 const METHODS: [VerificationMethod; 1] = [VerificationMethod::SasV1];
+const MAX_COMMAND_TASKS: usize = 8;
+const ORDERED_CAPACITY: usize = 32;
+const UPLOAD_CAPACITY: usize = 4;
+#[cfg(test)]
+#[path = "command_limits_tests.rs"]
+mod command_limits_tests;
+// A blocking read keeps this permit even if its async caller is cancelled. This prevents a new
+// account/backend from starting another preparation while a cancelled read is still finishing.
+static UPLOAD_PREPARATION: Semaphore = Semaphore::const_new(1);
 
 #[cfg(test)]
 #[path = "backend_baseline.rs"]
@@ -48,7 +57,7 @@ mod baseline;
 
 /// Keeps tasks alive for exactly as long as the frontend. Dropping the UI stops polling and commands.
 pub struct Backend {
-    pub tx: mpsc::UnboundedSender<Intent>,
+    pub tx: super::command_queue::IntentSender,
     tasks: Vec<JoinHandle<()>>,
     command: Option<JoinHandle<()>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -90,7 +99,7 @@ struct Selection {
 }
 
 pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: AppProxy) -> Backend {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = super::command_queue::channel();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
     let connection_task = tokio::spawn({
@@ -147,8 +156,9 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
         let media = super::media::Service::start(client.clone(), proxy.clone());
         let mut video = super::video::Service::start(client.clone(), proxy.clone());
         let mut pending = JoinSet::new();
+        let command_slots = Arc::new(Semaphore::new(MAX_COMMAND_TASKS));
         // Preserve click order even when consecutive tag requests have different network latency.
-        let (favorite_tx, mut favorite_rx) = mpsc::unbounded_channel::<(String, bool)>();
+        let (favorite_tx, mut favorite_rx) = mpsc::channel::<(String, bool)>(ORDERED_CAPACITY);
         pending.spawn({
             let client = client.clone();
             let store = store.clone();
@@ -163,7 +173,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                 }
             }
         });
-        let (toggle_tx, mut toggle_rx) = mpsc::unbounded_channel::<(ViewKey, String, String)>();
+        let (toggle_tx, mut toggle_rx) =
+            mpsc::channel::<(ViewKey, String, String)>(ORDERED_CAPACITY);
         pending.spawn({
             let client = client.clone();
             let store = store.clone();
@@ -185,6 +196,25 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                     })
                     .await
                     {
+                        break;
+                    }
+                }
+            }
+        });
+        // Serialize file preparation without holding up sends, queue controls, or navigation.
+        let (upload_tx, mut upload_rx) = mpsc::channel::<(ViewKey, String, u64)>(UPLOAD_CAPACITY);
+        pending.spawn({
+            let client = client.clone();
+            let proxy = proxy.clone();
+            async move {
+                while let Some((view, path, owner)) = upload_rx.recv().await {
+                    let result = std::panic::AssertUnwindSafe(upload(&client, &view, path))
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err("Could not prepare this attachment. Try again.".into())
+                        });
+                    if !deliver(&proxy, BackendEvent::UploadPrepared { owner, result }).await {
                         break;
                     }
                 }
@@ -252,25 +282,48 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             Some(Ok(()))
                         },
                         Intent::ToggleReaction { view, event, emoji } => {
-                            if let Err(error) = toggle_tx.send((view, event, emoji)) {
-                                let (view, event, emoji) = error.0;
+                            if let Err(error) = toggle_tx.try_send((view, event, emoji)) {
+                                let reason = if matches!(error, mpsc::error::TrySendError::Full(_))
+                                {
+                                    super::command_queue::BUSY
+                                } else {
+                                    super::command_queue::CLOSED
+                                };
+                                let (view, event, emoji) = error.into_inner();
                                 deliver(&proxy, BackendEvent::ReactionToggled {
                                     view,
                                     event,
                                     emoji,
-                                    result: Err(
-                                        "Reactions are unavailable. Reconnect and try again."
-                                            .into(),
-                                    ),
+                                    result: Err(reason.into()),
                                 })
                                 .await;
                             }
                             Some(Ok(()))
                         },
                         Intent::Favorite { room, favorite } => {
-                            Some(favorite_tx.send((room, favorite)).map_err(|_| {
-                                "Favorites are unavailable. Reconnect and try again.".into()
+                            Some(favorite_tx.try_send((room, favorite)).map_err(|error| {
+                                if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                                    super::command_queue::BUSY.into()
+                                } else {
+                                    super::command_queue::CLOSED.into()
+                                }
                             }))
+                        },
+                        Intent::Upload { view, path, owner } => {
+                            if let Err(error) = upload_tx.try_send((view, path, owner)) {
+                                let reason = if matches!(error, mpsc::error::TrySendError::Full(_))
+                                {
+                                    "Several attachments are waiting to be prepared. Try again in a moment."
+                                } else {
+                                    super::command_queue::CLOSED
+                                };
+                                deliver(&proxy, BackendEvent::UploadPrepared {
+                                    owner,
+                                    result: Err(reason.into()),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
                         },
                         Intent::LoadImage { room, event, image } => {
                             if let Err(error) =
@@ -360,11 +413,23 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             if settings.tunables.typing_notice_send &&
                                 typing_sent
                                     .get(&view.room)
-                                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
+                                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(3)) &&
+                                let Ok(permit) = command_slots.clone().try_acquire_owned()
                             {
+                                typing_sent
+                                    .retain(|_, last| last.elapsed() < Duration::from_secs(3));
+                                if typing_sent.len() >= ORDERED_CAPACITY &&
+                                    let Some(oldest) = typing_sent
+                                        .iter()
+                                        .min_by_key(|(_, time)| *time)
+                                        .map(|(id, _)| id.clone())
+                                {
+                                    typing_sent.remove(&oldest);
+                                }
                                 typing_sent.insert(view.room.clone(), Instant::now());
                                 let client = client.clone();
                                 pending.spawn(async move {
+                                    let _permit = permit;
                                     if let Ok(room) = room(&client, &view.room) {
                                         let _ = room.typing_notice(true).await;
                                     }
@@ -373,6 +438,20 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             Some(Ok(()))
                         },
                         intent => {
+                            let Ok(permit) = command_slots.clone().try_acquire_owned() else {
+                                if !deliver(
+                                    &proxy,
+                                    super::command_queue::rejection(
+                                        intent,
+                                        super::command_queue::BUSY,
+                                    ),
+                                )
+                                .await
+                                {
+                                    return;
+                                }
+                                continue;
+                            };
                             let nonce = match &intent {
                                 Intent::Send { nonce, .. } => Some(*nonce),
                                 _ => None,
@@ -382,6 +461,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             let settings = settings.clone();
                             let proxy = proxy.clone();
                             let task = pending.spawn(async move {
+                                let _permit = permit;
                                 execute(intent, client, store, settings, proxy).await;
                             });
                             if let Some(nonce) = nonce {
@@ -530,7 +610,11 @@ async fn execute(
                 Err(error) => Err(error),
             }
         },
-        Intent::Upload { view, path } => upload(&client, &view, path).await,
+        Intent::Upload { view, path, owner } => {
+            let result = upload(&client, &view, path).await;
+            deliver(&proxy, BackendEvent::UploadPrepared { owner, result }).await;
+            return;
+        },
         Intent::Download { view, event } => {
             match download(&client, &store, &settings, &view, &event).await {
                 Ok(path) => {
@@ -1585,19 +1669,21 @@ async fn upload(client: &Client, view: &ViewKey, path: String) -> Result<(), Str
     }
     let path = shellexpand::tilde(path.trim()).into_owned();
     let maximum = super::upload_limits::maximum(client).await.ok().flatten();
-    let (name, mime, bytes) = tokio::task::spawn_blocking(move || {
-        let path = std::path::Path::new(&path);
-        let name = path.file_name().ok_or("Choose a file")?.to_string_lossy().into_owned();
-        let size = std::fs::metadata(path).map_err(|error| error.to_string())?.len();
-        super::upload_limits::check(size, maximum)?;
-        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-        super::upload_limits::check(bytes.len() as u64, maximum)?;
-        Ok::<_, String>((name, mime_guess::from_path(path).first_or_octet_stream(), bytes))
+    let preparation = Arc::new(
+        UPLOAD_PREPARATION
+            .acquire()
+            .await
+            .map_err(|_| "Attachments are unavailable")?,
+    );
+    let ((name, mime, bytes), preparation) = tokio::task::spawn_blocking(move || {
+        read_attachment(std::path::Path::new(&path), maximum).map(|value| (value, preparation))
     })
     .await
     .map_err(|error| error.to_string())??;
     let info = attachment_info(&mime, bytes.len())?;
-    let thumbnail = super::video_poster::upload_thumbnail(&bytes, &name, &mime, maximum).await;
+    let thumbnail =
+        super::video_poster::upload_thumbnail(&bytes, &name, &mime, maximum, preparation.clone())
+            .await;
     room.send_queue()
         .send_attachment(
             &name,
@@ -1608,6 +1694,42 @@ async fn upload(client: &Client, view: &ViewKey, path: String) -> Result<(), Str
         .await
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+fn read_attachment(
+    path: &std::path::Path,
+    maximum: Option<u64>,
+) -> Result<(String, mime::Mime, Vec<u8>), String> {
+    use std::io::Read;
+
+    let name = path.file_name().ok_or("Choose a file")?.to_string_lossy().into_owned();
+    if !std::fs::metadata(path).map_err(|error| error.to_string())?.is_file() {
+        return Err("Choose a regular file to attach.".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Refuse a replaced FIFO without blocking a worker indefinitely before its metadata check.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("Choose a regular file to attach.".into());
+    }
+    super::upload_limits::check_attachment(metadata.len(), maximum)?;
+    // Allocate exactly the inspected size. A growing file cannot expand the allocation beyond the
+    // local cap; reject a changed length and let the user review the attachment again.
+    let mut bytes = vec![0; metadata.len() as usize];
+    file.read_exact(&mut bytes)
+        .map_err(|_| "The attachment changed or could not be read. Try again.")?;
+    let mut extra = [0];
+    if file.read(&mut extra).map_err(|error| error.to_string())? != 0 {
+        return Err("The attachment changed while being read. Review it and try again.".into());
+    }
+    Ok((name, mime_guess::from_path(path).first_or_octet_stream(), bytes))
 }
 
 fn attachment_info(

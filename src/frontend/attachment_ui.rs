@@ -15,6 +15,7 @@ pub(super) struct AttachmentState {
     feedback: Option<String>,
     picture: Option<ImageView>,
     confirm_when_ready: bool,
+    preparing: bool,
     limit_checked: bool,
     maximum: Option<u64>,
     view: Option<ViewKey>,
@@ -32,6 +33,7 @@ impl Default for AttachmentState {
             feedback: None,
             picture: None,
             confirm_when_ready: false,
+            preparing: false,
             limit_checked: false,
             maximum: None,
             view: None,
@@ -92,6 +94,7 @@ impl ClientUi {
     }
 
     pub(super) fn clear_attachment(&self) {
+        self.modal_input.focusable(true);
         let mut state = self.attachment.borrow_mut();
         state.generation += 1;
         state.path = None;
@@ -99,6 +102,7 @@ impl ClientUi {
         state.picture = None;
         state.feedback = None;
         state.confirm_when_ready = false;
+        state.preparing = false;
         state.limit_checked = self.demo;
         state.maximum = None;
         state.view = None;
@@ -147,8 +151,33 @@ impl ClientUi {
         }
     }
 
+    pub(super) fn attachment_prepared(&self, app: &App, owner: u64, result: Result<(), String>) {
+        let active = {
+            let model = self.model.borrow();
+            model.dialog == Some(Dialog::Upload) && model.dialog_epoch == owner
+        };
+        if !active {
+            if let Err(error) = result {
+                self.set_status(error);
+            }
+            return;
+        }
+        self.attachment.borrow_mut().preparing = false;
+        match result {
+            Ok(()) => {
+                self.close_dialog(app);
+                self.set_status("Attachment queued");
+            },
+            Err(error) => {
+                self.attachment.borrow_mut().feedback = Some(error);
+                self.render_attachment(app);
+            },
+        }
+    }
+
     pub(super) fn browse_attachment(&self, app: &App) {
-        if self.model.borrow().dialog != Some(Dialog::Upload) {
+        if self.model.borrow().dialog != Some(Dialog::Upload) || self.attachment.borrow().preparing
+        {
             return;
         }
         let (picker, last) = {
@@ -191,6 +220,9 @@ impl ClientUi {
     }
 
     pub(super) fn attachment_path_changed(&self, app: &App) {
+        if self.attachment.borrow().preparing {
+            return;
+        }
         let path = input_path(&self.modal_input.value());
         let generation = {
             let mut state = self.attachment.borrow_mut();
@@ -270,9 +302,10 @@ impl ClientUi {
                     .shrink(0.0),
                 );
                 rows = 3;
-                if let Err(error) =
-                    super::super::upload_limits::check(info.size, self.attachment.borrow().maximum)
-                {
+                if let Err(error) = super::super::upload_limits::check_attachment(
+                    info.size,
+                    self.attachment.borrow().maximum,
+                ) {
                     self.modal_body.add(
                         &Text::new(app, error).fg(theme.error).wrap(WrapMode::Word).shrink(0.0),
                     );
@@ -320,9 +353,12 @@ impl ClientUi {
             rows += 3;
         }
         self.attachment.borrow_mut().rows = rows;
+        let preparing = self.attachment.borrow().preparing;
+        self.modal_input.focusable(!preparing);
+        components::set_action_enabled(app, &self.upload_browse, ActionRole::Secondary, !preparing);
         for (control, role, _) in self.dialog_actions.borrow().iter() {
             if *role == ActionRole::Primary {
-                components::set_action_enabled(app, control, *role, !oversized);
+                components::set_action_enabled(app, control, *role, !oversized && !preparing);
             }
         }
         self.modal_body.visible(rows > 0);
@@ -340,6 +376,9 @@ impl ClientUi {
     }
 
     pub(super) fn submit_attachment(&self, app: &App) {
+        if self.attachment.borrow().preparing {
+            return;
+        }
         if self.model.borrow().dialog != Some(Dialog::Upload) {
             return;
         }
@@ -361,7 +400,7 @@ impl ClientUi {
         };
         match result {
             Some(Ok(info)) => {
-                if super::super::upload_limits::check(info.size, maximum).is_err() {
+                if super::super::upload_limits::check_attachment(info.size, maximum).is_err() {
                     self.attachment.borrow_mut().confirm_when_ready = false;
                     self.render_attachment(app);
                     self.modal_input.focus();
@@ -371,8 +410,18 @@ impl ClientUi {
                     self.attachment.borrow_mut().confirm_when_ready = true;
                     return;
                 }
-                self.emit(app, Intent::Upload { view, path: path.to_string_lossy().into_owned() });
-                self.close_dialog(app);
+                let owner = self.model.borrow().dialog_epoch;
+                self.attachment.borrow_mut().preparing = true;
+                self.attachment.borrow_mut().feedback = Some("Preparing attachment…".into());
+                self.render_attachment(app);
+                self.emit(app, Intent::Upload {
+                    view,
+                    path: path.to_string_lossy().into_owned(),
+                    owner,
+                });
+                if self.demo {
+                    self.close_dialog(app);
+                }
             },
             Some(Err(_)) => {
                 self.attachment.borrow_mut().confirm_when_ready = false;

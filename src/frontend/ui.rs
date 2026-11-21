@@ -15,8 +15,8 @@ use std::rc::Rc;
 use opentui::prelude::*;
 use opentui::widget::WeakWidget;
 use sidebar_list::{SidebarList, SidebarOption, SpaceOption};
-use tokio::sync::mpsc::UnboundedSender;
 
+use super::command_queue::IntentSender;
 use super::video_viewer::VideoViewer;
 use super::{emoji_completion, media, mentions, message_interaction};
 use crate::base::VerifyAction;
@@ -168,7 +168,7 @@ struct PreviewEntry {
 #[derive(Clone)]
 pub(super) struct ClientUi {
     model: Rc<RefCell<Model>>,
-    tx: Option<UnboundedSender<Intent>>,
+    tx: Option<IntentSender>,
     pub(super) composer: Textarea,
     composer_frame: View,
     composer_title: Text,
@@ -238,7 +238,7 @@ fn button(app: &App, label: &str, action: impl Fn(&mut Cx<'_>) + 'static) -> Tex
 }
 
 impl ClientUi {
-    pub fn build(app: &App, user: &str, tx: Option<UnboundedSender<Intent>>, demo: bool) -> Self {
+    pub fn build(app: &App, user: &str, tx: Option<IntentSender>, demo: bool) -> Self {
         let theme = app.theme();
         let room_filter = Input::new(app).placeholder("Search rooms…").height(1);
         let rooms = SidebarList::new(app).grow(1.0);
@@ -1324,6 +1324,9 @@ impl ClientUi {
 
     pub fn receive(&self, app: &App, event: BackendEvent) {
         match event {
+            BackendEvent::UploadPrepared { owner, result } => {
+                self.attachment_prepared(app, owner, result)
+            },
             BackendEvent::AvatarLoaded { uri, result } => self.receive_avatar(app, uri, result),
             BackendEvent::UploadLimit { owner, result } => {
                 self.receive_upload_limit(app, owner, result)
@@ -1376,6 +1379,12 @@ impl ClientUi {
                         } else {
                             "Reaction removed"
                         });
+                    },
+                    Err(error)
+                        if error == super::command_queue::BUSY ||
+                            error == super::command_queue::CLOSED =>
+                    {
+                        self.set_status(error);
                     },
                     Err(_) => {
                         self.set_status("Could not update reaction. Try again.");
@@ -2827,18 +2836,11 @@ impl ClientUi {
     fn emit(&self, app: &App, intent: Intent) {
         if let Some(tx) = &self.tx {
             if let Err(error) = tx.send(intent) {
-                if let Intent::Send { nonce, .. } = error.0 {
-                    self.receive(app, BackendEvent::Sent {
-                        nonce,
-                        result: Err("The Matrix worker stopped. Restart ode to reconnect.".into()),
-                    });
-                } else if matches!(error.0, Intent::Recover(_)) {
-                    self.receive(app, BackendEvent::RecoveryFinished(Err("Worker stopped".into())));
-                } else if matches!(error.0, Intent::Logout) {
-                    self.receive(app, BackendEvent::LogoutFailed);
-                } else {
-                    self.set_status("The Matrix worker stopped. Restart ode to reconnect.");
-                }
+                let ui = self.clone();
+                let event = super::command_queue::rejection(error.intent, error.reason);
+                // A producer may still hold a RefCell borrow or be constructing a dialog. Match
+                // asynchronous backend completion rather than re-entering its UI synchronously.
+                app.defer(move |cx| ui.receive(cx, event));
             }
             return;
         }

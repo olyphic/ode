@@ -29,7 +29,7 @@ fn setup(
         TestApp::with_options(110, 40, appearance::options())
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     ui.receive(
         &app,
         BackendEvent::Snapshot(Snapshot {

@@ -278,17 +278,31 @@ pub(super) async fn upload_thumbnail(
     filename: &str,
     mime: &mime::Mime,
     maximum: Option<u64>,
+    preparation: Arc<tokio::sync::SemaphorePermit<'static>>,
 ) -> Option<matrix_sdk::attachment::Thumbnail> {
     let binary = ffmpeg();
-    upload_thumbnail_with(binary.as_deref(), bytes, filename, mime, maximum).await
+    upload_thumbnail_guarded(binary.as_deref(), bytes, filename, mime, maximum, Some(preparation))
+        .await
 }
 
+#[cfg(test)]
 async fn upload_thumbnail_with(
     binary: Option<&Path>,
     bytes: &[u8],
     filename: &str,
     mime: &mime::Mime,
     maximum: Option<u64>,
+) -> Option<matrix_sdk::attachment::Thumbnail> {
+    upload_thumbnail_guarded(binary, bytes, filename, mime, maximum, None).await
+}
+
+async fn upload_thumbnail_guarded(
+    binary: Option<&Path>,
+    bytes: &[u8],
+    filename: &str,
+    mime: &mime::Mime,
+    maximum: Option<u64>,
+    preparation: Option<Arc<tokio::sync::SemaphorePermit<'static>>>,
 ) -> Option<matrix_sdk::attachment::Thumbnail> {
     if mime.type_() != mime::VIDEO || bytes.is_empty() || bytes.len() > super::video::MAX_FILE_BYTES
     {
@@ -297,10 +311,15 @@ async fn upload_thumbnail_with(
     let binary = binary?;
     let extension = super::video::suffix(filename, Some(mime.as_ref()));
     let bytes = bytes.to_vec();
-    let file = tokio::task::spawn_blocking(move || super::video::private_file(bytes, extension))
-        .await
-        .ok()?
-        .ok()?;
+    let file = tokio::task::spawn_blocking(move || {
+        // Cancelling the async upload cannot free its preparation slot while this owned copy is
+        // still being written. The temporary file cleans itself up if its result is unclaimed.
+        let _preparation = preparation;
+        super::video::private_file(bytes, extension)
+    })
+    .await
+    .ok()?
+    .ok()?;
     // The sender lives across extraction; dropping this future still kills the owned process and
     // releases its input file. No cache/network lookup is involved when preparing an upload.
     let (_keepalive, cancellation) = watch::channel(false);

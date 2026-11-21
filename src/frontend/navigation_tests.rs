@@ -14,7 +14,7 @@ fn demo(width: u16, height: u16) -> (TestApp, ClientUi) {
 fn connected() -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Intent>) {
     let app = TestApp::with_options(100, 34, appearance::options());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let ui = ClientUi::build(&app, "@you:example.org", Some(tx), false);
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
     let mut snapshot = super::super::demo::snapshot();
     snapshot.view = None;
     ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
