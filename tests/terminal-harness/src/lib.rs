@@ -653,6 +653,11 @@ impl Terminal {
 
     pub fn quit_cleanly(&mut self) -> Result<()> {
         self.send(b"\x11")?;
+        self.wait_clean_exit()
+    }
+
+    /// Finish a quit already requested by a scenario, retaining exit/terminal/secret checks.
+    pub fn wait_clean_exit(&mut self) -> Result<()> {
         let until = (Instant::now() + WAIT).min(self.deadline);
         let status = loop {
             self.pump(Duration::from_millis(30))?;

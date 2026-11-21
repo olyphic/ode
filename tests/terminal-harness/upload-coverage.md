@@ -38,3 +38,9 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
 All four Rust scenarios passed against the built application before the Python
 script was removed. The retained-failure scenario also passed its stronger
 attempt-count assertion in a focused rerun.
+
+The multiple-failed-head restart scenario requests graceful quit while a later
+upload response is held. It waits for the finishing-account-requests notice,
+releases that issued response, and checks that dependent message/text requests
+remain unsent until restart. This preserves queue-resumption coverage without
+requiring a clean shutdown to discard an issued authenticated operation.

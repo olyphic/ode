@@ -370,10 +370,19 @@ fn multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart() 
         bodies(&server) == first_expected,
         "the held attachment or queued text reached message send before restart",
     )?;
-    terminal.quit_cleanly()?;
-    drop(terminal);
+    // Graceful exit owns the issued upload until its response settles. Wait until shutdown
+    // has disabled queue admission, then release that response; later event/text work must
+    // remain durable for restart rather than being sent by the retiring client.
+    terminal.send(b"\x11")?;
+    terminal.wait_text("Finishing account requests before exiting")?;
     server.set_upload_gate(None);
     gate.0.release();
+    terminal.wait_clean_exit()?;
+    terminal.require(
+        bodies(&server) == first_expected,
+        "retiring queue sent later message requests before restart",
+    )?;
+    drop(terminal);
     let logins = server.snapshot().logins;
     let mut terminal = launch(&fixture, &server, &credentials, "upload-unblocked-restored", true)?;
     let expected = vec![

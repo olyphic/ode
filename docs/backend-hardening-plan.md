@@ -29,6 +29,7 @@ and upstream iamb at `fbc4700`. Upstream issue and PR status below reflects the
 | Rotated credentials can be lost if startup fails or auth is cancelled before persistence | Mixed lifecycle risk confirmed during Wave 1 review | Give refresh persistence and failure/cancellation cleanup an owner throughout restored-session authentication and worker startup. |
 | Notification filtering misses structured mentions and keywords; disabling message previews suppresses notifications | Inherited | Adapt the post-fork upstream fix, with regression tests. |
 | Timestamp-first message ordering | Inherited | Preserve authoritative timeline order through sync, pagination, and local-echo replacement. |
+| History loading can loop indefinitely on empty pages with a repeated continuation token | Inherited; `run_backwards_until` call is present at fork point `1166654` | Replace the unbounded helper with owned page requests, cancellation checks between pages, and a per-pass budget without inventing end-of-history. |
 | Shared mutable store and periodic room refresh | Inherited | Measure contention and allocation costs; narrow shared state and update only changed projections. |
 | Multiple timeline ingestion paths | Mixed | Replace the inherited sync/cache split and ode's added reconciliation scan with one authoritative timeline update path. |
 | Full snapshot reconstruction every 300 ms and repeated member/reader cloning | New ode debt | Introduce change notifications and cached projections. |
