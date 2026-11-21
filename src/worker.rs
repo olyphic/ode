@@ -1661,10 +1661,11 @@ impl ClientWorker {
             unspawned_receipt_stream: Some(receipt_rx),
             store: None,
         };
+        // Initial/background requests can refresh tokens, so subscribe before starting any of them.
+        worker.setup_persistent_tokens(requester.tx.clone());
         client.event_cache().subscribe().map_err(OdeError::from)?;
         worker.init(store.clone()).await;
         worker.start_sync();
-        worker.setup_persistent_tokens(requester.tx.clone());
         worker.initial_handle = Some(first_sync(&client, &store).await.map_err(OdeError::from)?);
         let handle = tokio::spawn(async move {
             worker.work(rx).await;
