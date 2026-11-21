@@ -22,6 +22,8 @@ enum HeldRequest {
     Members,
     Send,
     Idle,
+    Pagination,
+    StalledPagination,
 }
 
 fn unlock(context: SecretContext) -> Result<Arc<crate::secrets::UnlockedAccount>, SecretError> {
@@ -37,6 +39,7 @@ struct Fixture {
     release_refresh: Arc<Semaphore>,
     send_attempts: Arc<AtomicUsize>,
     logouts: Arc<AtomicUsize>,
+    pagination_attempts: Arc<AtomicUsize>,
     _server: TestTask,
     _directory: tempfile::TempDir,
 }
@@ -49,11 +52,19 @@ impl Fixture {
         let release_refresh = Arc::new(Semaphore::new(0));
         let send_attempts = Arc::new(AtomicUsize::new(0));
         let logouts = Arc::new(AtomicUsize::new(0));
+        let pagination_attempts = Arc::new(AtomicUsize::new(0));
+        let server_pagination = pagination_attempts.clone();
         let server_logouts = logouts.clone();
         let server_release = release_refresh.clone();
         let server_sends = send_attempts.clone();
         let sync_count = Arc::new(AtomicUsize::new(0));
-        let events: Vec<_> = (0..MIN_MSG_LOAD)
+        let initial_events =
+            if matches!(held, HeldRequest::Pagination | HeldRequest::StalledPagination) {
+                1
+            } else {
+                MIN_MSG_LOAD
+            };
+        let events: Vec<_> = (0..initial_events)
             .map(|index| {
                 json!({
                     "type":"m.room.message", "event_id":format!("$teardown-{index}"),
@@ -82,6 +93,7 @@ impl Fixture {
                         let release = server_release.clone();
                         let send_attempts = server_sends.clone();
                         let logouts = server_logouts.clone();
+                        let pagination_attempts = server_pagination.clone();
                         let sync_count = sync_count.clone();
                         let initial = initial.clone();
                         let member = member.clone();
@@ -99,12 +111,15 @@ impl Fixture {
                             let sync = first.starts_with("GET /_matrix/client/v3/sync?");
                             let initial_sync = sync && sync_count.fetch_add(1, Ordering::SeqCst) == 0;
                             let sending = first.starts_with("PUT ") && first.contains("/send/");
+                            let paginating = first.starts_with("GET ") && first.contains("/messages?");
+                            if paginating { pagination_attempts.fetch_add(1,Ordering::SeqCst); }
                             if sending { send_attempts.fetch_add(1, Ordering::SeqCst); }
                             let targeted = match held {
                                 HeldRequest::Sync => sync && !initial_sync,
                                 HeldRequest::Members => first.starts_with("GET ") && first.contains("/members"),
                                 HeldRequest::Send => sending,
-                                HeldRequest::Idle => false,
+                                HeldRequest::Pagination => paginating,
+                                HeldRequest::Idle | HeldRequest::StalledPagination => false,
                             };
                             let (status, body) = if first.starts_with("POST /_matrix/client/v3/logout ") {
                                 logouts.fetch_add(1, Ordering::SeqCst);
@@ -130,7 +145,7 @@ impl Fixture {
                             } else if first.contains("/state/m.room.encryption") {
                                 ("404 Not Found",json!({"errcode":"M_NOT_FOUND","error":"unencrypted fixture"}))
                             } else if first.contains("/messages?") {
-                                ("200 OK",json!({"chunk":[],"start":"earlier"}))
+                                ("200 OK",json!({"chunk":[],"start":"earlier","end":"earlier"}))
                             } else if first.contains("/account/whoami") {
                                 ("200 OK",json!({"user_id":USER,"device_id":"TEARDOWN"}))
                             } else {
@@ -188,6 +203,7 @@ impl Fixture {
             release_refresh,
             send_attempts,
             logouts,
+            pagination_attempts,
             _server: server,
             _directory: directory,
         }
@@ -204,6 +220,7 @@ async fn held_refresh_finishes_after_guard_drop(held: HeldRequest) {
         release_refresh,
         send_attempts,
         logouts: _,
+        pagination_attempts,
         _server,
         _directory,
     } = Fixture::new(held).await;
@@ -284,6 +301,13 @@ async fn held_refresh_finishes_after_guard_drop(held: HeldRequest) {
             "disabled queue must finish only the admitted event's original request and refresh retry"
         );
         assert!(!client.send_queue().is_enabled());
+    }
+    if held == HeldRequest::Pagination {
+        assert_eq!(
+            pagination_attempts.load(Ordering::SeqCst),
+            2,
+            "stop must prevent a third page after the admitted page refresh/retry"
+        );
     }
     // An otherwise retained SDK handle does not retain the profile lease. Its callback is weak.
     assert_eq!(client.whoami().await.unwrap().user_id.as_str(), USER);
@@ -401,6 +425,45 @@ async fn signed_out_command_worker_can_retry_local_cleanup_without_remote_logout
     tokio::time::timeout(Duration::from_secs(5), supervisor.drain())
         .await
         .unwrap();
+    drop(_server);
+    drop(_directory);
+}
+
+#[tokio::test]
+async fn quitting_during_pagination_refresh_stops_before_another_nonprogressing_page() {
+    held_refresh_finishes_after_guard_drop(HeldRequest::Pagination).await;
+}
+
+#[tokio::test]
+async fn empty_repeated_pagination_tokens_cannot_make_worker_shutdown_endless() {
+    let Fixture {
+        client,
+        settings,
+        supervisor,
+        pagination_attempts,
+        context,
+        _server,
+        _directory,
+        ..
+    } = Fixture::new(HeldRequest::StalledPagination).await;
+    let (store, worker) =
+        ClientWorker::spawn_authenticated(client.clone(), settings).await.unwrap();
+    let room = client.get_room(room_id!("!teardown:example.org")).unwrap();
+    let (reached_start, _) =
+        tokio::time::timeout(Duration::from_secs(3), load_older_one(&room, &WorkerStop::default()))
+            .await
+            .expect("nonprogressing pagination must have a bounded pass")
+            .unwrap();
+    assert!(!reached_start, "an empty nonprogressing page is not proof of the start of history");
+    let attempts = pagination_attempts.load(Ordering::SeqCst);
+    assert!(attempts > 0 && attempts <= 16, "per-pass page budget was not respected");
+    drop(worker);
+    drop(store);
+    tokio::time::timeout(Duration::from_secs(3), supervisor.drain())
+        .await
+        .expect("nonprogressing pagination must stop at the current page boundary");
+    assert_eq!(pagination_attempts.load(Ordering::SeqCst), attempts);
+    assert!(unlock(context).is_ok());
     drop(_server);
     drop(_directory);
 }

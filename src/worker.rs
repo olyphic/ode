@@ -340,7 +340,7 @@ async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: 
                 return;
             };
 
-            let res = load_older_one(&room).await;
+            let res = load_older_one(&room, stop).await;
             let mut locked = store.lock().await;
             load_insert(room_id, res, locked.deref_mut(), message_need);
         },
@@ -501,21 +501,45 @@ async fn get_receipts_for_timeline_events(
     msgs
 }
 
-async fn load_older_one(room: &MatrixRoom) -> MessageFetchResult {
+async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchResult {
+    if stop.stopped() {
+        return Ok((false, Vec::new()));
+    }
     // Update cached encryption state. This is a noop if the state is already cached.
     let _ = room.request_encryption_state().await;
+    if stop.stopped() {
+        return Ok((false, Vec::new()));
+    }
 
     let (cache, _drop_handle) = room.event_cache().await.map_err(OdeError::from)?;
-
-    let outcome = cache
-        .pagination()
-        .run_backwards_until(MIN_MSG_LOAD)
-        .await
-        .map_err(OdeError::from)?;
-
-    let msgs = get_receipts_for_timeline_events(room, outcome.events).await;
-
-    Ok((outcome.reached_start, msgs))
+    let mut events = Vec::new();
+    let mut reached_start = false;
+    // SDK run_backwards_until loops internally, including on an empty/nonprogressing page.
+    // Own each page so shutdown can stop before another authenticated request. A bounded pass
+    // also prevents a broken/filtered history endpoint from monopolizing background loading.
+    const MAX_PAGINATION_BATCHES_PER_LOAD: usize = 16;
+    for _ in 0..MAX_PAGINATION_BATCHES_PER_LOAD {
+        if stop.stopped() {
+            break;
+        }
+        let outcome = cache
+            .pagination()
+            .run_backwards_once(MIN_MSG_LOAD)
+            .await
+            .map_err(OdeError::from)?;
+        reached_start = outcome.reached_start;
+        events.extend(outcome.events);
+        if reached_start || events.len() >= MIN_MSG_LOAD as usize {
+            break;
+        }
+    }
+    // Received pages remain in the SDK cache. A retiring view need not begin new decryption or
+    // receipt work; a later connection will rebuild its projection from that durable cache.
+    if stop.stopped() {
+        return Ok((reached_start, Vec::new()));
+    }
+    let msgs = get_receipts_for_timeline_events(room, events).await;
+    Ok((reached_start, msgs))
 }
 
 fn insert_msgs_and_receipts(
@@ -747,7 +771,7 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
                 let Some(permit) = stop.idle(permits.acquire()).await else { return; };
                 if stop.stopped() { return; }
 
-                let (reached_start, msgs) = match load_older_one(room).await {
+                let (reached_start, msgs) = match load_older_one(room, &stop).await {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::warn!(room_id = ?room.room_id(), "failed to paginate cached events: {e}");
