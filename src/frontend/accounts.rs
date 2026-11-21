@@ -321,7 +321,14 @@ impl Accounts {
             .profiles
             .get(profile)
             .and_then(|entry| Some((entry.user_id.clone()?, entry.url.clone())));
-        if expected.is_none() && current.is_none() && state.removed_profiles.contains(profile) {
+        if state.removed_profiles.contains(profile) &&
+            (expected.is_none() || current.as_ref() != expected)
+        {
+            // Cleanup may already have removed the overriding entry before its caller stopped.
+            // The inherited/replaced identity is masked; never delete it as a retry side effect.
+            let drafts = self.drafts.clone();
+            *self = Self::at(self.location.clone(), None)?;
+            self.drafts = drafts;
             return Ok(());
         }
         if expected.is_none() || current.as_ref() != expected {
@@ -1679,5 +1686,25 @@ typing_notice_send = false
         assert_eq!(fs::read_to_string(fixture.path()).unwrap(), changed);
         assert!(!fixture.location().state_path().exists());
         assert!(accounts.entries.is_empty());
+    }
+    #[test]
+    fn removal_retry_after_cleanup_committed_does_not_delete_the_inherited_identity() {
+        let fixture = Fixture::new();
+        let (location, lower, upper) = fixture.layers();
+        let inherited = "[profiles.work]\nuser_id='@other:example.org'\n";
+        fs::write(&lower, inherited).unwrap();
+        fs::write(&upper, "[profiles.work]\nuser_id='@alice:example.org'\n").unwrap();
+        let mut accounts = Accounts::at(location.clone(), None).unwrap();
+        let error = accounts
+            .remove_with_writer("work", |path, source, output| {
+                write_config(path, source, output)?;
+                Err("interrupted after cleanup".into())
+            })
+            .unwrap_err();
+        assert!(error.contains("interrupted after cleanup"));
+        accounts.remove("work").unwrap();
+        assert!(accounts.entries.is_empty());
+        assert_eq!(fs::read_to_string(lower).unwrap(), inherited);
+        assert!(AccountState::read(&location).unwrap().removed_profiles.contains("work"));
     }
 }
