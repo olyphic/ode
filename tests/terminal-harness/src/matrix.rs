@@ -185,6 +185,7 @@ pub struct MatrixSnapshot {
     pub receipt_posts: Vec<HttpRequest>,
     pub requests: Vec<HttpRequest>,
     pub sequence: u64,
+    pub history_events_served: usize,
 }
 
 struct Controls {
@@ -195,6 +196,10 @@ struct Controls {
     logout_failure: bool,
     media_unavailable: bool,
     corrupt_media: BTreeMap<String, Vec<u8>>,
+    sync_delay: Option<Duration>,
+    sync_unavailable: bool,
+    incremental_sync: bool,
+    room_history: BTreeMap<String, Vec<Value>>,
 }
 
 impl Default for Controls {
@@ -207,6 +212,10 @@ impl Default for Controls {
             logout_failure: false,
             media_unavailable: false,
             corrupt_media: BTreeMap::new(),
+            sync_delay: None,
+            sync_unavailable: false,
+            incremental_sync: false,
+            room_history: BTreeMap::new(),
         }
     }
 }
@@ -393,6 +402,31 @@ impl MatrixFixture {
         let mut inner = locked(&self.state);
         let room = inner.options.rooms.get_mut(id).context("Unknown fixture room ID")?;
         room.state = events;
+        Ok(())
+    }
+
+    /// Opt-in baseline controls. Defaults preserve the existing full-sync fixture behavior.
+    pub fn set_sync_delay(&self, delay: Duration) -> Result<()> {
+        anyhow::ensure!(delay <= Duration::from_secs(3), "Fixture sync delay exceeds bound");
+        locked(&self.state).controls.sync_delay = Some(delay);
+        Ok(())
+    }
+
+    pub fn set_sync_unavailable(&self, unavailable: bool) {
+        locked(&self.state).controls.sync_unavailable = unavailable;
+    }
+
+    /// After the initial response, send empty incremental updates for a truly unchanged account.
+    pub fn set_incremental_sync(&self, incremental: bool) {
+        locked(&self.state).controls.incremental_sync = incremental;
+    }
+
+    /// Bounded, newest-first older events, served in requested pages by /messages.
+    pub fn set_room_history(&self, id: &str, events: Vec<Value>) -> Result<()> {
+        check_room_events(&events, 512)?;
+        let mut inner = locked(&self.state);
+        anyhow::ensure!(inner.options.rooms.contains_key(id), "Unknown fixture room ID");
+        inner.controls.room_history.insert(id.to_owned(), events);
         Ok(())
     }
 
@@ -626,9 +660,27 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
         },
     };
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-    if path.ends_with("/sync") && query.contains_key("since") {
-        sleep(Duration::from_millis(200)).await;
-    }
+    let sync_request = path.ends_with("/sync");
+    let (sync_unavailable, incremental_sync) = if sync_request {
+        let (delay, unavailable, incremental) = {
+            let inner = locked(&shared);
+            (
+                inner.controls.sync_delay.unwrap_or_else(|| {
+                    if query.contains_key("since") {
+                        Duration::from_millis(200)
+                    } else {
+                        Duration::ZERO
+                    }
+                }),
+                inner.controls.sync_unavailable,
+                inner.controls.incremental_sync,
+            )
+        };
+        sleep(delay).await;
+        (unavailable, incremental && query.contains_key("since"))
+    } else {
+        (false, false)
+    };
     let (user, authorized) = {
         let inner = locked(&shared);
         (
@@ -792,7 +844,18 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     } else if path.ends_with("/capabilities") {
         result = json!({"capabilities":{}});
     } else if path.ends_with("/sync") {
-        result = sync_snapshot(&mut locked(&shared), &user);
+        if sync_unavailable {
+            status = StatusCode::SERVICE_UNAVAILABLE;
+            result = json!({"errcode":"M_UNKNOWN","error":"Controlled synthetic sync outage"});
+        } else if incremental_sync {
+            let mut inner = locked(&shared);
+            inner.snapshot.sequence += 1;
+            result = json!({"next_batch":format!("s{}",inner.snapshot.sequence),"rooms":{"join":{}},
+                "to_device":{"events":[]},"device_lists":{"changed":[],"left":[]},
+                "device_one_time_keys_count":{"signed_curve25519":50}});
+        } else {
+            result = sync_snapshot(&mut locked(&shared), &user);
+        }
     } else if path.ends_with("/keys/upload") {
         result = json!({"one_time_key_counts":{"signed_curve25519":50}});
     } else if path.ends_with("/keys/query") {
@@ -827,7 +890,26 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
         let inner = locked(&shared);
         result = json!({"chunk":room_id.and_then(|id| inner.options.rooms.get(id)).map(room_members).unwrap_or_default()});
     } else if path.ends_with("/messages") {
-        result = json!({"start":"t0","end":"t0","chunk":[]});
+        let mut inner = locked(&shared);
+        if let Some(history) = room_id.and_then(|id| inner.controls.room_history.get(id)) {
+            let start = query.get("from").map(String::as_str).unwrap_or("t0");
+            let offset = start
+                .strip_prefix("baseline-history-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(history.len());
+            let limit = query
+                .get("limit")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(50)
+                .clamp(1, 512);
+            let end = offset.saturating_add(limit).min(history.len());
+            result = json!({"start":start,"end":(end < history.len()).then(||format!("baseline-history-{end}")),
+                "chunk":history[offset..end]});
+            inner.snapshot.history_events_served += end - offset;
+        } else {
+            result = json!({"start":"t0","end":"t0","chunk":[]});
+        }
     } else if decoded_path.trim_end_matches('/').ends_with("/state/m.room.encryption") {
         status = StatusCode::NOT_FOUND;
         result = json!({"errcode":"M_NOT_FOUND","error":"Synthetic room is not encrypted"});
@@ -955,6 +1037,79 @@ mod tests {
             assert!(Instant::now() < deadline, "fixture condition did not become true");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn live_baseline_controls_preserve_initial_state_then_page_history_and_recover_sync() {
+        let room_id = "!baseline:example.invalid";
+        let server = MatrixFixture::start(MatrixOptions {
+            rooms: BTreeMap::from([(room_id.into(), Room {
+                timeline: vec![json!({"type":"m.room.message","event_id":"$current","content":{"body":"current"}})],
+                ..Default::default()
+            })]),
+            ..Default::default()
+        }).unwrap();
+        let token = login(&server);
+        server.set_sync_delay(Duration::ZERO).unwrap();
+        assert!(server.set_sync_delay(Duration::from_secs(4)).is_err());
+        server.set_incremental_sync(true);
+        server
+            .set_room_history(room_id, vec![
+                json!({"event_id":"$older-1"}),
+                json!({"event_id":"$older-2"}),
+            ])
+            .unwrap();
+        let first = request(server.url(), "GET", "/_matrix/client/v3/sync", &token, b"")
+            .unwrap()
+            .json();
+        assert_eq!(
+            first["rooms"]["join"][room_id]["timeline"]["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let unchanged =
+            request(server.url(), "GET", "/_matrix/client/v3/sync?since=s1", &token, b"")
+                .unwrap()
+                .json();
+        assert!(unchanged["rooms"]["join"].as_object().unwrap().is_empty());
+        server.set_sync_unavailable(true);
+        assert_eq!(
+            request(server.url(), "GET", "/_matrix/client/v3/sync?since=s2", &token, b"")
+                .unwrap()
+                .status,
+            503
+        );
+        server.set_sync_unavailable(false);
+        assert_eq!(
+            request(server.url(), "GET", "/_matrix/client/v3/sync?since=s2", &token, b"")
+                .unwrap()
+                .status,
+            200
+        );
+        let first = request(
+            server.url(),
+            "GET",
+            "/_matrix/client/v3/rooms/%21baseline%3Aexample.invalid/messages?from=t0&limit=1",
+            &token,
+            b"",
+        )
+        .unwrap()
+        .json();
+        assert_eq!(first["chunk"][0]["event_id"], "$older-1");
+        assert_eq!(first["end"], "baseline-history-1");
+        let last = request(server.url(),"GET","/_matrix/client/v3/rooms/%21baseline%3Aexample.invalid/messages?from=baseline-history-1&limit=1",&token,b"").unwrap().json();
+        assert_eq!(last["chunk"][0]["event_id"], "$older-2");
+        assert!(last["end"].is_null());
+        assert_eq!(server.snapshot().history_events_served, 2);
+        assert!(
+            server
+                .snapshot()
+                .requests
+                .iter()
+                .any(|request| request.path.ends_with("/sync") && request.status == 503)
+        );
     }
 
     #[test]

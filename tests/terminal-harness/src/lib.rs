@@ -391,6 +391,16 @@ impl Terminal {
         self.deadline = Instant::now() + duration.min(Duration::from_secs(300));
     }
 
+    /// The owned child only, for opt-in process measurements (never the test runner).
+    pub fn process_id(&self) -> Result<u32> {
+        self.child.process_id().context("Owned terminal child has no process ID")
+    }
+
+    /// Native output activity including graphics; no terminal content or secrets are exposed.
+    pub fn output_bytes(&self) -> usize {
+        self.output_bytes
+    }
+
     pub fn process_exited(&mut self) -> Result<bool> {
         Ok(self.child.try_wait()?.is_some())
     }

@@ -1,0 +1,7 @@
+[
+  {
+    "target": "live_baseline",
+    "name": "live_process_idle_activity_startup_and_reconnect_baseline",
+    "platform": "linux-macos"
+  }
+]
