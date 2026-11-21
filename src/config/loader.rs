@@ -19,7 +19,7 @@ pub(crate) struct ConfigLocation {
 pub(crate) struct LoadedConfig {
     pub config: OdeConfig,
     pub sources: Vec<PathBuf>,
-    /// Configured leaf paths and their winning source, before per-profile inheritance.
+    /// Winning configured leaves and atomic-replacement roots, before profile inheritance.
     pub origins: BTreeMap<String, PathBuf>,
 }
 
@@ -242,11 +242,13 @@ fn load_layer(
     resolve_paths(&mut config, path)?;
     let mut leaves = BTreeMap::new();
     collect_origins(&value, "", path, &mut leaves);
-    // Proxies replace whole definitions, so origins for discarded auth/headers must not linger.
+    // Atomic replacement resets omitted fields too. Keep a root marker, even for an
+    // empty table, so inspection can attribute those resets without inheriting old origins.
     for key in replacement_roots(&value) {
         loaded
             .origins
             .retain(|name, _| name != &key && !name.starts_with(&format!("{key}.")));
+        leaves.insert(key, path.to_owned());
     }
     loaded.origins.extend(leaves);
     loaded.sources.push(path.to_owned());
@@ -332,8 +334,14 @@ fn collect_origins(
             if prefix.is_empty() && name == "include" {
                 continue;
             }
-            let key = if prefix.is_empty() {
+            // HeaderMap lowercases field names; provenance must use its effective spelling.
+            let name = if prefix.ends_with("settings.proxy.headers") {
+                name.to_ascii_lowercase()
+            } else {
                 name.clone()
+            };
+            let key = if prefix.is_empty() {
+                name
             } else {
                 format!("{prefix}.{name}")
             };
@@ -536,6 +544,37 @@ mod tests {
         .values()
         .unwrap();
         assert_eq!(logging.directory, PathBuf::from("/synthetic/$literal/logs"));
+    }
+
+    #[test]
+    fn empty_atomic_overrides_keep_root_markers_and_header_origins_use_effective_case() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("config.toml"),
+            r#"
+            [settings.proxy.headers]
+            X-Secret = "synthetic"
+            [profiles.work]
+            user_id = "@alice:example.org"
+            [profiles.work.settings.proxy]
+            [profiles.work.settings.security]
+            [profiles.work.settings.users."@alice:example.org"]
+            [profiles.work.settings.rooms."!room:example.org"]
+        "#,
+        )
+        .unwrap();
+        let loaded = scope(root.path()).load().unwrap();
+        let source = root.path().join("config.toml");
+        for key in [
+            "profiles.work.settings.proxy",
+            "profiles.work.settings.security",
+            "profiles.work.settings.users.@alice:example.org",
+            "profiles.work.settings.rooms.!room:example.org",
+            "settings.proxy.headers.x-secret",
+        ] {
+            assert_eq!(loaded.origins.get(key), Some(&source), "{key}");
+        }
+        assert!(!loaded.origins.contains_key("settings.proxy.headers.X-Secret"));
     }
 
     #[test]
