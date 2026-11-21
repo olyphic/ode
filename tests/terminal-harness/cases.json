@@ -1,0 +1,132 @@
+[
+  {
+    "target": "widget_client",
+    "name": "demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft",
+    "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "login_validation_masks_pasted_password_and_saves_no_credentials",
+    "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts",
+    "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts",
+    "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message",
+    "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft",
+    "platform": "all"
+  },
+  {
+    "target": "config_layers",
+    "name": "xdg_discovery_preserves_location_and_restores_saved_session",
+    "platform": "linux-macos"
+  },
+  {
+    "target": "terminal_state",
+    "name": "independent_stdio_flags_and_termios_are_restored_after_demo_and_signin",
+    "platform": "unix"
+  },
+  {
+    "target": "graphics_stream",
+    "name": "native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching",
+    "platform": "all"
+  },
+  {
+    "target": "images_blocks",
+    "name": "blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process",
+    "platform": "all"
+  },
+  {
+    "target": "images_kitty",
+    "name": "kitty_image_retry_original_pan_modal_cleanup_and_cached_restore",
+    "platform": "all"
+  },
+  {
+    "target": "read_receipts",
+    "name": "public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft",
+    "platform": "all"
+  },
+  {
+    "target": "read_receipts",
+    "name": "receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache",
+    "platform": "all"
+  },
+  {
+    "target": "read_receipts",
+    "name": "receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba",
+    "platform": "all"
+  },
+  {
+    "target": "space_avatars",
+    "name": "kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart",
+    "platform": "all"
+  },
+  {
+    "target": "space_avatars",
+    "name": "text_space_rows_keep_initials_and_drafts_without_loading_avatar_media",
+    "platform": "all"
+  },
+  {
+    "target": "accounts_storage",
+    "name": "onboarding_and_returning_account_use_native_forms_without_writes",
+    "platform": "all"
+  },
+  {
+    "target": "accounts_storage",
+    "name": "accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts",
+    "platform": "all"
+  },
+  {
+    "target": "accounts_storage",
+    "name": "inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft",
+    "platform": "all"
+  },
+  {
+    "target": "accounts_storage",
+    "name": "recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage",
+    "platform": "all"
+  },
+  {
+    "target": "accounts_storage",
+    "name": "vault_setup_retry_restart_and_process_lock_preserve_private_credentials",
+    "platform": "all"
+  },
+  {
+    "target": "upload_queue",
+    "name": "preflight_limit_blocks_upload_and_send_without_losing_the_draft",
+    "platform": "all"
+  },
+  {
+    "target": "upload_queue",
+    "name": "permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft",
+    "platform": "all"
+  },
+  {
+    "target": "upload_queue",
+    "name": "multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart",
+    "platform": "all"
+  },
+  {
+    "target": "upload_queue",
+    "name": "genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure",
+    "platform": "all"
+  },
+  {
+    "target": "config_layers",
+    "name": "native_override_relative_include_preserves_lower_layers_and_restores_session",
+    "platform": "macos"
+  }
+]
