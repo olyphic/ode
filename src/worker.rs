@@ -395,10 +395,7 @@ async fn pinned_load_one(
     Some(msg)
 }
 
-async fn get_receipts_for_timeline_events(
-    room: &MatrixRoom,
-    events: Vec<TimelineEvent>,
-) -> Vec<MessageAndReceipts> {
+fn decode_timeline_events(room: &MatrixRoom, events: Vec<TimelineEvent>) -> Vec<AnyTimelineEvent> {
     let mut msgs = vec![];
     let mut redecryption_requests = BTreeSet::new();
 
@@ -464,14 +461,7 @@ async fn get_receipts_for_timeline_events(
             },
         };
 
-        let event_id = msg.event_id();
-        let thread = if let Some(root) = any_timeline_event_thread(&msg) {
-            ReceiptThread::Thread(root)
-        } else {
-            ReceiptThread::Main
-        };
-        let receipts = load_public_event_receipts(room, event_id, thread).await;
-        msgs.push((msg, receipts));
+        msgs.push(msg);
     }
 
     if !redecryption_requests.is_empty() {
@@ -488,6 +478,92 @@ async fn get_receipts_for_timeline_events(
     }
 
     msgs
+}
+
+/// A relation inherits the receipt scope of its target, rather than the relation event ID.
+fn timeline_relation_target(event: &AnyTimelineEvent) -> Option<&EventId> {
+    match event {
+        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(
+            MessageLikeEvent::Original(event),
+        )) => Some(&event.content.relates_to.event_id),
+        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
+            MessageLikeEvent::Original(event),
+        )) => {
+            match event.content.relates_to.as_ref() {
+                Some(Relation::Replacement(replacement)) => Some(&replacement.event_id),
+                _ => None,
+            }
+        },
+        _ => None,
+    }
+}
+
+/// Resolve relation chains before receipt lookups. Targets may occur later in a cache snapshot;
+/// a bounded iterative walk with memoization avoids recursion and repeated history traversal.
+fn resolve_timeline_scopes(
+    events: &[AnyTimelineEvent],
+    scopes: &mut HashMap<OwnedEventId, ReceiptThread>,
+) {
+    let mut targets = HashMap::new();
+    for event in events {
+        let id = event.event_id().to_owned();
+        if let Some(root) = any_timeline_event_thread(event) {
+            scopes.insert(id, ReceiptThread::Thread(root));
+        } else if let Some(target) = timeline_relation_target(event) {
+            targets.insert(id, target.to_owned());
+        } else if matches!(event, AnyTimelineEvent::MessageLike(event) if event.is_redacted()) {
+            scopes.entry(id).or_insert(ReceiptThread::Main);
+        } else {
+            scopes.insert(id, ReceiptThread::Main);
+        }
+    }
+    let mut resolved = HashSet::new();
+    for id in targets.keys() {
+        let mut path = Vec::new();
+        let mut visiting = HashSet::new();
+        let mut cursor = id;
+        let scope = loop {
+            if resolved.contains(cursor) || !targets.contains_key(cursor) {
+                break scopes.get(cursor).cloned();
+            }
+            if !visiting.insert(cursor.clone()) {
+                break None;
+            }
+            path.push(cursor.clone());
+            cursor = &targets[cursor];
+        }
+        .or_else(|| scopes.get(id).cloned())
+        .unwrap_or(ReceiptThread::Main);
+        for id in path {
+            scopes.insert(id.clone(), scope.clone());
+            resolved.insert(id);
+        }
+    }
+}
+
+async fn hydrate_timeline_receipts(
+    room: &MatrixRoom,
+    events: Vec<AnyTimelineEvent>,
+    scopes: &mut HashMap<OwnedEventId, ReceiptThread>,
+) -> Vec<MessageAndReceipts> {
+    resolve_timeline_scopes(&events, scopes);
+    let mut messages = Vec::with_capacity(events.len());
+    for event in events {
+        let id = event.event_id();
+        let scope = scopes.get(id).cloned().unwrap_or(ReceiptThread::Main);
+        let receipts = load_public_event_receipts(room, id, scope).await;
+        messages.push((event, receipts));
+    }
+    messages
+}
+
+#[cfg(test)]
+async fn get_receipts_for_timeline_events(
+    room: &MatrixRoom,
+    events: Vec<TimelineEvent>,
+) -> Vec<MessageAndReceipts> {
+    let mut scopes = raw_thread_scopes(&events);
+    hydrate_timeline_receipts(room, decode_timeline_events(room, events), &mut scopes).await
 }
 
 async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchResult {
@@ -539,20 +615,7 @@ fn insert_msgs_and_receipts(
         let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
         let _ = presences.get_or_default(sender);
-        let target = match &msg {
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(
-                MessageLikeEvent::Original(event),
-            )) => Some(&event.content.relates_to.event_id),
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
-                MessageLikeEvent::Original(event),
-            )) => {
-                match event.content.relates_to.as_ref() {
-                    Some(Relation::Replacement(replacement)) => Some(&replacement.event_id),
-                    _ => None,
-                }
-            },
-            _ => None,
-        };
+        let target = timeline_relation_target(&msg);
         let scope = any_timeline_event_thread(&msg)
             .map(ReceiptThread::Thread)
             .or_else(|| target.and_then(|id| info.get_receipt_thread(id)))
@@ -652,9 +715,9 @@ fn load_insert(
     info.fetching = false;
 
     match res {
-        Ok(reached_start) => {
-            info.reached_timeline_start = reached_start;
-
+        Ok(_) => {
+            // Pagination status is published only by the cache observer. A completed page can
+            // predate a limited-sync reset and must not overwrite that newer status.
             // check if more are needed
             let needs: Vec<_> = message_needs
                 .into_iter()
@@ -739,7 +802,7 @@ fn members_insert(
     // else ???
 }
 
-async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: WorkerStop) {
+async fn load_initial_messages(client: Client, stop: WorkerStop) {
     let rooms = client.joined_rooms();
     let mut need_load = vec![];
 
@@ -788,17 +851,13 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
                 let Some(permit) = stop.idle(permits.acquire()).await else { return; };
                 if stop.stopped() { return; }
 
-                let reached_start = match load_older_one(room, &stop).await {
-                    Ok(v) => v,
+                match load_older_one(room, &stop).await {
+                    Ok(_) => {},
                     Err(e) => {
                         tracing::warn!(room_id = ?room.room_id(), "failed to paginate cached events: {e}");
                         return;
                     },
                 };
-
-                let mut locked = store.lock().await;
-                let info = locked.application.rooms.get_or_default(room.room_id().to_owned());
-                info.reached_timeline_start = reached_start;
                 drop(permit);
             }
         })
@@ -859,7 +918,8 @@ pub(crate) async fn project_cached_timeline(
     };
     scopes.extend(raw_thread_scopes(&events));
     hidden.extend(raw_hidden_relations(&events));
-    let messages = get_receipts_for_timeline_events(room, events).await;
+    let messages =
+        hydrate_timeline_receipts(room, decode_timeline_events(room, events), &mut scopes).await;
     let mut remote = RoomInfo::default();
     let mut senders = BTreeMap::new();
     remote.reset_remote_timeline(order);
@@ -893,9 +953,25 @@ async fn append_cached_timeline(
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
-    let scopes = raw_thread_scopes(&events);
+    let mut scopes = raw_thread_scopes(&events);
     let hidden = raw_hidden_relations(&events);
-    let messages = get_receipts_for_timeline_events(room, events).await;
+    let decoded = decode_timeline_events(room, events);
+    {
+        let locked = store.lock().await;
+        if let Some(info) = locked.application.rooms.get(room.room_id()) {
+            for event in &decoded {
+                for id in [Some(event.event_id()), timeline_relation_target(event)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(scope) = info.get_receipt_thread(id) {
+                        scopes.entry(id.to_owned()).or_insert(scope);
+                    }
+                }
+            }
+        }
+    }
+    let messages = hydrate_timeline_receipts(room, decoded, &mut scopes).await;
     let mut locked = store.lock().await;
     let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
     let info = rooms.get_or_default(room.room_id().to_owned());
@@ -2455,13 +2531,8 @@ impl ClientWorker {
         let Some(start) = self.background_start.take() else {
             return;
         };
-        if let Some(store) = self.store.clone() {
-            self.initial_handle = Some(tokio::spawn(load_initial_messages(
-                self.client.clone(),
-                store,
-                self.stop.clone(),
-            )));
-        }
+        self.initial_handle =
+            Some(tokio::spawn(load_initial_messages(self.client.clone(), self.stop.clone())));
         let _ = start.send(());
         self.start_sync();
     }
@@ -2690,7 +2761,10 @@ mod native_lifetime_tests {
         }
         let events = json!([
             {"type":"m.room.message","event_id":"$root","sender":"@sender:example.com","origin_server_ts":10,"content":{"msgtype":"m.text","body":"root"}},
-            {"type":"m.room.message","event_id":"$second","sender":"@sender:example.com","origin_server_ts":20,"content":{"msgtype":"m.text","body":"second"}}
+            {"type":"m.room.message","event_id":"$second","sender":"@sender:example.com","origin_server_ts":20,"content":{"msgtype":"m.text","body":"second"}},
+            {"type":"m.room.message","event_id":"$reply","sender":"@thread-sender:example.com","origin_server_ts":30,"content":{"msgtype":"m.text","body":"reply","m.relates_to":{"rel_type":"m.thread","event_id":"$root","is_falling_back":true}}},
+            {"type":"m.room.message","event_id":"$reply-edit","sender":"@thread-sender:example.com","origin_server_ts":40,"content":{"msgtype":"m.text","body":"* revised","m.new_content":{"msgtype":"m.text","body":"revised"},"m.relates_to":{"rel_type":"m.replace","event_id":"$reply"}}},
+            {"type":"m.reaction","event_id":"$reply-reaction","sender":"@thread-sender:example.com","origin_server_ts":50,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$reply","key":"👍"}}}
         ]);
         responses.send(json!({
             "next_batch":"first", "rooms":{"join":{"!receipts:example.com":{
@@ -2704,7 +2778,10 @@ mod native_lifetime_tests {
                     "@bob:example.com":{"ts":10,"thread_id":"main"},
                     "@carol:example.com":{"ts":10},
                     "@dave:example.com":{"ts":10,"thread_id":"$root"}
-                },"m.read.private":{"@private:example.com":{"ts":10}}}}}]}
+                },"m.read.private":{"@private:example.com":{"ts":10}}},
+                    "$reply-edit":{"m.read":{"@edit-reader:example.com":{"ts":40,"thread_id":"$root"}}},
+                    "$reply-reaction":{"m.read":{"@reaction-reader:example.com":{"ts":50,"thread_id":"$root"}}}
+                }}]}
             }}}
         }).to_string()).unwrap();
         client.sync_once(SyncSettings::default()).await.unwrap();
@@ -2832,6 +2909,15 @@ mod native_lifetime_tests {
             info.user_receipts
                 .values()
                 .all(|users| !users.contains_key(user_id!("@private:example.com")))
+        );
+        let thread = ReceiptThread::Thread(event_id!("$root").to_owned());
+        assert_eq!(
+            info.user_receipts[&thread][user_id!("@edit-reader:example.com")],
+            "$reply-edit"
+        );
+        assert_eq!(
+            info.user_receipts[&thread][user_id!("@reaction-reader:example.com")],
+            "$reply-reaction"
         );
     }
 

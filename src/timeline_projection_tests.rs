@@ -360,3 +360,56 @@ fn redacted_edit_remains_a_hidden_relation_after_projection_replacement() {
     assert!(current.get_message_key(event_id!("$edit")).is_some());
     assert!(current.hidden_relations.contains(event_id!("$edit")));
 }
+
+#[tokio::test]
+async fn stale_page_completion_cannot_overwrite_a_newer_observed_gap_status() {
+    let mut store = crate::tests::mock_store().await;
+    let room = crate::tests::TEST_ROOM1_ID.clone();
+    let info = store.application.rooms.get_mut(&room).unwrap();
+    info.fetching = true;
+    // The observer has published the new gap after an older request reached the old EOF.
+    info.reached_timeline_start = false;
+    load_insert(room.clone(), Ok(true), &mut store, vec![]);
+    let info = store.application.rooms.get(&room).unwrap();
+    assert!(!info.reached_timeline_start);
+    assert!(!info.fetching);
+}
+
+#[test]
+fn receipt_scope_resolution_indexes_targets_before_hydrating_hidden_relations() {
+    let mut reply = event("$reply", 1, "reply");
+    reply["content"]["m.relates_to"] =
+        json!({"rel_type":"m.thread","event_id":"$root","is_falling_back":true});
+    let mut edit = event("$edit", 0, "* revised");
+    edit["content"]["m.new_content"] = json!({"msgtype":"m.text","body":"revised"});
+    edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$reply"});
+    let reaction = json!({"type":"m.reaction","room_id":"!timeline:example.org","event_id":"$reaction","sender":"@sender:example.org","origin_server_ts":0,
+        "content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$edit","key":"👍"}}});
+    // The related event may occur later in a supplied cache batch; lookups cannot rely on the
+    // event's own relation being an m.thread relation, or on timestamp/insertion order.
+    let events = vec![reaction, edit, reply]
+        .into_iter()
+        .map(|event| serde_json::from_value(event).unwrap())
+        .collect::<Vec<_>>();
+    let mut scopes = HashMap::new();
+    resolve_timeline_scopes(&events, &mut scopes);
+    for id in [
+        event_id!("$reply"),
+        event_id!("$edit"),
+        event_id!("$reaction"),
+    ] {
+        assert_eq!(scopes[id], ReceiptThread::Thread(event_id!("$root").to_owned()));
+    }
+}
+
+#[test]
+fn decoded_original_without_relation_overrides_an_older_encrypted_thread_hint() {
+    let events =
+        vec![serde_json::from_value(event("$decrypted", 1, "plain main message")).unwrap()];
+    let mut scopes = HashMap::from([(
+        event_id!("$decrypted").to_owned(),
+        ReceiptThread::Thread(event_id!("$old-hint").to_owned()),
+    )]);
+    resolve_timeline_scopes(&events, &mut scopes);
+    assert_eq!(scopes[event_id!("$decrypted")], ReceiptThread::Main);
+}
