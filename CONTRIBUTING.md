@@ -67,6 +67,17 @@ exact thumbnail pixels and optional-encoder failures.
 Native credential-store tests remain
 separate. The initial CI terminal suite runs on Linux.
 
+The `timeline` terminal target checks server order despite clock skew, live edits
+and redactions, reconnect gaps with overlapping pagination, and local-echo
+reconciliation. Production SDK/model tests additionally cover delayed-key thread
+routing, cache clearing, subscription lag, and receipt projection. These tests
+exercise the ownership boundaries in [the timeline contract](docs/timeline-contract.md).
+
+CI also reproduces both vendored Matrix SDK trees from checksum-pinned published
+archives. See [the patch inventory and rebase workflow](vendor/README.md#reproducing-and-reviewing-the-patches)
+for local verification and the separate behavior regressions required when changing
+SDK patches.
+
 Build ode once, then run the same bounded Rust driver used by the
 `Terminal smoke tests` workflow:
 

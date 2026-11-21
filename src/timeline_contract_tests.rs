@@ -153,6 +153,144 @@ fn message(id: &str, ts: u64, content: Value) -> Value {
 }
 
 #[tokio::test]
+async fn cache_clear_preserves_pending_send_until_its_acknowledged_event_is_projected() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    use matrix_sdk::send_queue::RoomSendQueueUpdate;
+
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "first",
+            vec![message(
+                "$old",
+                20,
+                json!({"msgtype":"m.text","body":"old remote"}),
+            )],
+            true,
+        )
+        .await;
+    fixture.wait_for(|info| info.get_event(event_id!("$old")).is_some()).await;
+    fixture.client.send_queue().set_enabled(false).await;
+    let room = fixture.client.get_room(room_id!("!contract:example.org")).unwrap();
+    let handle = room
+        .send_queue()
+        .send(RoomMessageEventContent::text_plain("pending survives reset").into())
+        .await
+        .unwrap();
+    crate::worker::restore_sendqueue_echoes(&fixture.client, &fixture.store).await;
+    fixture.client.event_cache().clear_all_rooms().await.unwrap();
+    fixture
+        .wait_for(|info| {
+            info.get_event(event_id!("$old")).is_none() && info.get_thread(None).unwrap().len() == 1
+        })
+        .await;
+    {
+        let mut store = fixture.store.lock().await;
+        let info = store.application.rooms.get_mut(room_id!("!contract:example.org")).unwrap();
+        crate::worker::apply_sendqueue_update(
+            user_id!("@local:example.org"),
+            info,
+            RoomSendQueueUpdate::SentEvent {
+                transaction_id: handle.transaction_id().to_owned(),
+                event_id: event_id!("$acknowledged").to_owned(),
+            },
+        );
+        assert_eq!(
+            info.get_thread(None).unwrap().len(),
+            1,
+            "acknowledgement alone must not erase the visible pending card"
+        );
+    }
+    let mut remote =
+        message("$acknowledged", 1, json!({"msgtype":"m.text","body":"pending survives reset"}));
+    remote["sender"] = json!("@local:example.org");
+    // Deliberately omit unsigned.transaction_id: the earlier SentEvent supplies identity.
+    fixture.sync("second", vec![remote], false).await;
+    fixture
+        .wait_for(|info| info.get_event(event_id!("$acknowledged")).is_some())
+        .await;
+    let store = fixture.store.lock().await;
+    let info = &store.application.rooms[room_id!("!contract:example.org")];
+    let messages = info.get_thread(None).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages.keys().next().unwrap().id.to_string(), "$acknowledged");
+    assert!(info.local_send.is_empty());
+}
+
+#[tokio::test]
+async fn lagged_room_subscription_recovers_authoritative_order_then_accepts_more_events() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "initial",
+            vec![message(
+                "$first",
+                1000,
+                json!({"msgtype":"m.text","body":"first"}),
+            )],
+            true,
+        )
+        .await;
+    fixture
+        .wait_for(|info| info.get_event(event_id!("$first")).is_some())
+        .await;
+    let room = fixture.client.get_room(room_id!("!contract:example.org")).unwrap();
+    let (cache, _keep_alive) = room.event_cache().await.unwrap();
+    let (_, mut probe) = cache.subscribe().await.unwrap();
+    // A real room subscriber has capacity 32. Block projection while more than twice
+    // that many SDK updates arrive, proving the underlying stream actually lagged.
+    let held = fixture.store.lock().await;
+    for index in 0..72u64 {
+        fixture
+            .sync(
+                &format!("burst-{index}"),
+                vec![message(
+                    &format!("$burst-{index}"),
+                    100 - index,
+                    json!({"msgtype":"m.text","body":format!("burst {index}")}),
+                )],
+                false,
+            )
+            .await;
+    }
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while cache.events().await.unwrap().len() != 73 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(probe.recv().await, Err(tokio::sync::broadcast::error::RecvError::Lagged(_))));
+    drop(held);
+    fixture.wait_for(|info| info.get_thread(None).unwrap().len() == 73).await;
+    fixture
+        .sync(
+            "after-lag",
+            vec![message(
+                "$last",
+                0,
+                json!({"msgtype":"m.text","body":"after recovery"}),
+            )],
+            false,
+        )
+        .await;
+    fixture.wait_for(|info| info.get_event(event_id!("$last")).is_some()).await;
+    let store = fixture.store.lock().await;
+    let info = &store.application.rooms[room_id!("!contract:example.org")];
+    let actual = info
+        .get_thread(None)
+        .unwrap()
+        .keys()
+        .map(|key| key.id.to_string())
+        .collect::<Vec<_>>();
+    let expected = std::iter::once("$first".to_owned())
+        .chain((0..72).map(|i| format!("$burst-{i}")))
+        .chain(std::iter::once("$last".to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
 async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicating_it() {
     let room = room_id!("!contract:example.org");
     let source =
