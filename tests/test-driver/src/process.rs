@@ -20,6 +20,8 @@ pub struct Limits {
     pub kill_grace: Duration,
     pub output_bytes: usize,
     pub cancel: Arc<AtomicBool>,
+    /// Bounded fixture teardown must still run after the CLI receives an interrupt.
+    pub cleanup: bool,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -29,6 +31,7 @@ impl Default for Limits {
             kill_grace: Duration::from_secs(2),
             output_bytes: 4 * 1024 * 1024,
             cancel: Arc::new(AtomicBool::new(false)),
+            cleanup: false,
         }
     }
 }
@@ -388,6 +391,7 @@ pub fn run(command: &mut Command, limits: &Limits) -> Result<Capture> {
             }
         }
         if stop.is_none() &&
+            !limits.cleanup &&
             (limits.cancel.load(Ordering::Relaxed) || SIGNALLED.load(Ordering::Relaxed))
         {
             stop = Some(Stop::Interrupted);

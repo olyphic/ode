@@ -42,6 +42,20 @@ fn stopped(pid: u32) -> bool {
     }
     false
 }
+
+#[test]
+fn cleanup_ignores_cancellation_but_still_obeys_its_deadline() {
+    let mut cleanup = limits();
+    cleanup.cancel.store(true, Ordering::Relaxed);
+    cleanup.cleanup = true;
+    assert!(capture("pass", None, &cleanup).successful());
+    cleanup.timeout = Duration::from_millis(150);
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("cleaned");
+    let result = capture("graceful", Some(&marker), &cleanup);
+    assert_eq!(result.outcome.stop, Some(Stop::Timeout));
+    assert!(marker.is_file());
+}
 #[test]
 fn artifacts_never_contain_raw_output_tokens_or_unknown_failure_text() {
     let record = terminal::classify(&case(), capture("secret-failure", None, &limits()));

@@ -18,21 +18,38 @@ fn main() -> std::process::ExitCode {
 }
 fn entry() -> Result<bool> {
     let mut arguments = std::env::args_os().skip(1);
-    match arguments.next().as_deref().and_then(|value| value.to_str()) {
+    let command = arguments.next();
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|path| path.parent())
+        .context("No workspace")?
+        .to_path_buf();
+    process::install_interrupt_handlers();
+    match command.as_deref().and_then(|value| value.to_str()) {
+        Some("tuwunel") => return ode_test_driver::tuwunel::entry(arguments.collect(), &workspace),
+        Some("linux-credentials") => {
+            return ode_test_driver::linux_credentials::entry(
+                false,
+                arguments.collect(),
+                &workspace,
+            );
+        },
+        Some("__linux-credentials-session") => {
+            return ode_test_driver::linux_credentials::entry(
+                true,
+                arguments.collect(),
+                &workspace,
+            );
+        },
         Some("--help" | "-h") => {
             println!(
-                "ode-test-driver terminal --binary ABS --artifacts ABS [--cases FILE] [--timeout SECONDS] [--offline]"
+                "ode-test-driver terminal --binary ABS --artifacts ABS [--cases FILE] [--timeout SECONDS] [--offline]\node-test-driver tuwunel [--artifacts ABS] [--test-binary ABS] [-- COMMAND...]\node-test-driver linux-credentials [--artifacts ABS] [--test-binary ABS]"
             );
             return Ok(true);
         },
         Some("terminal") => {},
         _ => bail!("Expected terminal command"),
     }
-    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|path| path.parent())
-        .context("No workspace")?
-        .to_path_buf();
     let mut binary = None;
     let mut artifacts = None;
     let mut inventory = workspace.join("tests/terminal-harness/cases.json");
