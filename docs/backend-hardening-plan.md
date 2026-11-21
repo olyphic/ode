@@ -333,7 +333,8 @@ change, appearance redesign, or lifecycle/timeline refactor.
   missing state is empty, malformed state is a visible error, and writes are
   atomic. The state contains only remembered selection and removed profile names.
 - `[logging]` uses `level`, `max_files`, and `directory`; runtime values are
-  carried in `ApplicationSettings.logging`, independently of profile directories.
+  resolved from `OdeConfig` once before authentication, independently of profile
+  directories; account settings do not carry a duplicate logger configuration.
   Keep the default level `off` and seven retained files. No `dirs.logs`,
   `settings.log_level`, or `settings.max_log_files` fields remain.
 - `[settings.cache_policy]` keeps its table name with ode-owned fields

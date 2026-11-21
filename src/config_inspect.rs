@@ -291,7 +291,7 @@ auth = "Bearer proxy-auth-secret"
 X-Secret = "custom-header-secret"
 [profiles.work]
 user_id = "@alice:example.org"
-url = "https://matrix.example.org/?token=homeserver-query#homeserver-fragment"
+url = "https://matrix.example.org/"
 "#,
         )
         .unwrap();
@@ -304,12 +304,32 @@ url = "https://matrix.example.org/?token=homeserver-query#homeserver-fragment"
                 "proxy-fragment",
                 "proxy-auth-secret",
                 "custom-header-secret",
-                "homeserver-query",
-                "homeserver-fragment",
             ] {
                 assert!(!output.contains(secret), "leaked {secret}");
             }
             assert!(output.contains("[redacted]"));
+        }
+    }
+
+    #[test]
+    fn invalid_secret_bearing_profile_urls_are_rejected_without_echoing_values() {
+        let directory = tempfile::tempdir().unwrap();
+        for url in [
+            "https://private-user:private-password@matrix.example.org/",
+            "https://matrix.example.org/?token=private-query#private-fragment",
+        ] {
+            let source =
+                format!("[profiles.work]\nuser_id = '@alice:example.org'\nurl = '{url}'\n");
+            std::fs::write(directory.path().join("config.toml"), source).unwrap();
+            let error = inspect(directory.path(), ConfigCommand::Check).unwrap_err();
+            for secret in [
+                "private-user",
+                "private-password",
+                "private-query",
+                "private-fragment",
+            ] {
+                assert!(!error.contains(secret), "invalid config error leaked {secret}");
+            }
         }
     }
 

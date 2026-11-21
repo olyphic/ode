@@ -24,7 +24,8 @@ Later values override earlier values; profiles and settings merge.
 Includes are relative to the directory of the file containing them.
 The
 .Fl C
-command-line option uses the exact supplied directory and disables other discovery.
+command-line option uses the exact supplied directory and disables other
+discovery.
 .Fl Fl config Ar FILE
 uses one exact TOML or JSON file and is mutually exclusive with
 .Fl C .
@@ -39,7 +40,8 @@ Use
 .Cm ode config check
 to validate without opening the TUI or unlocking credentials.
 Account editing preserves unrelated TOML fields.
-It updates only the highest-priority existing file, leaving lower files intact.
+It updates only the highest-priority existing file, leaving lower files
+intact.
 Without existing configuration, first sign-in creates the XDG file
 on Linux/macOS,
 or the AppData file on Windows.
@@ -47,9 +49,11 @@ Removed inherited accounts are excluded locally
 without editing their source file.
 Remembered selection and removal masks live in the non-secret
 .Pa ode/account-state.json
-under the platform local-data directory. Explicit config scopes instead keep
+under the platform local-data directory.
+Explicit config scopes instead keep
 .Pa account-state.json
-beside their config file. These values are application state, separate from
+beside their config file.
+These values are application state, separate from
 configured defaults and encrypted credentials.
 .Sh TOP-LEVEL KEYS
 .Bl -tag -width Ds
@@ -59,13 +63,17 @@ A table of named account profiles; see
 .It Sy default_profile
 The configured startup preference.
 .Fl P
-overrides it for one launch. Without either, ode uses the remembered last-used
-account or opens the picker. Account switches do not rewrite this setting.
-A nonexistent explicit or configured profile is an error; an account deliberately
+overrides it for one launch.
+Without either, ode uses the remembered last-used
+account or opens the picker.
+Account switches do not rewrite this setting.
+A nonexistent explicit or configured profile is an error; an account
+deliberately
 removed from the picker is excluded from automatic selection.
 .It Sy include
 A list of additional configuration paths, absolute or relative to the
-configuration directory, supporting shell-variable and home-directory expansion.
+configuration directory, supporting shell-variable and home-directory
+expansion.
 Later includes override earlier values and the main file.
 Directory includes load files ending in
 .Pa .toml
@@ -103,10 +111,13 @@ Passwords and access tokens do not belong in the configuration file.
 Password and browser authentication run through the native sign-in screen.
 Saved tokens and device information are stored separately under the profile's
 data directory.
-Session tokens and private encryption records are encrypted using a per-account
+Session tokens and private encryption records are encrypted using a
+per-account
 key held in the system credential store, or protected by an explicit local
-storage passphrase. Ordinary message and media caches are not encrypted by this
-setting. Logout retains local encryption keys and removes the saved session.
+storage passphrase.
+Ordinary message and media caches are not encrypted by this
+setting.
+Logout retains local encryption keys and removes the saved session.
 .Bd -literal -offset indent
 [profiles.personal]
 user_id = "@user:matrix.org"
@@ -123,7 +134,8 @@ default_markup = "plaintext"
 .It Sy security.provider
 The provider for new account keys:
 .Dq keyring
-(the default; macOS Keychain, Windows Credential Manager, or Linux Secret Service)
+(the default; macOS Keychain, Windows Credential Manager, or Linux Secret
+Service)
 or
 .Dq passphrase
 (an explicitly chosen storage passphrase, entered through the terminal UI).
@@ -131,7 +143,8 @@ Set this under
 .Dq [settings.security]
 or
 .Dq [profiles.NAME.settings.security] .
-An existing account's vault retains its provider. ode never silently falls back
+An existing account's vault retains its provider.
+ode never silently falls back
 to plaintext storage or replaces a missing account key.
 .It Sy default_markup
 Outgoing message interpretation:
@@ -146,7 +159,8 @@ The current view restored during an account switch takes precedence.
 .It Sy request_timeout
 Maximum time per request in seconds; defaults to 120.
 .It Sy sync_retry_delay_ms
-Delay before retrying after the sync loop exits, in milliseconds; defaults to 250.
+Delay before retrying after the sync loop exits, in milliseconds; defaults to
+250.
 This does not delay successful sync requests.
 .It Sy ssl_verify
 Verify server TLS certificates; defaults to true.
@@ -225,7 +239,8 @@ Omitted properties retain ode defaults: 400 MiB total, 20 MiB per entry,
 expiration after 60 days without access, and daily cleanup.
 This also applies when a profile overrides only one property.
 Limits can be exceeded between cleanups.
-Size values use readable units; duration values use units such as s, m, h, and d.
+Size values use readable units; duration values use units such as s, m, h, and
+d.
 Use
 .Dq unlimited
 for size or idle limits, or
@@ -252,7 +267,7 @@ not a profile setting.
 Tracing filter; defaults to
 .Dq off .
 .Ev RUST_LOG
- takes precedence.
+takes precedence.
 .It Sy max_files
 Maximum retained log files; defaults to 7.
 .It Sy directory
@@ -263,8 +278,10 @@ inside the platform cache directory, independently of profile cache overrides.
 .Sh DIRECTORIES
 Directory values support environment variables and
 .Ql ~
-expansion. Relative values resolve against the file declaring them, including
-included files. Loading and inspection do not create directories; runtime
+expansion.
+Relative values resolve against the file declaring them, including
+included files.
+Loading and inspection do not create directories; runtime
 services create them when needed.
 .Bl -tag -width Ds
 .It Sy cache
@@ -289,11 +306,13 @@ The cache directory contains
 .Pa profiles/NAME/sqlite
 for the SDK media store.
 Only encrypted sessions in the data directory are supported.
-Plaintext sessions and legacy configuration-directory session files are not imported.
+Plaintext sessions and legacy configuration-directory session files are not
+imported.
 .Sh APPEARANCE
 Appearance is selected through the native command palette: Auto follows the
 terminal palette, and Light or Dark provide explicit overrides.
-Appearance selection applies to the current session. Unknown or retired
+Appearance selection applies to the current session.
+Unknown or retired
 configuration tables are rejected.
 .Sh SEE ALSO
 .Xr ode 1

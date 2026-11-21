@@ -24,8 +24,6 @@ pub use matrix_sdk::ruma::events::tag::Tags;
 pub use matrix_sdk::ruma::matrix_uri::MatrixId;
 pub use matrix_sdk::ruma::{
     EventId,
-    MatrixToUri,
-    MatrixUri,
     MilliSecondsSinceUnixEpoch,
     OwnedEventId,
     OwnedRoomAliasId,

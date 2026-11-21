@@ -182,11 +182,6 @@ pub fn mock_settings() -> ApplicationSettings {
         },
         tunables: mock_tunables(),
         dirs: mock_dirs(),
-        logging: crate::config::LoggingValues {
-            level: "off".into(),
-            max_files: 7,
-            directory: PathBuf::new(),
-        },
         unlocked: None,
         persistence: None,
     }
