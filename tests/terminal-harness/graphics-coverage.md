@@ -49,6 +49,8 @@ pixels, clipped placements, modal deletion, shared requests and persistent cache
 reuse. Explicit unknown pixel geometry retains the former emulator's strict
 64×64 PNG checks; a known 8×16-cell case checks OpenTUI's downsampled 16×16 RGBA.
 
-Video playback and video thumbnail uploads remain in Python.
-`scripts/smoke-pty-support.py`, `smoke-matrix-support.py`, and
-`smoke-graphics-support.py` retain only their shared fixture helpers.
+[Video playback](videos-coverage.md) and [video uploads](video-uploads-coverage.md)
+now also use this inspector: playback requires changing decoded RGBA content,
+paused pixels/clocks, and native poster restoration; upload checks compare real
+placed pixels with the uploaded PNG. The former Python graphics/Matrix/PTY
+helpers have been retired after their final video consumers reached parity.

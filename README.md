@@ -104,18 +104,17 @@ user_id = "@you:example.org"
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --locked --bin ode
-# Remaining Python video checks require ffmpeg in PATH.
-python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode"
-ODE_TEST_BINARY="$PWD/target/debug/ode" cargo test -p ode-terminal-harness --locked -- --ignored --test-threads=1
+# Terminal video checks require ffmpeg in PATH.
+cargo run -p ode-test-driver --locked -- terminal \
+  --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
 bash scripts/test-tuwunel.sh # requires Docker
 ```
 
 The terminal smoke tests use isolated temporary directories and local synthetic
 Matrix servers. The Tuwunel suite uses a disposable real server and ode's encrypted
 store implementation. Neither requires personal credentials. Rust account,
-storage, upload, widget, config, terminal-cleanup, image, receipt, and Space-avatar
-scenarios run alongside the
-remaining Python media coverage in CI. See
+storage, upload, widget, config, terminal-cleanup, image, receipt, Space-avatar,
+and video scenarios use the same Rust runner locally and in CI. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [PACKAGING.md](PACKAGING.md).
 
 ## License and upstream

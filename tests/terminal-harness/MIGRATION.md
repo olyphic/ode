@@ -33,30 +33,43 @@ Do not remove a scenario merely because a related unit test exists.
   clipping, modal occlusion, shared source/cache reuse across restart, and
   text-only operation without avatar requests. Avatar checks cover both unknown
   and known terminal pixel geometry with real decoded alpha/color assertions.
+- [x] Videos: native MOV/MP4 frames and playback controls, paused previews,
+  generated posters, room detours, fresh-process offline cache reuse, optional
+  encoder failure, external fallback availability and private-file cleanup.
+- [x] Video uploads: exact original bytes and decoded PNG thumbnail pixels,
+  authenticated media/event ordering and matching metadata, no automatic original
+  download, optional-encoder failure and no duplicate uploads or sends.
+- [x] Rust orchestration and all five Python runner safety contracts, plus output
+  limits, cancellation, nonzero/zero-test rejection, exact expected registration,
+  normal-exit detached-child cleanup and reaped-PID reuse protection. Retired the
+  Python wrapper, safety tests and final shared PTY/Matrix/graphics helpers.
 
 Coverage maps: [accounts/storage](accounts-storage-coverage.md),
 [uploads](upload-coverage.md), [widgets/forms](widget-coverage.md),
 [config discovery](config-layers-coverage.md), [images](images-coverage.md),
 [graphics](graphics-coverage.md), [read receipts](read-receipts-coverage.md),
-[Space avatars](space-avatars-coverage.md).
+[Space avatars](space-avatars-coverage.md), [videos](videos-coverage.md),
+[video uploads](video-uploads-coverage.md), [driver safety](../test-driver/README.md).
 
-## Remaining scenarios, in migration order
+## Terminal scenario status
 
-- [ ] Videos (`smoke-videos.py`): real MOV/MP4 frames and keyboard playback,
-  poster generation before Play, large-file cache/restart, optional ffmpeg
-  failure, paused state, external fallback and temporary-file cleanup.
-- [ ] Video uploads (`smoke-video-upload.py`): original/thumbnail uploads,
-  outgoing metadata and ordering, thumbnail reuse and optional-encoder failure.
+All former Python terminal scenarios have passing Rust replacements. The exact
+inventory is `cases.json`: 33 applicable scenarios on macOS and 32 on Linux.
+The one additional macOS case tests native configuration layering. Python remains
+only in the infrastructure/bootstrap work listed below.
 
 Reuse the existing Matrix fixture and Kitty inspector rather than introducing
 new independent fixture stacks. Some media fixtures will need additional
 endpoint responses; assert observed authenticated requests and actual decoded
 pixels so rendering checks cannot pass on labels or stale terminal contents.
 
-## Worktree execution plan
+## Worktree execution record
 
-The next batch has three worker branches and one integration owner. This is a
-plan; creating worktrees and implementing the next batch are separate steps.
+This batch used three worker branches and one integration owner, following the
+ownership and acceptance plan below. The common harness was checkpointed in
+`528685f` and shared video support in `52bed29`; worker commits were integrated
+and verified together before Python retirement. This record describes the split
+for future batches as well.
 
 ### Common base, owned by the integrator
 
@@ -67,7 +80,7 @@ plan; creating worktrees and implementing the next batch are separate steps.
    `tests/terminal-harness/tests/support/video_flow.rs`: checked-in MOV/MP4 paths,
    synthetic message/media setup, sign-in/restore and private playback-file
    checks. Reuse `account_flow`, the Matrix fixture and the Kitty inspector.
-   The Python upload suite currently imports the playback suite; the Rust suites
+   The former Python upload suite imported the playback suite; the Rust suites
    should both import this support module instead of importing one another.
 3. Add only the missing shared capabilities: bounded inspection of uploaded
    fixture bytes/MIME, a controlled child PATH override for an encoder-failure
@@ -88,7 +101,7 @@ Every PTY still gets its own temporary HOME/config/cache/profile and loopback po
 | --- | --- | --- |
 | `video-playback` / `test/video-playback` | `tests/terminal-harness/tests/videos.rs`, `tests/terminal-harness/videos-coverage.md` | Port MOV/MP4 posters and playback; actual decoded frames, advancement/pause/seek/restart/mute controls, modal occlusion, drafts, authenticated downloads, generated-poster room changes and fresh-process cache reuse, encoder-failure fallback, external-action availability without launching it, private-file permissions and cleanup. |
 | `video-uploads` / `test/video-uploads` | `tests/terminal-harness/tests/video_uploads.rs`, `tests/terminal-harness/video-uploads-coverage.md` | Port native attachment confirmation; exact original bytes/MIME, actual decoded PNG and matching outgoing metadata, both required uploads before the referenced event, thumbnail reuse without original download, encoder failure producing one clean video-only event, authentication, no duplicate sends, preserved draft and cleanup. Do not freeze which of video/thumbnail uploads happens first if both orders are valid. |
-| `test-driver` / `test/terminal-driver` | proposed `tests/test-driver/` Rust package and its runner safety tests/docs | Replace Python orchestration responsibilities: bounded output and wall-clock deadlines, interruptions, owned descendant cleanup, sanitized diagnostics, expected-test discovery and exact execution, rejection of empty/zero-test success, child failure propagation. Port all five existing runner safety cases and exercise oversized output explicitly. Provide a proposed CI invocation; leave central workflow edits to the integrator. |
+| `test-driver` / `test/terminal-driver` | `tests/test-driver/` Rust package and its runner safety tests/docs | Replace Python orchestration responsibilities: bounded output and wall-clock deadlines, interruptions, owned descendant cleanup, sanitized diagnostics, expected-test discovery and exact execution, rejection of empty/zero-test success, child failure propagation. Port all five existing runner safety cases and exercise oversized output explicitly. Provide the CI invocation; leave central workflow edits to the integrator. |
 
 The integrator retains ownership of `matrix.rs`, `kitty.rs`, harness `lib.rs`,
 shared support modules, Cargo manifests/lockfile, `.github/workflows/`, central
@@ -136,16 +149,10 @@ the native library it installs.
 
 ## Remaining orchestration
 
-- [ ] Replace `run-terminal-smoke.py` and its safety tests after the final media
-  scenarios move. Preserve hard deadlines, owned-child cleanup (including
-  detached children), secret redaction, nonzero-test checks and bounded output.
 - [ ] Replace embedded Python helpers in the Tuwunel and Linux credential
   drivers with Rust tooling. Actual test assertions are already Rust; retain
   disposable Docker/private Secret Service setup, resource bounds, readiness,
   cleanup and sanitized diagnostics. The Windows native driver is PowerShell.
-- [ ] Remove shared Python `smoke-pty-support.py`, `smoke-matrix-support.py`,
-  and `smoke-graphics-support.py` when their remaining video users
-  have moved. Update local/CI commands with each migrated batch.
 
 OpenTUI installation and archive-verification helpers are a separate,
 repository-wide Python cleanup, not missing test assertion coverage. A Rust
@@ -157,3 +164,10 @@ Run applicable scenarios locally on macOS and Linux while hosted CI is blocked.
 Windows compilation is useful but does not replace native Windows execution.
 The macOS native-config test is platform-specific; the Linux workflow must list
 and run the XDG case, not silently count the macOS case as executed.
+
+Video/driver integration verification: a fresh application build, 553 workspace
+unit/helper tests and all 33 exact terminal scenarios passed locally on macOS.
+All 13 runner safety/unit tests also passed natively in the Linux Docker fixture.
+These Linux checks exercise process orchestration, not the complete Matrix TUI
+suite. Hosted CI execution remains pending; Windows compilation is checked
+separately from native Windows execution.

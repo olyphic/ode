@@ -59,26 +59,28 @@ Rust image scenarios cover corrupt-response retry, Blocks colors, original
 viewing, mouse/keyboard zoom and pan, modal cleanup, and offline cache restart.
 Rust also covers live/public read receipts, readers context/filter keyboard
 interactions, receipt/Space avatars, clipping and shared persistent avatar caches.
-Python remains for video playback and video-upload scenarios.
+Video cases cover native playback controls, persistent posters, upload metadata,
+exact thumbnail pixels and optional-encoder failures.
 Native credential-store tests remain
 separate. The initial CI terminal suite runs on Linux.
 
-Build ode once, then run the same bounded Python suites used by the
+Build ode once, then run the same bounded Rust driver used by the
 `Terminal smoke tests` workflow:
 
 ```sh
 cargo build --locked --bin ode
-python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode"
-# A narrower run while developing:
-python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --suite videos
+cargo run -p ode-test-driver --locked -- terminal \
+  --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
 ```
 
-The two remaining Python CI suites cover videos and video uploads.
-The video-upload checks require `ffmpeg` in PATH; CI installs
-it explicitly. Each suite has a four-minute
-deadline and uses a fresh HOME/XDG tree. The runner saves static check summaries
-and safe traceback locations under `target/terminal-smoke-results`; arbitrary
-terminal output is not retained by this wrapper.
+Video checks require `ffmpeg` in PATH; CI installs it explicitly. The driver
+compiles the harness once, verifies every applicable case in
+`tests/terminal-harness/cases.json`, then runs each by exact name with a four-minute
+deadline and fresh HOME/XDG tree. Zero-test successes, missing expected tests,
+output overflow and failed process cleanup fail the run. JSON summaries contain
+validated case names and static outcomes; arbitrary child diagnostics are not
+printed or retained. See [driver safety and usage](tests/test-driver/README.md).
+Its safety checks run with `cargo test -p ode-test-driver --locked`.
 
 Run the Rust terminal scenarios explicitly (they are ignored during
 ordinary unit-test runs because they launch the application):
@@ -91,10 +93,13 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test --locked -p ode-terminal-harness --test accounts_storage -- --ignored --test-threads=1
 ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test --locked -p ode-terminal-harness --test upload_queue -- --ignored --test-threads=1
+# Focused video work:
+ODE_TEST_BINARY="$PWD/target/debug/ode" \
+  cargo test --locked -p ode-terminal-harness --test videos --test video_uploads -- --ignored --test-threads=1
 ```
 
 The Python account/storage, upload-queue, demo, form, config, image, read-receipt,
-and Space-avatar scenarios were removed after the Rust
+Space-avatar, video and video-upload scenarios were removed after the Rust
 replacements passed against the built application. The per-assertion mappings are
 in [account/storage coverage](tests/terminal-harness/accounts-storage-coverage.md)
 and [upload coverage](tests/terminal-harness/upload-coverage.md),
@@ -107,9 +112,14 @@ The [read receipt](tests/terminal-harness/read-receipts-coverage.md) and
 [Space avatar](tests/terminal-harness/space-avatars-coverage.md) maps document
 public/private boundaries, live context interactions, decoded avatar pixels and
 offline cache reuse.
+The [video playback](tests/terminal-harness/videos-coverage.md) and
+[video upload](tests/terminal-harness/video-uploads-coverage.md) maps include
+dynamically printed checkpoints from the former Python suites.
 CI verifies every
 expected ignored test is registered and runs each by exact name; zero-test
 successes fail the job.
+Add every new ignored terminal scenario to `tests/terminal-harness/cases.json`
+in the same change, with the correct platform applicability.
 
 All terminal fixtures must use isolated configuration, data, cache, and log
 directories and synthetic credentials. They use the passphrase storage provider

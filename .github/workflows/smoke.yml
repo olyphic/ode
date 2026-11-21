@@ -38,68 +38,14 @@ jobs:
       - name: Build application once
         timeout-minutes: 20
         run: cargo build --locked --bin ode
-      - name: Check smoke runner safety and syntax
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_terminal_smoke.py'
-          python3 -m py_compile scripts/run-terminal-smoke.py scripts/smoke-*.py
-      - name: Run synthetic terminal workflows
-        timeout-minutes: 22
-        run: python3 scripts/run-terminal-smoke.py --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
-      - name: Run Rust terminal harness
+      - name: Check Rust runner safety
+        run: cargo test -p ode-test-driver --locked
+      - name: Run Rust terminal workflows
         timeout-minutes: 18
-        env:
-          ODE_TEST_BINARY: ${{ github.workspace }}/target/debug/ode
-          ODE_TEST_ARTIFACTS: ${{ github.workspace }}/target/terminal-artifacts
         run: |
-          set -euo pipefail
-          mkdir -p target/terminal-artifacts
-          previous_target=""
-          cases=(
-            widget_client/demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft
-            widget_client/login_validation_masks_pasted_password_and_saves_no_credentials
-            widget_client/demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts
-            widget_client/demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts
-            widget_client/demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message
-            widget_client/demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft
-            config_layers/xdg_discovery_preserves_location_and_restores_saved_session
-            terminal_state/independent_stdio_flags_and_termios_are_restored_after_demo_and_signin
-            graphics_stream/native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching
-            images_blocks/blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process
-            images_kitty/kitty_image_retry_original_pan_modal_cleanup_and_cached_restore
-            read_receipts/public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft
-            read_receipts/receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache
-            read_receipts/receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba
-            space_avatars/kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
-            space_avatars/text_space_rows_keep_initials_and_drafts_without_loading_avatar_media
-            accounts_storage/onboarding_and_returning_account_use_native_forms_without_writes
-            accounts_storage/accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts
-            accounts_storage/inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft
-            accounts_storage/recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage
-            accounts_storage/vault_setup_retry_restart_and_process_lock_preserve_private_credentials
-            upload_queue/preflight_limit_blocks_upload_and_send_without_losing_the_draft
-            upload_queue/permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft
-            upload_queue/multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart
-            upload_queue/genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure
-          )
-          for specification in "${cases[@]}"; do
-            target="${specification%%/*}"
-            name="${specification#*/}"
-            listing="target/terminal-artifacts/$target-list.txt"
-            if [[ "$target" != "$previous_target" ]]; then
-              timeout 180s cargo test -p ode-terminal-harness --locked --test "$target" -- --ignored --list --format terse > "$listing"
-              previous_target="$target"
-            fi
-            if ! grep -Fxq "$name: test" "$listing"; then
-              echo "Expected ignored terminal regression is missing: $target/$name" >&2
-              exit 1
-            fi
-            log="target/terminal-artifacts/$target-$name.log"
-            timeout 240s cargo test -p ode-terminal-harness --locked --test "$target" "$name" -- --ignored --exact --test-threads=1 | tee "$log"
-            if ! grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$log"; then
-              echo "The exact terminal regression did not report one passing test." >&2
-              exit 1
-            fi
-          done
+          cargo run -p ode-test-driver --locked -- terminal \
+            --binary "$PWD/target/debug/ode" \
+            --artifacts "$PWD/target/terminal-smoke-results"
       - name: Retain sanitized failure summaries
         if: failure()
         uses: actions/upload-artifact@v4
@@ -107,7 +53,7 @@ jobs:
           name: terminal-smoke-summaries
           path: |
             target/terminal-smoke-results/*.json
-            target/terminal-artifacts/**/screen.txt
-            target/terminal-artifacts/**/transcript.txt
+            target/terminal-smoke-results/captures/**/screen.txt
+            target/terminal-smoke-results/captures/**/transcript.txt
           if-no-files-found: ignore
           retention-days: 7

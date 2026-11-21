@@ -1,7 +1,7 @@
 # Video playback terminal migration
 
 `tests/videos.rs` ports all sixteen PASS checkpoints emitted by
-`scripts/smoke-videos.py`, including both branches of its dynamic inline-preview
+the former `scripts/smoke-videos.py`, including both branches of its dynamic inline-preview
 checkpoint. Tests run the fixed production binary in isolated passphrase profiles
 against authenticated synthetic Matrix media. The checked-in eight-second MOV/MP4
 clips contain H.264 video and AAC audio; no real accounts or external player are used.
@@ -27,13 +27,11 @@ match the former Python emulator, retaining source-sized 64×32 video/PNG observ
 Synthetic passwords, storage passphrases and tokens are registered before authentication.
 All process/session and eventual-condition waits are bounded.
 
-Run from this worktree against the fixed baseline:
+Run against a prebuilt application:
 
 ```sh
-ODE_TEST_BINARY=/Users/robb/Code/ode-worktrees/baseline/ode \
-ODE_TEST_ARTIFACTS="$PWD/target/terminal-artifacts" \
-CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_JOBS=2 \
-rustup run 1.96 cargo test -p ode-terminal-harness --locked --test videos \
+ODE_TEST_BINARY="$PWD/target/debug/ode" \
+cargo test -p ode-terminal-harness --locked --test videos \
   -- --ignored --test-threads=1
 ```
 

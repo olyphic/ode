@@ -1,7 +1,7 @@
 # Outgoing video thumbnail coverage
 
 `tests/video_uploads.rs` replaces every assertion and all five dynamically printed PASS
-checkpoints in `scripts/smoke-video-upload.py`. Both scenarios drive the built application's
+checkpoints in the former `scripts/smoke-video-upload.py`. Both scenarios drive the built application's
 actual sign-in, secure-storage setup, attachment review, and confirmation using an isolated
 PTY and the shared localhost Matrix fixture. Neither sends a real Matrix message or opens
 an external player.

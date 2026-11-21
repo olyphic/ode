@@ -48,6 +48,12 @@ The token formula is `fixture-{full_user_id}`. `tokens()` returns active **synth
 values for redaction and encryption-at-rest assertions. Tokens/passwords/authorization headers
 never appear in the snapshot or its Debug representation. No real account/profile is used.
 
+`uploaded_media(mxc_uri)` returns the stored bytes and Content-Type for an owned
+numeric `mxc://example.invalid/fixture-upload-N` URI. It rejects foreign,
+malformed, rejected or missing upload IDs. Bodies are bounded by the HTTP read
+limit. Video tests use this accessor to decode the actual uploaded PNG and compare
+its pixels and metadata; diagnostics should report metadata rather than media bytes.
+
 Mutable controls:
 
 - `set_upload_limit(bytes)`, `set_reject_uploads(bool)`.
@@ -74,6 +80,14 @@ a real two-color 64×64 Bob PNG and a missing Carol response. `set_public` moves
 with increasing timestamps; `stop_receipts` stops ephemeral emission. Its sign-in/restore helpers
 wait for the receipt anchors while handling isolated passphrase storage, rather than expecting
 the default account fixture's conversation text.
+
+`tests/support/video_flow.rs` supplies checked-in eight-second MOV/MP4 clips,
+synthetic video messages and thumbnails, a joined-room detour, and a launch helper
+with explicit Kitty/unknown-pixel geometry. Its encoder-failure mode copies the
+test-only native launcher into an owned PATH directory; the launcher records an
+invocation marker and exits 127 without producing a PNG. Private playback files
+must have owner-only Unix permissions and disappear on normal shutdown. No shell
+or Python interpreter is needed for the failure shim.
 
 `Gate::closed()` creates a cloneable gate. Install `Some(gate.clone())`, wait for the corresponding
 snapshot observation, change controls for subsequent requests, then `gate.release()`. Setting a

@@ -47,6 +47,5 @@ empty-password submit), masked paste, Tab/Shift+Tab masking, and unchanged
 configuration with no credential profile created.
 
 All six widget cases and the independent-stdio case passed locally on macOS
-before the Python demo/form scenarios were removed. The remaining Python media
-tests use `scripts/smoke-pty-support.py`; it contains the shared PTY support,
-not the retired demo assertions.
+before the Python demo/form scenarios were removed. The shared Python PTY helper
+was subsequently retired after the video scenarios also moved to this Rust harness.

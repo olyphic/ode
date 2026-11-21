@@ -32,8 +32,9 @@ Linux ownership uses `/proc`; macOS uses a bounded `ps` snapshot without command
 lines or environments. This is owned-process cleanup, not a sandbox for adversarial
 programs that deliberately escape between observations.
 
-Native execution is implemented and tested on macOS; Linux validation is performed
-separately before integration. Windows compiles the API but execution fails closed before launching a
+Native subprocess safety tests pass on macOS and Linux. The complete terminal
+inventory is exercised on macOS; Linux terminal execution is configured in CI.
+Windows compiles the API but execution fails closed before launching a
 child until native ownership/cleanup support is implemented.
 
 Case environments use disposable HOME/XDG/TMP trees and the application harness's
@@ -59,7 +60,8 @@ orphan cleanup, cancellation, and invalid/duplicate inventory identities. The
 synthetic `driver-fixture` binary intentionally creates the orphan used by those
 checks; no shell, Python, GUI or real account is needed.
 
-Local validation: 12 child-process safety tests and one PID-reuse unit test passed;
-strict package Clippy and Windows GNU compilation passed. The actual driver also
-ran all 26 cases in its baseline inventory successfully with one harness build.
-The final shared inventory may add cases during integration.
+Local validation: 12 child-process safety tests and one PID-reuse unit test passed
+on both macOS and Linux. The actual driver ran all 33 integrated cases against a
+fresh macOS application build with one harness discovery/build. The Linux CI
+inventory contains 32 cases; the extra macOS case checks native config layering.
+Windows GNU compilation is checked separately from native Windows execution.

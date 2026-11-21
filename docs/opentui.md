@@ -494,36 +494,26 @@ shortcuts, palette entries, and help in [`commands.rs`](../src/frontend/commands
 ```sh
 python3 -m unittest discover -s scripts -p 'test_setup_opentui.py'
 cargo test frontend
-cargo build
-python3 scripts/smoke-opentui.py --capture /tmp/ode-demo.txt
-python3 scripts/smoke-login.py
-python3 scripts/smoke-login.py --accounts --logout --recovery --remove --images
+cargo build --locked --bin ode
+cargo test -p ode-test-driver --locked
+cargo run -p ode-test-driver --locked -- terminal \
+  --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
 ```
 
-OpenTUI's headless widget tests cover the frontend without needing a live
-Matrix account. On Unix, the PTY smoke script drives the actual demo binary,
-clicks rooms and Send, searches the reaction picker and reacts to a selected
-message without sending its draft, exercises the palette and search, resizes the terminal,
-and checks that quitting restores the terminal. Its optional capture is a plain
-text view of the final screen. A real account is still required to verify
-end-to-end server behavior and terminal-specific interactions on each platform.
-The login smoke uses a temporary configuration directory and synthetic input
-to check form validation, password masking, and terminal restoration; it does
-not use a real Matrix account.
-Its optional `--accounts` flow starts a local fake homeserver and checks two
-synthetic sign-ins, saved-session switching, and account-specific draft
-restoration entirely in temporary directories.
-`--logout` checks confirmation cancellation, current-session revocation, and
-preservation of other accounts. `--recovery` advertises synthetic secret-storage
-metadata on the local server and checks automatic prompting, masked invalid-key
-errors, retry, skipping, and reopening recovery from the palette. It does not
-claim to decrypt real message history or create new encryption secrets.
-`--remove` checks cancellation and confirmed removal for both an inactive saved
-account and the last active account, preserving local encryption data and
-server-side accounts throughout.
+OpenTUI's headless widget tests cover the frontend without a live Matrix account.
+The [Rust terminal harness](../tests/terminal-harness/README.md) drives the compiled
+application in isolated PTYs with disposable profiles and synthetic loopback Matrix
+servers. It covers demo keyboard/mouse interactions, sign-in/account/recovery
+flows, encrypted local storage, upload queues, image viewers, public receipts,
+Space avatars, native video controls and thumbnail uploads. Graphics checks decode
+actual Kitty pixels and require cache reuse across fresh processes. Video poster
+generation needs `ffmpeg` in PATH; the required positive cases never silently skip.
 
-`--images` checks a corrupt thumbnail followed by a successful retry, native
-image rendering, original-image zoom and panning, and draft preservation. It
-then exits without logging out and starts a new process with the same temporary
-profile, checking that both the thumbnail and original render without any
-additional authenticated media downloads.
+The [Rust driver](../tests/test-driver/README.md) verifies the applicable exact
+test inventory, rejects missing/zero-test successes, bounds output and deadlines,
+cleans owned descendants and writes safe summaries. Only the harness's sanitized
+screen/transcript artifacts are retained on a terminal failure. The
+[coverage maps](../tests/terminal-harness/MIGRATION.md) document parity with the
+retired Python smoke scripts. Real-server tests use disposable Tuwunel; neither
+suite needs personal credentials. Native Windows terminal execution and physical
+terminal-specific behavior require separate platform testing.
