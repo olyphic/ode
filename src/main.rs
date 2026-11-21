@@ -14,12 +14,13 @@ use tracing::Level;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
-use crate::cli::Ode;
-use crate::prelude::*;
+use crate::cli::{Command, Ode};
+use crate::config::LoggingValues;
 
 mod base;
 mod cli;
 mod config;
+mod config_inspect;
 mod frontend;
 mod message;
 mod notifications;
@@ -33,47 +34,43 @@ mod tests;
 mod verifications;
 mod worker;
 
-fn print_exit<T: Display, N>(error: T) -> N {
-    eprintln!("{error}");
-    process::exit(2);
-}
-
-fn setup_logging(settings: &ApplicationSettings) -> tracing_appender::non_blocking::WorkerGuard {
-    let log_prefix = format!("ode-log-{}", settings.profile_name);
-    let log_dir = settings.dirs.logs.as_path();
-    let max_log_files = settings.tunables.max_log_files;
-    let log_level = &settings.tunables.log_level;
-
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix(log_prefix)
-        .max_log_files(max_log_files)
-        .build(log_dir)
-        .expect("can build appending tracing logger");
-    let (appender, guard) = tracing_appender::non_blocking(appender);
-
-    let filter = if let Ok(dirs) = std::env::var(EnvFilter::DEFAULT_ENV) {
+fn setup_logging(
+    settings: &LoggingValues,
+) -> Result<tracing_appender::non_blocking::WorkerGuard, String> {
+    let filter = if let Ok(directives) = std::env::var(EnvFilter::DEFAULT_ENV) {
         EnvFilter::builder()
             .with_default_directive(Level::WARN.into())
-            .parse(dirs)
-            .map_err(|err| format!("Unable to parse {}: {err}", EnvFilter::DEFAULT_ENV))
-            .unwrap_or_else(print_exit)
+            .parse(directives)
+            .map_err(|_| {
+                format!("Unable to parse {} logging directives.", EnvFilter::DEFAULT_ENV)
+            })?
     } else {
         EnvFilter::builder()
             .with_default_directive(LevelFilter::OFF.into())
-            .parse(log_level)
-            .map_err(|err| format!("Unable to parse `log_level`: {err}"))
-            .unwrap_or_else(print_exit)
+            .parse(&settings.level)
+            .map_err(|_| "Unable to parse logging.level directives.".to_owned())?
     };
-
+    // Disabled logging must not create a log directory or an empty daily file.
+    let (appender, guard) = if filter.max_level_hint() == Some(LevelFilter::OFF) {
+        tracing_appender::non_blocking(std::io::sink())
+    } else {
+        let appender = tracing_appender::rolling::Builder::new()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix("ode-log")
+            .max_log_files(settings.max_files)
+            .build(&settings.directory)
+            .map_err(|_| {
+                format!("Could not open logging directory {}.", settings.directory.display())
+            })?;
+        tracing_appender::non_blocking(appender)
+    };
     let subscriber = FmtSubscriber::builder()
         .with_writer(appender)
         .with_env_filter(filter)
         .finish();
-
-    tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
-
-    guard
+    tracing::subscriber::set_global_default(subscriber)
+        .map_err(|_| "Could not initialize application logging.".to_owned())?;
+    Ok(guard)
 }
 
 fn create_runtime() -> tokio::runtime::Runtime {
@@ -95,6 +92,16 @@ fn main() {
         clap_complete::generate(shell, &mut Ode::command(), "ode", &mut std::io::stdout());
         return;
     }
+    if let Some(Command::Config { command }) = &ode.command {
+        match config_inspect::run(&ode, command) {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                process::exit(2);
+            },
+        }
+        return;
+    }
     if ode.demo {
         match frontend::demo() {
             Ok(true) => {
@@ -108,14 +115,7 @@ fn main() {
             },
         }
     }
-    let initial_room = ode.uri.as_ref().and_then(|uri| {
-        MatrixUri::parse(uri)
-            .map(|uri| (uri.id().clone(), uri.via().to_owned()))
-            .or_else(|_| {
-                MatrixToUri::parse(uri).map(|uri| (uri.id().clone(), uri.via().to_owned()))
-            })
-            .ok()
-    });
+    let initial_room = ode.uri.take().map(|link| (link.id, link.via));
     #[cfg(unix)]
     unsafe {
         libc::umask(0o077);
