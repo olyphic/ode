@@ -4,7 +4,8 @@ Status: Initial Wave 1 changes and the startup credential-durability follow-up
 are implemented and validated locally.
 Wave 1.5, configuration and CLI cleanup, is implemented and validated locally.
 The active-worker ownership follow-up and remaining Wave 0 measurements are also
-implemented and validated locally. Wave 2 timeline ownership is in progress. Measurements,
+implemented and validated locally. Wave 2 timeline ownership is implemented and
+validated locally; Wave 3 incremental projections and retention is next. Measurements,
 limits, and acceptance criteria are in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
@@ -475,6 +476,12 @@ Next: Wave 2 timeline ownership and its independent regressions.
 
 ## Wave 2 Timeline ownership and regressions
 
+Completed at production revision `70bc99f`; see the
+[implementation, validation, and performance results](timeline-hardening-results.md).
+Final validation passed 695 workspace tests, all 36 applicable terminal cases,
+the real Tuwunel SDK scenario, encrypted-store guards, Clippy, formatting, and the
+headless build. Debug/release measurements met the Wave 2 regression budgets.
+
 The [timeline contract](timeline-contract.md) fixes identity, ordered cache update,
 reset/lag recovery, pending-send, and receipt boundaries before implementation.
 All three worktrees started at `5177996`: `ode-timeline` on
@@ -482,6 +489,9 @@ All three worktrees started at `5177996`: `ode-timeline` on
 `hardening/timeline-scenarios`, and `ode-sdk-patches` on
 `hardening/sdk-patches`. The coordinator owns the contract, shared manifests,
 scenario registration, CI wiring, integration, and final validation.
+All three temporary worktrees were removed after integration and validation;
+their local branches remain for reviewing the agent commits. Coordinator fixes
+and the final measurements are committed on `main`.
 
 | Agent and suggested branch | Ownership | Deliverable |
 | --- | --- | --- |
@@ -500,6 +510,12 @@ the application must preserve the SDK's ordered updates. Explicitly account for
 timeline resets, gaps, pagination, and local-echo replacement.
 
 Snapshot restructuring waits until this wave's timeline contract settles.
+
+The contract is now implemented. Ordinary appends use the new-event path; reset,
+replacement, and removal batches use a prepared authoritative rebuild. Those
+full rebuilds, all-room subscription retention, and the existing periodic
+projections remain explicit Wave 3 performance work. Cold historical redactions
+without relation evidence retain the documented classification limitation.
 
 Exit: the agreed timeline scenarios pass against the integrated implementation;
 obsolete ingestion paths are removed after equivalent behavior is covered.

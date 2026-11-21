@@ -315,5 +315,7 @@ The SDK patch was regenerated and applied to a disposable copy of published
 Windows/Linux execution were not run. Graceful exit/switch-back may still wait
 for issued HTTP/SDK operations; see [account cancellation](secrets.md#refresh-and-account-cancellation).
 The previously listed measurement and active-worker prerequisites are complete
-within the stated fixture scope. Wave 2 timeline ownership is next; detailed
-allocation profiling and large-live-account contention remain Wave 3 follow-ups.
+within the stated fixture scope. The subsequent
+[Wave 2 results](timeline-hardening-results.md) record completed timeline
+ownership and repeat measurements against this baseline. Detailed allocation
+profiling and large-live-account contention remain Wave 3 follow-ups.

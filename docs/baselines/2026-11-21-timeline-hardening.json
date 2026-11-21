@@ -1,0 +1,2957 @@
+{
+  "date": "2026-11-21",
+  "source_revision": "70bc99f4d13bcdaff242a8ea5aa4cdb25f1d9b19",
+  "host": {
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 14,
+    "memory_bytes": 25769803776,
+    "os": "macOS27.0",
+    "arch": "aarch64",
+    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)"
+  },
+  "builds": {
+    "debug": {
+      "profile": "test/dev",
+      "optimized": false,
+      "debug_assertions": true
+    },
+    "optimized": {
+      "profile": "release",
+      "opt_level": 2,
+      "lto": "thin",
+      "codegen_units": 1,
+      "debug_assertions": false
+    }
+  },
+  "measurement_conditions": "Serial collection after compilation and regression suites; no concurrent compilation or stress fixtures. Same prior scale and live fixtures. Single host/run; distributions are descriptive, not stable tails. Ingestion measurements use one SDK in-memory room and no readers; exclude network and renderer.",
+  "binary_sha256": {
+    "debug": "99ba755633e9a4c85b2b07b9851a575aa26673a483fb31cc31c35fb534f91914",
+    "release": "94b8271df5db5fdd68ae2b33a2ea9afc6c590bb042906ee03f7c1c3fe22a8603"
+  },
+  "scale": {
+    "debug": [
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 250,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 162.167,
+          "median_us": 155.875,
+          "min_us": 149.542,
+          "p95_us": 162.167,
+          "p99_us": 162.167,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 947.25,
+          "median_us": 155.042,
+          "min_us": 152.25,
+          "p95_us": 947.25,
+          "p99_us": 947.25,
+          "samples": 8
+        },
+        "loaded_events_per_room": 25,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 100,
+          "loaded_main_messages": 100,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 500,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 283.917,
+          "median_us": 260.958,
+          "min_us": 253.0,
+          "p95_us": 283.917,
+          "p99_us": 283.917,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 359.334,
+          "median_us": 261.041,
+          "min_us": 253.583,
+          "p95_us": 359.334,
+          "p99_us": 359.334,
+          "samples": 8
+        },
+        "loaded_events_per_room": 50,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 200,
+          "loaded_main_messages": 200,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 750,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 373.292,
+          "median_us": 356.458,
+          "min_us": 346.167,
+          "p95_us": 373.292,
+          "p99_us": 373.292,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 361.958,
+          "median_us": 348.583,
+          "min_us": 347.834,
+          "p95_us": 361.958,
+          "p99_us": 361.958,
+          "samples": 8
+        },
+        "loaded_events_per_room": 75,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 300,
+          "loaded_main_messages": 300,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 1000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 472.334,
+          "median_us": 449.583,
+          "min_us": 445.958,
+          "p95_us": 472.334,
+          "p99_us": 472.334,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 462.541,
+          "median_us": 449.417,
+          "min_us": 442.083,
+          "p95_us": 462.541,
+          "p99_us": 462.541,
+          "samples": 8
+        },
+        "loaded_events_per_room": 100,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 400,
+          "loaded_main_messages": 400,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 50000,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 6188.584,
+          "median_us": 5876.125,
+          "min_us": 5836.125,
+          "p95_us": 6188.584,
+          "p99_us": 6188.584,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 6829.583,
+          "median_us": 6102.75,
+          "min_us": 5894.875,
+          "p95_us": 6829.583,
+          "p99_us": 6829.583,
+          "samples": 8
+        },
+        "loaded_events_per_room": 1250,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 5000,
+          "loaded_main_messages": 5000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 100000,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 10749.583,
+          "median_us": 10407.875,
+          "min_us": 10180.125,
+          "p95_us": 10749.583,
+          "p99_us": 10749.583,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 7030.875,
+          "median_us": 6782.542,
+          "min_us": 6690.542,
+          "p95_us": 7030.875,
+          "p99_us": 7030.875,
+          "samples": 8
+        },
+        "loaded_events_per_room": 2500,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 10000,
+          "loaded_main_messages": 10000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 150000,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 16206.875,
+          "median_us": 14970.083,
+          "min_us": 14574.625,
+          "p95_us": 16206.875,
+          "p99_us": 16206.875,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 8122.333,
+          "median_us": 7380.417,
+          "min_us": 7222.209,
+          "p95_us": 8122.333,
+          "p99_us": 8122.333,
+          "samples": 8
+        },
+        "loaded_events_per_room": 3750,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 15000,
+          "loaded_main_messages": 15000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 200000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 20282.833,
+          "median_us": 19637.666,
+          "min_us": 19122.042,
+          "p95_us": 20282.833,
+          "p99_us": 20282.833,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 8444.542,
+          "median_us": 8220.208,
+          "min_us": 8043.875,
+          "p95_us": 8444.542,
+          "p99_us": 8444.542,
+          "samples": 8
+        },
+        "loaded_events_per_room": 5000,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 400000,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 42915.417,
+          "median_us": 42703.0,
+          "min_us": 42324.375,
+          "p95_us": 42915.417,
+          "p99_us": 42915.417,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 46803.834,
+          "median_us": 42545.042,
+          "min_us": 42141.917,
+          "p95_us": 46803.834,
+          "p99_us": 46803.834,
+          "samples": 8
+        },
+        "loaded_events_per_room": 5000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 800000,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 75360.541,
+          "median_us": 72681.333,
+          "min_us": 72543.584,
+          "p95_us": 75360.541,
+          "p99_us": 75360.541,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 47973.792,
+          "median_us": 45822.416,
+          "min_us": 45456.5,
+          "p95_us": 47973.792,
+          "p99_us": 47973.792,
+          "samples": 8
+        },
+        "loaded_events_per_room": 10000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 40000,
+          "loaded_main_messages": 40000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 1200000,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 106588.625,
+          "median_us": 102824.417,
+          "min_us": 102132.458,
+          "p95_us": 106588.625,
+          "p99_us": 106588.625,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 50212.375,
+          "median_us": 48367.5,
+          "min_us": 47695.25,
+          "p95_us": 50212.375,
+          "p99_us": 50212.375,
+          "samples": 8
+        },
+        "loaded_events_per_room": 15000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 60000,
+          "loaded_main_messages": 60000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": true,
+        "expanded_projected_reader_entries": 1600000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 139750.625,
+          "median_us": 132908.792,
+          "min_us": 131718.916,
+          "p95_us": 139750.625,
+          "p99_us": 139750.625,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 53755.208,
+          "median_us": 50748.333,
+          "min_us": 50324.5,
+          "p95_us": 53755.208,
+          "p99_us": 53755.208,
+          "samples": 8
+        },
+        "loaded_events_per_room": 20000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "debug",
+        "retained": {
+          "event_index_entries": 80000,
+          "loaded_main_messages": 80000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": true,
+        "initial_active_history": 100,
+        "members_and_readers": 10,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "debug",
+        "projected_reader_entries": 2000,
+        "projection_hold": {
+          "max_us": 1102.375,
+          "median_us": 900.375,
+          "min_us": 506.0,
+          "p95_us": 1075.083,
+          "p99_us": 1102.375,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 1.541,
+          "median_us": 0.334,
+          "min_us": 0.25,
+          "p95_us": 0.708,
+          "p99_us": 1.541,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 10,
+        "retained": {
+          "event_index_entries": 500,
+          "loaded_main_messages": 500,
+          "member_entries": 10,
+          "receipt_event_reader_entries": 10,
+          "receipt_users": 10,
+          "retained_room_models": 1
+        },
+        "rooms": 10,
+        "runtime_worker_threads": 2,
+        "scenario": "small",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 293.625,
+          "median_us": 198.333,
+          "min_us": 191.75,
+          "p95_us": 236.042,
+          "p99_us": 293.625,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 1152.75,
+          "median_us": 952.291,
+          "min_us": 0.583,
+          "p95_us": 1113.084,
+          "p99_us": 1152.75,
+          "samples": 40
+        }
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": true,
+        "initial_active_history": 5000,
+        "members_and_readers": 250,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "debug",
+        "projected_reader_entries": 50000,
+        "projection_hold": {
+          "max_us": 9142.459,
+          "median_us": 7667.917,
+          "min_us": 7256.75,
+          "p95_us": 8523.708,
+          "p99_us": 9142.459,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 2.291,
+          "median_us": 0.791,
+          "min_us": 0.416,
+          "p95_us": 1.833,
+          "p99_us": 2.291,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 250,
+        "retained": {
+          "event_index_entries": 5400,
+          "loaded_main_messages": 5400,
+          "member_entries": 250,
+          "receipt_event_reader_entries": 250,
+          "receipt_users": 250,
+          "retained_room_models": 1
+        },
+        "rooms": 100,
+        "runtime_worker_threads": 2,
+        "scenario": "medium",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 1623.625,
+          "median_us": 1427.084,
+          "min_us": 1324.625,
+          "p95_us": 1537.292,
+          "p99_us": 1623.625,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 9961.209,
+          "median_us": 8714.208,
+          "min_us": 2.291,
+          "p95_us": 9553.417,
+          "p99_us": 9961.209,
+          "samples": 40
+        }
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": true,
+        "initial_active_history": 20000,
+        "members_and_readers": 2000,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "debug",
+        "projected_reader_entries": 400000,
+        "projection_hold": {
+          "max_us": 53216.875,
+          "median_us": 50987.0,
+          "min_us": 50098.167,
+          "p95_us": 52650.833,
+          "p99_us": 53216.875,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 3.625,
+          "median_us": 2.333,
+          "min_us": 1.166,
+          "p95_us": 3.458,
+          "p99_us": 3.625,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 2000,
+        "retained": {
+          "event_index_entries": 20400,
+          "loaded_main_messages": 20400,
+          "member_entries": 2000,
+          "receipt_event_reader_entries": 2000,
+          "receipt_users": 2000,
+          "retained_room_models": 1
+        },
+        "rooms": 500,
+        "runtime_worker_threads": 2,
+        "scenario": "large",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 11278.166,
+          "median_us": 10366.458,
+          "min_us": 10186.792,
+          "p95_us": 10941.833,
+          "p99_us": 11278.166,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 60988.209,
+          "median_us": 59118.417,
+          "min_us": 2.541,
+          "p95_us": 60092.375,
+          "p99_us": 60988.209,
+          "samples": 40
+        }
+      },
+      {
+        "active_history": 100,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 64.583,
+          "median_us": 58.375,
+          "min_us": 52.958,
+          "p95_us": 64.583,
+          "p99_us": 64.583,
+          "samples": 10
+        },
+        "debug_assertions": true,
+        "lock_hold": {
+          "max_us": 488.208,
+          "median_us": 452.042,
+          "min_us": 442.833,
+          "p95_us": 488.208,
+          "p99_us": 488.208,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 0.542,
+          "median_us": 0.375,
+          "min_us": 0.292,
+          "p95_us": 0.542,
+          "p99_us": 0.542,
+          "samples": 10
+        },
+        "members_and_readers": 10,
+        "populated_history_rooms": 1,
+        "profile": "debug",
+        "projected_reader_entries": 1000,
+        "retained": {
+          "event_index_entries": 100,
+          "loaded_main_messages": 100,
+          "member_entries": 10,
+          "receipt_event_reader_entries": 10,
+          "receipt_users": 10,
+          "retained_room_models": 1
+        },
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 488.0,
+          "median_us": 451.792,
+          "min_us": 442.625,
+          "p95_us": 488.0,
+          "p99_us": 488.0,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 18.708,
+          "median_us": 18.084,
+          "min_us": 16.208,
+          "p95_us": 18.708,
+          "p99_us": 18.708,
+          "samples": 10
+        },
+        "visible_messages": 100
+      },
+      {
+        "active_history": 5000,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 1797.0,
+          "median_us": 1658.125,
+          "min_us": 1606.708,
+          "p95_us": 1797.0,
+          "p99_us": 1797.0,
+          "samples": 10
+        },
+        "debug_assertions": true,
+        "lock_hold": {
+          "max_us": 8131.0,
+          "median_us": 7568.791,
+          "min_us": 7391.083,
+          "p95_us": 8131.0,
+          "p99_us": 8131.0,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 18.25,
+          "median_us": 2.542,
+          "min_us": 1.5,
+          "p95_us": 18.25,
+          "p99_us": 18.25,
+          "samples": 10
+        },
+        "members_and_readers": 250,
+        "populated_history_rooms": 1,
+        "profile": "debug",
+        "projected_reader_entries": 50000,
+        "retained": {
+          "event_index_entries": 5000,
+          "loaded_main_messages": 5000,
+          "member_entries": 250,
+          "receipt_event_reader_entries": 250,
+          "receipt_users": 250,
+          "retained_room_models": 1
+        },
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 8128.25,
+          "median_us": 7566.208,
+          "min_us": 7390.167,
+          "p95_us": 8128.25,
+          "p99_us": 8128.25,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 690.0,
+          "median_us": 628.292,
+          "min_us": 580.666,
+          "p95_us": 690.0,
+          "p99_us": 690.0,
+          "samples": 10
+        },
+        "visible_messages": 200
+      },
+      {
+        "active_history": 20000,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 15310.084,
+          "median_us": 12559.083,
+          "min_us": 12377.792,
+          "p95_us": 15310.084,
+          "p99_us": 15310.084,
+          "samples": 10
+        },
+        "debug_assertions": true,
+        "lock_hold": {
+          "max_us": 51306.833,
+          "median_us": 50843.75,
+          "min_us": 50430.625,
+          "p95_us": 51306.833,
+          "p99_us": 51306.833,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 8.459,
+          "median_us": 6.458,
+          "min_us": 5.166,
+          "p95_us": 8.459,
+          "p99_us": 8.459,
+          "samples": 10
+        },
+        "members_and_readers": 2000,
+        "populated_history_rooms": 1,
+        "profile": "debug",
+        "projected_reader_entries": 400000,
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 2000,
+          "receipt_event_reader_entries": 2000,
+          "receipt_users": 2000,
+          "retained_room_models": 1
+        },
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 51303.125,
+          "median_us": 50839.792,
+          "min_us": 50426.667,
+          "p95_us": 51303.125,
+          "p99_us": 51303.125,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 4776.75,
+          "median_us": 4657.875,
+          "min_us": 4521.916,
+          "p95_us": 4776.75,
+          "p99_us": 4776.75,
+          "samples": 10
+        },
+        "visible_messages": 200
+      }
+    ],
+    "optimized": [
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 250,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 42.125,
+          "median_us": 38.125,
+          "min_us": 35.958,
+          "p95_us": 42.125,
+          "p99_us": 42.125,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 384.209,
+          "median_us": 37.875,
+          "min_us": 36.167,
+          "p95_us": 384.209,
+          "p99_us": 384.209,
+          "samples": 8
+        },
+        "loaded_events_per_room": 25,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 100,
+          "loaded_main_messages": 100,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 500,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 57.5,
+          "median_us": 42.5,
+          "min_us": 40.5,
+          "p95_us": 57.5,
+          "p99_us": 57.5,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 51.709,
+          "median_us": 42.417,
+          "min_us": 40.25,
+          "p95_us": 51.709,
+          "p99_us": 51.709,
+          "samples": 8
+        },
+        "loaded_events_per_room": 50,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 200,
+          "loaded_main_messages": 200,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 750,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 68.208,
+          "median_us": 61.709,
+          "min_us": 60.666,
+          "p95_us": 68.208,
+          "p99_us": 68.208,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 70.0,
+          "median_us": 61.541,
+          "min_us": 60.667,
+          "p95_us": 70.0,
+          "p99_us": 70.0,
+          "samples": 8
+        },
+        "loaded_events_per_room": 75,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 300,
+          "loaded_main_messages": 300,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 1000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 77.667,
+          "median_us": 74.5,
+          "min_us": 61.959,
+          "p95_us": 77.667,
+          "p99_us": 77.667,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 83.834,
+          "median_us": 75.291,
+          "min_us": 69.375,
+          "p95_us": 83.834,
+          "p99_us": 83.834,
+          "samples": 8
+        },
+        "loaded_events_per_room": 100,
+        "members_and_readers_per_populated_room": 10,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 400,
+          "loaded_main_messages": 400,
+          "member_entries": 40,
+          "receipt_event_reader_entries": 40,
+          "receipt_users": 40,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 50000,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 1574.083,
+          "median_us": 1356.333,
+          "min_us": 1216.458,
+          "p95_us": 1574.083,
+          "p99_us": 1574.083,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 1931.708,
+          "median_us": 1463.5,
+          "min_us": 1318.666,
+          "p95_us": 1931.708,
+          "p99_us": 1931.708,
+          "samples": 8
+        },
+        "loaded_events_per_room": 1250,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 5000,
+          "loaded_main_messages": 5000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 100000,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 2395.917,
+          "median_us": 2131.167,
+          "min_us": 2040.042,
+          "p95_us": 2395.917,
+          "p99_us": 2395.917,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 1466.0,
+          "median_us": 1338.416,
+          "min_us": 1306.25,
+          "p95_us": 1466.0,
+          "p99_us": 1466.0,
+          "samples": 8
+        },
+        "loaded_events_per_room": 2500,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 10000,
+          "loaded_main_messages": 10000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 150000,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 3165.958,
+          "median_us": 2811.583,
+          "min_us": 2765.667,
+          "p95_us": 3165.958,
+          "p99_us": 3165.958,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 1409.125,
+          "median_us": 1359.083,
+          "min_us": 1342.75,
+          "p95_us": 1409.125,
+          "p99_us": 1409.125,
+          "samples": 8
+        },
+        "loaded_events_per_room": 3750,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 15000,
+          "loaded_main_messages": 15000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 200000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 4074.542,
+          "median_us": 3753.75,
+          "min_us": 3683.0,
+          "p95_us": 4074.542,
+          "p99_us": 4074.542,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 1518.208,
+          "median_us": 1489.833,
+          "min_us": 1424.083,
+          "p95_us": 1518.208,
+          "p99_us": 1518.208,
+          "samples": 8
+        },
+        "loaded_events_per_room": 5000,
+        "members_and_readers_per_populated_room": 250,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 1000,
+          "receipt_event_reader_entries": 1000,
+          "receipt_users": 1000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 400000,
+        "expanded_window_limit": 200,
+        "expanded_window_snapshot": {
+          "max_us": 11655.666,
+          "median_us": 10139.625,
+          "min_us": 9696.958,
+          "p95_us": 11655.666,
+          "p99_us": 11655.666,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 12797.333,
+          "median_us": 10307.875,
+          "min_us": 9775.667,
+          "p95_us": 12797.333,
+          "p99_us": 12797.333,
+          "samples": 8
+        },
+        "loaded_events_per_room": 5000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 1
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 800000,
+        "expanded_window_limit": 400,
+        "expanded_window_snapshot": {
+          "max_us": 18643.75,
+          "median_us": 17961.375,
+          "min_us": 16951.708,
+          "p95_us": 18643.75,
+          "p99_us": 18643.75,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 13011.792,
+          "median_us": 10841.625,
+          "min_us": 10435.75,
+          "p95_us": 13011.792,
+          "p99_us": 13011.792,
+          "samples": 8
+        },
+        "loaded_events_per_room": 10000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 40000,
+          "loaded_main_messages": 40000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 2
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 1200000,
+        "expanded_window_limit": 600,
+        "expanded_window_snapshot": {
+          "max_us": 27175.959,
+          "median_us": 23004.917,
+          "min_us": 22440.375,
+          "p95_us": 27175.959,
+          "p99_us": 27175.959,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 11798.167,
+          "median_us": 11170.708,
+          "min_us": 10601.875,
+          "p95_us": 11798.167,
+          "p99_us": 11798.167,
+          "samples": 8
+        },
+        "loaded_events_per_room": 15000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 60000,
+          "loaded_main_messages": 60000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 3
+      },
+      {
+        "benchmark": "history_retention",
+        "debug_assertions": false,
+        "expanded_projected_reader_entries": 1600000,
+        "expanded_window_limit": 800,
+        "expanded_window_snapshot": {
+          "max_us": 35282.5,
+          "median_us": 28747.042,
+          "min_us": 27882.042,
+          "p95_us": 35282.5,
+          "p99_us": 35282.5,
+          "samples": 8
+        },
+        "fixed_window_limit": 200,
+        "fixed_window_snapshot": {
+          "max_us": 12666.708,
+          "median_us": 10955.292,
+          "min_us": 10700.583,
+          "p95_us": 12666.708,
+          "p99_us": 12666.708,
+          "samples": 8
+        },
+        "loaded_events_per_room": 20000,
+        "members_and_readers_per_populated_room": 2000,
+        "populated_history_rooms": 4,
+        "profile": "optimized",
+        "retained": {
+          "event_index_entries": 80000,
+          "loaded_main_messages": 80000,
+          "member_entries": 8000,
+          "receipt_event_reader_entries": 8000,
+          "receipt_users": 8000,
+          "retained_room_models": 4
+        },
+        "room_switches": 8,
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "direct history hydration and production projection; structural counts are not heap/RSS bytes",
+        "stage": 4
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": false,
+        "initial_active_history": 100,
+        "members_and_readers": 10,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "optimized",
+        "projected_reader_entries": 2000,
+        "projection_hold": {
+          "max_us": 180.375,
+          "median_us": 112.292,
+          "min_us": 76.875,
+          "p95_us": 119.625,
+          "p99_us": 180.375,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 0.083,
+          "median_us": 0.041,
+          "min_us": 0.0,
+          "p95_us": 0.042,
+          "p99_us": 0.083,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 10,
+        "retained": {
+          "event_index_entries": 500,
+          "loaded_main_messages": 500,
+          "member_entries": 10,
+          "receipt_event_reader_entries": 10,
+          "receipt_users": 10,
+          "retained_room_models": 1
+        },
+        "rooms": 10,
+        "runtime_worker_threads": 2,
+        "scenario": "small",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 24.459,
+          "median_us": 18.917,
+          "min_us": 16.958,
+          "p95_us": 20.458,
+          "p99_us": 24.459,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 147.917,
+          "median_us": 137.625,
+          "min_us": 0.084,
+          "p95_us": 145.25,
+          "p99_us": 147.917,
+          "samples": 40
+        }
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": false,
+        "initial_active_history": 5000,
+        "members_and_readers": 250,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "optimized",
+        "projected_reader_entries": 50000,
+        "projection_hold": {
+          "max_us": 1800.417,
+          "median_us": 1298.833,
+          "min_us": 1261.333,
+          "p95_us": 1582.916,
+          "p99_us": 1800.417,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 0.125,
+          "median_us": 0.042,
+          "min_us": 0.0,
+          "p95_us": 0.084,
+          "p99_us": 0.125,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 250,
+        "retained": {
+          "event_index_entries": 5400,
+          "loaded_main_messages": 5400,
+          "member_entries": 250,
+          "receipt_event_reader_entries": 250,
+          "receipt_users": 250,
+          "retained_room_models": 1
+        },
+        "rooms": 100,
+        "runtime_worker_threads": 2,
+        "scenario": "medium",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 160.833,
+          "median_us": 116.125,
+          "min_us": 109.542,
+          "p95_us": 150.292,
+          "p99_us": 160.833,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 2425.292,
+          "median_us": 1945.958,
+          "min_us": 0.834,
+          "p95_us": 2250.125,
+          "p99_us": 2425.292,
+          "samples": 40
+        }
+      },
+      {
+        "benchmark": "lock_contention",
+        "debug_assertions": false,
+        "initial_active_history": 20000,
+        "members_and_readers": 2000,
+        "messages_per_batch": 10,
+        "producer_mode": "saturated_without_interval",
+        "profile": "optimized",
+        "projected_reader_entries": 400000,
+        "projection_hold": {
+          "max_us": 13022.833,
+          "median_us": 11079.292,
+          "min_us": 10423.708,
+          "p95_us": 11772.875,
+          "p99_us": 13022.833,
+          "samples": 40
+        },
+        "projection_mode": "saturated_without_interval",
+        "projection_wait": {
+          "max_us": 0.333,
+          "median_us": 0.083,
+          "min_us": 0.0,
+          "p95_us": 0.167,
+          "p99_us": 0.333,
+          "samples": 40
+        },
+        "receipt_updates_per_batch": 2000,
+        "retained": {
+          "event_index_entries": 20400,
+          "loaded_main_messages": 20400,
+          "member_entries": 2000,
+          "receipt_event_reader_entries": 2000,
+          "receipt_users": 2000,
+          "retained_room_models": 1
+        },
+        "rooms": 500,
+        "runtime_worker_threads": 2,
+        "scenario": "large",
+        "scope": "controlled model writer and production projection; excludes real SDK sync, server I/O, renderer",
+        "writer_batches": 40,
+        "writer_hold": {
+          "max_us": 996.291,
+          "median_us": 856.5,
+          "min_us": 807.584,
+          "p95_us": 913.583,
+          "p99_us": 996.291,
+          "samples": 40
+        },
+        "writer_wait": {
+          "max_us": 17603.667,
+          "median_us": 16275.083,
+          "min_us": 0.5,
+          "p95_us": 16856.042,
+          "p99_us": 17603.667,
+          "samples": 40
+        }
+      },
+      {
+        "active_history": 100,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 33.917,
+          "median_us": 29.583,
+          "min_us": 25.0,
+          "p95_us": 33.917,
+          "p99_us": 33.917,
+          "samples": 10
+        },
+        "debug_assertions": false,
+        "lock_hold": {
+          "max_us": 71.792,
+          "median_us": 67.084,
+          "min_us": 65.5,
+          "p95_us": 71.792,
+          "p99_us": 71.792,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 0.042,
+          "median_us": 0.041,
+          "min_us": 0.0,
+          "p95_us": 0.042,
+          "p99_us": 0.042,
+          "samples": 10
+        },
+        "members_and_readers": 10,
+        "populated_history_rooms": 1,
+        "profile": "optimized",
+        "projected_reader_entries": 1000,
+        "retained": {
+          "event_index_entries": 100,
+          "loaded_main_messages": 100,
+          "member_entries": 10,
+          "receipt_event_reader_entries": 10,
+          "receipt_users": 10,
+          "retained_room_models": 1
+        },
+        "rooms": 10,
+        "scenario": "small",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 71.708,
+          "median_us": 67.042,
+          "min_us": 65.458,
+          "p95_us": 71.708,
+          "p99_us": 71.708,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 44.25,
+          "median_us": 5.5,
+          "min_us": 5.334,
+          "p95_us": 44.25,
+          "p99_us": 44.25,
+          "samples": 10
+        },
+        "visible_messages": 100
+      },
+      {
+        "active_history": 5000,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 799.333,
+          "median_us": 740.958,
+          "min_us": 725.708,
+          "p95_us": 799.333,
+          "p99_us": 799.333,
+          "samples": 10
+        },
+        "debug_assertions": false,
+        "lock_hold": {
+          "max_us": 1619.959,
+          "median_us": 1372.125,
+          "min_us": 1325.917,
+          "p95_us": 1619.959,
+          "p99_us": 1619.959,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 0.458,
+          "median_us": 0.166,
+          "min_us": 0.042,
+          "p95_us": 0.458,
+          "p99_us": 0.458,
+          "samples": 10
+        },
+        "members_and_readers": 250,
+        "populated_history_rooms": 1,
+        "profile": "optimized",
+        "projected_reader_entries": 50000,
+        "retained": {
+          "event_index_entries": 5000,
+          "loaded_main_messages": 5000,
+          "member_entries": 250,
+          "receipt_event_reader_entries": 250,
+          "receipt_users": 250,
+          "retained_room_models": 1
+        },
+        "rooms": 100,
+        "scenario": "medium",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 1619.792,
+          "median_us": 1372.0,
+          "min_us": 1325.875,
+          "p95_us": 1619.792,
+          "p99_us": 1619.792,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 253.834,
+          "median_us": 233.0,
+          "min_us": 192.25,
+          "p95_us": 253.834,
+          "p99_us": 253.834,
+          "samples": 10
+        },
+        "visible_messages": 200
+      },
+      {
+        "active_history": 20000,
+        "benchmark": "snapshot_scaling",
+        "changed_publication_clone": {
+          "max_us": 7599.5,
+          "median_us": 5701.875,
+          "min_us": 5292.209,
+          "p95_us": 7599.5,
+          "p99_us": 7599.5,
+          "samples": 10
+        },
+        "debug_assertions": false,
+        "lock_hold": {
+          "max_us": 13084.791,
+          "median_us": 11339.709,
+          "min_us": 10985.333,
+          "p95_us": 13084.791,
+          "p99_us": 13084.791,
+          "samples": 10
+        },
+        "lock_wait": {
+          "max_us": 3.333,
+          "median_us": 0.625,
+          "min_us": 0.5,
+          "p95_us": 3.333,
+          "p99_us": 3.333,
+          "samples": 10
+        },
+        "members_and_readers": 2000,
+        "populated_history_rooms": 1,
+        "profile": "optimized",
+        "projected_reader_entries": 400000,
+        "retained": {
+          "event_index_entries": 20000,
+          "loaded_main_messages": 20000,
+          "member_entries": 2000,
+          "receipt_event_reader_entries": 2000,
+          "receipt_users": 2000,
+          "retained_room_models": 1
+        },
+        "rooms": 500,
+        "scenario": "large",
+        "scope": "production snapshot and clone; excludes AppProxy delivery, renderer, media, server I/O",
+        "snapshot": {
+          "max_us": 13084.291,
+          "median_us": 11339.5,
+          "min_us": 10985.208,
+          "p95_us": 13084.291,
+          "p99_us": 13084.291,
+          "samples": 10
+        },
+        "unchanged_compare": {
+          "max_us": 1834.667,
+          "median_us": 1687.917,
+          "min_us": 1635.958,
+          "p95_us": 1834.667,
+          "p99_us": 1834.667,
+          "samples": 10
+        },
+        "visible_messages": 200
+      }
+    ]
+  },
+  "ingestion": {
+    "debug": [
+      {
+        "append_batch_events": 10,
+        "append_median_us": 394,
+        "append_us": [
+          387,
+          390,
+          394,
+          415,
+          482
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "small",
+        "full_rebuild_median_us": 3878,
+        "full_rebuild_us": [
+          3861,
+          3865,
+          3878,
+          3975,
+          4125
+        ],
+        "history_events": 100,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "debug",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      },
+      {
+        "append_batch_events": 10,
+        "append_median_us": 388,
+        "append_us": [
+          380,
+          386,
+          388,
+          390,
+          483
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "medium",
+        "full_rebuild_median_us": 196929,
+        "full_rebuild_us": [
+          195820,
+          196787,
+          196929,
+          196979,
+          199042
+        ],
+        "history_events": 5000,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "debug",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      },
+      {
+        "append_batch_events": 10,
+        "append_median_us": 404,
+        "append_us": [
+          393,
+          395,
+          404,
+          428,
+          505
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "large",
+        "full_rebuild_median_us": 801013,
+        "full_rebuild_us": [
+          796833,
+          800976,
+          801013,
+          801932,
+          804194
+        ],
+        "history_events": 20000,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "debug",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      }
+    ],
+    "optimized": [
+      {
+        "append_batch_events": 10,
+        "append_median_us": 37,
+        "append_us": [
+          35,
+          36,
+          37,
+          43,
+          54
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "small",
+        "full_rebuild_median_us": 357,
+        "full_rebuild_us": [
+          355,
+          356,
+          357,
+          372,
+          394
+        ],
+        "history_events": 100,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "optimized",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      },
+      {
+        "append_batch_events": 10,
+        "append_median_us": 34,
+        "append_us": [
+          33,
+          34,
+          34,
+          34,
+          46
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "medium",
+        "full_rebuild_median_us": 17265,
+        "full_rebuild_us": [
+          16967,
+          17212,
+          17265,
+          17372,
+          17697
+        ],
+        "history_events": 5000,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "optimized",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      },
+      {
+        "append_batch_events": 10,
+        "append_median_us": 35,
+        "append_us": [
+          33,
+          33,
+          35,
+          36,
+          62
+        ],
+        "baseline": "ordered_cache_ingestion",
+        "case": "large",
+        "full_rebuild_median_us": 70192,
+        "full_rebuild_us": [
+          70100,
+          70173,
+          70192,
+          73829,
+          74204
+        ],
+        "history_events": 20000,
+        "includes": "event hydration, model preparation or append, lock acquisition and install; excludes network and renderer",
+        "profile": "optimized",
+        "readers": 0,
+        "samples": 5,
+        "sdk_store": "in_memory"
+      }
+    ]
+  },
+  "live": {
+    "debug": {
+      "activity": {
+        "elapsed_ms": 13317,
+        "process_cpu_seconds": 3.02,
+        "rss_after_bytes": 333938688,
+        "rss_before_bytes": 101842944
+      },
+      "arch": "aarch64",
+      "binary": {
+        "profile": "debug",
+        "version": "ode 0.14.0-alpha.1 (70bc99f)"
+      },
+      "failed_sync_responses": 8,
+      "idle_after": {
+        "cpu_percent_one_core": 5.436474642935132,
+        "elapsed_seconds": 12.140220333,
+        "process_cpu_seconds": 0.6600000000000001,
+        "rss_end_bytes": 333987840,
+        "rss_start_bytes": 333938688,
+        "samples": [
+          {
+            "elapsed_ms": 256,
+            "process_cpu_seconds": 5.55,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 508,
+            "process_cpu_seconds": 5.56,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 760,
+            "process_cpu_seconds": 5.56,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 1013,
+            "process_cpu_seconds": 5.56,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 1269,
+            "process_cpu_seconds": 5.6,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 1525,
+            "process_cpu_seconds": 5.64,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 1787,
+            "process_cpu_seconds": 5.64,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 2043,
+            "process_cpu_seconds": 5.64,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 2296,
+            "process_cpu_seconds": 5.64,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 2561,
+            "process_cpu_seconds": 5.66,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 2816,
+            "process_cpu_seconds": 5.68,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 3081,
+            "process_cpu_seconds": 5.71,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 3337,
+            "process_cpu_seconds": 5.72,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 3594,
+            "process_cpu_seconds": 5.72,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 3850,
+            "process_cpu_seconds": 5.72,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 4110,
+            "process_cpu_seconds": 5.74,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 4363,
+            "process_cpu_seconds": 5.76,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 4621,
+            "process_cpu_seconds": 5.8,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 4884,
+            "process_cpu_seconds": 5.8,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 5140,
+            "process_cpu_seconds": 5.81,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 5402,
+            "process_cpu_seconds": 5.81,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 5659,
+            "process_cpu_seconds": 5.82,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 5912,
+            "process_cpu_seconds": 5.86,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 6175,
+            "process_cpu_seconds": 5.89,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 6431,
+            "process_cpu_seconds": 5.89,
+            "rss_bytes": 333938688
+          },
+          {
+            "elapsed_ms": 6696,
+            "process_cpu_seconds": 5.89,
+            "rss_bytes": 333955072
+          },
+          {
+            "elapsed_ms": 6960,
+            "process_cpu_seconds": 5.9,
+            "rss_bytes": 333955072
+          },
+          {
+            "elapsed_ms": 7220,
+            "process_cpu_seconds": 5.91,
+            "rss_bytes": 333955072
+          },
+          {
+            "elapsed_ms": 7486,
+            "process_cpu_seconds": 5.95,
+            "rss_bytes": 333971456
+          },
+          {
+            "elapsed_ms": 7738,
+            "process_cpu_seconds": 5.98,
+            "rss_bytes": 333971456
+          },
+          {
+            "elapsed_ms": 7997,
+            "process_cpu_seconds": 5.99,
+            "rss_bytes": 333971456
+          },
+          {
+            "elapsed_ms": 8251,
+            "process_cpu_seconds": 5.99,
+            "rss_bytes": 333971456
+          },
+          {
+            "elapsed_ms": 8510,
+            "process_cpu_seconds": 6.0,
+            "rss_bytes": 333971456
+          },
+          {
+            "elapsed_ms": 8773,
+            "process_cpu_seconds": 6.02,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 9036,
+            "process_cpu_seconds": 6.04,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 9294,
+            "process_cpu_seconds": 6.07,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 9558,
+            "process_cpu_seconds": 6.07,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 9823,
+            "process_cpu_seconds": 6.08,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 10079,
+            "process_cpu_seconds": 6.09,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 10342,
+            "process_cpu_seconds": 6.11,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 10601,
+            "process_cpu_seconds": 6.14,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 10858,
+            "process_cpu_seconds": 6.15,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 11110,
+            "process_cpu_seconds": 6.16,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 11366,
+            "process_cpu_seconds": 6.16,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 11629,
+            "process_cpu_seconds": 6.16,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 11886,
+            "process_cpu_seconds": 6.17,
+            "rss_bytes": 333987840
+          },
+          {
+            "elapsed_ms": 12138,
+            "process_cpu_seconds": 6.21,
+            "rss_bytes": 333987840
+          }
+        ],
+        "stage": "idle_after_room_activity",
+        "successful_sync_responses": 15,
+        "terminal_output_bytes": 0
+      },
+      "idle_before": {
+        "cpu_percent_one_core": 4.303114576745806,
+        "elapsed_seconds": 12.084270375,
+        "process_cpu_seconds": 0.52,
+        "rss_end_bytes": 101842944,
+        "rss_start_bytes": 168804352,
+        "samples": [
+          {
+            "elapsed_ms": 253,
+            "process_cpu_seconds": 2.02,
+            "rss_bytes": 168804352
+          },
+          {
+            "elapsed_ms": 512,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 168804352
+          },
+          {
+            "elapsed_ms": 769,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 168804352
+          },
+          {
+            "elapsed_ms": 1029,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 168804352
+          },
+          {
+            "elapsed_ms": 1293,
+            "process_cpu_seconds": 2.05,
+            "rss_bytes": 168820736
+          },
+          {
+            "elapsed_ms": 1546,
+            "process_cpu_seconds": 2.06,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 1810,
+            "process_cpu_seconds": 2.08,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 2066,
+            "process_cpu_seconds": 2.1,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 2323,
+            "process_cpu_seconds": 2.1,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 2578,
+            "process_cpu_seconds": 2.1,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 2832,
+            "process_cpu_seconds": 2.11,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 3093,
+            "process_cpu_seconds": 2.11,
+            "rss_bytes": 168853504
+          },
+          {
+            "elapsed_ms": 3347,
+            "process_cpu_seconds": 2.14,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 3611,
+            "process_cpu_seconds": 2.17,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 3870,
+            "process_cpu_seconds": 2.17,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 4125,
+            "process_cpu_seconds": 2.17,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 4380,
+            "process_cpu_seconds": 2.17,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 4633,
+            "process_cpu_seconds": 2.18,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 4888,
+            "process_cpu_seconds": 2.2,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 5148,
+            "process_cpu_seconds": 2.24,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 5403,
+            "process_cpu_seconds": 2.25,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 5658,
+            "process_cpu_seconds": 2.25,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 5920,
+            "process_cpu_seconds": 2.25,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 6177,
+            "process_cpu_seconds": 2.25,
+            "rss_bytes": 168902656
+          },
+          {
+            "elapsed_ms": 6433,
+            "process_cpu_seconds": 2.29,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 6688,
+            "process_cpu_seconds": 2.31,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 6941,
+            "process_cpu_seconds": 2.31,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 7201,
+            "process_cpu_seconds": 2.32,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 7460,
+            "process_cpu_seconds": 2.32,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 7716,
+            "process_cpu_seconds": 2.32,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 7973,
+            "process_cpu_seconds": 2.35,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 8236,
+            "process_cpu_seconds": 2.38,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 8489,
+            "process_cpu_seconds": 2.38,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 8746,
+            "process_cpu_seconds": 2.39,
+            "rss_bytes": 168919040
+          },
+          {
+            "elapsed_ms": 9002,
+            "process_cpu_seconds": 2.39,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 9257,
+            "process_cpu_seconds": 2.4,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 9512,
+            "process_cpu_seconds": 2.43,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 9767,
+            "process_cpu_seconds": 2.46,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 10024,
+            "process_cpu_seconds": 2.46,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 10284,
+            "process_cpu_seconds": 2.46,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 10539,
+            "process_cpu_seconds": 2.47,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 10798,
+            "process_cpu_seconds": 2.48,
+            "rss_bytes": 101810176
+          },
+          {
+            "elapsed_ms": 11054,
+            "process_cpu_seconds": 2.51,
+            "rss_bytes": 101826560
+          },
+          {
+            "elapsed_ms": 11312,
+            "process_cpu_seconds": 2.53,
+            "rss_bytes": 101842944
+          },
+          {
+            "elapsed_ms": 11567,
+            "process_cpu_seconds": 2.53,
+            "rss_bytes": 101842944
+          },
+          {
+            "elapsed_ms": 11824,
+            "process_cpu_seconds": 2.53,
+            "rss_bytes": 101842944
+          },
+          {
+            "elapsed_ms": 12082,
+            "process_cpu_seconds": 2.53,
+            "rss_bytes": 101842944
+          }
+        ],
+        "stage": "idle_before_room_activity",
+        "successful_sync_responses": 15,
+        "terminal_output_bytes": 0
+      },
+      "limitations": [
+        "RSS includes live allocations, allocator retention and resident mappings; it is not a count of live application objects.",
+        "The fixture supplies ten rooms with full initial timelines, then unchanged incremental sync responses; it is not a production homeserver or large-account scale workload.",
+        "CPU accounting is for the owned ode process only; terminal output bytes are an activity proxy, not backend snapshot construction counts.",
+        "Startup includes deterministic form/passphrase automation and KDF work; reconnect includes SDK retry/backoff plus controlled server response delay."
+      ],
+      "os": "macos",
+      "reconnect_after_outage_release_ms": 860,
+      "restored_startup_including_scripted_passphrase_ms": 2188,
+      "schema": 1,
+      "scripted_first_signin_ms": 4762,
+      "viewport": {
+        "columns": 120,
+        "rows": 44
+      },
+      "workload": {
+        "authenticated_image_sources_requested": 10,
+        "history_events_available_per_room": 80,
+        "history_events_served": 800,
+        "image_dimensions": [
+          320,
+          240
+        ],
+        "image_sources": 10,
+        "initial_events_per_room": 200,
+        "members_per_room": 10,
+        "recovery_sync_response_delay_ms": 600,
+        "room_visits": 30,
+        "rooms": 10,
+        "steady_sync_response_delay_ms": 250,
+        "visited_rooms": 10,
+        "warmup_unchanged_sync_responses": 12
+      }
+    },
+    "release": {
+      "activity": {
+        "elapsed_ms": 13316,
+        "process_cpu_seconds": 1.44,
+        "rss_after_bytes": 304676864,
+        "rss_before_bytes": 65994752
+      },
+      "arch": "aarch64",
+      "binary": {
+        "profile": "release",
+        "version": "ode 0.14.0-alpha.1 (70bc99f)"
+      },
+      "failed_sync_responses": 8,
+      "idle_after": {
+        "cpu_percent_one_core": 1.2349316173601323,
+        "elapsed_seconds": 12.146421542,
+        "process_cpu_seconds": 0.15000000000000013,
+        "rss_end_bytes": 304791552,
+        "rss_start_bytes": 304676864,
+        "samples": [
+          {
+            "elapsed_ms": 262,
+            "process_cpu_seconds": 1.89,
+            "rss_bytes": 304676864
+          },
+          {
+            "elapsed_ms": 517,
+            "process_cpu_seconds": 1.9,
+            "rss_bytes": 304676864
+          },
+          {
+            "elapsed_ms": 781,
+            "process_cpu_seconds": 1.91,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 1037,
+            "process_cpu_seconds": 1.91,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 1295,
+            "process_cpu_seconds": 1.91,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 1553,
+            "process_cpu_seconds": 1.91,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 1808,
+            "process_cpu_seconds": 1.91,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 2069,
+            "process_cpu_seconds": 1.92,
+            "rss_bytes": 304693248
+          },
+          {
+            "elapsed_ms": 2333,
+            "process_cpu_seconds": 1.92,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 2593,
+            "process_cpu_seconds": 1.92,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 2856,
+            "process_cpu_seconds": 1.92,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 3121,
+            "process_cpu_seconds": 1.93,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 3379,
+            "process_cpu_seconds": 1.93,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 3636,
+            "process_cpu_seconds": 1.94,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 3897,
+            "process_cpu_seconds": 1.94,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 4154,
+            "process_cpu_seconds": 1.94,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 4407,
+            "process_cpu_seconds": 1.94,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 4670,
+            "process_cpu_seconds": 1.94,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 4930,
+            "process_cpu_seconds": 1.95,
+            "rss_bytes": 304709632
+          },
+          {
+            "elapsed_ms": 5192,
+            "process_cpu_seconds": 1.96,
+            "rss_bytes": 304726016
+          },
+          {
+            "elapsed_ms": 5447,
+            "process_cpu_seconds": 1.96,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 5705,
+            "process_cpu_seconds": 1.96,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 5962,
+            "process_cpu_seconds": 1.97,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 6221,
+            "process_cpu_seconds": 1.97,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 6480,
+            "process_cpu_seconds": 1.97,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 6736,
+            "process_cpu_seconds": 1.97,
+            "rss_bytes": 304742400
+          },
+          {
+            "elapsed_ms": 6992,
+            "process_cpu_seconds": 1.98,
+            "rss_bytes": 304758784
+          },
+          {
+            "elapsed_ms": 7247,
+            "process_cpu_seconds": 1.98,
+            "rss_bytes": 304758784
+          },
+          {
+            "elapsed_ms": 7502,
+            "process_cpu_seconds": 1.98,
+            "rss_bytes": 304758784
+          },
+          {
+            "elapsed_ms": 7761,
+            "process_cpu_seconds": 1.98,
+            "rss_bytes": 304758784
+          },
+          {
+            "elapsed_ms": 8015,
+            "process_cpu_seconds": 1.98,
+            "rss_bytes": 304758784
+          },
+          {
+            "elapsed_ms": 8270,
+            "process_cpu_seconds": 1.99,
+            "rss_bytes": 304775168
+          },
+          {
+            "elapsed_ms": 8523,
+            "process_cpu_seconds": 2.0,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 8784,
+            "process_cpu_seconds": 2.0,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 9043,
+            "process_cpu_seconds": 2.0,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 9298,
+            "process_cpu_seconds": 2.0,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 9557,
+            "process_cpu_seconds": 2.01,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 9814,
+            "process_cpu_seconds": 2.01,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 10068,
+            "process_cpu_seconds": 2.02,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 10334,
+            "process_cpu_seconds": 2.02,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 10588,
+            "process_cpu_seconds": 2.02,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 10853,
+            "process_cpu_seconds": 2.02,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 11107,
+            "process_cpu_seconds": 2.03,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 11368,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 11624,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 11884,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 304791552
+          },
+          {
+            "elapsed_ms": 12144,
+            "process_cpu_seconds": 2.04,
+            "rss_bytes": 304791552
+          }
+        ],
+        "stage": "idle_after_room_activity",
+        "successful_sync_responses": 16,
+        "terminal_output_bytes": 0
+      },
+      "idle_before": {
+        "cpu_percent_one_core": 0.9909976227515465,
+        "elapsed_seconds": 12.109009875,
+        "process_cpu_seconds": 0.12,
+        "rss_end_bytes": 65994752,
+        "rss_start_bytes": 133005312,
+        "samples": [
+          {
+            "elapsed_ms": 254,
+            "process_cpu_seconds": 0.33,
+            "rss_bytes": 133005312
+          },
+          {
+            "elapsed_ms": 513,
+            "process_cpu_seconds": 0.33,
+            "rss_bytes": 133005312
+          },
+          {
+            "elapsed_ms": 774,
+            "process_cpu_seconds": 0.33,
+            "rss_bytes": 133005312
+          },
+          {
+            "elapsed_ms": 1034,
+            "process_cpu_seconds": 0.34,
+            "rss_bytes": 133005312
+          },
+          {
+            "elapsed_ms": 1294,
+            "process_cpu_seconds": 0.34,
+            "rss_bytes": 133005312
+          },
+          {
+            "elapsed_ms": 1549,
+            "process_cpu_seconds": 0.34,
+            "rss_bytes": 133021696
+          },
+          {
+            "elapsed_ms": 1804,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 2063,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 2318,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 2577,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 2832,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 3088,
+            "process_cpu_seconds": 0.35,
+            "rss_bytes": 133038080
+          },
+          {
+            "elapsed_ms": 3343,
+            "process_cpu_seconds": 0.36,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 3596,
+            "process_cpu_seconds": 0.36,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 3853,
+            "process_cpu_seconds": 0.36,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 4108,
+            "process_cpu_seconds": 0.36,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 4369,
+            "process_cpu_seconds": 0.37,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 4630,
+            "process_cpu_seconds": 0.37,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 4887,
+            "process_cpu_seconds": 0.38,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 5143,
+            "process_cpu_seconds": 0.38,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 5405,
+            "process_cpu_seconds": 0.38,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 5669,
+            "process_cpu_seconds": 0.38,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 5921,
+            "process_cpu_seconds": 0.38,
+            "rss_bytes": 133054464
+          },
+          {
+            "elapsed_ms": 6181,
+            "process_cpu_seconds": 0.39,
+            "rss_bytes": 133070848
+          },
+          {
+            "elapsed_ms": 6435,
+            "process_cpu_seconds": 0.4,
+            "rss_bytes": 133087232
+          },
+          {
+            "elapsed_ms": 6691,
+            "process_cpu_seconds": 0.4,
+            "rss_bytes": 133087232
+          },
+          {
+            "elapsed_ms": 6946,
+            "process_cpu_seconds": 0.4,
+            "rss_bytes": 133087232
+          },
+          {
+            "elapsed_ms": 7201,
+            "process_cpu_seconds": 0.4,
+            "rss_bytes": 133087232
+          },
+          {
+            "elapsed_ms": 7455,
+            "process_cpu_seconds": 0.4,
+            "rss_bytes": 133087232
+          },
+          {
+            "elapsed_ms": 7712,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 7973,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 8235,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 8493,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 8752,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 9008,
+            "process_cpu_seconds": 0.41,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 9264,
+            "process_cpu_seconds": 0.42,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 9520,
+            "process_cpu_seconds": 0.43,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 9786,
+            "process_cpu_seconds": 0.43,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 10039,
+            "process_cpu_seconds": 0.43,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 10303,
+            "process_cpu_seconds": 0.43,
+            "rss_bytes": 133103616
+          },
+          {
+            "elapsed_ms": 10555,
+            "process_cpu_seconds": 0.43,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 10818,
+            "process_cpu_seconds": 0.44,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 11078,
+            "process_cpu_seconds": 0.44,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 11343,
+            "process_cpu_seconds": 0.44,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 11597,
+            "process_cpu_seconds": 0.44,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 11852,
+            "process_cpu_seconds": 0.44,
+            "rss_bytes": 65994752
+          },
+          {
+            "elapsed_ms": 12107,
+            "process_cpu_seconds": 0.45,
+            "rss_bytes": 65994752
+          }
+        ],
+        "stage": "idle_before_room_activity",
+        "successful_sync_responses": 15,
+        "terminal_output_bytes": 0
+      },
+      "limitations": [
+        "RSS includes live allocations, allocator retention and resident mappings; it is not a count of live application objects.",
+        "The fixture supplies ten rooms with full initial timelines, then unchanged incremental sync responses; it is not a production homeserver or large-account scale workload.",
+        "CPU accounting is for the owned ode process only; terminal output bytes are an activity proxy, not backend snapshot construction counts.",
+        "Startup includes deterministic form/passphrase automation and KDF work; reconnect includes SDK retry/backoff plus controlled server response delay."
+      ],
+      "os": "macos",
+      "reconnect_after_outage_release_ms": 832,
+      "restored_startup_including_scripted_passphrase_ms": 966,
+      "schema": 1,
+      "scripted_first_signin_ms": 2049,
+      "viewport": {
+        "columns": 120,
+        "rows": 44
+      },
+      "workload": {
+        "authenticated_image_sources_requested": 10,
+        "history_events_available_per_room": 80,
+        "history_events_served": 800,
+        "image_dimensions": [
+          320,
+          240
+        ],
+        "image_sources": 10,
+        "initial_events_per_room": 200,
+        "members_per_room": 10,
+        "recovery_sync_response_delay_ms": 600,
+        "room_visits": 30,
+        "rooms": 10,
+        "steady_sync_response_delay_ms": 250,
+        "visited_rooms": 10,
+        "warmup_unchanged_sync_responses": 12
+      }
+    }
+  }
+}
