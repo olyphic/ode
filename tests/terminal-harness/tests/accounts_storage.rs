@@ -541,7 +541,7 @@ fn vault_setup_retry_restart_and_process_lock_preserve_private_credentials() -> 
     secondary.focus_field("Storage passphrase")?;
     secondary.paste(&alice.passphrase)?;
     secondary.click("Unlock")?;
-    secondary.wait_text_for(Duration::from_secs(20), "already open")?;
+    secondary.wait_text_for(Duration::from_secs(20), "account is busy")?;
     secondary.require(
         fs::read(profile.join("vault.json"))? == vault_before &&
             fs::read(profile.join("session.json"))? == session_before,

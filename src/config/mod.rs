@@ -841,6 +841,8 @@ pub struct ApplicationSettings {
     pub dirs: DirectoryValues,
     /// Holds the account's process lock and unlocked key until its connection is released.
     pub unlocked: Option<std::sync::Arc<crate::secrets::UnlockedAccount>>,
+    /// One generation-scoped writer shared by authentication, callbacks, and logout.
+    pub persistence: Option<std::sync::Arc<crate::session_persistence::Persistence>>,
 }
 
 impl ApplicationSettings {
@@ -908,6 +910,7 @@ impl ApplicationSettings {
             tunables,
             dirs,
             unlocked: None,
+            persistence: None,
         };
 
         Ok(settings)
@@ -925,6 +928,10 @@ impl ApplicationSettings {
         if session.user_id() != self.user_id {
             return Err(OdeError::Custom("The saved session belongs to another account.".into()));
         }
+        if let Some(persistence) = &self.persistence {
+            persistence.validate_settings(self)?;
+            return persistence.save(session);
+        }
         unlocked
             .write_session(&self.session_json, &session)
             .map_err(|error| OdeError::Custom(error.to_string()))
@@ -935,6 +942,10 @@ impl ApplicationSettings {
     }
 
     pub fn clear_session(&self) -> Result<(), OdeError> {
+        if let Some(persistence) = &self.persistence {
+            persistence.validate_settings(self)?;
+            return persistence.revoke();
+        }
         self.unlocked_account()?
             .clear_sessions(&[&self.session_json])
             .map_err(|error| OdeError::Custom(error.to_string()))

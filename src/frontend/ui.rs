@@ -3101,6 +3101,23 @@ impl ClientUi {
         self.refresh_footer_hint();
     }
 
+    pub(super) fn persistence_status(
+        &self,
+        app: &App,
+        message: Option<&str>,
+        previous: Option<&str>,
+    ) {
+        if let Some(message) = message {
+            self.status.fg(app.theme().error);
+            self.set_status(message);
+        } else if let Some(previous) = previous {
+            self.status.fg(app.theme().muted);
+            if self.status.text() == previous {
+                self.set_status("");
+            }
+        }
+    }
+
     fn refresh_footer_hint(&self) {
         self.footer_hint.visible(
             self.footer_width.get() >= 72 && !self.status.text().to_lowercase().contains("ctrl+p"),

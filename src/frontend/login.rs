@@ -21,6 +21,7 @@ use super::components::{
 };
 use super::secret_field::SecretField as PasswordField;
 use crate::config::Ode;
+use crate::session_persistence::SessionSupervisor;
 
 #[path = "unlock_ui.rs"]
 mod unlock_ui;
@@ -109,7 +110,7 @@ struct LoginUi {
     removal_group: View,
     removal_identity: Text,
     removing: Rc<RefCell<Option<Account>>>,
-    removal_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
+    supervisor: Rc<RefCell<SessionSupervisor>>,
 }
 
 fn action_label(app: &App, label: &str) -> Text {
@@ -322,7 +323,7 @@ impl LoginUi {
             removal_group,
             removal_identity,
             removing: Rc::new(RefCell::new(None)),
-            removal_task: Rc::new(RefCell::new(None)),
+            supervisor: Rc::new(RefCell::new(SessionSupervisor::default())),
         };
         ui.render_accounts(app);
         let header = View::new(app)
@@ -1104,10 +1105,22 @@ impl LoginUi {
             "Connecting to your homeserver…"
         });
         self.attempt.set(self.attempt.get().wrapping_add(1));
-        *self.task.borrow_mut() = Some(auth_backend::start(
+        let result = auth_backend::start(
             AuthRequest { attempt: self.attempt.get(), settings, method },
             app.proxy(),
-        ));
+            self.supervisor.borrow().clone(),
+        );
+        match result {
+            Ok(task) => *self.task.borrow_mut() = Some(task),
+            Err(error) => self.admission_failed(app, error),
+        }
+    }
+
+    fn admission_failed(&self, app: &App, error: String) {
+        self.busy.set(false);
+        self.enabled.set(true);
+        self.update_actions(app);
+        self.show_error(app, error);
     }
 
     fn open_remove(&self, app: &App) {
@@ -1166,14 +1179,25 @@ impl LoginUi {
         let attempt = self.attempt.get();
         let proxy = app.proxy();
         if active.is_none() {
-            *self.task.borrow_mut() = Some(auth_backend::start_removal(attempt, settings, proxy));
+            let result = auth_backend::start_removal(
+                attempt,
+                settings,
+                proxy,
+                self.supervisor.borrow().clone(),
+            );
+            match result {
+                Ok(task) => *self.task.borrow_mut() = Some(task),
+                Err(error) => self.admission_failed(app, error),
+            }
             return;
         }
-        *self.removal_task.borrow_mut() = Some(tokio::spawn(async move {
+        let supervisor = self.supervisor.borrow().clone();
+        let owner = supervisor.clone();
+        let result = supervisor.try_spawn_auth(async move {
             let result = if let Some(active) = active {
                 super::logout_backend::logout(&active.store, &active.settings).await
             } else {
-                auth_backend::revoke_saved_session(&settings).await
+                auth_backend::revoke_saved_session(&settings, &owner).await
             };
             let message = RemovalMessage { attempt, profile: account.name, result };
             loop {
@@ -1184,11 +1208,13 @@ impl LoginUi {
                     },
                 }
             }
-        }));
+        });
+        if let Err(error) = result {
+            self.admission_failed(app, error);
+        }
     }
 
     fn finish_removal(&self, app: &App, message: &RemovalMessage) {
-        self.removal_task.borrow_mut().take();
         self.task.borrow_mut().take();
         self.unlock.clear();
         self.step.set(Step::Remove);
@@ -1433,12 +1459,29 @@ pub(super) enum LoginOutcome {
 pub async fn authenticate(
     cli: &Ode,
     active: Option<Connection>,
+    supervisor: &SessionSupervisor,
 ) -> std::result::Result<LoginOutcome, String> {
     let accounts = accounts::load(cli)?;
     let selected = accounts.selected.clone();
     let app = App::new(appearance::options()).map_err(|error| error.to_string())?;
     let return_to = active.as_ref().map(|connection| connection.settings.profile_name.clone());
     let ui = LoginUi::build_with_active(&app, accounts, return_to, active);
+    ui.supervisor.replace(supervisor.clone());
+    let status_ui = ui.clone();
+    let previous = Rc::new(RefCell::new(supervisor.status()));
+    let observed = previous.clone();
+    app.on_message(move |cx, message: &super::PersistenceStatus| {
+        let old = observed.replace(message.0.clone());
+        if let Some(message) = &message.0 {
+            status_ui.status.fg(cx.theme().error).set_text(message);
+        } else if old.is_some_and(|old| status_ui.status.text() == old) {
+            status_ui.status.fg(cx.theme().muted).set_text("");
+        }
+    });
+    if let Some(message) = supervisor.status() {
+        ui.status.fg(app.theme().error).set_text(message);
+    }
+    let _persistence_status = super::observe_persistence(supervisor, app.proxy());
     let result = ui.result.clone();
     if !cli.login &&
         let Some(selected) = selected
@@ -1452,8 +1495,9 @@ pub async fn authenticate(
             ui.submit(&app, true);
         }
     }
-    app.run().map_err(|error| error.to_string())?;
+    let run = app.run().map_err(|error| error.to_string());
     ui.task.borrow_mut().take();
+    run?;
     let connection = result.borrow_mut().take();
     Ok(if let Some(connection) = connection {
         LoginOutcome::SignedIn(Box::new(connection))
@@ -1469,3 +1513,7 @@ pub async fn authenticate(
 #[cfg(test)]
 #[path = "login_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "auth_admission_tests.rs"]
+mod admission_tests;

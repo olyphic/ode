@@ -188,6 +188,7 @@ pub fn mock_settings() -> ApplicationSettings {
         tunables: mock_tunables(),
         dirs: mock_dirs(),
         unlocked: None,
+        persistence: None,
     }
 }
 

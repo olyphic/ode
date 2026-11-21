@@ -39,6 +39,38 @@ use opentui::prelude::*;
 
 use crate::prelude::{ApplicationSettings, AsyncProgramStore, MatrixId, OwnedServerName};
 
+#[derive(Clone)]
+struct PersistenceStatus(Option<String>);
+
+struct PersistenceStatusTask(tokio::task::JoinHandle<()>);
+
+impl Drop for PersistenceStatusTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn observe_persistence(
+    supervisor: &crate::session_persistence::SessionSupervisor,
+    proxy: opentui::app::AppProxy,
+) -> PersistenceStatusTask {
+    let mut status = supervisor.subscribe_status();
+    PersistenceStatusTask(tokio::spawn(async move {
+        while status.changed().await.is_ok() {
+            let message = PersistenceStatus(status.borrow_and_update().clone());
+            loop {
+                match proxy.send(message.clone()) {
+                    Ok(()) => break,
+                    Err(opentui::app::ProxyError::Closed) => return,
+                    Err(opentui::app::ProxyError::Full) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    },
+                }
+            }
+        }
+    }))
+}
+
 pub fn demo() -> opentui::Result<bool> {
     let app = App::new(appearance::options())?;
     let navigation = bind_navigation(&app);
@@ -52,8 +84,48 @@ pub fn demo() -> opentui::Result<bool> {
 }
 
 pub async fn launch(
+    cli: crate::config::Ode,
+    initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
+) -> std::result::Result<(), String> {
+    let supervisor = crate::session_persistence::SessionSupervisor::default();
+    let result = launch_inner(cli, initial_room, &supervisor).await;
+    // The terminal has been restored. Keep the runtime alive while a cancelled startup finishes
+    // an issued refresh or a failed credential write is retried, and make actual failures visible.
+    let mut status = supervisor.subscribe_status();
+    if let Some(message) = supervisor.status() {
+        eprintln!("{message}");
+    }
+    let drain = supervisor.drain();
+    tokio::pin!(drain);
+    let mut status_open = true;
+    let waiting = tokio::time::sleep(std::time::Duration::from_secs(1));
+    tokio::pin!(waiting);
+    let mut announced = false;
+    loop {
+        tokio::select! {
+            _ = &mut drain => break,
+            _ = &mut waiting, if !announced => {
+                eprintln!("Finishing account requests before exiting…");
+                announced = true;
+            },
+            changed = status.changed(), if status_open => {
+                if changed.is_err() {
+                    status_open = false;
+                    continue;
+                }
+                if let Some(message) = status.borrow_and_update().as_ref() {
+                    eprintln!("{message}");
+                }
+            },
+        }
+    }
+    result
+}
+
+async fn launch_inner(
     mut cli: crate::config::Ode,
     mut initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
+    supervisor: &crate::session_persistence::SessionSupervisor,
 ) -> std::result::Result<(), String> {
     let mut drafts = HashMap::new();
     let mut recovery_prompted = HashSet::new();
@@ -61,7 +133,7 @@ pub async fn launch(
     let mut active: Option<auth_backend::Connection> = None;
     loop {
         let current = active.clone();
-        match login::authenticate(&cli, current).await? {
+        match login::authenticate(&cli, current, supervisor).await? {
             login::LoginOutcome::SignedIn(connection) => active = Some(*connection),
             login::LoginOutcome::Back => {},
             login::LoginOutcome::RemovedActive => {
@@ -88,6 +160,7 @@ pub async fn launch(
             initial_room.take(),
             drafts.remove(&profile),
             recovery_prompted.insert(profile.clone()),
+            supervisor,
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -131,11 +204,20 @@ async fn chat(
     initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
     drafts: Option<ui::SavedDrafts>,
     prompt_recovery: bool,
+    supervisor: &crate::session_persistence::SessionSupervisor,
 ) -> opentui::Result<ChatOutcome> {
     let app = App::new(appearance::options())?;
     let navigation = bind_navigation(&app);
     let mut backend = backend::start(store.clone(), settings.clone(), app.proxy());
     let ui = ui::ClientUi::build(&app, settings.user_id.as_str(), Some(backend.tx.clone()), false);
+    let previous_status = Rc::new(std::cell::RefCell::new(supervisor.status()));
+    ui.persistence_status(&app, previous_status.borrow().as_deref(), None);
+    let status_ui = ui.clone();
+    app.on_message(move |cx, message: &PersistenceStatus| {
+        let previous = previous_status.replace(message.0.clone());
+        status_ui.persistence_status(cx, message.0.as_deref(), previous.as_deref());
+    });
+    let _persistence_status = observe_persistence(supervisor, app.proxy());
     if prompt_recovery {
         ui.enable_recovery_prompt();
     }

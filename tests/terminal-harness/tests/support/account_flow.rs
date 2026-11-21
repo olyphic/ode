@@ -74,7 +74,7 @@ fn unlock_if_needed(terminal: &mut Terminal, credentials: &Credentials) -> Resul
         return Ok(());
     }
     terminal.require(
-        !text.contains("Check the passphrase") && !text.contains("already open"),
+        !text.contains("Check the passphrase") && !text.contains("account is busy"),
         "synthetic automatic storage unlock was rejected",
     )?;
     terminal.focus_field("Storage passphrase")?;

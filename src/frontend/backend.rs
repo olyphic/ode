@@ -106,7 +106,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
         let store = store.clone();
         let proxy = proxy.clone();
         async move {
-            let status = store.lock().await.application.worker.connection_status.clone();
+            let worker = store.lock().await.application.worker.clone();
+            // Background requests belong to the accepted chat, never an abandoned sign-in screen.
+            let _ = worker.activate();
+            let status = worker.connection_status.clone();
             forward_connection(status, proxy).await;
         }
     });

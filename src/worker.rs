@@ -1229,6 +1229,8 @@ async fn subscribe_sendqueue_forever(client: &Client, store: &AsyncProgramStore)
         return;
     };
     let mut receiver = client.send_queue().subscribe();
+    // Subscribe before waking persisted sends, so their first progress/completion cannot be lost.
+    client.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
     restore_sendqueue_echoes(client, store).await;
     loop {
         let SendQueueUpdate { room_id, update } = match receiver.recv().await {
@@ -1315,10 +1317,7 @@ async fn load_space_children_forever(client: &Client, store: &AsyncProgramStore)
     }
 }
 
-async fn first_sync(
-    client: &Client,
-    store: &AsyncProgramStore,
-) -> Result<JoinHandle<()>, MatrixError> {
+async fn first_sync(client: &Client, store: &AsyncProgramStore) -> Result<(), MatrixError> {
     // Perform an initial, lazily-loaded sync.
     let mut room = RoomEventFilter::default();
     room.lazy_load_options = LazyLoadOptions::Enabled { include_redundant_members: false };
@@ -1333,12 +1332,10 @@ async fn first_sync(
 
     client.sync_once(settings).await?;
 
-    client.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
-
     // Populate sync_info with our initial set of rooms/dms/spaces.
     refresh_rooms(client, store, true).await;
 
-    Ok(tokio::spawn(load_initial_messages(client.clone(), store.clone())))
+    Ok(())
 }
 
 pub struct ClientResponse<T>(Receiver<T>);
@@ -1365,12 +1362,14 @@ fn oneshot<T>() -> (ClientReply<T>, ClientResponse<T>) {
 }
 
 pub enum WorkerTask {
+    Activate,
     Logout(String, ClientReply<OdeResult<Option<String>>>),
     SaveTokens,
 }
 impl Debug for WorkerTask {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Activate => f.write_str("Activate"),
             Self::Logout(user, _) => f.debug_tuple("Logout").field(user).finish(),
             Self::SaveTokens => f.write_str("SaveTokens"),
         }
@@ -1537,6 +1536,12 @@ pub struct Requester {
 }
 
 impl Requester {
+    /// Activate account background work only after the frontend accepts the connection.
+    pub fn activate(&self) -> OdeResult<()> {
+        self.tx
+            .send(WorkerTask::Activate)
+            .map_err(|_| OdeError::Custom("Account worker is no longer running".into()))
+    }
     pub fn send_receipt(
         &self,
         room: OwnedRoomId,
@@ -1593,6 +1598,7 @@ pub struct ClientWorker {
     sync_handle: Option<JoinHandle<()>>,
     token_handle: Option<JoinHandle<()>>,
     initial_handle: Option<JoinHandle<()>>,
+    background_start: Option<tokio::sync::oneshot::Sender<()>>,
 
     /// this will be removed after login
     unspawned_receipt_stream: Option<UnboundedReceiver<ReceiptUpdate>>,
@@ -1628,8 +1634,8 @@ impl Drop for WorkerGuard {
 }
 
 impl ClientWorker {
-    /// Start a worker only after native sign-in has completed. Dropping any in-progress future
-    /// cancels its owned sync/load tasks, including failures during the first sync.
+    /// Register handlers and perform one finite startup sync under the auth supervisor.
+    /// Normal background work stays dormant until the accepted frontend requests activation.
     pub async fn spawn_authenticated(
         client: Client,
         settings: ApplicationSettings,
@@ -1658,6 +1664,7 @@ impl ClientWorker {
             sync_handle: None,
             token_handle: None,
             initial_handle: None,
+            background_start: None,
             unspawned_receipt_stream: Some(receipt_rx),
             store: None,
         };
@@ -1665,8 +1672,9 @@ impl ClientWorker {
         worker.setup_persistent_tokens(requester.tx.clone());
         client.event_cache().subscribe().map_err(OdeError::from)?;
         worker.init(store.clone()).await;
-        worker.start_sync();
-        worker.initial_handle = Some(first_sync(&client, &store).await.map_err(OdeError::from)?);
+        // The auth supervisor owns this finite startup request. No independent sync/history/send
+        // jobs may refresh credentials until the frontend has accepted this connection.
+        first_sync(&client, &store).await.map_err(OdeError::from)?;
         let handle = tokio::spawn(async move {
             worker.work(rx).await;
         });
@@ -1693,6 +1701,7 @@ impl ClientWorker {
 
     async fn run(&mut self, task: WorkerTask) {
         match task {
+            WorkerTask::Activate => self.activate().await,
             WorkerTask::Logout(user_id, reply) => {
                 assert!(self.initialized);
                 reply.send(self.logout(user_id).await)
@@ -2184,13 +2193,15 @@ impl ClientWorker {
             .unspawned_receipt_stream
             .take()
             .expect("client was started multiple times");
+        let (background_start, started) = tokio::sync::oneshot::channel();
+        self.background_start = Some(background_start);
         self.load_handle = tokio::spawn({
             let client = self.client.clone();
             let settings = self.settings.clone();
 
             async move {
-                while !client.is_active() {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                if started.await.is_err() {
+                    return;
                 }
 
                 let load = load_older_forever(&client, &store);
@@ -2209,6 +2220,21 @@ impl ClientWorker {
         self.initialized = true;
     }
 
+    async fn activate(&mut self) {
+        if self.signed_out {
+            return;
+        }
+        let Some(start) = self.background_start.take() else {
+            return;
+        };
+        if let Some(store) = self.store.clone() {
+            self.initial_handle =
+                Some(tokio::spawn(load_initial_messages(self.client.clone(), store)));
+        }
+        let _ = start.send(());
+        self.start_sync();
+    }
+
     async fn logout(&mut self, user_id: String) -> OdeResult<Option<String>> {
         // Verify that the user is logging out of the correct profile.
         let curr = self.settings.user_id.as_str();
@@ -2218,6 +2244,13 @@ impl ClientWorker {
             let err = OdeError::Custom(msg);
 
             return Err(err);
+        }
+
+        // Remote revocation may have succeeded before local deletion failed. Retrying cleanup
+        // must not authenticate again with the revoked token or reopen this generation.
+        if self.signed_out {
+            self.settings.clear_session()?;
+            return Ok(Some("Successfully logged out".into()));
         }
 
         let client_id = self.client.oauth().client_id().cloned();
@@ -2286,25 +2319,36 @@ impl ClientWorker {
             self.credentials_dirty = false;
             return;
         }
-        let session: Option<crate::config::Session> = match self.client.auth_api() {
-            Some(AuthApi::OAuth(oauth)) => oauth.full_session().map(Into::into),
-            Some(AuthApi::Matrix(matrix)) => matrix.session().map(Into::into),
-            _ => None,
+        let result = if let Some(persistence) = &self.settings.persistence {
+            persistence.checkpoint(&self.client)
+        } else {
+            let session: Option<crate::config::Session> = match self.client.auth_api() {
+                Some(AuthApi::OAuth(oauth)) => oauth.full_session().map(Into::into),
+                Some(AuthApi::Matrix(matrix)) => matrix.session().map(Into::into),
+                _ => None,
+            };
+            session
+                .ok_or_else(|| OdeError::Custom("This account has no active session.".into()))
+                .and_then(|session| self.settings.write_session(session))
         };
-        let result = session
-            .ok_or_else(|| OdeError::Custom("This account has no active session.".into()))
-            .and_then(|session| self.settings.write_session(session));
         let previously_dirty = self.credentials_dirty;
         self.credentials_dirty = result.is_err();
         if result.is_err() {
             tracing::warn!("Could not securely persist session credentials; retrying");
-            if !previously_dirty && let Some(store) = &self.store {
+            if self.settings.persistence.is_none() &&
+                !previously_dirty &&
+                let Some(store) = &self.store
+            {
                 store.lock().await.application.draw_error = Some(
                     "Could not securely save refreshed credentials. Retrying; keep ode open until storage is available.".into());
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "worker_startup_tests.rs"]
+mod startup_tests;
 
 #[cfg(test)]
 mod native_lifetime_tests {
@@ -2396,6 +2440,7 @@ mod native_lifetime_tests {
             token_handle: None,
             initial_handle: None,
             unspawned_receipt_stream: Some(receipt_rx),
+            background_start: None,
             store: None,
         };
         worker.init(store.clone()).await;
@@ -2735,6 +2780,7 @@ mod native_lifetime_tests {
                 token_handle: Some(tokio::spawn(std::future::pending())),
                 initial_handle: None,
                 unspawned_receipt_stream: None,
+                background_start: None,
                 store: None,
             },
             directory,
@@ -2875,6 +2921,21 @@ mod native_lifetime_tests {
     }
 
     #[tokio::test]
+    async fn local_logout_cleanup_can_retry_without_another_remote_revocation() {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        let path = fixture.worker.settings.session_json.clone();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(fixture.worker.logout("@user:example.com".into()).await.is_err());
+        assert!(fixture.worker.signed_out);
+        assert_eq!(fixture.logout_paths.lock().unwrap().len(), 1);
+        std::fs::remove_dir(&path).unwrap();
+        fixture.worker.logout("@user:example.com".into()).await.unwrap();
+        assert!(!path.exists());
+        assert_eq!(fixture.logout_paths.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn failed_logout_keeps_saved_session_and_token_persistence_for_retry() {
         let mut fixture = logout_fixture(&logout_response(
             "403 Forbidden",
@@ -2952,6 +3013,7 @@ mod native_lifetime_tests {
             token_handle: None,
             initial_handle: None,
             unspawned_receipt_stream: Some(receipt_rx),
+            background_start: None,
             store: None,
         };
         worker.init(store.clone()).await;

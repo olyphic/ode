@@ -20,16 +20,18 @@ use crate::prelude::*;
 
 /// Native sign-in has exactly one terminal reader: OpenTUI. Browser redirects and text pasted
 /// into its redirect widget arrive here without ever touching process stdin.
-pub async fn oauth_login_native<F, Fut>(
+pub async fn oauth_login_native<F, Fut, C>(
     client: Client,
     user_hint: &UserId,
     saved_device: Option<SavedDevice>,
     redirects: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
     publish_url: F,
+    cancelled: C,
 ) -> Result<(), String>
 where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = ()>,
+    C: Fn() -> bool,
 {
     let oauth = client.oauth();
     oauth.server_metadata().await.map_err(|error| {
@@ -39,6 +41,9 @@ where
             format!("Could not discover the server's OAuth settings: {error}")
         }
     })?;
+    if cancelled() {
+        return Err("Sign-in cancelled.".into());
+    }
     let device = if let Some(SavedDevice::OAuth { device_id, client_id, .. }) = saved_device {
         oauth.restore_registered_client(client_id);
         Some(device_id)
@@ -56,7 +61,13 @@ where
         .await
         .map_err(|error| error.to_string())?;
     publish_url(url.to_string()).await;
+    if cancelled() {
+        return Err("Sign-in cancelled.".into());
+    }
     let response = wait_native_redirect(server_handle, redirects).await?;
+    if cancelled() {
+        return Err("Sign-in cancelled.".into());
+    }
     // The SDK checks OAuth state, issuer, and the authorization response before exchanging the code.
     oauth.finish_login(response).await.map_err(|error| error.to_string())?;
     Ok(())

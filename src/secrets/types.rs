@@ -3,7 +3,7 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
-    #[error("This account is already open in another process. Close it there and try again.")]
+    #[error("This account is busy in ode. Wait a moment or close another ode process, then retry.")]
     AccountBusy,
     #[error("The account's secure files could not be accessed.")]
     Storage,

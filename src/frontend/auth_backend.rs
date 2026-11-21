@@ -7,12 +7,14 @@ use futures::FutureExt;
 use matrix_sdk::AuthApi;
 use matrix_sdk::utils::local_server::LocalServerBuilder;
 use opentui::app::{AppProxy, ProxyError};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+#[cfg(test)]
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::prelude::{ApplicationSettings, AsyncProgramStore, Client, Url};
 use crate::secrets::{self, SecretContext, UnlockInput};
+use crate::session_persistence::SessionSupervisor;
 use crate::worker::{ClientWorker, WorkerGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +70,40 @@ pub struct AuthMessage {
 struct Publisher {
     proxy: AppProxy,
     attempt: u64,
+    supervisor: SessionSupervisor,
+    cancellation: Cancellation,
+}
+
+#[derive(Clone)]
+struct Cancellation(watch::Sender<bool>);
+
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+
+impl Cancellation {
+    fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if *self.0.borrow() {
+            Err("Sign-in cancelled.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn cancelled(&self) {
+        let mut receiver = self.0.subscribe();
+        let _ = receiver.wait_for(|cancelled| *cancelled).await;
+    }
 }
 
 pub struct AuthTask {
-    task: JoinHandle<()>,
+    cancellation: Cancellation,
     redirects: mpsc::UnboundedSender<String>,
     unlocks: mpsc::UnboundedSender<UnlockInput>,
 }
@@ -93,15 +125,27 @@ impl AuthTask {
 
 impl Drop for AuthTask {
     fn drop(&mut self) {
-        self.task.abort();
+        // A refresh response may already contain the only valid rotated token. The app-owned
+        // task finishes that request and persists it, while cancellation stops later stages/UI.
+        self.cancellation.cancel();
     }
 }
 
-pub fn start(request: AuthRequest, proxy: AppProxy) -> AuthTask {
+pub fn start(
+    request: AuthRequest,
+    proxy: AppProxy,
+    supervisor: SessionSupervisor,
+) -> Result<AuthTask, String> {
     let (redirects, mut redirect_rx) = mpsc::unbounded_channel();
     let (unlocks, mut unlock_rx) = mpsc::unbounded_channel();
-    let proxy = Publisher { proxy, attempt: request.attempt };
-    let task = tokio::spawn(async move {
+    let cancellation = Cancellation::default();
+    let proxy = Publisher {
+        proxy,
+        attempt: request.attempt,
+        supervisor: supervisor.clone(),
+        cancellation: cancellation.clone(),
+    };
+    supervisor.try_spawn_auth(async move {
         let result = std::panic::AssertUnwindSafe(connect(
             request,
             &proxy,
@@ -114,44 +158,69 @@ pub fn start(request: AuthRequest, proxy: AppProxy) -> AuthTask {
             Ok(Ok(connection)) => {
                 AuthEvent::Connected(Arc::new(std::sync::Mutex::new(Some(connection))))
             },
-            Ok(Err(error)) => AuthEvent::Error(error),
+            Ok(Err(error)) => AuthEvent::Error(proxy.supervisor.status().unwrap_or(error)),
             // Never include panic payloads: third-party errors can contain request data.
             Err(_) => AuthEvent::Error("Sign-in failed unexpectedly. Please try again.".into()),
         };
         deliver(&proxy, event).await;
-    });
-    AuthTask { task, redirects, unlocks }
+    })?;
+    Ok(AuthTask { cancellation, redirects, unlocks })
 }
 
-pub fn start_removal(attempt: u64, mut settings: ApplicationSettings, proxy: AppProxy) -> AuthTask {
+pub fn start_removal(
+    attempt: u64,
+    mut settings: ApplicationSettings,
+    proxy: AppProxy,
+    supervisor: SessionSupervisor,
+) -> Result<AuthTask, String> {
     let (redirects, _redirect_rx) = mpsc::unbounded_channel();
     let (unlocks, mut unlock_rx) = mpsc::unbounded_channel();
-    let publisher = Publisher { proxy, attempt };
-    let task = tokio::spawn(async move {
+    let cancellation = Cancellation::default();
+    let publisher = Publisher {
+        proxy,
+        attempt,
+        supervisor: supervisor.clone(),
+        cancellation: cancellation.clone(),
+    };
+    supervisor.try_spawn_auth(async move {
         let result = std::panic::AssertUnwindSafe(async {
             if settings.has_saved_session() {
                 let client = crate::worker::try_create_auth_client(&settings).await?;
                 unlock_account(&mut settings, &client, &publisher, &mut unlock_rx).await?;
             }
-            revoke_saved_session(&settings).await
+            publisher.cancellation.check()?;
+            // After revocation starts it must finish its local credential cleanup even if the
+            // screen closes. Only publication is cancelled, never the authenticated request.
+            revoke_saved_session(&settings, &publisher.supervisor).await
         })
         .catch_unwind()
         .await
         .unwrap_or_else(|_| Err("Account removal failed unexpectedly. Please try again.".into()));
         deliver(&publisher, AuthEvent::Removed(result)).await;
-    });
-    AuthTask { task, redirects, unlocks }
+    })?;
+    Ok(AuthTask { cancellation, redirects, unlocks })
 }
 
 async fn deliver(proxy: &Publisher, event: AuthEvent) -> bool {
     loop {
+        if proxy.cancellation.check().is_err() {
+            return false;
+        }
         match proxy
             .proxy
             .send(AuthMessage { attempt: proxy.attempt, event: event.clone() })
         {
             Ok(()) => return true,
-            Err(ProxyError::Closed) => return false,
-            Err(ProxyError::Full) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(ProxyError::Closed) => {
+                proxy.cancellation.cancel();
+                return false;
+            },
+            Err(ProxyError::Full) => {
+                tokio::select! {
+                    _ = proxy.cancellation.cancelled() => return false,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                }
+            },
         }
     }
 }
@@ -186,14 +255,57 @@ async fn connect(
     progress(proxy, "Connecting to your homeserver…").await?;
     let client = crate::worker::try_create_auth_client(&settings).await?;
     let restored = matches!(&method, AuthMethod::Restore);
+    // An existing profile or saved device may belong to an already-running connection. A fresh
+    // login method alone does not prove remotely deleting its device is safe cancellation cleanup.
+    let disposable_fresh_profile = !restored &&
+        !settings.has_saved_session() &&
+        settings.read_saved_device().is_none() &&
+        settings.session_json.parent().is_some_and(|path| !path.exists());
+    let result = std::panic::AssertUnwindSafe(connect_with_client(
+        &mut settings,
+        method,
+        &client,
+        proxy,
+        redirects,
+        unlocks,
+    ))
+    .catch_unwind()
+    .await
+    .unwrap_or_else(|_| Err("Sign-in failed unexpectedly. Please try again.".into()));
+    // restore_session starts SDK-owned authenticated encryption work. Keep the owned auth job
+    // alive until it settles even when the main request failed or the UI was cancelled.
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    if disposable_fresh_profile &&
+        result.is_err() &&
+        settings.persistence.is_none() &&
+        client.session().is_some()
+    {
+        // A cancelled fresh attempt has no validated/unlocked profile to save into. Revoke only
+        // its newly created ephemeral session; never revoke restored or already-managed sessions.
+        if client.logout().await.is_err() {
+            tracing::warn!("Could not revoke an unfinished fresh sign-in session");
+        }
+    }
+    result
+}
+
+async fn connect_with_client(
+    settings: &mut ApplicationSettings,
+    method: AuthMethod,
+    client: &Client,
+    proxy: &Publisher,
+    redirects: &mut mpsc::UnboundedReceiver<String>,
+    unlocks: &mut mpsc::UnboundedReceiver<UnlockInput>,
+) -> Result<Connection, String> {
+    let restored = matches!(&method, AuthMethod::Restore);
     match method {
         AuthMethod::Password(password) => {
             progress(proxy, "Signing in…").await?;
-            password_login(&client, &settings, password).await?;
+            password_login(client, settings, password).await?;
         },
         AuthMethod::Sso => {
             progress(proxy, "Preparing browser sign-in…").await?;
-            sso_login(&client, &settings, proxy, redirects).await?;
+            sso_login(client, settings, proxy, redirects).await?;
         },
         AuthMethod::OAuth => {
             progress(proxy, "Preparing OAuth sign-in…").await?;
@@ -203,11 +315,12 @@ async fn connect(
                 settings.read_saved_device(),
                 redirects,
                 |url| browser(proxy, url),
+                || proxy.cancellation.check().is_err(),
             )
             .await?;
         },
         AuthMethod::Restore => {
-            unlock_account(&mut settings, &client, proxy, unlocks).await?;
+            unlock_account(settings, client, proxy, unlocks).await?;
             progress(proxy, "Restoring your saved session…").await?;
             if !settings.session_json.is_file() {
                 return Err("No saved session was found. Choose a sign-in method.".into());
@@ -215,11 +328,14 @@ async fn connect(
             let session = settings
                 .read_session(&settings.session_json)
                 .map_err(|error| error.to_string())?;
+            proxy.cancellation.check()?;
+            proxy.supervisor.install(settings, client)?;
             client.restore_session(session).await.map_err(|_| {
                 "Could not restore the saved session. Sign in again if it has expired.".to_owned()
             })?;
         },
     }
+    proxy.cancellation.check()?;
     let user = client
         .whoami()
         .await
@@ -233,24 +349,46 @@ async fn connect(
             }
         })?
         .user_id;
-    ensure_identity(&settings, &user)?;
-    let session = client.session().ok_or("The homeserver did not create a session.")?;
+    proxy.cancellation.check()?;
+    ensure_identity(settings, &user)?;
     // Fresh credentials are confirmed on an in-memory client before creating a vault
     // or opening this profile's persistent SDK stores.
-    unlock_account(&mut settings, &client, proxy, unlocks).await?;
-    prepare_directories(&settings)?;
+    unlock_account(settings, client, proxy, unlocks).await?;
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    proxy.cancellation.check()?;
+    if restored {
+        // Restored credentials already refer to the saved session's device. Fresh sessions must
+        // first restore successfully against the persistent SDK crypto store below.
+        save_session(client, settings)?;
+    }
+    let session = client.session().ok_or("The homeserver did not create a session.")?;
+    prepare_directories(settings)?;
     settings.profile.url = Some(client.homeserver());
-    drop(client);
-    let client = crate::worker::try_create_client(&settings).await?;
-    client.restore_session(session).await.map_err(|_| {
-        "Could not open the authenticated account with its existing encryption store.".to_owned()
-    })?;
-    save_session(&client, &settings)?;
-    progress(proxy, "Loading rooms and encrypted messages…").await?;
-    let (store, worker) = ClientWorker::spawn_authenticated(client, settings.clone())
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(Connection { settings, store, _worker: Arc::new(worker) })
+    let client = crate::worker::try_create_client(settings).await?;
+    proxy.cancellation.check()?;
+    proxy.supervisor.install(settings, &client)?;
+    let result = std::panic::AssertUnwindSafe(async {
+        client.restore_session(session).await.map_err(|_| {
+            "Could not open the authenticated account with its existing encryption store."
+                .to_owned()
+        })?;
+        save_session(&client, settings)?;
+        progress(proxy, "Loading rooms and encrypted messages…").await?;
+        let (store, worker) = ClientWorker::spawn_authenticated(client.clone(), settings.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        proxy.cancellation.check()?;
+        Ok(Connection {
+            settings: settings.clone(),
+            store,
+            _worker: Arc::new(worker),
+        })
+    })
+    .catch_unwind()
+    .await
+    .unwrap_or_else(|_| Err("Sign-in failed unexpectedly. Please try again.".into()));
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    result
 }
 
 async fn inspect_vault(context: SecretContext) -> Result<Option<secrets::VaultInfo>, String> {
@@ -318,7 +456,10 @@ async fn unlock_account(
         if !deliver(proxy, AuthEvent::Unlock(UnlockPrompt { kind, error: error.take() })).await {
             return Err("Sign-in cancelled.".into());
         }
-        next = Some(replies.recv().await.ok_or("Unlock cancelled.")?);
+        next = Some(tokio::select! {
+            _ = proxy.cancellation.cancelled() => return Err("Unlock cancelled.".into()),
+            reply = replies.recv() => reply.ok_or("Unlock cancelled.")?,
+        });
     }
 }
 
@@ -380,7 +521,10 @@ async fn sso_login(
         .await
         .map_err(|error| error.to_string())?;
     browser(proxy, url).await;
-    let response = crate::oauth::wait_native_redirect(listener, redirects).await?;
+    let response = tokio::select! {
+        _ = proxy.cancellation.cancelled() => return Err("Sign-in cancelled.".into()),
+        response = crate::oauth::wait_native_redirect(listener, redirects) => response?,
+    };
     let query = response.query().ok_or("The redirect did not contain a login token.")?;
     let token = Zeroizing::new(
         Url::parse(&format!("http://localhost/?{query}"))
@@ -406,14 +550,20 @@ async fn sso_login(
 }
 
 fn save_session(client: &Client, settings: &ApplicationSettings) -> Result<(), String> {
-    let result = match client.auth_api().ok_or("The homeserver did not create a session.")? {
-        AuthApi::Matrix(matrix) => {
-            settings.write_session(matrix.session().ok_or("The password session is incomplete.")?)
-        },
-        AuthApi::OAuth(oauth) => {
-            settings.write_session(oauth.full_session().ok_or("The OAuth session is incomplete.")?)
-        },
-        _ => return Err("The server selected an unsupported sign-in method.".into()),
+    let result = if let Some(persistence) = &settings.persistence {
+        persistence.checkpoint(client)
+    } else {
+        match client.auth_api().ok_or("The homeserver did not create a session.")? {
+            AuthApi::Matrix(matrix) => {
+                settings
+                    .write_session(matrix.session().ok_or("The password session is incomplete.")?)
+            },
+            AuthApi::OAuth(oauth) => {
+                settings
+                    .write_session(oauth.full_session().ok_or("The OAuth session is incomplete.")?)
+            },
+            _ => return Err("The server selected an unsupported sign-in method.".into()),
+        }
     }
     .map_err(|error| error.to_string());
     result?;
@@ -427,10 +577,13 @@ fn save_session(client: &Client, settings: &ApplicationSettings) -> Result<(), S
 
 /// Revoke an inactive saved account's current-device session without opening its crypto stores.
 /// Active accounts must use their existing worker's logout so token persistence is serialized.
-pub(super) async fn revoke_saved_session(settings: &ApplicationSettings) -> Result<(), String> {
+pub(super) async fn revoke_saved_session(
+    settings: &ApplicationSettings,
+    supervisor: &SessionSupervisor,
+) -> Result<(), String> {
     const FAILED: &str = "Could not sign out this account. Check your connection and try again.";
     let path = &settings.session_json;
-    let Some(original) = read_token_file(path).map_err(|_| FAILED.to_owned())? else {
+    let Some(_original) = read_token_file(path).map_err(|_| FAILED.to_owned())? else {
         return Ok(());
     };
     let session = settings.read_session(path).map_err(|_| FAILED)?;
@@ -444,50 +597,55 @@ pub(super) async fn revoke_saved_session(settings: &ApplicationSettings) -> Resu
         _ => None,
     };
     let client = crate::worker::try_create_auth_client(settings).await.map_err(|_| FAILED)?;
-    client.restore_session(session).await.map_err(|_| FAILED)?;
-    let already_revoked = match client.whoami().await {
-        Ok(identity) => {
-            if identity.user_id != settings.user_id {
-                return Err(
-                    "The server returned another user. This account was not changed.".into()
-                );
-            }
-            false
-        },
-        Err(error)
-            if matches!(
-                error.client_api_error_kind(),
-                Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
-            ) =>
-        {
-            true
-        },
-        // SDK refresh failures follow an M_UNKNOWN_TOKEN response. OAuth revocation can
-        // still succeed for an expired access token; require that confirmation before cleanup.
-        Err(matrix_sdk::HttpError::RefreshToken(_)) => false,
-        Err(_) => return Err(FAILED.into()),
-    };
-    if !already_revoked {
-        match client.logout().await {
-            Ok(()) => {},
+    let mut settings = settings.clone();
+    supervisor.install(&mut settings, &client).map_err(|_| FAILED)?;
+    let result = async {
+        client.restore_session(session).await.map_err(|_| FAILED)?;
+        let already_revoked = match client.whoami().await {
+            Ok(identity) => {
+                if identity.user_id != settings.user_id {
+                    return Err(
+                        "The server returned another user. This account was not changed.".into()
+                    );
+                }
+                false
+            },
             Err(error)
                 if matches!(
                     error.client_api_error_kind(),
                     Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
-                ) => {},
+                ) =>
+            {
+                true
+            },
+            // SDK refresh failures follow an M_UNKNOWN_TOKEN response. OAuth revocation can
+            // still succeed for an expired access token; require that confirmation before cleanup.
+            Err(matrix_sdk::HttpError::RefreshToken(_)) => false,
             Err(_) => return Err(FAILED.into()),
+        };
+        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        // Record device metadata before remote revocation. Once the server confirms logout,
+        // no unrelated metadata error may bypass generation termination/credential cleanup.
+        settings.write_saved_device(&device, client_id).map_err(|_| FAILED)?;
+        if !already_revoked {
+            match client.logout().await {
+                Ok(()) => {},
+                Err(error)
+                    if matches!(
+                        error.client_api_error_kind(),
+                        Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
+                    ) => {},
+                Err(_) => return Err(FAILED.into()),
+            }
         }
+        // The generation gate serializes refresh saves with deletion. Comparing file bytes here
+        // would mistake our own encrypted callback write for another session replacing the file.
+        settings.clear_session().map_err(|_| FAILED)?;
+        Ok(())
     }
-    // Refuse cleanup if another sign-in/refresh has already replaced the saved token.
-    let current = read_token_file(path).map_err(|_| FAILED)?;
-    if current.as_deref().map(Vec::as_slice) != Some(original.as_slice()) {
-        return Err(
-            "The saved session changed while signing out. Try removing the account again.".into()
-        );
-    }
-    settings.write_saved_device(&device, client_id).map_err(|_| FAILED)?;
-    settings.clear_session().map_err(|_| FAILED)?;
-    Ok(())
+    .await;
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    result
 }
 
 fn read_token_file(
@@ -497,11 +655,24 @@ fn read_token_file(
 }
 
 #[cfg(test)]
+#[path = "auth_supervision_tests.rs"]
+mod supervision_tests;
+
+#[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::api::MatrixVersion;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    fn publisher(proxy: AppProxy, attempt: u64) -> Publisher {
+        Publisher {
+            proxy,
+            attempt,
+            supervisor: SessionSupervisor::default(),
+            cancellation: Cancellation::default(),
+        }
+    }
 
     struct MatrixServer {
         url: String,
@@ -652,7 +823,7 @@ mod tests {
         settings.session_json = profile.join("session.json");
         settings.tunables.security.provider = crate::config::SecretProvider::Passphrase;
         let app = opentui::testing::TestApp::new(50, 12);
-        let publisher = Publisher { proxy: app.proxy(), attempt: 10 };
+        let publisher = publisher(app.proxy(), 10);
         let (replies, mut receiver) = mpsc::unbounded_channel();
         let mut pending =
             Box::pin(unlock_account(&mut settings, &client, &publisher, &mut receiver));
@@ -704,7 +875,7 @@ mod tests {
         settings.session_json = profile.join("session.json");
         settings.tunables.security.provider = crate::config::SecretProvider::Passphrase;
         let app = opentui::testing::TestApp::new(50, 12);
-        let publisher = Publisher { proxy: app.proxy(), attempt: 11 };
+        let publisher = publisher(app.proxy(), 11);
         let (replies, mut receiver) = mpsc::unbounded_channel();
         drop(replies);
         assert!(
@@ -770,7 +941,7 @@ mod tests {
         settings.sqlite_cache_dir = directory.join("cache");
         settings.session_json = directory.join("session.json");
         let app = opentui::testing::TestApp::new(40, 8);
-        let publisher = Publisher { proxy: app.proxy(), attempt: 7 };
+        let publisher = publisher(app.proxy(), 7);
         let (_tx, mut rx) = mpsc::unbounded_channel();
         let (_unlock_tx, mut unlock_rx) = mpsc::unbounded_channel();
         let result = connect(
@@ -825,7 +996,7 @@ mod tests {
         settings: ApplicationSettings,
         app: &opentui::testing::TestApp,
     ) -> Result<Connection, String> {
-        let publisher = Publisher { proxy: app.proxy(), attempt: 20 };
+        let publisher = publisher(app.proxy(), 20);
         let (_redirects, mut redirect_rx) = mpsc::unbounded_channel();
         let (unlocks, mut unlock_rx) = mpsc::unbounded_channel();
         unlocks
@@ -975,7 +1146,9 @@ mod tests {
     async fn removing_an_inactive_account_revokes_its_session_without_opening_crypto_stores() {
         let server = matrix_server_with(RemovalReply::Success).await;
         let (settings, directory) = removal_settings(&server);
-        revoke_saved_session(&settings).await.unwrap();
+        revoke_saved_session(&settings, &SessionSupervisor::default())
+            .await
+            .unwrap();
         assert!(!settings.session_json.exists());
         assert!(!settings.sqlite_dir.exists());
         assert!(!settings.sqlite_cache_dir.exists());
@@ -995,7 +1168,9 @@ mod tests {
     async fn an_already_revoked_inactive_session_is_removed_locally() {
         let server = matrix_server_with(RemovalReply::Expired).await;
         let (settings, directory) = removal_settings(&server);
-        revoke_saved_session(&settings).await.unwrap();
+        revoke_saved_session(&settings, &SessionSupervisor::default())
+            .await
+            .unwrap();
         assert!(!settings.session_json.exists());
         assert!(!settings.sqlite_dir.exists());
         assert!(
@@ -1014,7 +1189,9 @@ mod tests {
         let server = matrix_server_with(RemovalReply::Denied).await;
         let (settings, directory) = removal_settings(&server);
         let before = std::fs::read(&settings.session_json).unwrap();
-        let error = revoke_saved_session(&settings).await.unwrap_err();
+        let error = revoke_saved_session(&settings, &SessionSupervisor::default())
+            .await
+            .unwrap_err();
         assert!(!error.contains("fixture-access-token"));
         assert_eq!(std::fs::read(&settings.session_json).unwrap(), before);
         assert!(!settings.sqlite_dir.exists());
@@ -1025,7 +1202,11 @@ mod tests {
     async fn inactive_removal_checks_server_identity_before_revocation() {
         let server = matrix_server_with(RemovalReply::WrongUser).await;
         let (settings, directory) = removal_settings(&server);
-        assert!(revoke_saved_session(&settings).await.is_err());
+        assert!(
+            revoke_saved_session(&settings, &SessionSupervisor::default())
+                .await
+                .is_err()
+        );
         assert!(settings.session_json.exists());
         assert!(!settings.sqlite_dir.exists());
         assert!(
@@ -1044,7 +1225,11 @@ mod tests {
         let server = matrix_server().await;
         let (mut settings, directory) = removal_settings(&server);
         settings.user_id = "@other:example.com".try_into().unwrap();
-        assert!(revoke_saved_session(&settings).await.is_err());
+        assert!(
+            revoke_saved_session(&settings, &SessionSupervisor::default())
+                .await
+                .is_err()
+        );
         assert!(settings.session_json.exists());
         assert!(server.requests.lock().unwrap().is_empty());
         assert!(!settings.sqlite_dir.exists());
@@ -1058,7 +1243,11 @@ mod tests {
         let foreign = std::fs::read(&other.session_json).unwrap();
         assert_ne!(foreign, original);
         std::fs::write(&settings.session_json, &foreign).unwrap();
-        assert!(revoke_saved_session(&settings).await.is_err());
+        assert!(
+            revoke_saved_session(&settings, &SessionSupervisor::default())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read(&settings.session_json).unwrap(), foreign);
         assert!(server.requests.lock().unwrap().is_empty());
         assert!(!settings.sqlite_dir.exists());

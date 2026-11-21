@@ -26,6 +26,7 @@ mod oauth;
 mod prelude;
 mod secrets;
 mod secure_store;
+mod session_persistence;
 #[cfg(test)]
 mod tests;
 mod verifications;
