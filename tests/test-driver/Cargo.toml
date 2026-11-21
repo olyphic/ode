@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 publish = false
 description = "Bounded orchestration for ode integration tests"
+default-run = "ode-test-driver"
 
 [dependencies]
 anyhow = "1.0"
