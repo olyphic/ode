@@ -38,6 +38,20 @@ struct Supervised {
     status: watch::Sender<Option<String>>,
 }
 
+/// A cancelled drain must return unfinished handles to the application owner, rather than
+/// detaching tasks and making a later drain report success while credentials are still in use.
+struct DrainBatch {
+    owner: Arc<Supervised>,
+    jobs: Vec<JoinHandle<()>>,
+}
+
+impl Drop for DrainBatch {
+    fn drop(&mut self) {
+        let mut owned = lock(&self.owner.jobs);
+        owned.extend(self.jobs.drain(..).filter(|job| !job.is_finished()));
+    }
+}
+
 impl Default for SessionSupervisor {
     fn default() -> Self {
         Self(Arc::new(Supervised {
@@ -90,11 +104,14 @@ impl SessionSupervisor {
     pub async fn drain(&self) {
         let _drain = self.0.drain.lock().await;
         loop {
-            let jobs = std::mem::take(&mut *lock(&self.0.jobs));
-            if jobs.is_empty() {
+            let mut batch = DrainBatch {
+                owner: self.0.clone(),
+                jobs: std::mem::take(&mut *lock(&self.0.jobs)),
+            };
+            if batch.jobs.is_empty() {
                 return;
             }
-            for job in jobs {
+            for job in &mut batch.jobs {
                 let _ = job.await;
             }
         }

@@ -321,3 +321,29 @@ async fn dropping_an_unactivated_worker_stops_idle_tasks_without_an_extra_sync()
     drop(_server);
     drop(_directory);
 }
+
+#[tokio::test]
+async fn cancelling_a_drain_preserves_worker_ownership_for_the_next_drain() {
+    let supervisor = SessionSupervisor::default();
+    let release = Arc::new(Semaphore::new(0));
+    let pending = release.clone();
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completion = finished.clone();
+    supervisor.spawn(async move {
+        pending.acquire().await.unwrap().forget();
+        completion.store(true, Ordering::SeqCst);
+    });
+    for _ in 0..2 {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), supervisor.drain())
+                .await
+                .is_err()
+        );
+        assert!(!finished.load(Ordering::SeqCst));
+    }
+    release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(1), supervisor.drain())
+        .await
+        .unwrap();
+    assert!(finished.load(Ordering::SeqCst));
+}
