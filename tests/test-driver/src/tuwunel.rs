@@ -303,6 +303,19 @@ impl Server {
                 );
             }
         }
+        // Keep TempDir ownership until verification succeeds, so early errors retain its
+        // best-effort Drop fallback. A successful child is not a successful fixture if its
+        // private profiles/configuration could not be removed.
+        match fs::remove_dir_all(self.work.path()) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => bail!("Private Tuwunel profiles could not be removed"),
+        }
+        ensure!(
+            fs::symlink_metadata(self.work.path())
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "Private Tuwunel profiles still exist after cleanup"
+        );
         self.finished = true;
         Ok(())
     }
@@ -438,7 +451,6 @@ fn execute(server: &mut Server, options: &Options, workspace: &Path) -> Result<b
             server.artifacts.join("tests.log"),
             format!("{}: {TEST}\n", if record.passed { "PASS" } else { "FAIL" }),
         )?;
-        println!("{}: real Tuwunel SDK scenario", if record.passed { "PASS" } else { "FAIL" });
         Ok(record.passed)
     } else {
         let mut command = server.command(&options.command[0], workspace, port);
@@ -451,10 +463,6 @@ fn execute(server: &mut Server, options: &Options, workspace: &Path) -> Result<b
             server.artifacts.join("custom-result.json"),
             serde_json::to_vec_pretty(&capture.outcome)?,
         )?;
-        println!(
-            "{}: custom Tuwunel command (SDK scenario not claimed)",
-            if capture.successful() { "PASS" } else { "FAIL" }
-        );
         Ok(capture.successful())
     }
 }
@@ -469,6 +477,16 @@ pub fn entry(arguments: Vec<OsString>, workspace: &Path) -> Result<bool> {
     let mut server = Server::new(workspace, options.artifacts.clone())?;
     let result = execute(&mut server, &options, workspace);
     let cleanup = server.finish();
+    if cleanup.is_ok() &&
+        let Ok(passed) = &result
+    {
+        let scenario = if options.command.is_empty() {
+            "real Tuwunel SDK scenario"
+        } else {
+            "custom Tuwunel command (SDK scenario not claimed)"
+        };
+        println!("{}: {scenario}", if *passed { "PASS" } else { "FAIL" });
+    }
     println!("Tuwunel test artifacts: {}", server.artifacts.display());
     cleanup?;
     result
@@ -498,6 +516,25 @@ mod tests {
         drop(server);
         assert!(!work.exists());
         assert!(Server::new(root.path(), Some(artifacts)).is_err());
+    }
+
+    #[test]
+    fn explicit_cleanup_failure_cannot_mark_the_fixture_finished_and_can_be_retried() {
+        let root = tempfile::tempdir().unwrap();
+        let mut server = Server::new(root.path(), Some(root.path().join("artifacts"))).unwrap();
+        let original = server.work.path().to_owned();
+        let moved = root.path().join("moved-private-work");
+        fs::rename(&original, &moved).unwrap();
+        fs::write(&original, b"synthetic cleanup blocker").unwrap();
+        let failed = server.finish().is_err();
+        let finished = server.finished;
+        // Restore ownership before assertions so even a regression/panic leaves no fixture data.
+        let _ = fs::remove_file(&original);
+        fs::rename(&moved, &original).unwrap();
+        assert!(failed, "A removal error must fail explicit fixture cleanup");
+        assert!(!finished, "Cleanup failure must retain retry/Drop ownership");
+        server.finish().unwrap();
+        assert!(server.finished && !original.exists());
     }
 
     #[test]

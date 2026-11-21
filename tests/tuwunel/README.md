@@ -62,6 +62,8 @@ before persistence. Fixture registration tokens/passwords, Bearer tokens and JSO
 are redacted. No server database, client store, environment dump or full container inspection
 is archived. Teardown captures bounded Docker stdout/stderr and removes the owned container
 even after an interrupt; errors while saving diagnostics cannot prevent container removal.
+The private work directory is explicitly removed and its absence verified before the driver
+reports success. Cleanup errors fail the run; RAII retains a best-effort fallback on early errors.
 
 `--artifacts /absolute/empty/directory` selects a diagnostic directory. It must be empty to
 prevent stale SDK results from being mistaken for a later custom run. `--test-binary

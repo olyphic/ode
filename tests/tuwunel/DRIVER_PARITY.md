@@ -22,6 +22,9 @@ outcomes retain original exit codes and stop reasons. SDK/Cargo raw diagnostics 
 artifacts contain validated identities and typed classifications, plus sanitized server/custom
 logs. Custom commands never imply that the SDK scenario ran. Artifact directories must be empty,
 so a previous SDK pass cannot survive as misleading evidence for a custom command.
+Private profiles/configuration are explicitly removed and their absence checked before the
+fixture reports PASS. A deterministic filesystem-error regression proves cleanup failure cannot
+mark a fixture finished, and that the owned cleanup can be retried after the obstruction is removed.
 
 Validation commands (Docker required only for the opt-in/native cases):
 
