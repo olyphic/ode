@@ -121,28 +121,84 @@ fn publish_connection(status: &watch::Sender<SyncConnectionState>, state: SyncCo
     });
 }
 
+/// Cooperative worker cancellation. Only idle waits may be cancelled; an issued SDK future
+/// must settle so refresh callbacks can save tokens before its profile lease is released.
+#[derive(Clone)]
+struct WorkerStop(watch::Sender<bool>);
+
+impl Default for WorkerStop {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+
+impl WorkerStop {
+    fn stop(&self) {
+        self.0.send_replace(true);
+    }
+
+    fn stopped(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    async fn cancelled(&self) {
+        let mut receiver = self.0.subscribe();
+        while !*receiver.borrow_and_update() {
+            if receiver.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn idle<T>(&self, future: impl std::future::Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => None,
+            value = future => Some(value),
+        }
+    }
+}
+
 async fn sync_forever(
     client: Client,
     status: watch::Sender<SyncConnectionState>,
     retry_delay: Duration,
+    stop: WorkerStop,
 ) {
-    loop {
-        let _ = client
-            .sync_with_result_callback(SyncSettings::default(), |result| {
-                publish_connection(
-                    &status,
-                    if result.is_ok() {
-                        SyncConnectionState::Connected
-                    } else {
-                        SyncConnectionState::Disconnected
-                    },
-                );
-                async move { result.map(|_| matrix_sdk::LoopCtrl::Continue) }
-            })
-            .await;
-        publish_connection(&status, SyncConnectionState::Disconnected);
-        tokio::time::sleep(retry_delay).await;
+    let mut settings = SyncSettings::default();
+    let mut last_sync_time: Option<Instant> = None;
+    while !stop.stopped() {
+        // One complete SDK operation owns both the sync request and outgoing crypto requests.
+        // Never select cancellation against this future: a refresh response may be in flight.
+        let result = client.sync_once(settings.clone()).await;
+        publish_connection(
+            &status,
+            if result.is_ok() {
+                SyncConnectionState::Connected
+            } else {
+                SyncConnectionState::Disconnected
+            },
+        );
+        if let Ok(response) = result {
+            settings = settings.token(response.next_batch);
+            // Match Client::delay_sync: suppress tight polling when a server ignores long-poll
+            // timeouts, while making the idle delay cooperative.
+            let now = Instant::now();
+            if last_sync_time
+                .is_some_and(|previous| now.duration_since(previous) <= Duration::from_secs(1)) &&
+                stop.idle(tokio::time::sleep(Duration::from_secs(1))).await.is_none()
+            {
+                break;
+            }
+            last_sync_time = Some(now);
+        } else {
+            last_sync_time = None;
+            if stop.idle(tokio::time::sleep(retry_delay)).await.is_none() {
+                break;
+            }
+        }
     }
+    publish_connection(&status, SyncConnectionState::Disconnected);
 }
 
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
@@ -267,7 +323,10 @@ async fn load_plans(store: &AsyncProgramStore) -> Vec<Plan> {
     return plan;
 }
 
-async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan) {
+async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: &WorkerStop) {
+    if stop.stopped() {
+        return;
+    }
     match plan {
         Plan::Messages(room_id, message_need) => {
             let Some(room) = client.get_room(&room_id) else {
@@ -291,7 +350,7 @@ async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan) {
             members_insert(room_id, res, locked.deref_mut());
         },
         Plan::Pinned(room_id, event_ids) => {
-            let msgs = pinned_load(client, &room_id, event_ids).await;
+            let msgs = pinned_load(client, &room_id, event_ids, stop).await;
             let mut locked = store.lock().await;
             let info = locked.application.get_room_info(room_id);
 
@@ -306,6 +365,7 @@ async fn pinned_load(
     client: &Client,
     room_id: &RoomId,
     event_ids: Vec<OwnedEventId>,
+    stop: &WorkerStop,
 ) -> Vec<(OwnedEventId, Option<Message>)> {
     let Some(room) = client.get_room(room_id) else {
         return vec![];
@@ -314,6 +374,9 @@ async fn pinned_load(
     let mut msgs = vec![];
 
     for event_id in event_ids {
+        if stop.stopped() {
+            break;
+        }
         let msg = pinned_load_one(&room, room_id, &event_id).await;
         msgs.push((event_id, msg));
     }
@@ -566,12 +629,12 @@ fn load_insert(
     }
 }
 
-async fn load_older(client: &Client, store: &AsyncProgramStore) -> usize {
+async fn load_older(client: &Client, store: &AsyncProgramStore, stop: &WorkerStop) -> usize {
     let plans = load_plans(store).await;
 
     plans
         .into_iter()
-        .map(|plan| run_plan(client, store, plan))
+        .map(|plan| run_plan(client, store, plan, stop))
         .collect::<FuturesUnordered<_>>()
         .count()
         .await
@@ -628,12 +691,15 @@ fn members_insert(
     // else ???
 }
 
-async fn load_initial_messages(client: Client, store: AsyncProgramStore) {
+async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: WorkerStop) {
     let rooms = client.joined_rooms();
     let mut need_load = vec![];
 
     // load initial cache
     for room in rooms.iter().filter(|room| !room.is_space()) {
+        if stop.stopped() {
+            return;
+        }
         let cache = match room.event_cache().await {
             Ok((c, _)) => c,
             Err(e) => {
@@ -678,7 +744,8 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore) {
         .into_iter()
         .map(|room| {
             async {
-                let permit = permits.acquire().await;
+                let Some(permit) = stop.idle(permits.acquire()).await else { return; };
+                if stop.stopped() { return; }
 
                 let (reached_start, msgs) = match load_older_one(room).await {
                     Ok(v) => v,
@@ -704,14 +771,27 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore) {
 
 /// Raw sync handlers do not run again when a room key arrives later. The event cache does publish
 /// those decryption changes, so merge them into the same scrollback used by both frontends.
+#[cfg(test)]
 pub(crate) async fn subscribe_event_cache_forever(
     client: &Client,
     store: &AsyncProgramStore,
+    updates: tokio::sync::broadcast::Receiver<RoomEventCacheGenericUpdate>,
+) {
+    subscribe_event_cache_until_stopped(client, store, updates, &WorkerStop::default()).await;
+}
+
+async fn subscribe_event_cache_until_stopped(
+    client: &Client,
+    store: &AsyncProgramStore,
     mut updates: tokio::sync::broadcast::Receiver<RoomEventCacheGenericUpdate>,
+    stop: &WorkerStop,
 ) {
     let mut seen = BTreeMap::<OwnedRoomId, BTreeMap<OwnedEventId, u64>>::new();
     loop {
-        let rooms = match updates.recv().await {
+        let Some(update) = stop.idle(updates.recv()).await else {
+            return;
+        };
+        let rooms = match update {
             Ok(update) => vec![update.room_id],
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 // Recover from missed notifications using local caches, never server pagination.
@@ -724,6 +804,9 @@ pub(crate) async fn subscribe_event_cache_forever(
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
         for room_id in rooms {
+            if stop.stopped() {
+                return;
+            }
             let Some(room) = client.get_room(&room_id) else {
                 seen.remove(&room_id);
                 continue;
@@ -772,7 +855,7 @@ pub(crate) async fn subscribe_event_cache_forever(
     }
 }
 
-async fn load_older_forever(client: &Client, store: &AsyncProgramStore) {
+async fn load_older_forever(client: &Client, store: &AsyncProgramStore, stop: &WorkerStop) {
     // Load any pending older messages or members every 2 seconds.
     let mut interval = tokio::time::interval(Duration::from_secs(2));
 
@@ -780,18 +863,30 @@ async fn load_older_forever(client: &Client, store: &AsyncProgramStore) {
 
     let mut notified = notifier.notified();
     loop {
-        notified.await;
+        if stop.idle(notified).await.is_none() {
+            return;
+        }
 
         // get the next `Notified` future here to make sure we get notified about changes happening
         // while `load_older` runs
         notified = notifier.notified();
 
-        load_older(client, store).await;
-        interval.tick().await;
+        if stop.stopped() {
+            return;
+        }
+        load_older(client, store, stop).await;
+        if stop.idle(interval.tick()).await.is_none() {
+            return;
+        }
     }
 }
 
-async fn refresh_rooms(client: &Client, store: &AsyncProgramStore, first_sync: bool) {
+async fn refresh_rooms(
+    client: &Client,
+    store: &AsyncProgramStore,
+    first_sync: bool,
+    stop: &WorkerStop,
+) {
     let mut pinned = vec![];
     let mut names_and_tags = vec![];
 
@@ -804,6 +899,9 @@ async fn refresh_rooms(client: &Client, store: &AsyncProgramStore, first_sync: b
     );
 
     for room in iter {
+        if stop.stopped() {
+            return;
+        }
         let display = if let Some(name) = room.cached_display_name() {
             name
         } else if !first_sync && let Ok(name) = room.display_name().await {
@@ -876,12 +974,17 @@ async fn refresh_rooms(client: &Client, store: &AsyncProgramStore, first_sync: b
     }
 }
 
-async fn refresh_rooms_forever(client: &Client, store: &AsyncProgramStore) {
+async fn refresh_rooms_forever(client: &Client, store: &AsyncProgramStore, stop: &WorkerStop) {
     let mut interval = tokio::time::interval(Duration::from_secs(5));
 
     loop {
-        refresh_rooms(client, store, false).await;
-        interval.tick().await;
+        if stop.stopped() {
+            return;
+        }
+        refresh_rooms(client, store, false, stop).await;
+        if stop.idle(interval.tick()).await.is_none() {
+            return;
+        }
     }
 }
 
@@ -901,6 +1004,7 @@ async fn send_single_receipt(
     thread: ReceiptThread,
     receipt_type: ReceiptType,
     event_id: OwnedEventId,
+    stop: &WorkerStop,
 ) -> bool {
     let Some(room) = client.get_room(room_id) else {
         tracing::warn!(?room_id, "trying to send receipt to unknown room");
@@ -914,6 +1018,9 @@ async fn send_single_receipt(
             .inspect_err(|e| tracing::warn!(?room_id, "Failed to clear unread flag: {e}"));
     }
 
+    if stop.stopped() {
+        return false;
+    }
     room.send_single_receipt(convert_receipt_type(receipt_type), thread, event_id)
         .await
         .inspect_err(|e| tracing::warn!(?room_id, "Failed to send read receipt: {e}"))
@@ -923,7 +1030,11 @@ async fn send_single_receipt(
 /// Listen for receipt updates from the main thread, and try sending them to the homeserver.
 ///
 /// Any receipts we fail to send will be queued for resending later on.
-async fn send_receipts_forever(client: &Client, stream: UnboundedReceiver<ReceiptUpdate>) {
+async fn send_receipts_forever(
+    client: &Client,
+    stream: UnboundedReceiver<ReceiptUpdate>,
+    stop: &WorkerStop,
+) {
     let mut stream = UnboundedReceiverStream::new(stream);
 
     let mut sent: HashMap<ReceiptKey, OwnedEventId> = Default::default();
@@ -932,6 +1043,8 @@ async fn send_receipts_forever(client: &Client, stream: UnboundedReceiver<Receip
 
     loop {
         tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
             update = stream.next() => {
                 let Some((room_id, thread, receipt_type, event_id)) = update else {
                     // The sender side has gone away, so just exit the loop.
@@ -963,9 +1076,13 @@ async fn send_receipts_forever(client: &Client, stream: UnboundedReceiver<Receip
         let mut failed = false;
 
         for (key, event_id) in std::mem::take(&mut outstanding) {
+            if stop.stopped() {
+                return;
+            }
             let (room_id, thread, receipt_type) = key.clone();
             let success =
-                send_single_receipt(client, &room_id, thread, receipt_type, event_id.clone()).await;
+                send_single_receipt(client, &room_id, thread, receipt_type, event_id.clone(), stop)
+                    .await;
 
             if success {
                 sent.insert(key, event_id);
@@ -1224,7 +1341,14 @@ pub(crate) fn apply_sendqueue_update(
     None
 }
 
-async fn subscribe_sendqueue_forever(client: &Client, store: &AsyncProgramStore) {
+async fn subscribe_sendqueue_forever(
+    client: &Client,
+    store: &AsyncProgramStore,
+    stop: &WorkerStop,
+) {
+    if stop.stopped() {
+        return;
+    }
     let Some(own_user_id) = client.user_id() else {
         return;
     };
@@ -1233,7 +1357,10 @@ async fn subscribe_sendqueue_forever(client: &Client, store: &AsyncProgramStore)
     client.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
     restore_sendqueue_echoes(client, store).await;
     loop {
-        let SendQueueUpdate { room_id, update } = match receiver.recv().await {
+        let Some(update) = stop.idle(receiver.recv()).await else {
+            return;
+        };
+        let SendQueueUpdate { room_id, update } = match update {
             Ok(update) => update,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 restore_sendqueue_echoes(client, store).await;
@@ -1308,12 +1435,21 @@ async fn load_space_children(client: &Client, store: &AsyncProgramStore) {
     }
 }
 
-async fn load_space_children_forever(client: &Client, store: &AsyncProgramStore) {
+async fn load_space_children_forever(
+    client: &Client,
+    store: &AsyncProgramStore,
+    stop: &WorkerStop,
+) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
 
     loop {
+        if stop.stopped() {
+            return;
+        }
         load_space_children(client, store).await;
-        interval.tick().await;
+        if stop.idle(interval.tick()).await.is_none() {
+            return;
+        }
     }
 }
 
@@ -1333,7 +1469,7 @@ async fn first_sync(client: &Client, store: &AsyncProgramStore) -> Result<(), Ma
     client.sync_once(settings).await?;
 
     // Populate sync_info with our initial set of rooms/dms/spaces.
-    refresh_rooms(client, store, true).await;
+    refresh_rooms(client, store, true, &WorkerStop::default()).await;
 
     Ok(())
 }
@@ -1588,6 +1724,7 @@ impl EventHandlerContext for WorkerStore {
 }
 
 pub struct ClientWorker {
+    stop: WorkerStop,
     initialized: bool,
     signed_out: bool,
     credentials_dirty: bool,
@@ -1607,27 +1744,110 @@ pub struct ClientWorker {
     store: Option<AsyncProgramStore>,
 }
 
+/// Finish already issued work before dropping the credential generation and its profile lock.
+async fn settle_worker(
+    client: Client,
+    settings: ApplicationSettings,
+    signed_out: bool,
+    requests: Vec<JoinHandle<()>>,
+    listener: Option<JoinHandle<()>>,
+) {
+    client.send_queue().disable_and_wait().await;
+    for request in requests {
+        let _ = request.await;
+    }
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    client.wait_for_pending_refresh().await;
+    if !signed_out && let Some(persistence) = &settings.persistence {
+        if persistence.checkpoint(&client).is_err() {
+            // The controller owns retries and its lease independently of this worker.
+            tracing::warn!("Could not checkpoint credentials while finishing account requests");
+        }
+    }
+    if let Some(listener) = listener {
+        listener.abort();
+        let _ = listener.await;
+    }
+}
+
+fn supervise_worker(
+    settings: &ApplicationSettings,
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    if let Some(persistence) = &settings.persistence {
+        persistence.supervise(future);
+    } else {
+        // Only uncredentialled test workers omit the application's persistence controller.
+        tokio::spawn(future);
+    }
+}
+
 impl Drop for ClientWorker {
     fn drop(&mut self) {
+        self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
-        for handle in [
-            &self.load_handle,
-            &self.sync_handle,
-            &self.token_handle,
-            &self.initial_handle,
+        let requests = [
+            self.load_handle.take(),
+            self.sync_handle.take(),
+            self.initial_handle.take(),
         ]
         .into_iter()
         .flatten()
-        {
-            handle.abort();
+        .collect::<Vec<_>>();
+        let listener = self.token_handle.take();
+        if requests.is_empty() && listener.is_none() {
+            return;
+        }
+        let settings = self.settings.clone();
+        supervise_worker(
+            &settings,
+            settle_worker(
+                self.client.clone(),
+                settings.clone(),
+                self.signed_out,
+                requests,
+                listener,
+            ),
+        );
+    }
+}
+
+/// Signals cooperative shutdown without aborting an issued authenticated operation.
+/// The app supervisor retains the worker until final checkpoint and lease release.
+pub struct WorkerGuard {
+    stop: WorkerStop,
+    worker: Option<JoinHandle<()>>,
+    settings: ApplicationSettings,
+}
+
+impl WorkerGuard {
+    fn spawn(mut worker: ClientWorker, rx: UnboundedReceiver<WorkerTask>) -> Self {
+        let stop = worker.stop.clone();
+        let settings = worker.settings.clone();
+        let worker = tokio::spawn(async move {
+            worker.work(rx).await;
+        });
+        Self { stop, worker: Some(worker), settings }
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if let Some(worker) = self.worker.take() {
+            supervise_worker(&self.settings, async move {
+                let _ = worker.await;
+            });
         }
     }
 }
 
-/// Owns a native client's worker lifetime across the login-to-chat transition.
-pub struct WorkerGuard(JoinHandle<()>);
+/// Test listeners do not perform authenticated account work and may be aborted directly.
+#[cfg(test)]
+struct TestTask(JoinHandle<()>);
 
-impl Drop for WorkerGuard {
+#[cfg(test)]
+impl Drop for TestTask {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -1654,6 +1874,7 @@ impl ClientWorker {
         let program = ProgramStore::new(chat);
         let store = Arc::new(tokio::sync::Mutex::new(program));
         let mut worker = ClientWorker {
+            stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,
             credentials_dirty: false,
@@ -1675,10 +1896,7 @@ impl ClientWorker {
         // The auth supervisor owns this finite startup request. No independent sync/history/send
         // jobs may refresh credentials until the frontend has accepted this connection.
         first_sync(&client, &store).await.map_err(OdeError::from)?;
-        let handle = tokio::spawn(async move {
-            worker.work(rx).await;
-        });
-        Ok((store, WorkerGuard(handle)))
+        Ok((store, WorkerGuard::spawn(worker, rx)))
     }
 
     async fn work(&mut self, mut rx: UnboundedReceiver<WorkerTask>) {
@@ -1687,6 +1905,8 @@ impl ClientWorker {
         retry.tick().await;
         loop {
             tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => break,
                 task = rx.recv() => match task {
                     Some(task) => self.run(task).await,
                     None => break,
@@ -1694,9 +1914,23 @@ impl ClientWorker {
                 _ = retry.tick(), if self.credentials_dirty => self.save_tokens().await,
             }
         }
-        if let Some(handle) = self.sync_handle.take() {
-            handle.abort();
-        }
+        self.stop.stop();
+        let requests = [
+            self.load_handle.take(),
+            self.sync_handle.take(),
+            self.initial_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        settle_worker(
+            self.client.clone(),
+            self.settings.clone(),
+            self.signed_out,
+            requests,
+            self.token_handle.take(),
+        )
+        .await;
     }
 
     async fn run(&mut self, task: WorkerTask) {
@@ -2198,19 +2432,24 @@ impl ClientWorker {
         self.load_handle = tokio::spawn({
             let client = self.client.clone();
             let settings = self.settings.clone();
+            let stop = self.stop.clone();
 
             async move {
-                if started.await.is_err() {
+                let Some(started) = stop.idle(started).await else {
+                    return;
+                };
+                if started.is_err() {
                     return;
                 }
 
-                let load = load_older_forever(&client, &store);
-                let rcpt = send_receipts_forever(&client, unspawned_receipt_stream);
-                let room = refresh_rooms_forever(&client, &store);
+                let load = load_older_forever(&client, &store, &stop);
+                let rcpt = send_receipts_forever(&client, unspawned_receipt_stream, &stop);
+                let room = refresh_rooms_forever(&client, &store, &stop);
                 let notifications = register_notifications(&client, &settings, &store);
-                let sendqueue = subscribe_sendqueue_forever(&client, &store);
-                let spaces = load_space_children_forever(&client, &store);
-                let timeline = subscribe_event_cache_forever(&client, &store, cache_updates);
+                let sendqueue = subscribe_sendqueue_forever(&client, &store, &stop);
+                let spaces = load_space_children_forever(&client, &store, &stop);
+                let timeline =
+                    subscribe_event_cache_until_stopped(&client, &store, cache_updates, &stop);
                 let ((), (), (), (), (), (), ()) =
                     tokio::join!(load, room, rcpt, notifications, sendqueue, spaces, timeline);
             }
@@ -2221,15 +2460,18 @@ impl ClientWorker {
     }
 
     async fn activate(&mut self) {
-        if self.signed_out {
+        if self.signed_out || self.stop.stopped() {
             return;
         }
         let Some(start) = self.background_start.take() else {
             return;
         };
         if let Some(store) = self.store.clone() {
-            self.initial_handle =
-                Some(tokio::spawn(load_initial_messages(self.client.clone(), store)));
+            self.initial_handle = Some(tokio::spawn(load_initial_messages(
+                self.client.clone(),
+                store,
+                self.stop.clone(),
+            )));
         }
         let _ = start.send(());
         self.start_sync();
@@ -2282,9 +2524,7 @@ impl ClientWorker {
             handle.abort();
         }
         self.signed_out = true;
-        if let Some(handle) = self.sync_handle.take() {
-            handle.abort();
-        }
+        self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
         self.credentials_dirty = false;
         self.settings.clear_session()?;
@@ -2293,8 +2533,8 @@ impl ClientWorker {
     }
 
     fn start_sync(&mut self) {
-        if let Some(handle) = self.sync_handle.take() {
-            handle.abort();
+        if self.stop.stopped() || self.sync_handle.is_some() {
+            return;
         }
         publish_connection(&self.connection_status, SyncConnectionState::Connecting);
         let sync_delay = Duration::from_millis(self.settings.tunables.sync_retry_delay_ms);
@@ -2302,6 +2542,7 @@ impl ClientWorker {
             self.client.clone(),
             self.connection_status.clone(),
             sync_delay,
+            self.stop.clone(),
         )));
     }
 
@@ -2351,6 +2592,10 @@ impl ClientWorker {
 mod startup_tests;
 
 #[cfg(test)]
+#[path = "worker_teardown_tests.rs"]
+mod teardown_tests;
+
+#[cfg(test)]
 mod native_lifetime_tests {
     use matrix_sdk::ruma::serde::Raw;
 
@@ -2366,7 +2611,7 @@ mod native_lifetime_tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (responses, receiver) = unbounded_channel::<String>();
         let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
-        let _server = WorkerGuard(tokio::spawn(async move {
+        let _server = TestTask(tokio::spawn(async move {
             let mut requests = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -2429,6 +2674,7 @@ mod native_lifetime_tests {
         let mut worker_settings = crate::tests::mock_settings();
         worker_settings.tunables.state_event_display = false;
         let mut worker = ClientWorker {
+            stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,
             credentials_dirty: false,
@@ -2600,7 +2846,7 @@ mod native_lifetime_tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (responses, receiver) = unbounded_channel::<(&'static str, &'static str)>();
         let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
-        let _server = WorkerGuard(tokio::spawn(async move {
+        let _server = TestTask(tokio::spawn(async move {
             let mut requests = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -2654,8 +2900,12 @@ mod native_lifetime_tests {
             .await
             .unwrap();
         let (status, mut observed) = watch::channel(SyncConnectionState::Connecting);
-        let _sync =
-            WorkerGuard(tokio::spawn(sync_forever(client, status, Duration::from_millis(1))));
+        let _sync = TestTask(tokio::spawn(sync_forever(
+            client,
+            status,
+            Duration::from_millis(1),
+            WorkerStop::default(),
+        )));
         assert_eq!(*observed.borrow_and_update(), SyncConnectionState::Connecting);
         for (response, expected) in [
             (("200 OK", r#"{"next_batch":"one","rooms":{}}"#), SyncConnectionState::Connected),
@@ -2769,6 +3019,7 @@ mod native_lifetime_tests {
         std::fs::write(directory.join("other-account-session"), "other account token").unwrap();
         LogoutFixture {
             worker: ClientWorker {
+                stop: WorkerStop::default(),
                 initialized: false,
                 signed_out: false,
                 credentials_dirty: false,
@@ -2849,7 +3100,7 @@ mod native_lifetime_tests {
         }
         // Two notifications have been lost before the listener runs. Both the lag recovery
         // and retained notification request the *current* SDK session, not an old token.
-        let _listener = WorkerGuard(tokio::spawn(forward_session_changes(changes, tx)));
+        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx)));
         for _ in 0..2 {
             fixture.worker.run(next_token_save(&mut rx).await).await;
             assert_current_tokens_are_saved(&fixture);
@@ -2891,7 +3142,7 @@ mod native_lifetime_tests {
         let (tx, mut rx) = unbounded_channel();
         events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
         events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
-        let _listener = WorkerGuard(tokio::spawn(forward_session_changes(changes, tx)));
+        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx)));
         let lag_recovery = next_token_save(&mut rx).await;
         let retained_refresh = next_token_save(&mut rx).await;
         fixture.worker.logout("@user:example.com".into()).await.unwrap();
@@ -3002,6 +3253,7 @@ mod native_lifetime_tests {
         let (_receipt_tx, receipt_rx) = unbounded_channel();
         let (_tx, rx) = unbounded_channel();
         let mut worker = ClientWorker {
+            stop: WorkerStop::default(),
             initialized: false,
             signed_out: false,
             credentials_dirty: false,
@@ -3017,9 +3269,7 @@ mod native_lifetime_tests {
             store: None,
         };
         worker.init(store.clone()).await;
-        let connection = WorkerGuard(tokio::spawn(async move {
-            worker.work(rx).await;
-        }));
+        let connection = WorkerGuard::spawn(worker, rx);
         drop(store);
         drop(connection);
         tokio::time::timeout(Duration::from_secs(1), async {

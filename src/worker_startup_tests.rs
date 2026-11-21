@@ -12,7 +12,8 @@ struct Fixture {
     settings: ApplicationSettings,
     supervisor: SessionSupervisor,
     syncs: UnboundedReceiver<()>,
-    _server: WorkerGuard,
+    background_response: Arc<tokio::sync::Semaphore>,
+    _server: TestTask,
     _directory: tempfile::TempDir,
 }
 
@@ -23,7 +24,9 @@ impl Fixture {
         let (sync_tx, syncs) = unbounded_channel();
         let sync_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let background_response = Arc::new(tokio::sync::Semaphore::new(0));
-        let server = WorkerGuard(tokio::spawn(async move {
+        let background_response_for_server = background_response.clone();
+        let server = TestTask(tokio::spawn(async move {
+            let background_response = background_response_for_server;
             let mut requests = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -113,6 +116,7 @@ impl Fixture {
             settings,
             supervisor,
             syncs,
+            background_response,
             _server: server,
             _directory: directory,
         }
@@ -168,6 +172,7 @@ async fn background_sync_waits_for_frontend_activation_and_activation_is_idempot
     );
     drop(worker);
     drop(store);
+    fixture.background_response.add_permits(1);
     fixture.client.encryption().wait_for_e2ee_initialization_tasks().await;
     fixture.supervisor.drain().await;
 }

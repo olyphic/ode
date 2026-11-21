@@ -266,6 +266,8 @@ impl SendQueue {
         let owned_room_id = room_id.to_owned();
         let room_q = RoomSendQueue::new(
             self.is_enabled(),
+            #[cfg(feature = "ode-send-queue-drain")]
+            data.globally_enabled.clone(),
             data.global_update_sender.clone(),
             data.error_sender.clone(),
             data.is_dropping.clone(),
@@ -301,6 +303,23 @@ impl SendQueue {
         // Reload some extra rooms that might not have been awaken yet, but could have
         // requests from previous sessions.
         self.respawn_tasks_for_rooms_with_unsent_requests().await;
+    }
+
+    /// Disable admission and wait for operations already admitted by room queues to settle.
+    ///
+    /// Queued requests remain durable for a later session. This never cancels an in-flight
+    /// HTTP request, including a token refresh. The caller must retain its Client and session
+    /// persistence owner until this future finishes. Requests explicitly cancelled by the user
+    /// through an upload handle retain their separate cancellation semantics.
+    #[cfg(feature = "ode-send-queue-drain")]
+    pub async fn disable_and_wait(&self) {
+        self.set_enabled(false).await;
+        // A room created after disable inherits the global flag. The admission check also reads
+        // that same flag under its activity guard, so a snapshot cannot miss a new active task.
+        let rooms: Vec<_> = self.data().rooms.read().unwrap().values().cloned().collect();
+        for room in rooms {
+            let _settled = room.inner.active_request.lock().await;
+        }
     }
 
     /// Returns whether the send queue is enabled, at a client-wide
@@ -404,7 +423,7 @@ pub(super) struct SendQueueData {
     ///
     /// This is only kept in memory to initialize new room queues with an
     /// initial enablement state.
-    globally_enabled: AtomicBool,
+    globally_enabled: Arc<AtomicBool>,
 
     /// Global sender to send [`SendQueueUpdate`].
     ///
@@ -429,7 +448,7 @@ impl SendQueueData {
 
         Self {
             rooms: Default::default(),
-            globally_enabled: AtomicBool::new(globally_enabled),
+            globally_enabled: Arc::new(AtomicBool::new(globally_enabled)),
             global_update_sender,
             error_sender,
             is_dropping: Arc::new(false.into()),
@@ -477,6 +496,7 @@ impl std::fmt::Debug for RoomSendQueue {
 impl RoomSendQueue {
     fn new(
         globally_enabled: bool,
+        #[cfg(feature = "ode-send-queue-drain")] global_admission: Arc<AtomicBool>,
         global_update_sender: broadcast::Sender<SendQueueUpdate>,
         global_error_sender: broadcast::Sender<SendQueueRoomError>,
         is_dropping: Arc<AtomicBool>,
@@ -491,6 +511,8 @@ impl RoomSendQueue {
 
         let weak_room = WeakRoom::new(WeakClient::from_client(client), room_id);
         let locally_enabled = Arc::new(AtomicBool::new(globally_enabled));
+        #[cfg(feature = "ode-send-queue-drain")]
+        let active_request = Arc::new(Mutex::new(()));
 
         let task = client.task_monitor().spawn_infinite_task(
             "send_queue",
@@ -501,6 +523,10 @@ impl RoomSendQueue {
                 global_update_sender.clone(),
                 update_sender.clone(),
                 locally_enabled.clone(),
+                #[cfg(feature = "ode-send-queue-drain")]
+                global_admission,
+                #[cfg(feature = "ode-send-queue-drain")]
+                active_request.clone(),
                 global_error_sender,
                 is_dropping,
                 report_media_upload_progress,
@@ -516,6 +542,8 @@ impl RoomSendQueue {
                 queue,
                 notifier,
                 locally_enabled,
+                #[cfg(feature = "ode-send-queue-drain")]
+                active_request,
             }),
         }
     }
@@ -672,6 +700,8 @@ impl RoomSendQueue {
         global_update_sender: broadcast::Sender<SendQueueUpdate>,
         update_sender: broadcast::Sender<RoomSendQueueUpdate>,
         locally_enabled: Arc<AtomicBool>,
+        #[cfg(feature = "ode-send-queue-drain")] global_admission: Arc<AtomicBool>,
+        #[cfg(feature = "ode-send-queue-drain")] active_request: Arc<Mutex<()>>,
         global_error_sender: broadcast::Sender<SendQueueRoomError>,
         is_dropping: Arc<AtomicBool>,
         report_media_upload_progress: Arc<AtomicBool>,
@@ -687,6 +717,18 @@ impl RoomSendQueue {
                 break;
             }
 
+            // Dependent requests may themselves send edits or redactions, so admission must
+            // cover them as well as the main queued HTTP operation and its durable result.
+            #[cfg(feature = "ode-send-queue-drain")]
+            let _active_request = active_request.lock().await;
+            #[cfg(feature = "ode-send-queue-drain")]
+            if !global_admission.load(Ordering::SeqCst) {
+                drop(_active_request);
+                // A room-level re-enable cannot override a globally disabled queue.
+                notifier.notified().await;
+                continue;
+            }
+
             // Try to apply dependent requests now; those applying to previously failed
             // attempts (local echoes) would succeed now.
             let mut new_updates = Vec::new();
@@ -700,6 +742,8 @@ impl RoomSendQueue {
 
             if !locally_enabled.load(Ordering::SeqCst) {
                 trace!("not enabled, sleeping");
+                #[cfg(feature = "ode-send-queue-drain")]
+                drop(_active_request);
                 // Wait for an explicit wakeup.
                 notifier.notified().await;
                 continue;
@@ -710,6 +754,8 @@ impl RoomSendQueue {
 
                 Ok(None) => {
                     trace!("queue is empty or blocked on a wedged request, sleeping");
+                    #[cfg(feature = "ode-send-queue-drain")]
+                    drop(_active_request);
                     // Wait for an explicit wakeup.
                     notifier.notified().await;
                     continue;
@@ -717,6 +763,8 @@ impl RoomSendQueue {
 
                 Err(err) => {
                     warn!("error when loading next request to send: {err}");
+                    #[cfg(feature = "ode-send-queue-drain")]
+                    drop(_active_request);
                     // Don't hammer a failing store; back off a bit before retrying.
                     matrix_sdk_common::sleep::sleep(STORE_ERROR_BACKOFF).await;
                     continue;
@@ -1410,6 +1458,10 @@ struct RoomSendQueueInner {
     /// Should the room process new requests or not (because e.g. it might be
     /// running off the network)?
     locally_enabled: Arc<AtomicBool>,
+
+    /// Admission and completion boundary used by ode's cooperative session teardown.
+    #[cfg(feature = "ode-send-queue-drain")]
+    active_request: Arc<Mutex<()>>,
 
     /// Handle to the actual sending task. Unused, but kept alive along this
     /// data structure.

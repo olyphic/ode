@@ -245,6 +245,16 @@ pub struct Persistence {
 }
 
 impl Persistence {
+    /// Retain this credential generation/profile lease while issued worker requests settle.
+    /// The application's existing final drain owns the task even after its UI guard is dropped.
+    pub(crate) fn supervise(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static) {
+        let lease = self.clone();
+        self.inner.supervisor.spawn(async move {
+            let _lease = lease;
+            future.await;
+        });
+    }
+
     pub fn validate_settings(&self, settings: &ApplicationSettings) -> Result<(), OdeError> {
         let expected = self.inner.raw.secret_context().map_err(OdeError::Custom)?;
         let actual = settings.secret_context().map_err(OdeError::Custom)?;

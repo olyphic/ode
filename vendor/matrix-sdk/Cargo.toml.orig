@@ -17,6 +17,7 @@ rustdoc-args = ["--cfg", "docsrs", "--generate-link-to-definition"]
 
 [features]
 ode-owned-refresh = []
+ode-send-queue-drain = []
 ode-skip-failed-uploads = []
 ode-upload-progress = []
 default = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "rustls-aws-lc-rs"]
