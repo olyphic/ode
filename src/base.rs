@@ -426,6 +426,8 @@ pub struct RoomInfo {
     /// Ordered SDK positions, including events hidden from the rendered timeline.
     pub timeline_positions: HashMap<OwnedEventId, MessageKey>,
     pub timeline_scopes: HashMap<OwnedEventId, ReceiptThread>,
+    /// Relation event identities remain hidden when redaction strips their relation content.
+    pub hidden_relations: HashSet<OwnedEventId>,
 
     /// The messages loaded for this room.
     messages: Messages,
@@ -497,6 +499,7 @@ impl RoomInfo {
         self.unloaded_polls.clear();
         self.unloaded_unstable_polls.clear();
         self.timeline_scopes.clear();
+        self.hidden_relations.clear();
         self.timeline_positions.clear();
         self.append_timeline_order(event_ids);
     }
@@ -576,6 +579,7 @@ impl RoomInfo {
         self.keys = remote.keys;
         self.timeline_positions = remote.timeline_positions;
         self.timeline_scopes = remote.timeline_scopes;
+        self.hidden_relations = remote.hidden_relations;
         self.reactions = remote.reactions;
         self.unloaded_edits = remote.unloaded_edits;
         self.unloaded_polls = remote.unloaded_polls;

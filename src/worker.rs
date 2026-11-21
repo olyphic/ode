@@ -4,7 +4,7 @@
 //! The worker thread handles asynchronous work, and can receive messages from the main thread that
 //! block on a reply from the async worker.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{Debug, Formatter};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
@@ -571,62 +571,73 @@ fn insert_msgs_and_receipts(
             .unwrap_or(ReceiptThread::Main);
         info.timeline_scopes.insert(event_id.clone(), scope);
 
-        match msg {
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
-                info.insert_encrypted(msg);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
-                info.insert_message(msg, settings);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
-                info.insert_reaction(ev);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
-                info.insert_sticker(ev);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(
-                RoomRedactionEvent::Original(ev),
-            )) => {
-                info.redact(ev.into());
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
-                info.insert_poll_start(ev, &settings.user_id);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(ev)) => {
-                info.insert_unstable_poll_start(ev, &settings.user_id);
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollResponse(ev)) => {
-                if let MessageLikeEvent::Original(ev) = ev {
-                    info.insert_poll_relation(ev.into());
-                }
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollResponse(ev)) => {
-                if let MessageLikeEvent::Original(ev) = ev {
-                    info.insert_unstable_poll_relation(ev.into());
-                }
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollEnd(ev)) => {
-                if let MessageLikeEvent::Original(ev) = ev {
-                    info.insert_poll_relation(ev.into());
-                }
-            },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollEnd(ev)) => {
-                if let MessageLikeEvent::Original(ev) = ev {
-                    info.insert_unstable_poll_relation(ev.into());
-                }
-            },
-            AnyTimelineEvent::MessageLike(ev) => {
-                tracing::trace!(
-                    event_id = ev.event_id().as_str(),
-                    "Ignoring unimplemented event type {}",
-                    ev.event_type()
-                );
-            },
-            AnyTimelineEvent::State(msg) => {
-                if settings.tunables.state_event_display {
-                    info.insert_any_state(msg.into());
-                }
-            },
+        let hidden_redaction = info.hidden_relations.contains(&event_id) &&
+            matches!(&msg, AnyTimelineEvent::MessageLike(event) if event.is_redacted());
+        if !hidden_redaction {
+            match msg {
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
+                    info.insert_encrypted(msg);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
+                    info.insert_message(msg, settings);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
+                    info.insert_reaction(ev);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
+                    info.insert_sticker(ev);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(
+                    RoomRedactionEvent::Original(ev),
+                )) => {
+                    info.redact(ev.into());
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
+                    info.insert_poll_start(ev, &settings.user_id);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(ev)) => {
+                    info.insert_unstable_poll_start(ev, &settings.user_id);
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollResponse(ev)) => {
+                    if let MessageLikeEvent::Original(ev) = ev {
+                        info.insert_poll_relation(ev.into());
+                    }
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollResponse(ev)) => {
+                    if let MessageLikeEvent::Original(ev) = ev {
+                        info.insert_unstable_poll_relation(ev.into());
+                    }
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollEnd(ev)) => {
+                    if let MessageLikeEvent::Original(ev) = ev {
+                        info.insert_poll_relation(ev.into());
+                    }
+                },
+                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollEnd(ev)) => {
+                    if let MessageLikeEvent::Original(ev) = ev {
+                        info.insert_unstable_poll_relation(ev.into());
+                    }
+                },
+                AnyTimelineEvent::MessageLike(ev) => {
+                    tracing::trace!(
+                        event_id = ev.event_id().as_str(),
+                        "Ignoring unimplemented event type {}",
+                        ev.event_type()
+                    );
+                },
+                AnyTimelineEvent::State(msg) => {
+                    if settings.tunables.state_event_display {
+                        info.insert_any_state(msg.into());
+                    }
+                },
+            }
+        }
+        if info
+            .keys
+            .get(&event_id)
+            .is_some_and(|location| !matches!(location, crate::base::EventLocation::Message(..)))
+        {
+            info.hidden_relations.insert(event_id.clone());
         }
         // Explicit persisted receipts take precedence over the insertion's implicit sender receipt.
         for (thread, user_id) in receipts {
@@ -817,6 +828,19 @@ fn raw_thread_scopes(events: &[TimelineEvent]) -> HashMap<OwnedEventId, ReceiptT
         .collect()
 }
 
+fn raw_hidden_relations(events: &[TimelineEvent]) -> HashSet<OwnedEventId> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let content = event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
+            let relation = content.get("m.relates_to")?;
+            matches!(relation.get("rel_type")?.as_str()?, "m.replace" | "m.annotation")
+                .then(|| event.event_id().map(ToOwned::to_owned))
+                .flatten()
+        })
+        .collect()
+}
+
 /// Replace the remote projection atomically from the ordered SDK cache. SDK store reads and
 /// receipt hydration happen before taking the UI store lock. Pending local echoes survive resets.
 pub(crate) async fn project_cached_timeline(
@@ -828,16 +852,18 @@ pub(crate) async fn project_cached_timeline(
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
-    let (settings, baseline_receipts, mut scopes) = {
+    let (settings, baseline_receipts, mut scopes, mut hidden) = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room.room_id());
         (
             locked.application.settings.clone(),
             info.map(|info| info.user_receipts.clone()).unwrap_or_default(),
             info.map(|info| info.timeline_scopes.clone()).unwrap_or_default(),
+            info.map(|info| info.hidden_relations.clone()).unwrap_or_default(),
         )
     };
     scopes.extend(raw_thread_scopes(&events));
+    hidden.extend(raw_hidden_relations(&events));
     let messages = get_receipts_for_timeline_events(room, events).await;
     let mut remote = RoomInfo::default();
     let mut senders = BTreeMap::new();
@@ -845,6 +871,10 @@ pub(crate) async fn project_cached_timeline(
     remote.timeline_scopes = scopes
         .into_iter()
         .filter(|(event, _)| remote.timeline_positions.contains_key(event))
+        .collect();
+    remote.hidden_relations = hidden
+        .into_iter()
+        .filter(|event| remote.timeline_positions.contains_key(event))
         .collect();
     insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
@@ -869,6 +899,7 @@ async fn append_cached_timeline(
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
     let scopes = raw_thread_scopes(&events);
+    let hidden = raw_hidden_relations(&events);
     let messages = get_receipts_for_timeline_events(room, events).await;
     let mut locked = store.lock().await;
     let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
@@ -878,6 +909,7 @@ async fn append_cached_timeline(
     }
     info.append_timeline_order(order);
     info.timeline_scopes.extend(scopes);
+    info.hidden_relations.extend(hidden);
     insert_msgs_and_receipts(messages, info, presences, settings);
     true
 }

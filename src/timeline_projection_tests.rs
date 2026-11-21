@@ -330,3 +330,33 @@ fn raw_relation_metadata_survives_typed_redacted_content() {
     let scopes = raw_thread_scopes(&[timeline(redacted)]);
     assert_eq!(scopes[event_id!("$reply")], ReceiptThread::Thread(event_id!("$root").to_owned()));
 }
+
+#[test]
+fn redacted_edit_remains_a_hidden_relation_after_projection_replacement() {
+    let root = event("$root", 9, "root");
+    let mut edit = event("$edit", 1, "* revised");
+    edit["content"]["m.new_content"] = json!({"msgtype":"m.text","body":"revised"});
+    edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$root"});
+    let mut current = projection(vec![root.clone(), edit.clone()]);
+    assert!(current.hidden_relations.contains(event_id!("$edit")));
+    edit["content"] = json!({});
+    edit["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@sender:example.org","origin_server_ts":2,"redacts":"$edit","content":{}}});
+    let mut prepared = RoomInfo::default();
+    prepared
+        .reset_remote_timeline(vec![event_id!("$root").to_owned(), event_id!("$edit").to_owned()]);
+    prepared.timeline_scopes = current.timeline_scopes.clone();
+    prepared.hidden_relations = current.hidden_relations.clone();
+    insert_msgs_and_receipts(
+        vec![
+            (serde_json::from_value(root).unwrap(), vec![]),
+            (serde_json::from_value(edit).unwrap(), vec![]),
+        ],
+        &mut prepared,
+        &mut BTreeMap::new(),
+        &crate::tests::mock_settings(),
+    );
+    current.install_remote_timeline(prepared, &current.user_receipts.clone());
+    assert_eq!(ids(&current, None), ["$root"]);
+    assert!(current.get_message_key(event_id!("$edit")).is_some());
+    assert!(current.hidden_relations.contains(event_id!("$edit")));
+}
