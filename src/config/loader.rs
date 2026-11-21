@@ -1,0 +1,523 @@
+//! Read-only configuration discovery, source-aware validation and inheritance.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::{Directories, OdeConfig, validate_profile_name};
+use crate::cli::Ode;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConfigLocation {
+    directories: Vec<PathBuf>,
+    exact_file: Option<PathBuf>,
+    explicit: bool,
+    state_override: Option<PathBuf>,
+}
+
+pub(crate) struct LoadedConfig {
+    pub config: OdeConfig,
+    pub sources: Vec<PathBuf>,
+    /// Configured leaf paths and their winning source, before per-profile inheritance.
+    pub origins: BTreeMap<String, PathBuf>,
+}
+
+impl ConfigLocation {
+    pub(crate) fn from_cli(cli: &Ode) -> Result<Self, String> {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| dirs::home_dir().map(|home| home.join(".config")));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let native = dirs::config_dir();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let native = None;
+        if let Some(path) = &cli.config_file {
+            let path = absolute(path)?;
+            supported(&path)?;
+            return Ok(Self {
+                directories: vec![path.parent().expect("absolute file has a parent").to_owned()],
+                exact_file: Some(path),
+                explicit: true,
+                state_override: None,
+            });
+        }
+        Self::from_bases(cli.config_directory.clone(), xdg, native)
+    }
+
+    pub(crate) fn from_bases(
+        explicit_directory: Option<PathBuf>,
+        xdg: Option<PathBuf>,
+        native: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        if let Some(directory) = explicit_directory {
+            return Ok(Self {
+                directories: vec![absolute(&directory)?],
+                exact_file: None,
+                explicit: true,
+                state_override: None,
+            });
+        }
+        let mut directories = Vec::new();
+        for base in [xdg, native].into_iter().flatten() {
+            let directory = absolute(&base)?.join("ode");
+            if !directories.contains(&directory) {
+                directories.push(directory);
+            }
+        }
+        if directories.is_empty() {
+            return Err("No configuration directory was found. Specify one with -C.".into());
+        }
+        Ok(Self {
+            directories,
+            exact_file: None,
+            explicit: false,
+            state_override: None,
+        })
+    }
+
+    fn file_in(directory: &Path) -> PathBuf {
+        let toml = directory.join("config.toml");
+        let json = directory.join("config.json");
+        if toml.is_file() || !json.is_file() {
+            toml
+        } else {
+            json
+        }
+    }
+
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        if let Some(path) = &self.exact_file {
+            return vec![path.clone()];
+        }
+        self.directories.iter().map(|directory| Self::file_in(directory)).collect()
+    }
+
+    pub(crate) fn write_path(&self) -> PathBuf {
+        let paths = self.paths();
+        paths.iter().rev().find(|path| path.exists()).cloned().unwrap_or_else(|| {
+            let index = if cfg!(target_os = "windows") {
+                paths.len() - 1
+            } else {
+                0
+            };
+            paths[index].clone()
+        })
+    }
+
+    pub(crate) fn state_path(&self) -> PathBuf {
+        if let Some(path) = &self.state_override {
+            return path.clone();
+        }
+        if self.explicit {
+            return self
+                .write_path()
+                .parent()
+                .expect("config has a parent")
+                .join("account-state.json");
+        }
+        // Discovery already requires a home/config root. The fallback keeps platforms without
+        // a local-data root usable, without changing normal Linux/macOS/Windows locations.
+        dirs::data_local_dir()
+            .map(|base| base.join("ode/account-state.json"))
+            .unwrap_or_else(|| {
+                self.write_path()
+                    .parent()
+                    .expect("config has a parent")
+                    .join("account-state.json")
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_state_path(mut self, path: PathBuf) -> Self {
+        self.state_override = Some(path);
+        self
+    }
+
+    pub(crate) fn load(&self) -> Result<LoadedConfig, String> {
+        let mut loaded = LoadedConfig {
+            config: OdeConfig::default(),
+            sources: Vec::new(),
+            origins: BTreeMap::new(),
+        };
+        for path in self.paths() {
+            match fs::metadata(&path) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound &&
+                        self.exact_file.is_none() =>
+                {
+                    continue;
+                },
+                Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+                Ok(_) => {},
+            }
+            load_layer(&path, true, &mut loaded)?;
+        }
+        for name in loaded.config.profiles.keys() {
+            if !validate_profile_name(name) {
+                return Err(format!(
+                    "Invalid profile name {name:?}; use letters, numbers, dots, and hyphens, starting with a letter or number"
+                ));
+            }
+        }
+        // Validate merged profiles only: included/layered fragments may be incomplete.
+        loaded.config.global_directories()?;
+        loaded.config.logging_values().map_err(|error| {
+            let source = loaded
+                .origins
+                .get("logging.level")
+                .or_else(|| loaded.origins.get("logging.max_files"));
+            source.map_or_else(|| error.clone(), |source| format!("{}: {error}", source.display()))
+        })?;
+        for (name, profile) in &loaded.config.profiles {
+            if profile.user_id.is_none() {
+                return Err(format!("Profile {name:?}: missing user_id"));
+            }
+            if let Some(url) = &profile.url {
+                if !matches!(url.scheme(), "http" | "https") ||
+                    url.host_str().is_none() ||
+                    !url.username().is_empty() ||
+                    url.password().is_some() ||
+                    url.query().is_some() ||
+                    url.fragment().is_some()
+                {
+                    return Err(format!(
+                        "Profile {name:?}: url must be an HTTP(S) homeserver URL without credentials, query, or fragment"
+                    ));
+                }
+            }
+            profile
+                .dirs
+                .clone()
+                .unwrap_or_default()
+                .merge(loaded.config.dirs.clone().unwrap_or_default())
+                .try_values()
+                .map_err(|_| format!("Profile {name:?}: unable to resolve directories"))?;
+        }
+        Ok(loaded)
+    }
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path.to_owned())
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .map_err(|error| format!("Could not resolve configuration path: {error}"))
+    }
+}
+
+fn supported(path: &Path) -> Result<(), String> {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("toml" | "json") => Ok(()),
+        _ => Err(format!("Unsupported configuration file {}: use .toml or .json", path.display())),
+    }
+}
+
+fn load_layer(
+    path: &Path,
+    includes_allowed: bool,
+    loaded: &mut LoadedConfig,
+) -> Result<(), String> {
+    let (mut config, value) = read(path)?;
+    if !includes_allowed && !config.include.is_empty() {
+        return Err(format!("{}: include: nested includes are not supported", path.display()));
+    }
+    let includes = std::mem::take(&mut config.include);
+    resolve_paths(&mut config, path)?;
+    let mut leaves = BTreeMap::new();
+    collect_origins(&value, "", path, &mut leaves);
+    // Proxies replace whole definitions, so origins for discarded auth/headers must not linger.
+    for key in replacement_roots(&value) {
+        loaded
+            .origins
+            .retain(|name, _| name != &key && !name.starts_with(&format!("{key}.")));
+    }
+    loaded.origins.extend(leaves);
+    loaded.sources.push(path.to_owned());
+    loaded.config = config.merge(std::mem::take(&mut loaded.config));
+    for (index, include) in includes.iter().enumerate() {
+        let expanded = shellexpand::full(include)
+            .map_err(|_| format!("{}: include[{index}]: unable to expand path", path.display()))?;
+        let include_path = path.parent().expect("source has a parent").join(expanded.as_ref());
+        let metadata = fs::metadata(&include_path).map_err(|error| {
+            format!(
+                "{}: include[{index}]: could not read {}: {error}",
+                path.display(),
+                include_path.display()
+            )
+        })?;
+        if metadata.is_dir() {
+            let mut files = fs::read_dir(&include_path)
+                .map_err(|error| {
+                    format!("Could not read include directory {}: {error}", include_path.display())
+                })?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| {
+                    format!(
+                        "Could not enumerate include directory {}: {error}",
+                        include_path.display()
+                    )
+                })?;
+            files.sort_unstable();
+            for file in files {
+                if matches!(
+                    file.extension().and_then(|value| value.to_str()),
+                    Some("toml" | "json")
+                ) {
+                    load_layer(&file, false, loaded)?;
+                }
+            }
+        } else {
+            load_layer(&include_path, false, loaded)?;
+        }
+    }
+    Ok(())
+}
+
+fn replacement_roots(value: &Value) -> Vec<String> {
+    fn settings_roots(value: &Value, prefix: &str, roots: &mut Vec<String>) {
+        let Some(settings) = value.get("settings").and_then(Value::as_object) else {
+            return;
+        };
+        for field in ["proxy", "security"] {
+            if settings.get(field).is_some_and(|value| !value.is_null()) {
+                roots.push(format!("{prefix}settings.{field}"));
+            }
+        }
+        // User/room override maps merge entries, but each entry replaces its old value.
+        for field in ["users", "rooms"] {
+            if let Some(entries) = settings.get(field).and_then(Value::as_object) {
+                roots.extend(entries.keys().map(|key| format!("{prefix}settings.{field}.{key}")));
+            }
+        }
+    }
+    let mut roots = Vec::new();
+    settings_roots(value, "", &mut roots);
+    if let Some(profiles) = value.get("profiles").and_then(Value::as_object) {
+        for (name, value) in profiles {
+            settings_roots(value, &format!("profiles.{name}."), &mut roots);
+        }
+    }
+    roots
+}
+
+fn collect_origins(
+    value: &Value,
+    prefix: &str,
+    source: &Path,
+    origins: &mut BTreeMap<String, PathBuf>,
+) {
+    if value.is_null() {
+        return;
+    }
+    if let Some(object) = value.as_object() {
+        for (name, value) in object {
+            if prefix.is_empty() && name == "include" {
+                continue;
+            }
+            let key = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            collect_origins(value, &key, source, origins);
+        }
+    } else {
+        origins.insert(prefix.to_owned(), source.to_owned());
+    }
+}
+
+/// Do not render parser source excerpts or invalid values: they can contain credentials.
+fn safe_message(message: &str) -> String {
+    if message.starts_with("unknown field `") ||
+        message.starts_with("missing field `") ||
+        message.starts_with("duplicate field `")
+    {
+        message.lines().next().unwrap_or("invalid configuration").to_owned()
+    } else {
+        "invalid configuration value or syntax; check the field type and supported values".into()
+    }
+}
+
+fn read(path: &Path) -> Result<(OdeConfig, Value), String> {
+    supported(path)?;
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    match path.extension().and_then(|value| value.to_str()) {
+        Some("json") => {
+            let config = serde_json::from_str(&source).map_err(|error: serde_json::Error| {
+                format!(
+                    "{}:{}:{}: {}",
+                    path.display(),
+                    error.line(),
+                    error.column(),
+                    safe_message(&error.to_string())
+                )
+            })?;
+            let value = serde_json::from_str(&source).expect("typed JSON already validated");
+            Ok((config, value))
+        },
+        _ => {
+            let config = toml::from_str(&source).map_err(|error: toml::de::Error| {
+                let offset = error.span().map(|span| span.start).unwrap_or(0).min(source.len());
+                let prefix = &source[..source.floor_char_boundary(offset)];
+                let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+                let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+                format!("{}:{line}:{column}: {}", path.display(), safe_message(error.message()))
+            })?;
+            let raw: toml::Value = toml::from_str(&source).expect("typed TOML already validated");
+            let value = serde_json::to_value(raw).expect("configuration TOML maps to JSON");
+            Ok((config, value))
+        },
+    }
+}
+
+fn resolve_paths(config: &mut OdeConfig, source: &Path) -> Result<(), String> {
+    let base = source.parent().expect("config source has a parent");
+    let resolve = |field: &str, value: &mut Option<String>| -> Result<(), String> {
+        if let Some(raw) = value {
+            let expanded = shellexpand::full(raw)
+                .map_err(|_| format!("{}: {field}: unable to expand path", source.display()))?;
+            *raw = base.join(expanded.as_ref()).to_string_lossy().into_owned();
+        }
+        Ok(())
+    };
+    let dirs = |prefix: &str, dirs: &mut Directories| -> Result<(), String> {
+        resolve(&format!("{prefix}.cache"), &mut dirs.cache)?;
+        resolve(&format!("{prefix}.data"), &mut dirs.data)?;
+        resolve(&format!("{prefix}.downloads"), &mut dirs.downloads)
+    };
+    if let Some(values) = &mut config.dirs {
+        dirs("dirs", values)?;
+    }
+    for (name, profile) in &mut config.profiles {
+        if let Some(values) = &mut profile.dirs {
+            dirs(&format!("profiles.{name}.dirs"), values)?;
+        }
+    }
+    if let Some(logging) = &mut config.logging {
+        resolve("logging.directory", &mut logging.directory)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn scope(directory: &Path) -> ConfigLocation {
+        ConfigLocation::from_bases(Some(directory.to_owned()), None, None).unwrap()
+    }
+
+    #[test]
+    fn exact_directory_file_and_state_scopes_bypass_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let location = scope(root.path());
+        assert_eq!(location.paths(), vec![root.path().join("config.toml")]);
+        assert_eq!(location.write_path(), root.path().join("config.toml"));
+        assert_eq!(location.state_path(), root.path().join("account-state.json"));
+        let cli = Ode::try_parse_from([
+            "ode",
+            "--config",
+            root.path().join("custom.json").to_str().unwrap(),
+        ])
+        .unwrap();
+        let location = ConfigLocation::from_cli(&cli).unwrap();
+        assert_eq!(location.paths(), vec![root.path().join("custom.json")]);
+        assert!(location.load().is_err());
+    }
+
+    #[test]
+    fn includes_are_sorted_typed_and_keep_source_relative_paths_and_origins() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("parts")).unwrap();
+        fs::write(
+            root.path().join("config.toml"),
+            "include=['parts']\n[settings]\nrequest_timeout=1\n[dirs]\ndata='root-data'",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("parts/01.toml"),
+            "[settings]\nrequest_timeout=2\ntyping_notice_send=false\n[dirs]\ncache='part-cache'",
+        )
+        .unwrap();
+        fs::write(root.path().join("parts/02.json"), r#"{"settings":{"request_timeout":3}}"#)
+            .unwrap();
+        let loaded = scope(root.path()).load().unwrap();
+        let values = loaded.config.global_tunables();
+        assert_eq!(values.request_timeout, 3);
+        assert!(!values.typing_notice_send);
+        let dirs = loaded.config.global_directories().unwrap();
+        assert_eq!(dirs.data, root.path().join("root-data"));
+        assert_eq!(dirs.cache, root.path().join("parts/part-cache"));
+        assert_eq!(loaded.origins["settings.request_timeout"], root.path().join("parts/02.json"));
+        assert_eq!(loaded.sources.len(), 3);
+        assert!(!dirs.data.exists());
+        assert!(!dirs.cache.exists());
+    }
+
+    #[test]
+    fn include_failures_and_unknown_fields_are_visible_and_source_aware() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        for (source, expected) in [
+            ("include=['missing.toml']", "include[0]"),
+            ("[settings]\nrequest_timout=1", "request_timout"),
+            ("[opentui]\ndefault_profile='work'", "opentui"),
+        ] {
+            fs::write(&path, source).unwrap();
+            let error = scope(root.path()).load().err().unwrap();
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains("config.toml"));
+        }
+        fs::write(&path, "include=['part.toml']").unwrap();
+        fs::write(root.path().join("part.toml"), "include=['nested.toml']").unwrap();
+        assert!(scope(root.path()).load().err().unwrap().contains("nested includes"));
+    }
+
+    #[test]
+    fn diagnostic_errors_do_not_echo_secret_values_or_source_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        for source in [
+            "[settings.proxy]\nurl='secret-canary'",
+            "[settings.proxy]\nauth=['secret-canary']",
+            "[settings.proxy]\nauth = 'secret-canary' invalid",
+        ] {
+            fs::write(&path, source).unwrap();
+            let error = scope(root.path()).load().err().unwrap();
+            assert!(!error.contains("secret-canary"), "{error}");
+            assert!(error.contains("config.toml:"));
+        }
+        fs::remove_file(&path).unwrap();
+        fs::write(
+            root.path().join("config.json"),
+            r#"{"settings":{"proxy":{"url":"secret-canary"}}}"#,
+        )
+        .unwrap();
+        let error = scope(root.path()).load().err().unwrap();
+        assert!(!error.contains("secret-canary"), "{error}");
+        assert!(error.contains("config.json:"));
+    }
+
+    #[test]
+    fn proxy_origins_drop_inherited_auth_and_headers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.toml"), "include=['proxy.toml']\n[settings.proxy]\nurl='https://example.org'\nauth='synthetic'\n[settings.proxy.headers]\nAuthorization='synthetic'").unwrap();
+        fs::write(
+            root.path().join("proxy.toml"),
+            "[settings.proxy]\nurl='socks5://localhost:1080'",
+        )
+        .unwrap();
+        let loaded = scope(root.path()).load().unwrap();
+        assert!(!loaded.origins.contains_key("settings.proxy.auth"));
+        assert!(!loaded.origins.contains_key("settings.proxy.headers.Authorization"));
+        assert!(loaded.config.global_tunables().proxy.auth.is_none());
+    }
+}

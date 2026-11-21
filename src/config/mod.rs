@@ -1,5 +1,6 @@
 // Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 //! Loading shared account, storage, and Matrix settings.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, btree_map};
 use std::fmt;
 use std::fs::File;
@@ -38,8 +39,7 @@ macro_rules! merge_options {
 }
 
 const DEFAULT_REQ_TIMEOUT: u64 = 120;
-const DEFAULT_SYNC_FREQUENCY: u64 = 250;
-const DEFAULT_LOG_LEVEL: &str = "off";
+const DEFAULT_SYNC_RETRY_DELAY: u64 = 250;
 
 fn is_profile_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '.' || c == '-'
@@ -77,86 +77,11 @@ where
         .transpose()
 }
 
-/// Load one level of includes with the established precedence, without writing to the terminal.
-pub(crate) fn load_config_includes(mut config: OdeConfig, config_dir: &Path) -> OdeConfig {
-    for include in std::mem::take(&mut config.include) {
-        let expanded = match shellexpand::full(&include) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                tracing::warn!("Unable to expand config include {include:?}: {error}");
-                continue;
-            },
-        };
+mod loader;
+mod policy;
 
-        let path = config_dir.join(&*expanded);
-
-        if path.is_dir() {
-            let dir = match path.read_dir() {
-                Ok(dir) => dir,
-                Err(e) => {
-                    tracing::warn!("Unable to read config files in {path:?}: {e}");
-                    continue;
-                },
-            };
-
-            // get paths in lexicographic order
-            let mut paths: Vec<_> = dir
-                .flat_map(|entry| {
-                    match entry {
-                        Ok(file) => Some(file),
-                        Err(e) => {
-                            tracing::warn!("Unable to read config file in {path:?}: {e}");
-                            None
-                        },
-                    }
-                })
-                .collect();
-            paths.sort_unstable_by_key(|file| file.file_name());
-
-            for file in paths {
-                let path = file.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                    continue;
-                }
-
-                match OdeConfig::load_toml(&path) {
-                    Ok(include) => {
-                        if !include.include.is_empty() {
-                            tracing::warn!("Ignoring nested includes in {path:?}");
-                        }
-                        config = include.merge(config);
-                    },
-                    Err(e) => {
-                        tracing::warn!("Unable to load config file in {path:?}: {e}");
-                    },
-                };
-            }
-        } else {
-            match OdeConfig::load_toml(&path) {
-                Ok(include) => {
-                    if !include.include.is_empty() {
-                        tracing::warn!("Ignoring nested includes in {path:?}");
-                    }
-                    config = include.merge(config);
-                },
-                Err(e) => {
-                    tracing::warn!("Unable to load config file in {path:?}: {e}");
-                },
-            };
-        }
-    }
-
-    config
-}
-
-#[derive(thiserror::Error, Debug)]
-pub enum ConfigError {
-    #[error("Error reading configuration file: {0}")]
-    IO(#[from] std::io::Error),
-
-    #[error("Error loading configuration file: {0}")]
-    Invalid(#[from] toml::de::Error),
-}
+pub(crate) use loader::{ConfigLocation, LoadedConfig};
+pub use policy::{CachePolicy, Logging, LoggingValues};
 
 macro_rules! deserialize_str_with_visitor {
     ($t: ident, $v: ident) => {
@@ -302,6 +227,7 @@ impl From<OAuthSession> for Session {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct UserDisplayTunables {
     pub name: Option<String>,
 }
@@ -317,6 +243,7 @@ pub enum RoomOverrideKey {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct RoomOverrideTunables {
     pub name: Option<String>,
 }
@@ -465,12 +392,13 @@ impl Visitor<'_> for ProxyUrlVisitor {
 
         match Url::from_str(value) {
             Ok(uri) => Ok(ProxyUrl::Endpoint(uri)),
-            Err(e) => Err(E::custom(format!("could not parse {value:?}: {e}"))),
+            Err(_) => Err(E::custom("invalid proxy URL")),
         }
     }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Proxy {
     /// How and where to proxy the client's requests to the homeserver.
     url: Option<ProxyUrl>,
@@ -501,7 +429,8 @@ pub struct ProxyValues {
     pub headers: HeaderMap,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Notifications {
     #[serde(default)]
     pub enabled: bool,
@@ -513,6 +442,46 @@ pub struct Notifications {
     pub sound_hint: Option<String>,
 }
 
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            via: NotifyVia::default(),
+            show_message: true,
+            sound_hint: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationSettings {
+    pub enabled: Option<bool>,
+    pub via: Option<NotifyVia>,
+    pub show_message: Option<bool>,
+    pub sound_hint: Option<String>,
+}
+
+impl NotificationSettings {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            enabled: self.enabled.or(other.enabled),
+            via: self.via.or(other.via),
+            show_message: self.show_message.or(other.show_message),
+            sound_hint: self.sound_hint.or(other.sound_hint),
+        }
+    }
+
+    fn values(self) -> Notifications {
+        Notifications {
+            enabled: self.enabled.unwrap_or(false),
+            via: self.via.unwrap_or_default(),
+            show_message: self.show_message.unwrap_or(true),
+            sound_hint: self.sound_hint,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretProvider {
@@ -522,6 +491,7 @@ pub enum SecretProvider {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecuritySettings {
     #[serde(default)]
     pub provider: SecretProvider,
@@ -531,14 +501,12 @@ pub struct SecuritySettings {
 #[derive(Clone)]
 pub struct TunableValues {
     pub default_markup: MarkupFormat,
-    pub log_level: String,
-    pub max_log_files: usize,
     pub proxy: ProxyValues,
     pub read_receipt_send: bool,
     pub read_receipt_display: bool,
     pub request_timeout: u64,
     pub state_event_display: bool,
-    pub sync_delay_ms: u64,
+    pub sync_retry_delay_ms: u64,
     pub typing_notice_send: bool,
     pub typing_notice_display: bool,
     pub users: UserOverrides,
@@ -557,52 +525,49 @@ impl Default for TunableValues {
     }
 }
 
-/// Unknown historical interface settings are intentionally ignored during loading.
+/// Optional account settings before global and per-profile inheritance.
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tunables {
     pub default_markup: Option<MarkupFormat>,
-    pub log_level: Option<String>,
-    pub max_log_files: Option<usize>,
     pub proxy: Option<Proxy>,
     pub read_receipt_send: Option<bool>,
     pub read_receipt_display: Option<bool>,
     pub request_timeout: Option<u64>,
     pub state_event_display: Option<bool>,
-    pub sync_delay_ms: Option<u64>,
+    pub sync_retry_delay_ms: Option<u64>,
     pub typing_notice_send: Option<bool>,
     pub typing_notice_display: Option<bool>,
     pub users: Option<UserOverrides>,
     pub rooms: Option<RoomOverrides>,
     pub username_display: Option<UserDisplayStyle>,
     pub default_room: Option<String>,
-    pub notifications: Option<Notifications>,
+    pub notifications: Option<NotificationSettings>,
     pub ssl_verify: Option<bool>,
-    pub cache_policy: Option<MediaRetentionPolicy>,
+    pub cache_policy: Option<CachePolicy>,
     pub security: Option<SecuritySettings>,
 }
 
 impl Tunables {
-    fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         Self {
             default_markup: self.default_markup.or(other.default_markup),
-            log_level: self.log_level.or(other.log_level),
-            max_log_files: self.max_log_files.or(other.max_log_files),
             // A profile proxy replaces all global auth/headers with its own.
             proxy: self.proxy.or(other.proxy),
             read_receipt_send: self.read_receipt_send.or(other.read_receipt_send),
             read_receipt_display: self.read_receipt_display.or(other.read_receipt_display),
             request_timeout: self.request_timeout.or(other.request_timeout),
             state_event_display: self.state_event_display.or(other.state_event_display),
-            sync_delay_ms: self.sync_delay_ms.or(other.sync_delay_ms),
+            sync_retry_delay_ms: self.sync_retry_delay_ms.or(other.sync_retry_delay_ms),
             typing_notice_send: self.typing_notice_send.or(other.typing_notice_send),
             typing_notice_display: self.typing_notice_display.or(other.typing_notice_display),
             users: merge_maps(self.users, other.users),
             rooms: merge_maps(self.rooms, other.rooms),
             username_display: self.username_display.or(other.username_display),
             default_room: self.default_room.or(other.default_room),
-            notifications: self.notifications.or(other.notifications),
+            notifications: merge_options!(self.notifications, other.notifications),
             ssl_verify: self.ssl_verify.or(other.ssl_verify),
-            cache_policy: self.cache_policy.or(other.cache_policy),
+            cache_policy: merge_options!(self.cache_policy, other.cache_policy),
             security: self.security.or(other.security),
         }
     }
@@ -610,23 +575,21 @@ impl Tunables {
     pub(crate) fn values(self) -> TunableValues {
         TunableValues {
             default_markup: self.default_markup.unwrap_or_default(),
-            log_level: self.log_level.unwrap_or_else(|| DEFAULT_LOG_LEVEL.to_owned()),
-            max_log_files: self.max_log_files.unwrap_or(7),
             proxy: self.proxy.unwrap_or_default().values(),
             read_receipt_send: self.read_receipt_send.unwrap_or(true),
             read_receipt_display: self.read_receipt_display.unwrap_or(true),
             request_timeout: self.request_timeout.unwrap_or(DEFAULT_REQ_TIMEOUT),
             state_event_display: self.state_event_display.unwrap_or(true),
-            sync_delay_ms: self.sync_delay_ms.unwrap_or(DEFAULT_SYNC_FREQUENCY),
+            sync_retry_delay_ms: self.sync_retry_delay_ms.unwrap_or(DEFAULT_SYNC_RETRY_DELAY),
             typing_notice_send: self.typing_notice_send.unwrap_or(true),
             typing_notice_display: self.typing_notice_display.unwrap_or(true),
             users: self.users.unwrap_or_default(),
             rooms: self.rooms.unwrap_or_default().into(),
             username_display: self.username_display.unwrap_or_default(),
             default_room: self.default_room,
-            notifications: self.notifications.unwrap_or_default(),
+            notifications: self.notifications.unwrap_or_default().values(),
             ssl_verify: self.ssl_verify.unwrap_or(true),
-            cache_policy: self.cache_policy.unwrap_or_default(),
+            cache_policy: self.cache_policy.unwrap_or_default().values(),
             security: self.security.unwrap_or_default(),
         }
     }
@@ -646,47 +609,27 @@ pub enum MarkupFormat {
 pub struct DirectoryValues {
     pub cache: PathBuf,
     pub data: PathBuf,
-    pub logs: PathBuf,
     pub downloads: Option<PathBuf>,
 }
 
-impl DirectoryValues {
-    fn create_dir_all(&self) -> std::io::Result<()> {
-        use std::fs::create_dir_all;
-
-        let Self { cache, data, logs, downloads } = self;
-
-        create_dir_all(cache)?;
-        create_dir_all(data)?;
-        create_dir_all(logs)?;
-
-        if let Some(downloads) = downloads {
-            create_dir_all(downloads)?;
-        }
-
-        Ok(())
-    }
-}
-
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Directories {
     pub cache: Option<String>,
     pub data: Option<String>,
-    pub logs: Option<String>,
     pub downloads: Option<String>,
 }
 
 impl Directories {
-    fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         Directories {
             cache: self.cache.or(other.cache),
             data: self.data.or(other.data),
-            logs: self.logs.or(other.logs),
             downloads: self.downloads.or(other.downloads),
         }
     }
 
-    fn try_values(self) -> Result<DirectoryValues, Box<dyn std::error::Error>> {
+    pub(crate) fn try_values(self) -> Result<DirectoryValues, Box<dyn std::error::Error>> {
         fn directory(
             value: Option<String>,
             fallback: Option<PathBuf>,
@@ -702,14 +645,6 @@ impl Directories {
         }
         let cache = directory(self.cache, dirs::cache_dir(), "cache")?;
         let data = directory(self.data, dirs::data_dir(), "data")?;
-        let logs = match self.logs {
-            Some(path) => {
-                let expanded = shellexpand::full(&path)
-                    .map_err(|error| anyhow!("Unable to expand dirs.logs: {error}"))?;
-                PathBuf::from(expanded.as_ref())
-            },
-            None => cache.join("logs"),
-        };
         let downloads = match self.downloads {
             Some(path) => {
                 let expanded = shellexpand::full(&path)
@@ -718,11 +653,12 @@ impl Directories {
             },
             None => dirs::download_dir(),
         };
-        Ok(DirectoryValues { cache, data, logs, downloads })
+        Ok(DirectoryValues { cache, data, downloads })
     }
 }
 
 #[derive(Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
     pub user_id: Option<OwnedUserId>,
     pub url: Option<Url>,
@@ -742,6 +678,7 @@ impl ProfileConfig {
 }
 
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OdeConfig {
     #[serde(default)]
     include: Vec<String>,
@@ -751,14 +688,32 @@ pub struct OdeConfig {
     pub default_profile: Option<String>,
     pub settings: Option<Tunables>,
     pub dirs: Option<Directories>,
+    pub logging: Option<Logging>,
 }
 
 impl OdeConfig {
-    pub fn load_toml(path: &Path) -> Result<Self, ConfigError> {
-        let s = std::fs::read_to_string(path)?;
-        let config = toml::from_str(&s)?;
+    pub(crate) fn global_tunables(&self) -> TunableValues {
+        self.settings.clone().unwrap_or_default().values()
+    }
 
-        Ok(config)
+    pub(crate) fn global_directories(&self) -> Result<DirectoryValues, String> {
+        self.dirs
+            .clone()
+            .unwrap_or_default()
+            .try_values()
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn logging_values(&self) -> Result<LoggingValues, String> {
+        self.logging.clone().unwrap_or_default().values()
+    }
+
+    pub(crate) fn global_cache_policy(&self) -> serde_json::Value {
+        self.settings
+            .as_ref()
+            .and_then(|settings| settings.cache_policy.clone())
+            .unwrap_or_default()
+            .inspection()
     }
 
     /// If a value is present in both configs, `self` is preferred.
@@ -783,7 +738,16 @@ impl OdeConfig {
         let settings = merge_options!(self.settings, other.settings);
         let dirs = merge_options!(self.dirs, other.dirs);
 
-        Self { include, profiles, default_profile, settings, dirs }
+        let logging = merge_options!(self.logging, other.logging);
+
+        Self {
+            include,
+            profiles,
+            default_profile,
+            settings,
+            dirs,
+            logging,
+        }
     }
 }
 
@@ -798,6 +762,7 @@ pub struct ApplicationSettings {
     pub profile: ProfileConfig,
     pub tunables: TunableValues,
     pub dirs: DirectoryValues,
+    pub logging: LoggingValues,
     /// Holds the account's process lock and unlocked key until its connection is released.
     pub unlocked: Option<std::sync::Arc<crate::secrets::UnlockedAccount>>,
     /// One generation-scoped writer shared by authentication, callbacks, and logout.
@@ -815,6 +780,7 @@ impl ApplicationSettings {
                 return Err(anyhow!("Invalid profile name {name:?}").into_boxed_dyn_error());
             }
         }
+        let logging = config.logging_values()?;
         let OdeConfig { mut profiles, dirs, settings: global, .. } = config;
         let profile_name = profile_name.to_owned();
         let mut profile = profiles
@@ -832,9 +798,6 @@ impl ApplicationSettings {
         let dirs = dirs.unwrap_or_default();
         let dirs = profile.dirs.take().unwrap_or_default().merge(dirs);
         let dirs = dirs.try_values()?;
-
-        // Create directories
-        dirs.create_dir_all()?;
 
         // Set up paths that live inside the profile's data directory.
         let mut profile_data_dir = dirs.data.clone();
@@ -868,6 +831,7 @@ impl ApplicationSettings {
             profile,
             tunables,
             dirs,
+            logging,
             unlocked: None,
             persistence: None,
         };
@@ -1016,6 +980,7 @@ impl ApplicationSettings {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
     use matrix_sdk::ruma::user_id;
 
     use super::*;
@@ -1190,130 +1155,73 @@ mod tests {
     }
 
     #[test]
-    fn retired_interface_options_do_not_block_existing_profiles() {
-        let config: OdeConfig = toml::from_str(
-            r##"
-            default_profile = "work"
-            aliases = { old = "/old-command" }
-            macros = { normal = { "<broken>" = "<broken>" } }
-            theme = { invalid_old_style = ["ignored"] }
-            layout = { style = "config", tabs = [{ window = "old-window" }] }
-            [settings]
-            default_via = ["retired-invalid-server"]
-            default_register = "not-a-register"
-            date_format = "%invalid-retired-format"
-            cursor_shape = "retired"
-            theme = "missing-theme"
-            image_preview = { protocol = { type = "retired" } }
-            sort = { rooms = ["old-field"] }
-            terminal = { enable_extended_keys = true }
-            request_timeout = 42
-            read_receipt_send = false
-            read_receipt_trigger = "retired-value"
-            send_on_enter = false
-            [settings.users."@alice:example.org"]
-            color = "old-non-native-color"
-            name = "Alice"
-            [profiles.work]
-            user_id = "@alice:example.org"
-            url = "https://matrix.example.org"
-            theme = { old = "ignored" }
-            layout = { style = "restore" }
-            [profiles.work.settings]
-            request_timeout = 9
-            typing_notice_send = false
-        "##,
-        )
-        .unwrap();
-        let profile = config.profiles.get("work").unwrap();
-        assert_eq!(profile.user_id.as_deref(), Some(user_id!("@alice:example.org")));
-        assert_eq!(profile.url.as_ref().unwrap().host_str(), Some("matrix.example.org"));
-        let effective = profile.settings.clone().unwrap().merge(config.settings.unwrap()).values();
-        assert_eq!(effective.request_timeout, 9);
-        assert!(!effective.read_receipt_send);
-        assert!(!effective.typing_notice_send);
-        assert_eq!(effective.users[user_id!("@alice:example.org")].name.as_deref(), Some("Alice"));
+    fn retired_and_misspelled_settings_are_rejected() {
+        for source in [
+            "[opentui]\ndefault_profile='work'",
+            "[settings]\nrequest_timout=1",
+            "[settings]\nsync_delay_ms=250",
+            "[settings]\nlog_level='warn'",
+            "[dirs]\nlogs='logs'",
+            "[profiles.work]\ntheme='old'",
+            "[settings.users.\"@alice:example.org\"]\ncolor='old'",
+        ] {
+            assert!(toml::from_str::<OdeConfig>(source).is_err(), "{source}");
+        }
+        assert!(serde_json::from_str::<OdeConfig>(r#"{"settings":{"typo":true}}"#).is_err());
     }
 
     #[test]
-    fn json_profiles_also_ignore_retired_fields() {
-        let config: OdeConfig = serde_json::from_value(serde_json::json!({
-            "layout": {"style":"old"},
-            "theme": {"invalid":"ignored"},
-            "profiles": {"home": {
-                "user_id":"@alice:example.org",
-                "macros":{"normal":{"old":"old"}},
-                "settings":{"default_register":"retired", "ssl_verify":false}
-            }}
-        }))
-        .unwrap();
-        let values = config.profiles["home"].settings.clone().unwrap().values();
-        assert!(!values.ssl_verify);
-        assert_eq!(values.request_timeout, DEFAULT_REQ_TIMEOUT);
-        assert!(values.cache_policy.max_cache_size.is_some());
-    }
-
-    #[test]
-    fn includes_keep_sorted_precedence_and_profile_overrides() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("parts")).unwrap();
-        std::fs::write(
-            root.path().join("parts/01-first.toml"),
-            r#"
-            include = ["ignored-nested.toml"]
-            [settings]
-            request_timeout = 11
-            typing_notice_send = false
-            [profiles.work]
-            user_id = "@alice:example.org"
-        "#,
-        )
-        .unwrap();
-        std::fs::write(
-            root.path().join("parts/02-second.toml"),
-            r#"
-            [settings]
-            request_timeout = 22
-            [profiles.work.settings]
-            read_receipt_send = false
-        "#,
-        )
-        .unwrap();
+    fn partial_notifications_keep_inherited_properties() {
         let config: OdeConfig = toml::from_str(
             r#"
-            include = ["parts"]
-            [settings]
-            request_timeout = 1
+            [settings.notifications]
+            enabled = true
+            via = "bell"
+            sound_hint = "message"
+            [profiles.work.settings.notifications]
+            show_message = false
         "#,
         )
         .unwrap();
-        let config = load_config_includes(config, root.path());
-        assert!(config.include.is_empty());
         let values = config.profiles["work"]
             .settings
             .clone()
             .unwrap()
             .merge(config.settings.unwrap())
             .values();
-        assert_eq!(values.request_timeout, 22);
-        assert!(!values.typing_notice_send);
-        assert!(!values.read_receipt_send);
+        assert!(values.notifications.enabled);
+        assert!(values.notifications.via.bell);
+        assert!(!values.notifications.show_message);
+        assert_eq!(values.notifications.sound_hint.as_deref(), Some("message"));
+        assert!(Tunables::default().values().notifications.show_message);
     }
 
     #[test]
-    fn profile_storage_paths_and_session_device_round_trip_remain_compatible() {
+    fn logging_is_application_wide_and_profile_logging_is_rejected() {
+        let config: OdeConfig = toml::from_str("[logging]\nlevel='warn'\nmax_files=3").unwrap();
+        let values = config.logging_values().unwrap();
+        assert_eq!(values.level, "warn");
+        assert_eq!(values.max_files, 3);
+        assert!(toml::from_str::<OdeConfig>("[profiles.work.logging]\nlevel='warn'").is_err());
+        assert!(toml::from_str::<OdeConfig>("[profiles.work.settings]\nmax_log_files=3").is_err());
+    }
+
+    #[test]
+    fn profile_storage_paths_and_encrypted_session_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let config: OdeConfig = serde_json::from_value(serde_json::json!({
             "profiles":{"work":{"user_id":"@alice:example.org"}},
             "dirs": {
                 "data":root.path().join("data"),
                 "cache":root.path().join("cache"),
-                "logs":root.path().join("logs"),
                 "downloads":root.path().join("downloads")
             }
         }))
         .unwrap();
         let mut settings = ApplicationSettings::from_config(config, "work").unwrap();
+        assert!(!root.path().join("data").exists());
+        assert!(!root.path().join("cache").exists());
+        assert!(!root.path().join("downloads").exists());
         assert_eq!(settings.session_json, root.path().join("data/profiles/work/session.json"));
         assert_eq!(settings.device_json, root.path().join("data/profiles/work/device.json"));
         assert_eq!(settings.sqlite_dir, root.path().join("data/profiles/work/sqlite"));
@@ -1443,6 +1351,7 @@ mod tests {
         let directories = Directories::default().try_values().unwrap();
         assert_eq!(directories.data.file_name().unwrap(), "ode");
         assert_eq!(directories.cache.file_name().unwrap(), "ode");
-        assert_eq!(directories.logs, directories.cache.join("logs"));
+        let logging = Logging::default().values().unwrap();
+        assert_eq!(logging.directory, dirs::cache_dir().unwrap().join("ode/logs"));
     }
 }
