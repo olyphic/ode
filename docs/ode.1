@@ -1,5 +1,5 @@
 .\" ode(1) manual page, mdoc(7) source.
-.Dd November 19, 2026
+.Dd November 21, 2026
 .Dt ODE 1
 .Os
 .Sh NAME
@@ -10,8 +10,11 @@
 .Op Fl hV
 .Op Fl Fl demo | Fl Fl login
 .Op Fl P Ar profile
-.Op Fl C Ar directory
+.Op Fl C Ar directory | Fl Fl config Ar file
 .Op Ar URI
+.Nm
+.Cm config path | check | show
+.Op Fl Fl sources
 .Sh DESCRIPTION
 .Nm
 is a terminal client for the Matrix communication protocol.
@@ -35,12 +38,16 @@ Open the native sign-in and account picker.
 Cannot be combined with
 .Fl Fl demo .
 .It Fl P , Fl Fl profile Ar profile
-Select a named saved profile.
+Select a named saved profile for this launch without changing the configured default.
 .It Fl C , Fl Fl config-directory Ar directory
-Use
-.Pa directory/ode
+Use the exact
+.Pa directory
 as the only configuration directory,
 bypassing XDG and platform-specific discovery.
+.It Fl Fl config Ar file
+Load this exact TOML or JSON configuration file, bypassing discovery.
+Cannot be combined with
+.Fl C .
 .It Fl Fl completions Ar shell
 Print shell completions and exit.
 .It Fl h , Fl Fl help
@@ -51,8 +58,20 @@ Show the version and exit.
 Open a Matrix URI or
 .Sy https://matrix.to
 room link.
+Invalid links return an error before the TUI starts.
 Event links open their conversation; jumping to an older event is not supported.
 .El
+.Sh CONFIGURATION INSPECTION
+.Cm ode config path
+shows configuration discovery paths.
+.Cm ode config check
+validates configuration.
+.Cm ode config show
+prints effective values with sensitive settings redacted;
+.Fl Fl sources
+adds value origins.
+These commands do not authenticate, unlock credentials, or create directories.
+Configuration inspection cannot be combined with TUI action options.
 .Sh INTERACTION
 Click rooms to open them, and message cards to reveal contextual actions.
 Use Tab and Shift-Tab to move between controls, Enter or Space to activate them,

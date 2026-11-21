@@ -2297,7 +2297,7 @@ impl ClientWorker {
             handle.abort();
         }
         publish_connection(&self.connection_status, SyncConnectionState::Connecting);
-        let sync_delay = Duration::from_millis(self.settings.tunables.sync_delay_ms);
+        let sync_delay = Duration::from_millis(self.settings.tunables.sync_retry_delay_ms);
         self.sync_handle = Some(tokio::spawn(sync_forever(
             self.client.clone(),
             self.connection_status.clone(),

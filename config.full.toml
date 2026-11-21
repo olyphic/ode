@@ -3,12 +3,14 @@
 # Replace the example account and paths before use. Most values below are defaults.
 # First launch or --login provides account setup without editing this file.
 # XDG config loads first; macOS Application Support/ode or Windows AppData/ode
-# overrides it. -C selects one location exclusively. See docs/ode.5 for details.
+# overrides it. -C uses the exact directory; --config selects an exact file. See docs/ode.5 for details.
 
 # Includes are optional. Later files override earlier values; directory entries
-# ending in .toml load in lexicographic order. Nested includes are ignored.
+# ending in .toml or .json load in lexicographic order. Nested includes are errors.
+# Missing or invalid includes and unknown keys are errors.
 # include = ["config.d", "/etc/ode/config.toml"]
 
+# Account switches remember the last account separately; they do not rewrite this.
 default_profile = "default"
 
 [profiles.default]
@@ -23,10 +25,8 @@ user_id = "@user:matrix.org"
 [settings]
 default_markup = "markdown" # markdown, html, or plaintext
 # default_room = "#team:example.org"
-log_level = "off"
-max_log_files = 7
 request_timeout = 120 # seconds
-sync_delay_ms = 250
+sync_retry_delay_ms = 250 # retry after the sync loop exits
 ssl_verify = true
 read_receipt_send = true # false uses private read receipts
 read_receipt_display = true
@@ -64,23 +64,28 @@ show_message = true
 "#room:matrix.org".name = "Some different room name"
 "@user:matrix.org".name = "My DM with John"
 
-# Optional media-cache policy. Omit this table to use SDK defaults: 400 MiB
-# total, 20 MiB per entry, 60 days without access, daily cleanup. Providing a
-# table replaces the policy: omitted fields are unlimited/disabled. Durations
-# use seconds and nanoseconds. Cleanup limits may be exceeded between cleanups.
-# [settings.cache_policy]
-# max_cache_size = 419430400
-# max_file_size = 20971520
-# last_access_expiry = { secs = 5184000, nanos = 0 }
-# cleanup_frequency = { secs = 86400, nanos = 0 }
+# Media-cache limits retain these defaults when omitted, including partial tables.
+# Limits may be exceeded between cleanups. Size/idle limits accept "unlimited";
+# cleanup_interval accepts "disabled" to opt out of automatic cleanup.
+[settings.cache_policy]
+max_size = "400MiB"
+max_file_size = "20MiB"
+max_idle = "60d"
+cleanup_interval = "1d"
+
+# Process-wide logging; profile overrides are not supported. RUST_LOG wins.
+[logging]
+level = "off"
+max_files = 7
+# directory = "~/path/to/ode-logs"
 
 # Optional storage overrides. Values support ~ and environment variables.
+# Relative paths resolve against the file declaring them, including includes.
 # Keep data/cache directories distinct for different installations or accounts.
 # [dirs]
 # cache = "~/path/to/ode-cache"
 # data = "~/path/to/ode-data"
-# logs = "~/path/to/ode-logs"
 # downloads = "~/Downloads"
 
 # Appearance follows the terminal by default. Use the command palette's Auto,
-# Light, or Dark appearance options; old theme/macros/layout keys are ignored.
+# Light, or Dark appearance options. Unknown and retired configuration keys fail validation.

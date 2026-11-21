@@ -94,7 +94,8 @@ fn native_override_relative_include_preserves_lower_layers_and_restores_session(
     fs::write(fixture.config(), source.as_bytes())?;
     let native = native_config(&fixture);
     fs::create_dir_all(native.parent().expect("native config has a parent"))?;
-    fs::write(&native, "# machine-specific settings\ninclude = [\"local.toml\"]\n")?;
+    let native_source = "# machine-specific settings\ninclude = [\"local.toml\"]\n";
+    fs::write(&native, native_source)?;
     let included = native.with_file_name("local.toml");
     let include_source =
         format!("[profiles.alice]\nurl = {}\n", serde_json::to_string(server.url())?);
@@ -117,10 +118,8 @@ fn native_override_relative_include_preserves_lower_layers_and_restores_session(
     )?;
     let saved_native = fs::read_to_string(&native)?;
     terminal.require(
-        saved_native.contains("# machine-specific settings") &&
-            saved_native.contains("include = [\"local.toml\"]") &&
-            saved_native.contains(&credentials.user),
-        "account save did not preserve and update the native configuration override",
+        saved_native == native_source,
+        "restoring an inherited account redundantly rewrote the native configuration override",
     )?;
     let logins = server.snapshot().logins;
     terminal.require(

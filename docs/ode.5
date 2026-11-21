@@ -1,5 +1,5 @@
 .\" ode(5) manual page, mdoc(7) source.
-.Dd November 19, 2026
+.Dd November 21, 2026
 .Dt ODE 5
 .Os
 .Sh NAME
@@ -24,15 +24,20 @@ Later values override earlier values; profiles and settings merge.
 Includes are relative to the directory of the file containing them.
 The
 .Fl C
-command-line option exclusively selects the parent of the
-.Pa ode
-directory and disables other discovery.
+command-line option uses the exact supplied directory and disables other discovery.
+.Fl Fl config Ar FILE
+uses one exact TOML or JSON file and is mutually exclusive with
+.Fl C .
 .Pp
 TOML is preferred.
 .Pa config.json
 is read instead when no TOML file exists.
-Unknown settings, including retired Vim mappings, command aliases, window
-layouts, terminal cursor options, and theme tables, are ignored.
+Unknown or retired fields are errors.
+Missing, unreadable, or malformed includes and unsupported nested includes are
+visible errors before authentication.
+Use
+.Cm ode config check
+to validate without opening the TUI or unlocking credentials.
 Account editing preserves unrelated TOML fields.
 It updates only the highest-priority existing file, leaving lower files intact.
 Without existing configuration, first sign-in creates the XDG file
@@ -40,25 +45,39 @@ on Linux/macOS,
 or the AppData file on Windows.
 Removed inherited accounts are excluded locally
 without editing their source file.
+Remembered selection and removal masks live in the non-secret
+.Pa ode/account-state.json
+under the platform local-data directory. Explicit config scopes instead keep
+.Pa account-state.json
+beside their config file. These values are application state, separate from
+configured defaults and encrypted credentials.
 .Sh TOP-LEVEL KEYS
 .Bl -tag -width Ds
 .It Sy profiles
 A table of named account profiles; see
 .Sx PROFILES .
 .It Sy default_profile
-The profile to select by default, unless a profile is selected with
+The configured startup preference.
 .Fl P
-or through the account picker.
+overrides it for one launch. Without either, ode uses the remembered last-used
+account or opens the picker. Account switches do not rewrite this setting.
+A nonexistent explicit or configured profile is an error; an account deliberately
+removed from the picker is excluded from automatic selection.
 .It Sy include
 A list of additional configuration paths, absolute or relative to the
 configuration directory, supporting shell-variable and home-directory expansion.
 Later includes override earlier values and the main file.
 Directory includes load files ending in
 .Pa .toml
+or
+.Pa .json
 in lexicographic order.
-Nested includes are ignored.
+Nested includes are errors.
 .It Sy settings
 Global settings, overridden by each profile's settings.
+.It Sy logging
+Process-wide logging; see
+.Sx LOGGING .
 .It Sy dirs
 Global storage directories, overridden by each profile's dirs.
 .El
@@ -124,18 +143,11 @@ or
 .It Sy default_room
 An optional room ID, alias, user ID, or known room name to open initially.
 The current view restored during an account switch takes precedence.
-.It Sy log_level
-Tracing filter for log files; defaults to
-.Dq off .
-The
-.Ev RUST_LOG
-environment variable takes precedence.
-.It Sy max_log_files
-Maximum retained log files; defaults to 7.
 .It Sy request_timeout
 Maximum time per request in seconds; defaults to 120.
-.It Sy sync_delay_ms
-Delay between sync requests in milliseconds; defaults to 250.
+.It Sy sync_retry_delay_ms
+Delay before retrying after the sync loop exits, in milliseconds; defaults to 250.
+This does not delay successful sync requests.
 .It Sy ssl_verify
 Verify server TLS certificates; defaults to true.
 .It Sy read_receipt_send
@@ -174,13 +186,6 @@ Notification configuration; see
 Media-cache retention policy; see
 .Sx MEDIA CACHE .
 .El
-.Pp
-The historical
-.Sy read_receipt_trigger
-and
-.Sy send_on_enter
-fields are ignored; the native interface determines receipt timing and
-composer shortcuts.
 .Sh PROXY
 Omitting the proxy table uses system proxy settings.
 A
@@ -199,6 +204,8 @@ url = "socks5://localhost:1080"
 .Ed
 .Sh NOTIFICATIONS
 Notifications are disabled by default.
+Overrides merge per property: changing message previews preserves inherited
+enablement and delivery settings.
 .Bl -tag -width Ds
 .It Sy enabled
 Enable notifications.
@@ -214,30 +221,51 @@ Include message contents; defaults to true when the table is configured.
 Optional desktop notification sound hint.
 .El
 .Sh MEDIA CACHE
-Omitting
-.Sy cache_policy
-uses the SDK defaults: 400 MiB total, 20 MiB per entry, expiration after 60 days
-without access, and daily cleanup.
+Omitted properties retain ode defaults: 400 MiB total, 20 MiB per entry,
+expiration after 60 days without access, and daily cleanup.
+This also applies when a profile overrides only one property.
 Limits can be exceeded between cleanups.
-Providing a table replaces the complete policy; omitted fields remove the
-corresponding limit or periodic cleanup.
-Durations are represented by seconds and nanoseconds.
+Size values use readable units; duration values use units such as s, m, h, and d.
+Use
+.Dq unlimited
+for size or idle limits, or
+.Dq disabled
+for the cleanup interval, to opt out explicitly.
 .Bd -literal -offset indent
 [settings.cache_policy]
-max_cache_size = 419430400
-max_file_size = 20971520
-last_access_expiry = { secs = 5184000, nanos = 0 }
-cleanup_frequency = { secs = 86400, nanos = 0 }
+max_size = "400MiB"
+max_file_size = "20MiB"
+max_idle = "60d"
+cleanup_interval = "1d"
 .Ed
 .Pp
 Images, generated video posters, and avatars share the selected profile's SDK
 media store.
 Cached previews are decoded media; this store is not an encrypted archive.
 Original playback files are private temporary files removed when released.
+.Sh LOGGING
+Logging is application-wide in
+.Dq [logging] ,
+not a profile setting.
+.Bl -tag -width Ds
+.It Sy level
+Tracing filter; defaults to
+.Dq off .
+.Ev RUST_LOG
+ takes precedence.
+.It Sy max_files
+Maximum retained log files; defaults to 7.
+.It Sy directory
+Defaults to
+.Pa ode/logs
+inside the platform cache directory, independently of profile cache overrides.
+.El
 .Sh DIRECTORIES
 Directory values support environment variables and
 .Ql ~
-expansion.
+expansion. Relative values resolve against the file declaring them, including
+included files. Loading and inspection do not create directories; runtime
+services create them when needed.
 .Bl -tag -width Ds
 .It Sy cache
 Defaults to
@@ -247,10 +275,6 @@ inside the platform cache directory.
 Defaults to
 .Pa ode
 inside the platform data directory.
-.It Sy logs
-Defaults to
-.Pa logs
-inside the selected cache directory.
 .It Sy downloads
 Defaults to the platform Downloads directory, when available.
 .El
@@ -269,7 +293,7 @@ Plaintext sessions and legacy configuration-directory session files are not impo
 .Sh APPEARANCE
 Appearance is selected through the native command palette: Auto follows the
 terminal palette, and Light or Dark provide explicit overrides.
-The retired theme, layout, aliases, macros, image-preview protocol, and Vim
-keybinding tables do not affect this interface.
+Appearance selection applies to the current session. Unknown or retired
+configuration tables are rejected.
 .Sh SEE ALSO
 .Xr ode 1

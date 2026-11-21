@@ -201,6 +201,9 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     let bob = Credentials::new("@bob:example.invalid", "bob");
     let mut terminal = spawn(&fixture, &server, &alice, "accounts-logout", &["--login"])?;
     sign_in(&mut terminal, &server, &alice)?;
+    let configured =
+        format!("default_profile = \"alice\"\n{}", fs::read_to_string(fixture.config())?);
+    fs::write(fixture.config(), &configured)?;
     terminal.send(b"\x0a")?;
     terminal.paste("Unsent Alice account draft")?;
     wait_draft(&mut terminal, "Unsent Alice account draft")?;
@@ -210,6 +213,12 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     open_accounts(&mut terminal)?;
     terminal.click("+ Add account")?;
     sign_in(&mut terminal, &server, &bob)?;
+    let configured = fs::read_to_string(fixture.config())?;
+    terminal.require(
+        configured.starts_with("default_profile = \"alice\"\n") &&
+            !configured.contains("[opentui]"),
+        "signing into another account changed the configured default or wrote frontend metadata",
+    )?;
     terminal.send(b"\x0a")?;
     terminal.paste("Unsent Bob account draft")?;
     wait_draft(&mut terminal, "Unsent Bob account draft")?;
@@ -217,6 +226,10 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     terminal.click(&alice.user)?;
     wait_connected(&mut terminal, &server, &alice)?;
     wait_draft(&mut terminal, "Unsent Alice account draft")?;
+    terminal.require(
+        fs::read_to_string(fixture.config())? == configured,
+        "switching to a saved account rewrote configuration",
+    )?;
     terminal.require(
         !terminal.text().contains("Unsent Bob account draft"),
         "another account's draft appeared in the current conversation",

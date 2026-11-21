@@ -97,12 +97,16 @@ impl Fixture {
         fs::create_dir_all(directory.path().join("home"))?;
         fs::create_dir_all(directory.path().join("tmp"))?;
         let mut source = "[settings.security]\nprovider = \"passphrase\"\n\n[dirs]\n".to_owned();
-        for name in ["data", "cache", "logs", "downloads"] {
+        for name in ["data", "cache", "downloads"] {
             source.push_str(&format!(
                 "{name} = {}\n",
                 serde_json::to_string(&directory.path().join(name).to_string_lossy())?
             ));
         }
+        source.push_str(&format!(
+            "\n[logging]\ndirectory = {}\n",
+            serde_json::to_string(&directory.path().join("logs").to_string_lossy())?
+        ));
         fs::write(&config, source)?;
         Ok(Self { directory, config })
     }
@@ -287,7 +291,7 @@ impl Terminal {
         command.args(arguments);
         if !options.discover_config {
             command.arg("-C");
-            command.arg(fixture.root().join("config"));
+            command.arg(fixture.config().parent().context("Missing fixture config parent")?);
         }
         command.cwd(fixture.root());
         command.env_clear();

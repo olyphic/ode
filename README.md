@@ -68,13 +68,35 @@ ode loads configuration in this order, with later values overriding earlier ones
 Profiles and settings merge across files. Relative includes resolve within each
 file's own directory. In each location, `config.json` is supported when
 `config.toml` does not exist. Invalid discovered config files report an error
-instead of being silently skipped. `ode -C DIRECTORY` loads only `DIRECTORY/ode`,
-bypassing discovery.
+instead of being silently skipped. Unknown keys and missing, invalid, or nested
+includes are errors. `ode -C DIRECTORY` uses that exact directory;
+`ode --config FILE` uses one exact file. Both bypass discovery. Relative storage
+paths resolve against the file declaring them, including includes.
 
 Account changes update the highest-priority existing file and preserve lower
 files and TOML comments. With no configuration files, first sign-in creates the
 XDG file on Linux/macOS, or the AppData file on Windows. Removing an inherited
 account records a local exclusion so it stays removed without changing its source.
+
+`default_profile` is an explicit preference: signing in or switching accounts never
+rewrites it. Startup uses `-P PROFILE`, then `default_profile`, then the remembered
+last account, or opens the picker. Remembered selection and removal masks are
+non-secret application state in the platform local-data directory at
+`ode/account-state.json`. Explicit config scopes keep their state beside the
+selected config instead, so test installations can stay isolated.
+
+Use these commands without opening the TUI or unlocking credentials:
+
+```sh
+ode config path
+ode config check
+ode config show --sources
+```
+
+Inspection includes effective defaults and configuration sources, with sensitive
+values redacted. Process-wide logging lives in `[logging]`; profile settings do
+not control it. Notification and media-cache overrides inherit omitted fields.
+See the configuration manual for readable cache size and duration values.
 
 Data, encryption stores, sessions, and media caches live under the platform's
 `ode` data/cache directories, unless overridden in `[dirs]`.

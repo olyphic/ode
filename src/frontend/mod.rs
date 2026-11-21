@@ -129,7 +129,11 @@ async fn launch_inner(
 ) -> std::result::Result<(), String> {
     let mut drafts = HashMap::new();
     let mut recovery_prompted = HashSet::new();
-    let mut logging = None;
+    let logging = crate::config::ConfigLocation::from_cli(&cli)?
+        .load()?
+        .config
+        .logging_values()?;
+    let _logging = crate::setup_logging(&logging)?;
     let mut active: Option<auth_backend::Connection> = None;
     loop {
         let current = active.clone();
@@ -150,9 +154,6 @@ async fn launch_inner(
         let Some(connection) = active.as_ref() else {
             return Ok(());
         };
-        if logging.is_none() {
-            logging = Some(crate::setup_logging(&connection.settings));
-        }
         let profile = connection.settings.profile_name.clone();
         let outcome = chat(
             connection.settings.clone(),

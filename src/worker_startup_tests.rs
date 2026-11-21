@@ -90,7 +90,7 @@ impl Fixture {
         settings.device_json = directory.path().join("device.json");
         settings.sqlite_dir = directory.path().join("sqlite");
         settings.sqlite_cache_dir = directory.path().join("cache");
-        settings.tunables.sync_delay_ms = 1000;
+        settings.tunables.sync_retry_delay_ms = 1000;
         settings.unlock_for_test();
         let supervisor = SessionSupervisor::default();
         supervisor.install(&mut settings, &client).unwrap();

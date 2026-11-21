@@ -92,7 +92,11 @@ or Windows `%APPDATA%\ode\config.toml` when present. Platform-specific values
 override XDG values, and relative includes stay relative to their own file.
 Account edits update the highest-priority existing file. First sign-in creates
 the XDG file on Linux/macOS, or the AppData file on Windows, when no files exist.
-`-C DIRECTORY` selects only `DIRECTORY/ode` and disables other config discovery.
+`-C DIRECTORY` uses that exact directory; `--config FILE` selects one exact file.
+Both disable other config discovery. Unknown keys and invalid includes are errors.
+`ode config path`, `ode config check`, and `ode config show --sources` inspect
+configuration without opening the TUI or unlocking credentials. Account switches
+remember the selection separately and do not rewrite `default_profile`.
 Data and cache locations are unaffected by configuration discovery.
 ode does not automatically reuse an iamb installation;
 sign in and restore encrypted history to set up a fresh device. Existing iamb
@@ -449,7 +453,7 @@ desktop controls remain features of the terminal application.
 
 Choose **Auto**, **Light**, or **Dark** from the command palette to override the
 appearance for the current session. Retired theme and key-mapping fields in
-existing configuration files are ignored.
+existing configuration files are rejected with a validation error.
 
 ## Native artifacts and supported targets
 

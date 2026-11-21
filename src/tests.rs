@@ -155,17 +155,12 @@ pub fn mock_dirs() -> DirectoryValues {
     DirectoryValues {
         cache: PathBuf::new(),
         data: PathBuf::new(),
-        logs: PathBuf::new(),
         downloads: None,
     }
 }
 
 pub fn mock_tunables() -> TunableValues {
-    let mut values = TunableValues {
-        log_level: "warn".into(),
-        sync_delay_ms: 1000,
-        ..Default::default()
-    };
+    let mut values = TunableValues { sync_retry_delay_ms: 1000, ..Default::default() };
     values.notifications.enabled = false;
     values
         .users
@@ -187,6 +182,11 @@ pub fn mock_settings() -> ApplicationSettings {
         },
         tunables: mock_tunables(),
         dirs: mock_dirs(),
+        logging: crate::config::LoggingValues {
+            level: "off".into(),
+            max_files: 7,
+            directory: PathBuf::new(),
+        },
         unlocked: None,
         persistence: None,
     }
