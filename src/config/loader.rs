@@ -21,6 +21,7 @@ pub(crate) struct LoadedConfig {
     pub sources: Vec<PathBuf>,
     /// Winning configured leaves and atomic-replacement roots, before profile inheritance.
     pub origins: BTreeMap<String, PathBuf>,
+    profile_sources: BTreeMap<String, PathBuf>,
 }
 
 impl ConfigLocation {
@@ -140,6 +141,7 @@ impl ConfigLocation {
             config: OdeConfig::default(),
             sources: Vec::new(),
             origins: BTreeMap::new(),
+            profile_sources: BTreeMap::new(),
         };
         for path in self.paths() {
             match fs::metadata(&path) {
@@ -175,30 +177,29 @@ impl ConfigLocation {
         for (name, profile) in &loaded.config.profiles {
             if profile.user_id.is_none() {
                 let source = loaded
-                    .sources
-                    .last()
+                    .profile_sources
+                    .get(name)
                     .map(|path| path.display().to_string())
                     .unwrap_or_default();
                 return Err(format!("{source}: profiles.{name}.user_id: missing required field"));
             }
-            if let Some(url) = &profile.url {
-                if !matches!(url.scheme(), "http" | "https") ||
+            if let Some(url) = &profile.url &&
+                (!matches!(url.scheme(), "http" | "https") ||
                     url.host_str().is_none() ||
                     !url.username().is_empty() ||
                     url.password().is_some() ||
                     url.query().is_some() ||
-                    url.fragment().is_some()
-                {
-                    let field = format!("profiles.{name}.url");
-                    let source = loaded
-                        .origins
-                        .get(&field)
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default();
-                    return Err(format!(
-                        "{source}: {field}: must be an HTTP(S) homeserver URL without credentials, query, or fragment"
-                    ));
-                }
+                    url.fragment().is_some())
+            {
+                let field = format!("profiles.{name}.url");
+                let source = loaded
+                    .origins
+                    .get(&field)
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{source}: {field}: must be an HTTP(S) homeserver URL without credentials, query, or fragment"
+                ));
             }
             profile
                 .dirs
@@ -235,6 +236,9 @@ fn load_layer(
     loaded: &mut LoadedConfig,
 ) -> Result<(), String> {
     let (mut config, value) = read(path)?;
+    for name in config.profiles.keys() {
+        loaded.profile_sources.insert(name.clone(), path.to_owned());
+    }
     if !includes_allowed && !config.include.is_empty() {
         return Err(format!("{}: include: nested includes are not supported", path.display()));
     }
@@ -525,6 +529,32 @@ mod tests {
         let error = scope(root.path()).load().err().unwrap();
         assert!(!error.contains("secret-canary"), "{error}");
         assert!(error.contains("config.json:"));
+    }
+
+    #[test]
+    fn invalid_proxy_schemes_are_rejected_before_startup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        for url in [
+            "file:///private-proxy-secret",
+            "mailto:private-proxy-secret@example.org",
+        ] {
+            fs::write(&path, format!("[settings.proxy]\nurl = '{url}'\n")).unwrap();
+            let error = scope(root.path()).load().err().unwrap();
+            assert!(error.contains("config.toml:"));
+            assert!(!error.contains("private-proxy-secret"));
+        }
+    }
+
+    #[test]
+    fn missing_profile_identity_diagnostic_names_its_defining_file() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("config.toml"), "include=['unrelated.toml']\n[profiles.work]\n")
+            .unwrap();
+        fs::write(root.path().join("unrelated.toml"), "[settings]\nrequest_timeout=30\n").unwrap();
+        let error = scope(root.path()).load().err().unwrap();
+        assert!(error.starts_with(root.path().join("config.toml").to_str().unwrap()));
+        assert!(error.contains("profiles.work.user_id"));
     }
 
     #[test]

@@ -391,7 +391,16 @@ impl Visitor<'_> for ProxyUrlVisitor {
         }
 
         match Url::from_str(value) {
-            Ok(uri) => Ok(ProxyUrl::Endpoint(uri)),
+            Ok(uri) => {
+                if !matches!(
+                    uri.scheme(),
+                    "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+                ) || uri.host_str().is_none()
+                {
+                    return Err(E::custom("unsupported proxy URL"));
+                }
+                Ok(ProxyUrl::Endpoint(uri))
+            },
             Err(_) => Err(E::custom("invalid proxy URL")),
         }
     }

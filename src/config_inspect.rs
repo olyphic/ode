@@ -118,7 +118,13 @@ fn tunables_json(settings: TunableValues, cache_policy: Value) -> Value {
     let proxy_url = match settings.proxy.url {
         ProxyUrl::System => Value::Null,
         ProxyUrl::Disabled => json!(""),
-        ProxyUrl::Endpoint(url) => json!(redact_url(&url)),
+        ProxyUrl::Endpoint(url) => {
+            let mut redacted = url.clone();
+            if !matches!(redacted.path(), "" | "/") {
+                redacted.set_path("/redacted");
+            }
+            json!(redact_url(&redacted))
+        },
     };
     let headers: Map<_, _> = settings
         .proxy
@@ -282,7 +288,7 @@ show_message = false
             directory.path().join("config.toml"),
             r#"
 [settings.proxy]
-url = "https://proxy-user:proxy-password@proxy.example.org/?token=proxy-query#proxy-fragment"
+url = "https://proxy-user:proxy-password@proxy.example.org/proxy-path-secret?token=proxy-query#proxy-fragment"
 auth = "Bearer proxy-auth-secret"
 [settings.proxy.headers]
 X-Secret = "custom-header-secret"
@@ -297,6 +303,7 @@ url = "https://matrix.example.org/"
             for secret in [
                 "proxy-user",
                 "proxy-password",
+                "proxy-path-secret",
                 "proxy-query",
                 "proxy-fragment",
                 "proxy-auth-secret",
