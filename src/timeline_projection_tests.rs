@@ -286,3 +286,47 @@ async fn ordered_cache_ingestion_baseline() {
     drop(client);
     server.0.abort();
 }
+
+#[test]
+fn redacted_reply_replacement_retains_known_thread_scope() {
+    let mut reply = event("$reply", 1, "reply");
+    reply["content"]["m.relates_to"] =
+        json!({"rel_type":"m.thread","event_id":"$root","is_falling_back":true});
+    let mut current = projection(vec![event("$root", 9, "root"), reply.clone()]);
+    let mut redacted = reply;
+    redacted["content"] = json!({});
+    redacted["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@sender:example.org","origin_server_ts":2,"redacts":"$reply","content":{}}});
+    let order = vec![
+        event_id!("$root").to_owned(),
+        event_id!("$reply").to_owned(),
+    ];
+    let mut prepared = RoomInfo::default();
+    prepared.reset_remote_timeline(order);
+    prepared.timeline_scopes = current.timeline_scopes.clone();
+    insert_msgs_and_receipts(
+        vec![
+            (serde_json::from_value(event("$root", 9, "root")).unwrap(), vec![]),
+            (serde_json::from_value(redacted).unwrap(), vec![]),
+        ],
+        &mut prepared,
+        &mut BTreeMap::new(),
+        &crate::tests::mock_settings(),
+    );
+    current.install_remote_timeline(prepared, &current.user_receipts.clone());
+    assert_eq!(ids(&current, None), ["$root"]);
+    assert_eq!(ids(&current, Some(event_id!("$root"))), ["$reply"]);
+    assert!(matches!(
+        current.get_event(event_id!("$reply")).unwrap().event,
+        MessageEvent::Redacted(..)
+    ));
+}
+
+#[test]
+fn raw_relation_metadata_survives_typed_redacted_content() {
+    let mut redacted = event("$reply", 1, "reply");
+    redacted["content"] =
+        json!({"m.relates_to":{"rel_type":"m.thread","event_id":"$root","is_falling_back":true}});
+    redacted["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@sender:example.org","origin_server_ts":2,"redacts":"$reply","content":{}}});
+    let scopes = raw_thread_scopes(&[timeline(redacted)]);
+    assert_eq!(scopes[event_id!("$reply")], ReceiptThread::Thread(event_id!("$root").to_owned()));
+}

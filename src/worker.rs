@@ -561,6 +561,13 @@ fn insert_msgs_and_receipts(
         let scope = any_timeline_event_thread(&msg)
             .map(ReceiptThread::Thread)
             .or_else(|| target.and_then(|id| info.get_receipt_thread(id)))
+            .or_else(|| {
+                let redacted = match &msg {
+                    AnyTimelineEvent::MessageLike(event) => event.is_redacted(),
+                    _ => false,
+                };
+                redacted.then(|| info.timeline_scopes.get(&event_id).cloned()).flatten()
+            })
             .unwrap_or(ReceiptThread::Main);
         info.timeline_scopes.insert(event_id.clone(), scope);
 
@@ -794,6 +801,22 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
         .await;
 }
 
+/// Recover relation metadata before typed redacted contents discard it.
+fn raw_thread_scopes(events: &[TimelineEvent]) -> HashMap<OwnedEventId, ReceiptThread> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let content = event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
+            let relation = content.get("m.relates_to")?;
+            if relation.get("rel_type")?.as_str()? != "m.thread" {
+                return None;
+            }
+            let root: OwnedEventId = relation.get("event_id")?.as_str()?.try_into().ok()?;
+            Some((event.event_id()?.to_owned(), ReceiptThread::Thread(root)))
+        })
+        .collect()
+}
+
 /// Replace the remote projection atomically from the ordered SDK cache. SDK store reads and
 /// receipt hydration happen before taking the UI store lock. Pending local echoes survive resets.
 pub(crate) async fn project_cached_timeline(
@@ -805,22 +828,24 @@ pub(crate) async fn project_cached_timeline(
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
-    let (settings, baseline_receipts) = {
+    let (settings, baseline_receipts, mut scopes) = {
         let locked = store.lock().await;
+        let info = locked.application.rooms.get(room.room_id());
         (
             locked.application.settings.clone(),
-            locked
-                .application
-                .rooms
-                .get(room.room_id())
-                .map(|info| info.user_receipts.clone())
-                .unwrap_or_default(),
+            info.map(|info| info.user_receipts.clone()).unwrap_or_default(),
+            info.map(|info| info.timeline_scopes.clone()).unwrap_or_default(),
         )
     };
+    scopes.extend(raw_thread_scopes(&events));
     let messages = get_receipts_for_timeline_events(room, events).await;
     let mut remote = RoomInfo::default();
     let mut senders = BTreeMap::new();
     remote.reset_remote_timeline(order);
+    remote.timeline_scopes = scopes
+        .into_iter()
+        .filter(|(event, _)| remote.timeline_positions.contains_key(event))
+        .collect();
     insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
     let ChatStore { presences, rooms, .. } = &mut locked.application;
@@ -843,6 +868,7 @@ async fn append_cached_timeline(
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
+    let scopes = raw_thread_scopes(&events);
     let messages = get_receipts_for_timeline_events(room, events).await;
     let mut locked = store.lock().await;
     let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
@@ -851,6 +877,7 @@ async fn append_cached_timeline(
         return false;
     }
     info.append_timeline_order(order);
+    info.timeline_scopes.extend(scopes);
     insert_msgs_and_receipts(messages, info, presences, settings);
     true
 }

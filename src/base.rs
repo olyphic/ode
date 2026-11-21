@@ -813,6 +813,21 @@ impl RoomInfo {
         thread_root: Option<OwnedEventId>,
         message: Message,
     ) {
+        // Typed redacted contents no longer contain their thread relation. Preserve known
+        // routing for this event identity when the cache replaces it with a redacted version.
+        let thread_root = thread_root.or_else(|| {
+            if matches!(
+                message.event,
+                MessageEvent::Redacted(..) | MessageEvent::EncryptedRedacted(..)
+            ) {
+                match self.timeline_scopes.get(&event_id) {
+                    Some(ReceiptThread::Thread(root)) => Some(root.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
         let sender = message.sender.clone();
 
         let key = MessageKey {
