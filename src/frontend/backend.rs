@@ -932,7 +932,7 @@ fn room_order(kind: RoomKind) -> u8 {
 }
 
 /// Public receipts describe a read-up-to position, including known positions outside this page.
-/// Unknown anchors (including hidden relation events) provide no evidence for a display position.
+/// Known hidden events advance to the preceding visible event; unknown anchors provide no evidence.
 fn project_read_receipts(
     items: &mut [MessageItem],
     info: &crate::base::RoomInfo,
@@ -978,13 +978,16 @@ fn project_read_receipts(
             if user == own_user {
                 continue;
             }
-            let position = if *category == ReceiptThread::Unthreaded {
+            let known_scope = *category == ReceiptThread::Unthreaded ||
+                info.get_receipt_thread(anchor).is_some_and(|scope| scope == scoped) ||
+                thread.is_some_and(|root| root == anchor);
+            let position = if known_scope {
                 info.get_message_key(anchor).and_then(|anchor| {
                     let count = chronological.partition_point(|(key, _)| *key <= anchor);
                     count.checked_sub(1).map(|index| chronological[index].1)
                 })
             } else {
-                positions.get(anchor.as_str()).copied()
+                None
             };
             if let Some(position) = position {
                 readers
@@ -1939,6 +1942,7 @@ mod tests {
         let event: OwnedEventId = id.try_into().unwrap();
         let thread = thread.map(|root| OwnedEventId::try_from(root).unwrap());
         let key = MessageKey {
+            order: 0,
             ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(ts).unwrap())),
             id: event.clone().into(),
         };
@@ -3420,8 +3424,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_retry_unwedges_the_sdk_request_reenables_the_room_and_sent_update_retires_the_local()
-     {
+    async fn explicit_retry_keeps_acknowledged_local_visible_until_remote_cache_reconciliation() {
         use matrix_sdk::send_queue::RoomSendQueueUpdate;
         let (fixture, transaction) = failed_queue_fixture(false).await;
         let mut updates = fixture.client.send_queue().subscribe();
@@ -3447,9 +3450,20 @@ mod tests {
         let info = locked.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
         crate::worker::apply_sendqueue_update(&TEST_USER1, info, sent);
         assert!(!info.local_send.contains_key(&transaction));
+        assert!(matches!(
+            info.echo_keys.get(&transaction),
+            Some(crate::base::EchoLocation::Message(..))
+        ));
+        assert_eq!(info.acknowledged_echoes[&transaction], "$queued-sent");
+        let remote: matrix_sdk::ruma::events::room::message::RoomMessageEvent = serde_json::from_value(serde_json::json!({
+            "type":"m.room.message","room_id":TEST_ROOM1_ID.as_str(),"event_id":"$queued-sent","sender":TEST_USER1.as_str(),"origin_server_ts":1,
+            "content":{"msgtype":"m.text","body":"remote confirmed send"}
+        })).unwrap();
+        info.insert_message(remote, &fixture.settings);
         assert!(
             matches!(info.echo_keys.get(&transaction),Some(crate::base::EchoLocation::Replaced(event)) if event.as_str()=="$queued-sent")
         );
+        assert!(!info.acknowledged_echoes.contains_key(&transaction));
         assert!(
             fixture
                 .client

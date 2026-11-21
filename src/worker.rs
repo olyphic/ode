@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
+use eyeball_im::VectorDiff;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt};
 #[cfg(test)]
@@ -20,7 +20,14 @@ use matrix_sdk::deserialized_responses::{
     TimelineEventKind,
 };
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
-use matrix_sdk::event_cache::{DecryptionRetryRequest, RoomEventCacheGenericUpdate};
+use matrix_sdk::event_cache::{
+    DecryptionRetryRequest,
+    PaginationStatus,
+    RoomEventCache,
+    RoomEventCacheGenericUpdate,
+    RoomEventCacheUpdate,
+    Subscriber,
+};
 use matrix_sdk::event_handler::{Ctx, EventHandlerContext, EventHandlerData};
 use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::RoomMember;
@@ -40,21 +47,14 @@ use matrix_sdk::ruma::events::key::verification::start::{
     OriginalSyncKeyVerificationStartEvent,
     ToDeviceKeyVerificationStartEvent,
 };
-use matrix_sdk::ruma::events::poll::end::PollEndEventContent;
-use matrix_sdk::ruma::events::poll::response::PollResponseEventContent;
-use matrix_sdk::ruma::events::poll::start::PollStartEventContent;
-use matrix_sdk::ruma::events::poll::unstable_end::UnstablePollEndEventContent;
-use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
 use matrix_sdk::ruma::events::poll::unstable_start::UnstablePollStartEventContent;
 use matrix_sdk::ruma::events::presence::PresenceEvent;
-use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptEventContent, ReceiptType};
 use matrix_sdk::ruma::events::room::member::{MembershipState, OriginalSyncRoomMemberEvent};
 use matrix_sdk::ruma::events::room::name::RoomNameEventContent;
 use matrix_sdk::ruma::events::room::pinned_events::SyncRoomPinnedEventsEvent;
-use matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent;
+use matrix_sdk::ruma::events::room::redaction::RoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
-use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::typing::SyncTypingEvent;
 use matrix_sdk::ruma::events::{
     AnyMessageLikeEvent,
@@ -242,17 +242,6 @@ fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
     match relation {
         EncryptedRelation::Thread(thread) => Some(thread.event_id),
         _ => None,
-    }
-}
-
-/// This must not be called before the message is inserted into the [`RoomInfo`].
-async fn update_event_receipts(info: &mut RoomInfo, room: &MatrixRoom, event_id: OwnedEventId) {
-    let Some(thread) = info.get_receipt_thread(&event_id) else {
-        return;
-    };
-
-    for (thread, user_id) in load_public_event_receipts(room, &event_id, thread).await {
-        info.set_receipt(thread, user_id, event_id.to_owned());
     }
 }
 
@@ -512,6 +501,9 @@ async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchRes
     }
 
     let (cache, _drop_handle) = room.event_cache().await.map_err(OdeError::from)?;
+    // Keep one subscriber alive until every admitted page settles. Dropping the last UI observer
+    // on shutdown otherwise auto-shrinks the cache mid-request, making the SDK retry a reset page.
+    let (_, _pagination_pin) = cache.subscribe().await.map_err(OdeError::from)?;
     let mut events = Vec::new();
     let mut reached_start = false;
     // SDK run_backwards_until loops internally, including on an empty/nonprogressing page.
@@ -538,8 +530,8 @@ async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchRes
     if stop.stopped() {
         return Ok((reached_start, Vec::new()));
     }
-    let msgs = get_receipts_for_timeline_events(room, events).await;
-    Ok((reached_start, msgs))
+    // The room cache subscriber is the only remote timeline projection writer.
+    Ok((reached_start, Vec::new()))
 }
 
 fn insert_msgs_and_receipts(
@@ -552,6 +544,25 @@ fn insert_msgs_and_receipts(
         let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
         let _ = presences.get_or_default(sender);
+        let target = match &msg {
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(
+                MessageLikeEvent::Original(event),
+            )) => Some(&event.content.relates_to.event_id),
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
+                MessageLikeEvent::Original(event),
+            )) => {
+                match event.content.relates_to.as_ref() {
+                    Some(Relation::Replacement(replacement)) => Some(&replacement.event_id),
+                    _ => None,
+                }
+            },
+            _ => None,
+        };
+        let scope = any_timeline_event_thread(&msg)
+            .map(ReceiptThread::Thread)
+            .or_else(|| target.and_then(|id| info.get_receipt_thread(id)))
+            .unwrap_or(ReceiptThread::Main);
+        info.timeline_scopes.insert(event_id.clone(), scope);
 
         match msg {
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
@@ -566,8 +577,10 @@ fn insert_msgs_and_receipts(
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
                 info.insert_sticker(ev);
             },
-            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(..)) => {
-                // ignoring redaction events because we get them bundled with the redacted event
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(
+                RoomRedactionEvent::Original(ev),
+            )) => {
+                info.redact(ev.into());
             },
             AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
                 info.insert_poll_start(ev, &settings.user_id);
@@ -621,14 +634,12 @@ fn load_insert(
     locked: &mut ProgramStore,
     message_needs: Vec<MessageNeed>,
 ) {
-    let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
+    let ChatStore { rooms, .. } = &mut locked.application;
     let info = rooms.get_or_default(room_id.clone());
     info.fetching = false;
 
     match res {
-        Ok((reached_start, msgs)) => {
-            insert_msgs_and_receipts(msgs, info, presences, settings);
-
+        Ok((reached_start, _)) => {
             info.reached_timeline_start = reached_start;
 
             // check if more are needed
@@ -747,13 +758,6 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
         if events.len() < MIN_MSG_LOAD as usize {
             need_load.push(room);
         }
-
-        let msgs = get_receipts_for_timeline_events(room, events).await;
-
-        let mut locked = store.lock().await;
-        let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
-        let info = rooms.get_or_default(room.room_id().to_owned());
-        insert_msgs_and_receipts(msgs, info, presences, settings);
     }
 
     // This is an arbitrary limit on how much work we do in parallel to avoid
@@ -771,7 +775,7 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
                 let Some(permit) = stop.idle(permits.acquire()).await else { return; };
                 if stop.stopped() { return; }
 
-                let (reached_start, msgs) = match load_older_one(room, &stop).await {
+                let (reached_start, _) = match load_older_one(room, &stop).await {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::warn!(room_id = ?room.room_id(), "failed to paginate cached events: {e}");
@@ -780,11 +784,8 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
                 };
 
                 let mut locked = store.lock().await;
-                let ChatStore { presences, rooms, settings, .. } =
-                    &mut locked.application;
-                let info = rooms.get_or_default(room.room_id().to_owned());
+                let info = locked.application.rooms.get_or_default(room.room_id().to_owned());
                 info.reached_timeline_start = reached_start;
-                insert_msgs_and_receipts(msgs, info, presences, settings);
                 drop(permit);
             }
         })
@@ -793,8 +794,159 @@ async fn load_initial_messages(client: Client, store: AsyncProgramStore, stop: W
         .await;
 }
 
-/// Raw sync handlers do not run again when a room key arrives later. The event cache does publish
-/// those decryption changes, so merge them into the same scrollback used by both frontends.
+/// Replace the remote projection atomically from the ordered SDK cache. SDK store reads and
+/// receipt hydration happen before taking the UI store lock. Pending local echoes survive resets.
+pub(crate) async fn project_cached_timeline(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    events: Vec<TimelineEvent>,
+) {
+    let order = events
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect();
+    let (settings, baseline_receipts) = {
+        let locked = store.lock().await;
+        (
+            locked.application.settings.clone(),
+            locked
+                .application
+                .rooms
+                .get(room.room_id())
+                .map(|info| info.user_receipts.clone())
+                .unwrap_or_default(),
+        )
+    };
+    let messages = get_receipts_for_timeline_events(room, events).await;
+    let mut remote = RoomInfo::default();
+    let mut senders = BTreeMap::new();
+    remote.reset_remote_timeline(order);
+    insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
+    let mut locked = store.lock().await;
+    let ChatStore { presences, rooms, .. } = &mut locked.application;
+    for sender in senders.into_keys() {
+        presences.entry(sender).or_default();
+    }
+    rooms
+        .get_or_default(room.room_id().to_owned())
+        .install_remote_timeline(remote, &baseline_receipts);
+}
+
+/// Ordinary appended batches only hydrate and insert new events; resets/replacements use the
+/// full prepared projection so removed relations cannot survive a cache reset.
+async fn append_cached_timeline(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    events: Vec<TimelineEvent>,
+) -> bool {
+    let order: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect();
+    let messages = get_receipts_for_timeline_events(room, events).await;
+    let mut locked = store.lock().await;
+    let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
+    let info = rooms.get_or_default(room.room_id().to_owned());
+    if order.iter().any(|event| info.timeline_positions.contains_key(event)) {
+        return false;
+    }
+    info.append_timeline_order(order);
+    insert_msgs_and_receipts(messages, info, presences, settings);
+    true
+}
+
+/// Reduce an SDK batch and report whether it consists only of append operations.
+fn apply_timeline_diffs(
+    events: &mut eyeball_im::Vector<TimelineEvent>,
+    diffs: Vec<VectorDiff<TimelineEvent>>,
+) -> Option<Vec<TimelineEvent>> {
+    let mut appended = Some(Vec::new());
+    for diff in diffs {
+        match (&diff, &mut appended) {
+            (VectorDiff::Append { values }, Some(appended)) => {
+                appended.extend(values.iter().cloned())
+            },
+            (VectorDiff::PushBack { value }, Some(appended)) => appended.push(value.clone()),
+            _ => appended = None,
+        }
+        diff.apply(events);
+    }
+    appended
+}
+
+async fn publish_cache_pagination(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    status: PaginationStatus,
+) {
+    let mut locked = store.lock().await;
+    locked
+        .application
+        .rooms
+        .get_or_default(room.room_id().to_owned())
+        .reached_timeline_start =
+        matches!(status, PaginationStatus::Idle { hit_timeline_start: true });
+}
+
+/// Drive one room's atomic snapshot/subscription pair. Ordered SDK diffs, including resets,
+/// pagination and delayed decryption, are the only source of remote timeline changes.
+async fn drive_room_cache(
+    room: MatrixRoom,
+    cache: RoomEventCache,
+    mut subscriber: Subscriber<RoomEventCacheUpdate>,
+    initial: Vec<TimelineEvent>,
+    store: AsyncProgramStore,
+    stop: WorkerStop,
+) {
+    let mut events: eyeball_im::Vector<TimelineEvent> = initial.into_iter().collect();
+    project_cached_timeline(&room, &store, events.iter().cloned().collect()).await;
+    let mut pagination_status = cache.pagination().status();
+    publish_cache_pagination(&room, &store, pagination_status.get()).await;
+    loop {
+        let update = tokio::select! {
+            update = stop.idle(subscriber.recv()) => update,
+            status = pagination_status.next() => {
+                let Some(status) = status else { return; };
+                publish_cache_pagination(&room, &store, status).await;
+                continue;
+            },
+        };
+        let Some(update) = update else {
+            return;
+        };
+        match update {
+            Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                let appended = apply_timeline_diffs(&mut events, update.diffs);
+                let handled = match appended {
+                    Some(appended) => append_cached_timeline(&room, &store, appended).await,
+                    None => false,
+                };
+                if !handled {
+                    project_cached_timeline(&room, &store, events.iter().cloned().collect()).await;
+                }
+            },
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                // Resubscribe atomically: reading events separately would race queued diffs.
+                match cache.subscribe().await {
+                    Ok((snapshot, replacement)) => {
+                        subscriber = replacement;
+                        events = snapshot.into_iter().collect();
+                        project_cached_timeline(&room, &store, events.iter().cloned().collect())
+                            .await;
+                    },
+                    Err(error) => {
+                        tracing::warn!(room_id = %room.room_id(), %error, "failed to recover room timeline");
+                        return;
+                    },
+                }
+            },
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            // Metadata and receipts have their own handlers; they don't rebuild message state.
+            Ok(_) => {},
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn subscribe_event_cache_forever(
     client: &Client,
@@ -810,71 +962,50 @@ async fn subscribe_event_cache_until_stopped(
     mut updates: tokio::sync::broadcast::Receiver<RoomEventCacheGenericUpdate>,
     stop: &WorkerStop,
 ) {
-    let mut seen = BTreeMap::<OwnedRoomId, BTreeMap<OwnedEventId, u64>>::new();
+    let mut subscribed = BTreeSet::new();
+    let mut rooms = FuturesUnordered::new();
     loop {
-        let Some(update) = stop.idle(updates.recv()).await else {
-            return;
-        };
-        let rooms = match update {
-            Ok(update) => vec![update.room_id],
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                // Recover from missed notifications using local caches, never server pagination.
-                client
-                    .joined_rooms()
-                    .iter()
-                    .map(|room| room.room_id().to_owned())
-                    .collect()
-            },
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-        };
-        for room_id in rooms {
+        for room in client.joined_rooms().into_iter().filter(|room| !room.is_space()) {
             if stop.stopped() {
                 return;
             }
-            let Some(room) = client.get_room(&room_id) else {
-                seen.remove(&room_id);
+            if subscribed.contains(room.room_id()) {
                 continue;
-            };
-            let events = match room.event_cache().await {
-                Ok((cache, _keep_alive)) => {
-                    match cache.events().await {
-                        Ok(events) => events,
+            }
+            match room.event_cache().await {
+                Ok((cache, keep_alive)) => {
+                    match cache.subscribe().await {
+                        Ok((events, subscriber)) => {
+                            let room_id = room.room_id().to_owned();
+                            subscribed.insert(room_id.clone());
+                            let store = store.clone();
+                            let stop = stop.clone();
+                            rooms.push(async move {
+                                let _keep_alive = keep_alive;
+                                drive_room_cache(room, cache, subscriber, events, store, stop)
+                                    .await;
+                                room_id
+                            });
+                        },
                         Err(error) => {
-                            tracing::warn!(%room_id, %error, "failed to read updated room cache");
-                            continue;
+                            tracing::warn!(room_id = %room.room_id(), %error, "failed to subscribe room timeline")
                         },
                     }
                 },
                 Err(error) => {
-                    tracing::warn!(%room_id, %error, "failed to open updated room cache");
-                    continue;
+                    tracing::warn!(room_id = %room.room_id(), %error, "failed to open room timeline")
                 },
-            };
-            let previous = seen.entry(room_id.clone()).or_default();
-            let mut current = BTreeMap::new();
-            let mut changed = Vec::new();
-            for event in events {
-                let Some(id) = event.event_id().map(ToOwned::to_owned) else {
-                    continue;
-                };
-                let mut hash = DefaultHasher::new();
-                event.raw().json().get().hash(&mut hash);
-                let fingerprint = hash.finish();
-                if previous.get(&id) != Some(&fingerprint) {
-                    changed.push(event);
-                }
-                current.insert(id, fingerprint);
             }
-            *previous = current;
-            if changed.is_empty() {
-                continue;
-            }
-            // SDK store reads, decryption requests, and receipt lookups happen outside our UI cache lock.
-            let messages = get_receipts_for_timeline_events(&room, changed).await;
-            let mut locked = store.lock().await;
-            let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
-            let info = rooms.get_or_default(room_id);
-            insert_msgs_and_receipts(messages, info, presences, settings);
+        }
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            room_id = rooms.next(), if !rooms.is_empty() => {
+                if let Some(room_id) = room_id { subscribed.remove(&room_id); }
+            },
+            update = updates.recv() => match update {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
         }
     }
 }
@@ -1130,6 +1261,9 @@ fn insert_local_echo(
     echo: LocalEcho,
 ) -> Result<(), serde_json::Error> {
     let LocalEcho { transaction_id, content } = echo;
+    if matches!(info.echo_keys.get(&transaction_id), Some(EchoLocation::Replaced(_))) {
+        return Ok(());
+    }
 
     match content {
         LocalEchoContent::Event { serialized_event, send_handle, send_error } => {
@@ -1149,7 +1283,11 @@ fn insert_local_echo(
             };
 
             let ts = send_handle.created_at.into();
-            let key = MessageKey { ts, id: MessageId::Local(transaction_id.clone()) };
+            let key = MessageKey {
+                order: i64::MAX,
+                ts,
+                id: MessageId::Local(transaction_id.clone()),
+            };
             let msg = MessageEvent::Local(transaction_id.clone(), send_handle, msg.into());
             let msg = Message::new(msg, own_user_id, ts);
 
@@ -1266,7 +1404,9 @@ pub(crate) async fn restore_sendqueue_echoes(client: &Client, store: &AsyncProgr
             .filter_map(|(id, location)| {
                 matches!(location, EchoLocation::Message(..))
                     .then_some(id)
-                    .filter(|id| !active.contains(*id))
+                    .filter(|id| {
+                        !active.contains(*id) && !info.acknowledged_echoes.contains_key(*id)
+                    })
                     .cloned()
             })
             .collect();
@@ -1335,9 +1475,14 @@ pub(crate) fn apply_sendqueue_update(
         },
         RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
             let known = info.echo_keys.contains_key(&transaction_id);
-            info.remove_local_echo(&transaction_id);
-            if known {
-                info.echo_keys.insert(transaction_id, EchoLocation::Replaced(event_id));
+            if info.get_event(&event_id).is_some() {
+                info.remove_local_echo(&transaction_id);
+                if known {
+                    info.echo_keys.insert(transaction_id, EchoLocation::Replaced(event_id));
+                }
+            } else if known {
+                info.local_send.remove(&transaction_id);
+                info.acknowledged_echoes.insert(transaction_id, event_id);
             }
         },
         RoomSendQueueUpdate::RetryEvent { transaction_id } => {
@@ -2039,12 +2184,9 @@ impl ClientWorker {
 
         let _ = self.client.add_event_handler(
             |ev: SyncMessageLikeEvent<RoomMessageEventContent>,
-             room: MatrixRoom,
              client: Client,
              store: WorkerStore| {
                 async move {
-                    let room_id = room.room_id();
-
                     if let Some(msg) = ev.as_original() &&
                         let MessageType::VerificationRequest(content) = &msg.content.msgtype
                     {
@@ -2057,68 +2199,6 @@ impl ClientWorker {
                         )
                         .await
                     }
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let ChatStore { rooms, settings, .. } = &mut locked.application;
-                    let info = rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_message(full_ev, settings);
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<ReactionEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let ChatStore { rooms, .. } = &mut locked.application;
-                    let info = rooms.get_or_default(room_id.to_owned());
-
-                    info.insert_reaction(ev.into_full_event(room_id.to_owned()));
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<StickerEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let ChatStore { rooms, .. } = &mut locked.application;
-
-                    let info = rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_sticker(full_ev);
-
-                    update_event_receipts(info, &room, event_id).await;
                 }
             },
         );
@@ -2145,182 +2225,6 @@ impl ClientWorker {
                             );
                         }
                     }
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<PollStartEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let ChatStore { rooms, settings, .. } = &mut locked.application;
-
-                    let info = rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_poll_start(full_ev, &settings.user_id);
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<UnstablePollStartEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let ChatStore { rooms, settings, .. } = &mut locked.application;
-
-                    let info = rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    info.insert_unstable_poll_start(full_ev, &settings.user_id);
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<PollResponseEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let info = locked.application.rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    if let MessageLikeEvent::Original(ev) = full_ev {
-                        info.insert_poll_relation(ev.into());
-                    }
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<UnstablePollResponseEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let info = locked.application.rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    if let MessageLikeEvent::Original(ev) = full_ev {
-                        info.insert_unstable_poll_relation(ev.into());
-                    }
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<PollEndEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let info = locked.application.rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    if let MessageLikeEvent::Original(ev) = full_ev {
-                        info.insert_poll_relation(ev.into());
-                    }
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        let _ = self.client.add_event_handler(
-            |ev: SyncMessageLikeEvent<UnstablePollEndEventContent>,
-             room: MatrixRoom,
-             store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-
-                    let sender = ev.sender().to_owned();
-                    let event_id = ev.event_id().to_owned();
-                    let _ = locked.application.presences.get_or_default(sender);
-
-                    let info = locked.application.rooms.get_or_default(room_id.to_owned());
-
-                    let full_ev = ev.into_full_event(room_id.to_owned());
-                    if let MessageLikeEvent::Original(ev) = full_ev {
-                        info.insert_unstable_poll_relation(ev.into());
-                    }
-
-                    update_event_receipts(info, &room, event_id).await;
-                }
-            },
-        );
-
-        if self.settings.tunables.state_event_display {
-            let _ = self.client.add_event_handler(
-                |ev: AnySyncStateEvent, room: MatrixRoom, store: WorkerStore| {
-                    async move {
-                        let room_id = room.room_id();
-                        let mut locked = store.lock().await;
-
-                        let info = locked.application.get_room_info(room_id.to_owned());
-                        info.insert_any_state(ev);
-                    }
-                },
-            );
-        }
-
-        let _ = self.client.add_event_handler(
-            |ev: OriginalSyncRoomRedactionEvent, room: MatrixRoom, store: WorkerStore| {
-                async move {
-                    let room_id = room.room_id();
-
-                    let mut locked = store.lock().await;
-                    let info = locked.application.get_room_info(room_id.to_owned());
-                    info.redact(ev);
                 }
             },
         );
@@ -2699,6 +2603,7 @@ mod native_lifetime_tests {
         };
         let client = build_client().await.unwrap();
         client.restore_session(session.clone()).await.unwrap();
+        client.event_cache().subscribe().unwrap();
         let mut program = crate::tests::mock_store().await;
         program.application.worker.client = client.clone();
         program.application.settings.tunables.state_event_display = false;
@@ -2750,6 +2655,9 @@ mod native_lifetime_tests {
         }).to_string()).unwrap();
         client.sync_once(SyncSettings::default()).await.unwrap();
         let room_id = room_id!("!receipts:example.com");
+        let room = client.get_room(room_id).unwrap();
+        let (cache, _keep_alive) = room.event_cache().await.unwrap();
+        project_cached_timeline(&room, &store, cache.events().await.unwrap()).await;
         {
             let locked = store.lock().await;
             let info = locked.application.rooms.get(room_id).unwrap();
@@ -3319,3 +3227,7 @@ mod native_lifetime_tests {
         assert!(!client.is_active());
     }
 }
+
+#[cfg(test)]
+#[path = "timeline_projection_tests.rs"]
+mod timeline_projection_tests;

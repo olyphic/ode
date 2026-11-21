@@ -95,6 +95,7 @@ impl<K: Ord, V: Default> GetOrDefault<K, V> for BTreeMap<K, V> {
 pub type MessageReactions = HashMap<OwnedEventId, (String, OwnedUserId, Option<MediaSource>)>;
 
 pub type MessageEdits = BTreeMap<MessageKey, RoomMessageEventContentWithoutRelation>;
+pub type UserReceipts = HashMap<ReceiptThread, HashMap<OwnedUserId, OwnedEventId>>;
 
 /// Errors encountered during application use.
 #[derive(thiserror::Error, Debug)]
@@ -419,6 +420,12 @@ pub struct RoomInfo {
     pub keys: HashMap<OwnedEventId, EventLocation>,
     pub echo_keys: HashMap<OwnedTransactionId, EchoLocation>,
     pub local_send: HashMap<OwnedTransactionId, LocalSendState>,
+    /// Successful sends whose remote cache event has not arrived yet.
+    pub acknowledged_echoes: HashMap<OwnedTransactionId, OwnedEventId>,
+
+    /// Ordered SDK positions, including events hidden from the rendered timeline.
+    pub timeline_positions: HashMap<OwnedEventId, MessageKey>,
+    pub timeline_scopes: HashMap<OwnedEventId, ReceiptThread>,
 
     /// The messages loaded for this room.
     messages: Messages,
@@ -430,7 +437,7 @@ pub struct RoomInfo {
     /// Every receipt in this map should also have an entry in [`event_receipts`](`Self::event_receipts`),
     /// however not every user has an entry. If a user's most recent receipt is
     /// older than the oldest loaded event, that user will not be included.
-    pub user_receipts: HashMap<ReceiptThread, HashMap<OwnedUserId, OwnedEventId>>,
+    pub user_receipts: UserReceipts,
     /// A map of message identifiers to a map of reaction events.
     pub reactions: HashMap<OwnedEventId, MessageReactions>,
     /// A map of message identifiers to a list of edit events for message that are not yet cached.
@@ -477,9 +484,110 @@ pub struct RoomInfo {
 }
 
 impl RoomInfo {
+    /// Reset the remote projection while retaining durable pending sends and room metadata.
+    pub fn reset_remote_timeline(&mut self, event_ids: Vec<OwnedEventId>) {
+        self.messages.retain(|key, _| matches!(key.id, MessageId::Local(_)));
+        self.threads.retain(|_, messages| {
+            messages.retain(|key, _| matches!(key.id, MessageId::Local(_)));
+            !messages.is_empty()
+        });
+        self.keys.clear();
+        self.reactions.clear();
+        self.unloaded_edits.clear();
+        self.unloaded_polls.clear();
+        self.unloaded_unstable_polls.clear();
+        self.timeline_scopes.clear();
+        self.timeline_positions.clear();
+        self.append_timeline_order(event_ids);
+    }
+
+    pub fn append_timeline_order(&mut self, event_ids: Vec<OwnedEventId>) {
+        let start = self.timeline_positions.len();
+        self.timeline_positions
+            .extend(event_ids.into_iter().enumerate().map(|(index, id)| {
+                let key = MessageKey {
+                    order: (start + index) as i64 + 1,
+                    ts: MilliSecondsSinceUnixEpoch::from_system_time(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .into(),
+                    id: id.clone().into(),
+                };
+                (id, key)
+            }));
+    }
+
+    /// Install a prepared remote projection without replacing newer receipts or local send state.
+    pub fn install_remote_timeline(&mut self, mut remote: Self, baseline_receipts: &UserReceipts) {
+        let mut replaced: Vec<_> = remote
+            .echo_keys
+            .iter()
+            .filter_map(|(transaction, location)| {
+                if let EchoLocation::Replaced(event) = location {
+                    Some((transaction.clone(), event.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        replaced.extend(
+            self.acknowledged_echoes
+                .iter()
+                .filter(|(_, event)| remote.get_event(event).is_some())
+                .map(|(transaction, event)| (transaction.clone(), event.clone())),
+        );
+        for (transaction, event) in replaced {
+            self.remove_local_echo(&transaction);
+            self.echo_keys.insert(transaction, EchoLocation::Replaced(event));
+        }
+        // Pending events can arrive while the SDK cache is being hydrated.
+        for (key, message) in std::mem::take(&mut self.messages).into_entries() {
+            if matches!(key.id, MessageId::Local(_)) {
+                remote.messages.insert(key, message);
+            }
+        }
+        for (root, messages) in std::mem::take(&mut self.threads) {
+            for (key, message) in messages.into_entries() {
+                if matches!(key.id, MessageId::Local(_)) {
+                    remote.get_thread_mut(Some(root.clone())).insert(key, message);
+                }
+            }
+        }
+        // Current store receipts can be newer than the SDK reads used to prepare this projection.
+        for (scope, users) in std::mem::take(&mut self.user_receipts) {
+            for (user, event) in users {
+                let changed_during_preparation =
+                    baseline_receipts.get(&scope).and_then(|users| users.get(&user)) !=
+                        Some(&event);
+                let prepared_known = remote
+                    .user_receipts
+                    .get(&scope)
+                    .and_then(|users| users.get(&user))
+                    .is_some_and(|anchor| remote.receipt_key(anchor).is_some());
+                if changed_during_preparation ||
+                    !prepared_known ||
+                    remote.receipt_key(&event).is_some()
+                {
+                    remote.set_receipt(scope.clone(), user, event);
+                }
+            }
+        }
+        self.messages = remote.messages;
+        self.threads = remote.threads;
+        self.keys = remote.keys;
+        self.timeline_positions = remote.timeline_positions;
+        self.timeline_scopes = remote.timeline_scopes;
+        self.reactions = remote.reactions;
+        self.unloaded_edits = remote.unloaded_edits;
+        self.unloaded_polls = remote.unloaded_polls;
+        self.unloaded_unstable_polls = remote.unloaded_unstable_polls;
+        self.user_receipts = remote.user_receipts;
+        self.event_receipts = remote.event_receipts;
+    }
+
     /// Removing a queue item must also remove the displayed local message, including thread echoes.
     pub fn remove_local_echo(&mut self, transaction: &matrix_sdk::ruma::TransactionId) {
         self.local_send.remove(transaction);
+        self.acknowledged_echoes.remove(transaction);
         if let Some(EchoLocation::Message(thread, key)) = self.echo_keys.remove(transaction) {
             self.get_thread_mut(thread).remove(&key);
         }
@@ -565,16 +673,25 @@ impl RoomInfo {
     }
 
     pub fn get_receipt_thread(&self, event_id: &EventId) -> Option<ReceiptThread> {
-        match self.keys.get(event_id)? {
-            EventLocation::Message(None, _) => Some(ReceiptThread::Main),
-            EventLocation::Message(Some(root), _) => Some(ReceiptThread::Thread(root.clone())),
+        match self.keys.get(event_id) {
+            Some(EventLocation::Message(None, _)) => Some(ReceiptThread::Main),
+            Some(EventLocation::Message(Some(root), _)) => {
+                Some(ReceiptThread::Thread(root.clone()))
+            },
+            _ if self.timeline_scopes.contains_key(event_id) => {
+                self.timeline_scopes.get(event_id).cloned()
+            },
+            _ if self.timeline_positions.contains_key(event_id) => Some(ReceiptThread::Main),
             _ => None,
         }
     }
 
     /// Map an event identifier to its [MessageKey].
     pub fn get_message_key(&self, event_id: &EventId) -> Option<&MessageKey> {
-        self.keys.get(event_id)?.to_message_key()
+        self.keys
+            .get(event_id)
+            .and_then(EventLocation::to_message_key)
+            .or_else(|| self.timeline_positions.get(event_id))
     }
 
     /// Get an event for an identifier.
@@ -698,8 +815,15 @@ impl RoomInfo {
     ) {
         let sender = message.sender.clone();
 
-        let key = MessageKey { ts: message.timestamp, id: event_id.clone().into() };
+        let key = MessageKey {
+            order: self.timeline_positions.get(&event_id).map_or(0, |key| key.order),
+            ts: message.timestamp,
+            id: event_id.clone().into(),
+        };
         let loc = EventLocation::Message(thread_root.clone(), key.clone());
+        if self.timeline_positions.contains_key(&event_id) {
+            self.timeline_positions.insert(event_id.clone(), key.clone());
+        }
         self.keys.insert(event_id.clone(), loc);
 
         let thread = self.get_thread_mut(thread_root);
@@ -749,6 +873,7 @@ impl RoomInfo {
     pub fn insert_poll_start(&mut self, poll: PollStartEvent, own_user_id: &UserId) {
         let event_id = poll.event_id().to_owned();
         let key = MessageKey {
+            order: 0,
             ts: poll.origin_server_ts().into(),
             id: event_id.clone().into(),
         };
@@ -814,6 +939,7 @@ impl RoomInfo {
     ) {
         let event_id = poll.event_id().to_owned();
         let key = MessageKey {
+            order: 0,
             ts: poll.origin_server_ts().into(),
             id: event_id.clone().into(),
         };
@@ -933,6 +1059,7 @@ impl RoomInfo {
             return;
         };
         let edit_key = MessageKey {
+            order: 0,
             ts: edit_msg.origin_server_ts.into(),
             id: edit_msg.event_id.clone().into(),
         };
@@ -978,6 +1105,17 @@ impl RoomInfo {
     /// Insert a message event and reconcile an acknowledged local transaction.
     pub fn insert_message(&mut self, ev: RoomMessageEvent, settings: &ApplicationSettings) {
         let event_id = ev.event_id().to_owned();
+        let acknowledged: Vec<_> = self
+            .acknowledged_echoes
+            .iter()
+            .filter(|(_, id)| **id == event_id)
+            .map(|(transaction, _)| transaction.clone())
+            .collect();
+        for transaction in acknowledged {
+            self.remove_local_echo(&transaction);
+            self.echo_keys
+                .insert(transaction, EchoLocation::Replaced(event_id.clone()));
+        }
         if let Some(original) = ev.as_original() &&
             original.sender == settings.user_id &&
             let Some(transaction) = &original.unsigned.transaction_id
@@ -1058,10 +1196,12 @@ impl RoomInfo {
     }
 
     fn receipt_key(&self, event_id: &EventId) -> Option<&MessageKey> {
-        match self.keys.get(event_id)? {
-            EventLocation::Message(_, key) => Some(key),
-            _ => None,
-        }
+        self.timeline_positions.get(event_id).or_else(|| {
+            match self.keys.get(event_id)? {
+                EventLocation::Message(_, key) => Some(key),
+                _ => None,
+            }
+        })
     }
 
     /// Whenever a user sends a message, we can consider that an effective update to their

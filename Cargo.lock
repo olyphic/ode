@@ -3355,6 +3355,7 @@ dependencies = [
  "dbus-secret-service-keyring-store",
  "dirs 7.0.0",
  "emojis 0.9.1",
+ "eyeball-im",
  "futures",
  "getrandom 0.4.3",
  "hkdf 0.13.0",

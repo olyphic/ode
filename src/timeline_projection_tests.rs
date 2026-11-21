@@ -1,0 +1,165 @@
+// Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
+//! Regression checks for the production ordered-cache reducer and projection installer.
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{event_id, user_id};
+use serde_json::{Value, json};
+
+use super::*;
+
+fn event(id: &str, ts: u64, body: &str) -> Value {
+    json!({"type":"m.room.message","room_id":"!timeline:example.org","event_id":id,
+        "sender":"@sender:example.org","origin_server_ts":ts,"content":{"msgtype":"m.text","body":body}})
+}
+
+fn timeline(value: Value) -> TimelineEvent {
+    let mut value = value;
+    value.as_object_mut().unwrap().remove("room_id");
+    TimelineEvent::from_plaintext(Raw::from_json(serde_json::value::to_raw_value(&value).unwrap()))
+}
+
+fn projection(events: Vec<Value>) -> RoomInfo {
+    let mut info = RoomInfo::default();
+    info.reset_remote_timeline(
+        events
+            .iter()
+            .map(|event| event["event_id"].as_str().unwrap().try_into().unwrap())
+            .collect(),
+    );
+    let messages = events
+        .into_iter()
+        .map(|event| (serde_json::from_value(event).unwrap(), vec![]))
+        .collect();
+    let mut settings = crate::tests::mock_settings();
+    settings.tunables.state_event_display = false;
+    insert_msgs_and_receipts(messages, &mut info, &mut BTreeMap::new(), &settings);
+    info
+}
+
+fn ids(info: &RoomInfo, root: Option<&EventId>) -> Vec<String> {
+    info.get_thread(root)
+        .into_iter()
+        .flat_map(|messages| messages.values())
+        .filter_map(|message| message.event.event_id().map(ToString::to_string))
+        .collect()
+}
+
+#[test]
+fn authoritative_order_ignores_server_clock_skew_and_keeps_thread_positions() {
+    let root = event("$root", 9000, "root");
+    let mut reply = event("$reply", 1, "reply");
+    reply["content"]["m.relates_to"] =
+        json!({"rel_type":"m.thread","event_id":"$root","is_falling_back":true});
+    let info = projection(vec![root, reply, event("$last", 0, "last")]);
+    assert_eq!(ids(&info, None), ["$root", "$last"]);
+    assert_eq!(ids(&info, Some(event_id!("$root"))), ["$reply"]);
+    assert!(info.get_message_key(event_id!("$root")) < info.get_message_key(event_id!("$reply")));
+    assert!(info.get_message_key(event_id!("$reply")) < info.get_message_key(event_id!("$last")));
+}
+
+#[test]
+fn hidden_state_and_thread_relations_have_ordered_receipt_anchors() {
+    let mut reply = event("$reply", 1, "reply");
+    reply["content"]["m.relates_to"] =
+        json!({"rel_type":"m.thread","event_id":"$root","is_falling_back":true});
+    let mut edit = event("$edit", 0, "* revised");
+    edit["content"]["m.new_content"] = json!({"msgtype":"m.text","body":"revised"});
+    edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$reply"});
+    let reaction = json!({"type":"m.reaction","room_id":"!timeline:example.org","event_id":"$reaction","sender":"@sender:example.org","origin_server_ts":0,
+        "content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$reply","key":"👍"}}});
+    let state = json!({"type":"m.room.name","room_id":"!timeline:example.org","state_key":"","event_id":"$hidden","sender":"@sender:example.org","origin_server_ts":0,"content":{"name":"name"}});
+    let info = projection(vec![event("$root", 9, "root"), reply, edit, reaction, state]);
+    assert_eq!(ids(&info, None), ["$root"]);
+    assert!(info.get_message_key(event_id!("$hidden")).is_some());
+    assert_eq!(info.get_receipt_thread(event_id!("$hidden")), Some(ReceiptThread::Main));
+    for id in [event_id!("$edit"), event_id!("$reaction")] {
+        assert_eq!(
+            info.get_receipt_thread(id),
+            Some(ReceiptThread::Thread(event_id!("$root").to_owned()))
+        );
+        assert!(info.get_message_key(id) > info.get_message_key(event_id!("$reply")));
+    }
+}
+
+#[test]
+fn reset_discards_removed_messages_and_relations_preserving_room_metadata() {
+    let reaction = json!({"type":"m.reaction","room_id":"!timeline:example.org","event_id":"$reaction","sender":"@sender:example.org","origin_server_ts":3,
+        "content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$a","key":"👍"}}});
+    let mut info = projection(vec![event("$a", 9, "a"), reaction]);
+    info.name = Some("Preserved room".into());
+    info.install_remote_timeline(
+        projection(vec![event("$b", 1, "b")]),
+        &info.user_receipts.clone(),
+    );
+    assert_eq!(ids(&info, None), ["$b"]);
+    assert!(info.reactions.is_empty());
+    assert!(info.get_message_key(event_id!("$a")).is_none());
+    assert_eq!(info.name.as_deref(), Some("Preserved room"));
+}
+
+#[test]
+fn reset_prefers_fresh_known_receipt_over_unchanged_removed_anchor() {
+    let mut current = projection(vec![event("$a", 9, "a")]);
+    let reader = user_id!("@reader:example.org").to_owned();
+    current.set_receipt(ReceiptThread::Main, reader.clone(), event_id!("$a").to_owned());
+    let baseline = current.user_receipts.clone();
+    let mut prepared = projection(vec![event("$c", 1, "c")]);
+    prepared.set_receipt(ReceiptThread::Main, reader.clone(), event_id!("$c").to_owned());
+    current.install_remote_timeline(prepared, &baseline);
+    assert_eq!(current.user_receipts[&ReceiptThread::Main][&reader], "$c");
+}
+
+#[test]
+fn reset_preserves_receipt_that_advanced_during_preparation_to_unknown_event() {
+    let mut current = projection(vec![event("$a", 9, "a")]);
+    let reader = user_id!("@reader:example.org").to_owned();
+    current.set_receipt(ReceiptThread::Main, reader.clone(), event_id!("$a").to_owned());
+    let baseline = current.user_receipts.clone();
+    current.set_receipt(ReceiptThread::Main, reader.clone(), event_id!("$future").to_owned());
+    let mut prepared = projection(vec![event("$c", 1, "c")]);
+    prepared.set_receipt(ReceiptThread::Main, reader.clone(), event_id!("$c").to_owned());
+    current.install_remote_timeline(prepared, &baseline);
+    assert_eq!(current.user_receipts[&ReceiptThread::Main][&reader], "$future");
+}
+
+#[test]
+fn sdk_diff_reducer_handles_append_set_remove_clear_and_reset() {
+    let a = || timeline(event("$a", 9, "a"));
+    let b = || timeline(event("$b", 1, "b"));
+    let c = || timeline(event("$c", 0, "c"));
+    let mut events = eyeball_im::Vector::new();
+    let appended = apply_timeline_diffs(&mut events, vec![
+        VectorDiff::PushBack { value: a() },
+        VectorDiff::Append { values: [b()].into_iter().collect() },
+    ])
+    .unwrap();
+    assert_eq!(appended.len(), 2);
+    assert!(
+        apply_timeline_diffs(&mut events, vec![
+            VectorDiff::Set { index: 0, value: c() },
+            VectorDiff::Remove { index: 1 }
+        ])
+        .is_none()
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.event_id().unwrap().as_str())
+            .collect::<Vec<_>>(),
+        ["$c"]
+    );
+    assert!(apply_timeline_diffs(&mut events, vec![VectorDiff::Clear]).is_none());
+    assert!(events.is_empty());
+    assert!(
+        apply_timeline_diffs(&mut events, vec![VectorDiff::Reset {
+            values: [b(), a()].into_iter().collect()
+        }])
+        .is_none()
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.event_id().unwrap().as_str())
+            .collect::<Vec<_>>(),
+        ["$b", "$a"]
+    );
+}

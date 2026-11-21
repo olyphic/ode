@@ -31,10 +31,11 @@ pub use self::compose::text_to_message;
 
 /// The key used for uniquely identifying messages within a room and its threads.
 ///
-/// Note that the ordering of the fields is important here, so that the derived
-/// `Ord` trait will sort by timestamp first, and then sort by the message ID.
+/// SDK timeline position sorts remote messages. Timestamps remain display data;
+/// relation keys use order zero so edit/poll precedence keeps its protocol semantics.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone)]
 pub struct MessageKey {
+    pub order: i64,
     pub ts: MessageTimeStamp,
     pub id: MessageId,
 }
@@ -57,6 +58,9 @@ impl DerefMut for Messages {
 }
 
 impl Messages {
+    pub fn into_entries(self) -> BTreeMap<MessageKey, Message> {
+        self.0
+    }
     #[cfg(test)]
     pub fn main() -> Self {
         Self::default()

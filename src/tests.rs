@@ -31,23 +31,28 @@ lazy_static! {
         event_id!("$JP6qFV7WyXk5ZnexM3:example.com").to_owned();
     pub static ref MSG5_EVID: OwnedEventId = EventId::new_v1(server_name!("example.com"));
     pub static ref MSG1_KEY: MessageKey = MessageKey {
+            order: 0,
         // 2000-01-01T00:00:00
         ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(946681200).unwrap())),
         id: MSG1_EVID.clone().into()
     };
     pub static ref MSG2_KEY: MessageKey = MessageKey {
+            order: 0,
         ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(1).unwrap())),
         id: MSG2_EVID.clone().into()
     };
     pub static ref MSG3_KEY: MessageKey = MessageKey {
+            order: 0,
         ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(2).unwrap())),
         id: MSG3_EVID.clone().into()
     };
     pub static ref MSG4_KEY: MessageKey = MessageKey {
+            order: 0,
         ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(2).unwrap())),
         id: MSG4_EVID.clone().into()
     };
     pub static ref MSG5_KEY: MessageKey = MessageKey {
+            order: 0,
         ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(8).unwrap())),
         id: MSG5_EVID.clone().into()
     };

@@ -156,6 +156,7 @@ impl Poll {
         match value {
             PollRelation::Response(ev) => {
                 let key = MessageKey {
+                    order: 0,
                     ts: ev.origin_server_ts.into(),
                     id: ev.event_id.clone().into(),
                 };
@@ -213,6 +214,7 @@ impl UnloadedPoll {
         match value {
             PollRelation::Response(ev) => {
                 let key = MessageKey {
+                    order: 0,
                     ts: ev.origin_server_ts.into(),
                     id: ev.event_id.clone().into(),
                 };
@@ -331,6 +333,7 @@ impl UnstablePoll {
         match value {
             UnstablePollRelation::Response(ev) => {
                 let key = MessageKey {
+                    order: 0,
                     ts: ev.origin_server_ts.into(),
                     id: ev.event_id.clone().into(),
                 };
@@ -388,6 +391,7 @@ impl UnloadedUnstablePoll {
         match value {
             UnstablePollRelation::Response(ev) => {
                 let key = MessageKey {
+                    order: 0,
                     ts: ev.origin_server_ts.into(),
                     id: ev.event_id.clone().into(),
                 };

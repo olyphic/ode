@@ -53,6 +53,7 @@ fn append_messages(info: &mut RoomInfo, room: usize, indices: Range<usize>) {
     for index in indices {
         let id = event_id(room, index);
         let key = MessageKey {
+            order: 0,
             ts: MessageTimeStamp(MilliSecondsSinceUnixEpoch(UInt::new(index as u64 + 10).unwrap())),
             id: id.clone().into(),
         };
