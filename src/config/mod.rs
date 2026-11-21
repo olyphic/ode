@@ -636,9 +636,8 @@ impl Directories {
             label: &str,
         ) -> Result<PathBuf, Box<dyn std::error::Error>> {
             if let Some(value) = value {
-                let expanded = shellexpand::full(&value)
-                    .map_err(|error| anyhow!("Unable to expand dirs.{label}: {error}"))?;
-                return Ok(PathBuf::from(expanded.as_ref()));
+                // The source-aware loader expands and resolves configured paths exactly once.
+                return Ok(PathBuf::from(value));
             }
             let directory = fallback.ok_or_else(|| anyhow!("No dirs.{label} value configured"))?;
             Ok(directory.join("ode"))
@@ -646,11 +645,7 @@ impl Directories {
         let cache = directory(self.cache, dirs::cache_dir(), "cache")?;
         let data = directory(self.data, dirs::data_dir(), "data")?;
         let downloads = match self.downloads {
-            Some(path) => {
-                let expanded = shellexpand::full(&path)
-                    .map_err(|error| anyhow!("Unable to expand dirs.downloads: {error}"))?;
-                Some(PathBuf::from(expanded.as_ref()))
-            },
+            Some(path) => Some(PathBuf::from(path)),
             None => dirs::download_dir(),
         };
         Ok(DirectoryValues { cache, data, downloads })
@@ -762,7 +757,6 @@ pub struct ApplicationSettings {
     pub profile: ProfileConfig,
     pub tunables: TunableValues,
     pub dirs: DirectoryValues,
-    pub logging: LoggingValues,
     /// Holds the account's process lock and unlocked key until its connection is released.
     pub unlocked: Option<std::sync::Arc<crate::secrets::UnlockedAccount>>,
     /// One generation-scoped writer shared by authentication, callbacks, and logout.
@@ -780,7 +774,6 @@ impl ApplicationSettings {
                 return Err(anyhow!("Invalid profile name {name:?}").into_boxed_dyn_error());
             }
         }
-        let logging = config.logging_values()?;
         let OdeConfig { mut profiles, dirs, settings: global, .. } = config;
         let profile_name = profile_name.to_owned();
         let mut profile = profiles
@@ -831,7 +824,6 @@ impl ApplicationSettings {
             profile,
             tunables,
             dirs,
-            logging,
             unlocked: None,
             persistence: None,
         };

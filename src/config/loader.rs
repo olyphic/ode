@@ -164,15 +164,22 @@ impl ConfigLocation {
         // Validate merged profiles only: included/layered fragments may be incomplete.
         loaded.config.global_directories()?;
         loaded.config.logging_values().map_err(|error| {
-            let source = loaded
-                .origins
-                .get("logging.level")
-                .or_else(|| loaded.origins.get("logging.max_files"));
+            let field = if error.starts_with("logging.max_files") {
+                "logging.max_files"
+            } else {
+                "logging.level"
+            };
+            let source = loaded.origins.get(field);
             source.map_or_else(|| error.clone(), |source| format!("{}: {error}", source.display()))
         })?;
         for (name, profile) in &loaded.config.profiles {
             if profile.user_id.is_none() {
-                return Err(format!("Profile {name:?}: missing user_id"));
+                let source = loaded
+                    .sources
+                    .last()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                return Err(format!("{source}: profiles.{name}.user_id: missing required field"));
             }
             if let Some(url) = &profile.url {
                 if !matches!(url.scheme(), "http" | "https") ||
@@ -182,8 +189,14 @@ impl ConfigLocation {
                     url.query().is_some() ||
                     url.fragment().is_some()
                 {
+                    let field = format!("profiles.{name}.url");
+                    let source = loaded
+                        .origins
+                        .get(&field)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default();
                     return Err(format!(
-                        "Profile {name:?}: url must be an HTTP(S) homeserver URL without credentials, query, or fragment"
+                        "{source}: {field}: must be an HTTP(S) homeserver URL without credentials, query, or fragment"
                     ));
                 }
             }
@@ -504,6 +517,25 @@ mod tests {
         let error = scope(root.path()).load().err().unwrap();
         assert!(!error.contains("secret-canary"), "{error}");
         assert!(error.contains("config.json:"));
+    }
+
+    #[test]
+    fn resolved_directory_values_do_not_expand_literal_dollar_names_again() {
+        let values = super::super::Directories {
+            data: Some("/synthetic/$literal/data".into()),
+            cache: Some("/synthetic/$literal/cache".into()),
+            downloads: Some("/synthetic/$literal/downloads".into()),
+        }
+        .try_values()
+        .unwrap();
+        assert_eq!(values.data, PathBuf::from("/synthetic/$literal/data"));
+        let logging = super::super::Logging {
+            directory: Some("/synthetic/$literal/logs".into()),
+            ..Default::default()
+        }
+        .values()
+        .unwrap();
+        assert_eq!(logging.directory, PathBuf::from("/synthetic/$literal/logs"));
     }
 
     #[test]

@@ -40,13 +40,7 @@ impl Logging {
             return Err("logging.max_files must be greater than zero".into());
         }
         let directory = match self.directory {
-            Some(value) => {
-                PathBuf::from(
-                    shellexpand::full(&value)
-                        .map_err(|_| "Unable to expand logging.directory".to_owned())?
-                        .as_ref(),
-                )
-            },
+            Some(value) => PathBuf::from(value),
             None => {
                 dirs::cache_dir()
                     .ok_or_else(|| {
