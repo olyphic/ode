@@ -3,7 +3,7 @@
 //! This deliberately implements only the endpoints of the previous Python MockMatrix fixture.
 //! It is not a homeserver; real protocol integration belongs in tests/tuwunel. No HTTP passwords,
 //! authorization headers, or session response bodies are logged or exposed by Debug.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -186,6 +186,7 @@ pub struct MatrixSnapshot {
     pub requests: Vec<HttpRequest>,
     pub sequence: u64,
     pub history_events_served: usize,
+    pub timeline_updates_served: usize,
 }
 
 struct Controls {
@@ -200,6 +201,7 @@ struct Controls {
     sync_unavailable: bool,
     incremental_sync: bool,
     room_history: BTreeMap<String, Vec<Value>>,
+    timeline_updates: VecDeque<(String, Vec<Value>, bool)>,
 }
 
 impl Default for Controls {
@@ -216,6 +218,7 @@ impl Default for Controls {
             sync_unavailable: false,
             incremental_sync: false,
             room_history: BTreeMap::new(),
+            timeline_updates: VecDeque::new(),
         }
     }
 }
@@ -419,6 +422,22 @@ impl MatrixFixture {
     /// After the initial response, send empty incremental updates for a truly unchanged account.
     pub fn set_incremental_sync(&self, incremental: bool) {
         locked(&self.state).controls.incremental_sync = incremental;
+    }
+
+    /// Deliver one bounded room timeline batch on the next successful incremental sync.
+    /// Only explicit callers enable scripted updates; existing fixtures retain their behavior.
+    /// An outage leaves these queued, so reconnect tests cannot lose their controlled events.
+    pub fn queue_room_timeline(&self, id: &str, events: Vec<Value>, limited: bool) -> Result<()> {
+        check_room_events(&events, 512)?;
+        let mut inner = locked(&self.state);
+        anyhow::ensure!(inner.options.rooms.contains_key(id), "Unknown fixture room ID");
+        anyhow::ensure!(
+            inner.controls.timeline_updates.len() < 32,
+            "Too many queued timeline updates"
+        );
+        inner.controls.incremental_sync = true;
+        inner.controls.timeline_updates.push_back((id.to_owned(), events, limited));
+        Ok(())
     }
 
     /// Bounded, newest-first older events, served in requested pages by /messages.
@@ -853,6 +872,12 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             result = json!({"next_batch":format!("s{}",inner.snapshot.sequence),"rooms":{"join":{}},
                 "to_device":{"events":[]},"device_lists":{"changed":[],"left":[]},
                 "device_one_time_keys_count":{"signed_curve25519":50}});
+            if let Some((room, events, limited)) = inner.controls.timeline_updates.pop_front() {
+                inner.snapshot.timeline_updates_served += 1;
+                result["rooms"]["join"][room] = json!({
+                    "timeline":{"events":events,"limited":limited,"prev_batch":"t0"}
+                });
+            }
         } else {
             result = sync_snapshot(&mut locked(&shared), &user);
         }
@@ -982,6 +1007,56 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn scripted_timeline_batches_survive_outage_and_are_consumed_once() {
+        let room = "!timeline:example.invalid";
+        let server = MatrixFixture::start(MatrixOptions {
+            rooms: BTreeMap::from([(room.into(), Room::default())]),
+            ..Default::default()
+        })
+        .unwrap();
+        server.set_sync_delay(Duration::ZERO).unwrap();
+        let events = vec![json!({"type":"m.room.message","event_id":"$skewed",
+            "sender":"@alice:example.invalid","origin_server_ts":1,
+            "content":{"msgtype":"m.text","body":"Scripted fixture anchor"}})];
+        server.queue_room_timeline(room, events.clone(), true).unwrap();
+        assert!(
+            server
+                .queue_room_timeline("!unknown:example.invalid", vec![], false)
+                .is_err()
+        );
+        assert!(server.queue_room_timeline(room, vec![json!({}); 513], false).is_err());
+        // Initial sync must not consume a batch intended for an already subscribed timeline.
+        let initial = request(server.url(), "GET", "/_matrix/client/v3/sync", "", b"").unwrap();
+        assert!(
+            initial.json()["rooms"]["join"][room]["timeline"]["events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(server.snapshot().timeline_updates_served, 0);
+        server.set_sync_unavailable(true);
+        let failed =
+            request(server.url(), "GET", "/_matrix/client/v3/sync?since=s1", "", b"").unwrap();
+        assert_eq!(failed.status, 503);
+        assert_eq!(server.snapshot().timeline_updates_served, 0);
+        server.set_sync_unavailable(false);
+        let updated = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s1", "", b"")
+            .unwrap()
+            .json();
+        assert_eq!(updated["rooms"]["join"][room]["timeline"]["events"], json!(events));
+        assert_eq!(updated["rooms"]["join"][room]["timeline"]["limited"], true);
+        let empty = request(server.url(), "GET", "/_matrix/client/v3/sync?since=s2", "", b"")
+            .unwrap()
+            .json();
+        assert_eq!(empty["rooms"]["join"], json!({}));
+        assert_eq!(server.snapshot().timeline_updates_served, 1);
+        for _ in 0..32 {
+            server.queue_room_timeline(room, vec![], false).unwrap();
+        }
+        assert!(server.queue_room_timeline(room, vec![], false).is_err());
+    }
 
     struct Reply {
         status: u16,
