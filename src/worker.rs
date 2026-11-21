@@ -1759,11 +1759,12 @@ async fn settle_worker(
     }
     client.encryption().wait_for_e2ee_initialization_tasks().await;
     client.close_refresh_admission().await;
-    if !signed_out && let Some(persistence) = &settings.persistence {
-        if persistence.checkpoint(&client).is_err() {
-            // The controller owns retries and its lease independently of this worker.
-            tracing::warn!("Could not checkpoint credentials while finishing account requests");
-        }
+    if !signed_out &&
+        let Some(persistence) = &settings.persistence &&
+        persistence.checkpoint(&client).is_err()
+    {
+        // The controller owns retries and its lease independently of this worker.
+        tracing::warn!("Could not checkpoint credentials while finishing account requests");
     }
     if let Some(listener) = listener {
         listener.abort();

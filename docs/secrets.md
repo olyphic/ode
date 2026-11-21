@@ -61,7 +61,7 @@ matching keychain entry or storage passphrase together with backups of the local
 crypto store. Matrix encrypted-history recovery is a separate flow after the
 local account has been opened.
 
-## Refresh and sign in cancellation
+## Refresh and account cancellation
 
 Restoring a saved session can refresh its tokens before the account opens. Closing
 the sign-in screen stops later steps and UI updates, while already-issued
@@ -76,13 +76,30 @@ locked until the repair succeeds, including after the sign-in screen closes.
 Failed local deletion after logout is retried
 through the same controller; delayed refresh callbacks cannot recreate a revoked
 session. A persistent storage error appears in the interface. During normal
-shutdown, the terminal is restored and ode waits for supervised sign-in requests
-and pending credential repairs before stopping its runtime. Repair the reported
-storage problem if shutdown is waiting on an unsaved session.
+shutdown, the terminal is restored and ode waits for supervised account requests,
+active-worker cleanup, and pending credential repairs before stopping its runtime.
+Repair the reported storage problem if shutdown is waiting on an unsaved session.
 
 Fresh sign-ins still validate the server identity and existing crypto-store
 device before replacing saved credentials. Cancelling a new attempt does not
 authorize revocation of an existing or reused device. Abrupt process termination
-and power loss are outside these normal-cancellation guarantees. Active-chat
-worker cancellation during account switching remains a separate lifecycle task
-in the [backend hardening plan](backend-hardening-plan.md).
+and power loss are outside these normal-cancellation guarantees.
+
+Switching accounts or quitting stops new worker work cooperatively. Issued sync,
+history/member requests, receipts, and admitted queued sends settle before their
+credential owner and profile lock are released. SDK token exchanges survive a
+cancelled request caller; final cleanup waits for them, permanently seals further
+refreshes on that retiring client, and checkpoints credentials. Delayed work from
+a logged-out generation cannot restore its deleted session. Cancelling a drain
+wait does not detach the supervised work; a later drain still waits for it.
+
+This favors credential safety over immediate reuse of the old account. Switching
+back can temporarily report a busy profile while old requests finish. A normal
+Matrix sync long-poll can take 30 seconds, and failures use the configured request
+timeout/retry policy; multiple operations may need to settle. Final exit can show
+"Finishing account requests before exiting…" during that wait. Failed remote
+logout keeps the account active. A successful remote logout with failed local
+cleanup can be retried without revoking the device a second time.
+
+Implementation and validation are recorded in the
+[backend hardening plan](backend-hardening-plan.md).
