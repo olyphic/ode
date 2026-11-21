@@ -17,6 +17,7 @@ struct Fixture {
     client: Client,
     store: AsyncProgramStore,
     sync: mpsc::Sender<Value>,
+    token: Mutex<Option<String>>,
     server: tokio::task::JoinHandle<()>,
     bridge: tokio::task::JoinHandle<()>,
 }
@@ -102,7 +103,14 @@ impl Fixture {
             let store = store.clone();
             async move { crate::worker::subscribe_event_cache_forever(&client, &store, updates).await }
         });
-        Self { client, store, sync, server, bridge }
+        Self {
+            client,
+            store,
+            sync,
+            token: Mutex::new(None),
+            server,
+            bridge,
+        }
     }
 
     async fn sync(&self, batch: &str, events: Vec<Value>, first: bool) {
@@ -120,10 +128,12 @@ impl Fixture {
             "state":{"events":state},"timeline":{"events":events,"limited":false,"prev_batch":"before"}
         }}}})).await.unwrap();
         let mut settings = SyncSettings::default().timeout(Duration::ZERO);
-        if let Some(token) = self.client.sync_token().await {
-            settings = settings.token(token);
+        let mut token = self.token.lock().await;
+        if let Some(token) = token.as_ref() {
+            settings = settings.token(token.clone());
         }
         self.client.sync_once(settings).await.unwrap();
+        *token = Some(batch.to_owned());
     }
 
     async fn wait_for(&self, predicate: impl Fn(&crate::base::RoomInfo) -> bool) {
@@ -172,12 +182,15 @@ async fn cache_clear_preserves_pending_send_until_its_acknowledged_event_is_proj
     fixture.wait_for(|info| info.get_event(event_id!("$old")).is_some()).await;
     fixture.client.send_queue().set_enabled(false).await;
     let room = fixture.client.get_room(room_id!("!contract:example.org")).unwrap();
-    let handle = room
+    let _handle = room
         .send_queue()
         .send(RoomMessageEventContent::text_plain("pending survives reset").into())
         .await
         .unwrap();
     crate::worker::restore_sendqueue_echoes(&fixture.client, &fixture.store).await;
+    let transaction = fixture.client.send_queue().local_echoes().await.unwrap()[room.room_id()][0]
+        .transaction_id
+        .clone();
     fixture.client.event_cache().clear_all_rooms().await.unwrap();
     fixture
         .wait_for(|info| {
@@ -191,7 +204,7 @@ async fn cache_clear_preserves_pending_send_until_its_acknowledged_event_is_proj
             user_id!("@local:example.org"),
             info,
             RoomSendQueueUpdate::SentEvent {
-                transaction_id: handle.transaction_id().to_owned(),
+                transaction_id: transaction,
                 event_id: event_id!("$acknowledged").to_owned(),
             },
         );

@@ -227,7 +227,9 @@ async fn ordered_cache_ingestion_baseline() {
         .await
         .unwrap();
     client.sync_once(SyncSettings::default()).await.unwrap();
-    let room = client.get_room(&"!timeline:example.org".try_into().unwrap()).unwrap();
+    let room = client
+        .get_room(matrix_sdk::ruma::room_id!("!timeline:example.org"))
+        .unwrap();
     let mut program = crate::tests::mock_store().await;
     program.application.rooms.clear();
     program.application.worker.client = client.clone();
