@@ -2,9 +2,9 @@
 
 Status: Initial Wave 1 changes and the startup credential-durability follow-up
 are implemented and validated locally.
-Wave 1.5, configuration and CLI cleanup, is the next execution wave.
+Wave 1.5, configuration and CLI cleanup, is implemented and validated locally.
 Remaining Wave 0 scale measurements and active-worker cancellation ownership
-remain prerequisites for Wave 2 after that cleanup. Measurements and the scenario
+remain prerequisites for Wave 2. Measurements and the scenario
 acceptance matrix are recorded in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
@@ -99,8 +99,7 @@ Integrated validation on macOS passed 606 workspace unit/helper tests, all 33
 applicable terminal scenarios against the rebuilt debug binary, the disposable
 real Tuwunel SDK scenario, strict workspace Clippy, and pinned formatting. The
 snapshot benchmark was run explicitly before integration. Hosted CI and native
-Windows validation were not run. Changes are committed locally and have not been
-pushed. Native test artifacts are under `target/backend-hardening-terminal-final`
+Windows validation were not run. That initial validation preceded the push of the integrated Wave 1 work. Native test artifacts are under `target/backend-hardening-terminal-final`
 and `target/backend-hardening-tuwunel`; command logs are under
 `target/backend-hardening-baseline`.
 
@@ -215,10 +214,10 @@ Test switching accounts and quitting while a server holds a rotated refresh
 response. Do not present the startup supervisor as proof that these active-worker
 paths are already safe.
 
-## Wave 1.5 Configuration and CLI cleanup — next
+## Wave 1.5 Configuration and CLI cleanup
 
-Status: Planned; execute this wave next, before Wave 2. This is a deliberate
-breaking cleanup. Do not implement migrations, legacy schema readers, deprecated
+Status: Complete; implemented and validated locally before Wave 2.
+This is a deliberate breaking cleanup. Do not implement migrations, legacy schema readers, deprecated
 aliases, dual writes, or compatibility fallbacks. Remove the old contracts from
 code, examples, documentation, and fixtures together. Existing configuration that
 uses removed keys should receive an actionable validation error, not be silently
@@ -373,6 +372,35 @@ Exit: the documented schema, runtime behavior, CLI diagnostics, and tests agree,
 and the integrated checks pass. Resume the remaining baseline measurements and
 active-worker request-ownership work before starting Wave 2; this cleanup does
 not waive those prerequisites.
+
+### Implementation and validation record
+
+The three worktree branches were integrated on `main`: schema/loader
+(`d946a40`), account state (`6f0b451`), and CLI/inspection (`7b7b120`), followed
+by focused integration and review fixes through `62e99b6`. The coordinator
+updated runtime logging, worker settings, examples, manuals, and terminal fixtures.
+Independent review added mask-first, retry-safe removals, identity-checked config
+writes, empty-override provenance, normalized header origins, and sanitized
+validation of proxy and homeserver URLs. No compatibility layer, schema migration,
+credential-format change, or personal-account edit was introduced.
+
+Local macOS validation passed 660 workspace unit/helper tests, all 33 applicable
+terminal smoke scenarios against the rebuilt debug executable, the disposable
+real Tuwunel SDK scenario, strict workspace Clippy, pinned formatting, and the
+headless compile check. Direct executable checks validated both example configs,
+exact config scopes, effective defaults, completion generation, invalid URI/mode
+errors, and inspection without filesystem writes. The manuals pass structural
+lint; local cross-reference lookup reports that ode's manuals are not installed.
+Hosted CI and native Windows/Linux execution were not run.
+
+Logs are under `target/config-cleanup-*.log`, terminal artifacts under
+`target/config-cleanup-terminal`, and the Tuwunel run under
+`target/test-artifacts/ode-tuwunel-80485-b162e5a444143e3b`. The three temporary
+worktrees have been removed; their branches retain the agent commits for review.
+The debug executable is `target/debug/ode`; this wave did not rebuild release.
+
+Next: finish the remaining Wave 0 scale measurements and the active-worker
+request-ownership follow-up. Wave 2 remains gated on those results.
 
 ## Wave 2 Timeline ownership and regressions
 

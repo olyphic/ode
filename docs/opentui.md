@@ -100,7 +100,7 @@ remember the selection separately and do not rewrite `default_profile`.
 Data and cache locations are unaffected by configuration discovery.
 ode does not automatically reuse an iamb installation;
 sign in and restore encrypted history to set up a fresh device. Existing iamb
-files remain untouched. [Configuration files](../README.md#configuration) are
+files remain untouched. [Configuration files](../README.md#configuration-and-storage) are
 available for advanced settings. `-C`, `-P`, and room links remain supported.
 Event links open their conversation; jumping directly to an older linked event
 is not currently available.
