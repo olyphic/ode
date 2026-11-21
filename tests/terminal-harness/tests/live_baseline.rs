@@ -225,6 +225,20 @@ fn wait_observed(
     }
     Ok(())
 }
+fn painted_image(screen: &vt100::Screen) -> bool {
+    let (rows, columns) = screen.size();
+    (0..rows.get()).any(|row| {
+        (0..columns.get()).any(|column| {
+            screen.cell(row, column).is_some_and(|cell| {
+                cell.contents().chars().any(|glyph| matches!(glyph, '▀' | '▄' | '█')) &&
+                    [cell.fgcolor(), cell.bgcolor()]
+                        .iter()
+                        .any(|color| matches!(color, vt100::Color::Rgb(_, _, 160)))
+            })
+        })
+    })
+}
+
 fn image_count(server: &MatrixFixture) -> usize {
     server
         .snapshot()
@@ -289,11 +303,17 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
     account_flow::wait_connected(&mut terminal, &server, &credentials)?;
     terminal.wait_text("Connected")?;
     let restored_start_ms = restored.elapsed().as_millis();
-    terminal.wait_for(Duration::from_secs(20), "the initial image preview settles", |screen| {
-        !screen.contents().contains("Loading image")
-    })?;
+    terminal.wait_for(
+        Duration::from_secs(20),
+        "the initial real PNG preview settles",
+        |screen| !screen.contents().contains("Loading image") && painted_image(screen),
+    )?;
     wait_observed(&mut terminal, "the initial room preview downloads", || {
         image_count(&server) > 0
+    })?;
+    let settled_sync = server.snapshot().sequence;
+    wait_observed(&mut terminal, "twelve unchanged sync responses warm the active worker", || {
+        server.snapshot().sequence >= settled_sync + 12
     })?;
     let before_activity = idle(&mut terminal, &server, "idle_before_room_activity")?;
     let before_memory = process_metrics(terminal.process_id()?)?;
@@ -303,6 +323,11 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
         for index in 0..ROOMS {
             terminal.click(&room_name(index))?;
             terminal.wait_text(&marker(index))?;
+            terminal.wait_for(
+                Duration::from_secs(20),
+                "the visited room paints its real PNG",
+                |screen| !screen.contents().contains("Loading image") && painted_image(screen),
+            )?;
             wait_observed(&mut terminal, "the visited room image downloads", || {
                 server.snapshot().media_requests[&format!("live-image-{index}")]
                     .iter()
@@ -353,7 +378,7 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
     let metrics = json!({"schema":1,"binary":identity,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"viewport":{"columns":120,"rows":44},
         "workload":{"rooms":ROOMS,"members_per_room":MEMBERS,"initial_events_per_room":INITIAL_EVENTS,"history_events_available_per_room":HISTORY_EVENTS,
             "history_events_served":snapshot.history_events_served,"image_sources":ROOMS,"image_dimensions":[320,240],"visited_rooms":ROOMS,"room_visits":visits,
-            "authenticated_image_sources_requested":image_count(&server),"steady_sync_response_delay_ms":SYNC_DELAY.as_millis(),"recovery_sync_response_delay_ms":recovery_delay.as_millis()},
+            "authenticated_image_sources_requested":image_count(&server),"warmup_unchanged_sync_responses":12,"steady_sync_response_delay_ms":SYNC_DELAY.as_millis(),"recovery_sync_response_delay_ms":recovery_delay.as_millis()},
         "scripted_first_signin_ms":cold_start_ms,"restored_startup_including_scripted_passphrase_ms":restored_start_ms,
         "idle_before":before_activity,"activity":{"elapsed_ms":activity_ms,"rss_before_bytes":before_memory.rss_bytes,"rss_after_bytes":after_memory.rss_bytes,
             "process_cpu_seconds":after_memory.cpu_seconds-before_memory.cpu_seconds},"idle_after":after_activity,
