@@ -90,6 +90,7 @@
             ./vendor
             ./scripts/fixtures
             ./tests/terminal-harness/fixtures
+            ./tests/terminal-harness/cases.json
             ./config.example.toml
             ./config.full.toml
             ./LICENSE

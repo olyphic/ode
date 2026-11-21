@@ -128,5 +128,40 @@
     "target": "config_layers",
     "name": "native_override_relative_include_preserves_lower_layers_and_restores_session",
     "platform": "macos"
+  },
+  {
+    "target": "videos",
+    "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+    "platform": "all"
+  },
+  {
+    "target": "videos",
+    "name": "mov_generated_poster_and_native_playback_controls_preserve_the_draft",
+    "platform": "all"
+  },
+  {
+    "target": "videos",
+    "name": "fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback",
+    "platform": "all"
+  },
+  {
+    "target": "videos",
+    "name": "failed_optional_encoder_retains_a_paused_native_video_poster",
+    "platform": "all"
+  },
+  {
+    "target": "videos",
+    "name": "unsupported_video_offers_external_fallback_without_activating_it",
+    "platform": "all"
+  },
+  {
+    "target": "video_uploads",
+    "name": "video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels",
+    "platform": "all"
+  },
+  {
+    "target": "video_uploads",
+    "name": "optional_video_encoder_failure_preserves_one_clean_video_only_send",
+    "platform": "all"
   }
 ]
