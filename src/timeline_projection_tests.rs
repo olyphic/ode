@@ -163,3 +163,124 @@ fn sdk_diff_reducer_handles_append_set_remove_clear_and_reset() {
         ["$b", "$a"]
     );
 }
+
+/// Opt-in end-to-end ingestion measurements, separate from ordinary correctness checks. The
+/// existing snapshot baselines measure projections out of RoomInfo; this measures cache events
+/// going into RoomInfo, including production receipt hydration and lock acquisition.
+#[tokio::test]
+#[ignore = "opt-in ingestion measurements; run serially with --nocapture"]
+async fn ordered_cache_ingestion_baseline() {
+    use matrix_sdk::SessionMeta;
+    use matrix_sdk::ruma::api::MatrixVersion;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let sync = json!({"next_batch":"ingestion-baseline","rooms":{"join":{"!timeline:example.org":{
+        "state":{"events":[
+            {"type":"m.room.create","state_key":"","event_id":"$create","sender":"@sender:example.org","origin_server_ts":1,"content":{"creator":"@sender:example.org","room_version":"10"}},
+            {"type":"m.room.member","state_key":"@sender:example.org","event_id":"$member","sender":"@sender:example.org","origin_server_ts":2,"content":{"membership":"join"}}
+        ]},"timeline":{"events":[],"limited":false}
+    }}}}).to_string();
+    let server = TestTask(tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut headers = Vec::new();
+            let mut buffer = [0; 4096];
+            while !headers.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let size = socket.read(&mut buffer).await.unwrap_or(0);
+                if size == 0 || headers.len() + size > 65536 {
+                    break;
+                }
+                headers.extend_from_slice(&buffer[..size]);
+            }
+            let body = if headers.starts_with(b"GET /_matrix/client/v3/sync?") {
+                sync.as_str()
+            } else {
+                "{}"
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    }));
+    let client = Client::builder()
+        .homeserver_url(url)
+        .server_versions([MatrixVersion::V1_11])
+        .with_threading_support(matrix_sdk::ThreadingSupport::Enabled { with_subscriptions: true })
+        .request_config(RequestConfig::new().retry_limit(0))
+        .build()
+        .await
+        .unwrap();
+    client
+        .restore_session(MatrixSession {
+            meta: SessionMeta {
+                user_id: user_id!("@sender:example.org").to_owned(),
+                device_id: "INGESTION_BASELINE".into(),
+            },
+            tokens: matrix_sdk::SessionTokens {
+                access_token: "synthetic-ingestion-token".into(),
+                refresh_token: None,
+            },
+        })
+        .await
+        .unwrap();
+    client.sync_once(SyncSettings::default()).await.unwrap();
+    let room = client.get_room(&"!timeline:example.org".try_into().unwrap()).unwrap();
+    let mut program = crate::tests::mock_store().await;
+    program.application.rooms.clear();
+    program.application.worker.client = client.clone();
+    let store = Arc::new(tokio::sync::Mutex::new(program));
+
+    for (case, history) in [("small", 100), ("medium", 5_000), ("large", 20_000)] {
+        let snapshot: Vec<_> = (0..history)
+            .map(|index| {
+                timeline(event(
+                    &format!("$history-{index}"),
+                    (history - index) as u64,
+                    "Synthetic ingestion baseline message",
+                ))
+            })
+            .collect();
+        project_cached_timeline(&room, &store, snapshot.clone()).await;
+        let mut rebuild_us = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            project_cached_timeline(&room, &store, snapshot.clone()).await;
+            rebuild_us.push(started.elapsed().as_micros());
+        }
+        let mut append_us = Vec::new();
+        for batch in 0..5 {
+            let appended: Vec<_> = (0..10)
+                .map(|index| {
+                    timeline(event(
+                        &format!("$append-{case}-{batch}-{index}"),
+                        1,
+                        "New live message",
+                    ))
+                })
+                .collect();
+            let started = Instant::now();
+            assert!(append_cached_timeline(&room, &store, appended).await);
+            append_us.push(started.elapsed().as_micros());
+        }
+        rebuild_us.sort_unstable();
+        append_us.sort_unstable();
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room.room_id()).unwrap();
+        assert_eq!(info.timeline_positions.len(), history + 50);
+        assert_eq!(info.get_thread(None).unwrap().len(), history + 50);
+        println!(
+            "{}",
+            json!({"baseline":"ordered_cache_ingestion","profile":if cfg!(debug_assertions) {"debug"} else {"optimized"},
+            "case":case,"history_events":history,"append_batch_events":10,"samples":5,
+            "full_rebuild_us":rebuild_us,"full_rebuild_median_us":rebuild_us[2],
+            "append_us":append_us,"append_median_us":append_us[2],
+            "sdk_store":"in_memory","readers":0,"includes":"event hydration, model preparation or append, lock acquisition and install; excludes network and renderer"})
+        );
+    }
+    drop(store);
+    drop(client);
+    server.0.abort();
+}
