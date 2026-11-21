@@ -24,10 +24,9 @@ impl Fixture {
         std::fs::create_dir_all(base.join("ode")).unwrap();
         if accounts {
             let source = format!(
-                "default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.net'\nurl = 'https://matrix.example.net/subpath'\n[dirs]\ncache = {:?}\ndata = {:?}\nlogs = {:?}\ndownloads = {:?}\n",
+                "default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.net'\nurl = 'https://matrix.example.net/subpath'\n[dirs]\ncache = {:?}\ndata = {:?}\ndownloads = {:?}\n",
                 base.join("cache").to_str().unwrap(),
                 base.join("data").to_str().unwrap(),
-                base.join("logs").to_str().unwrap(),
                 base.join("downloads").to_str().unwrap()
             );
             std::fs::write(base.join("ode/config.toml"), source).unwrap();
@@ -35,7 +34,12 @@ impl Fixture {
         Self { base }
     }
     fn cli(&self) -> Ode {
-        Ode::parse_from(["ode", "--login", "-C", self.base.to_str().unwrap()])
+        Ode::parse_from([
+            "ode",
+            "--login",
+            "-C",
+            self.base.join("ode").to_str().unwrap(),
+        ])
     }
     fn password_ui(&self) -> (TestApp, LoginUi) {
         let (app, ui) = self.ui();

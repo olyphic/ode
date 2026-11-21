@@ -9,14 +9,18 @@ fn form() -> (tempfile::TempDir, TestApp, LoginUi) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(directory.path().join("ode")).unwrap();
     let config = format!(
-        "[profiles.saved]\nuser_id='@alice:example.org'\nurl='http://127.0.0.1:9'\n[dirs]\ncache={:?}\ndata={:?}\nlogs={:?}\ndownloads={:?}\n",
+        "[profiles.saved]\nuser_id='@alice:example.org'\nurl='http://127.0.0.1:9'\n[dirs]\ncache={:?}\ndata={:?}\ndownloads={:?}\n",
         directory.path().join("cache").to_str().unwrap(),
         directory.path().join("data").to_str().unwrap(),
-        directory.path().join("logs").to_str().unwrap(),
         directory.path().join("downloads").to_str().unwrap(),
     );
     std::fs::write(directory.path().join("ode/config.toml"), config).unwrap();
-    let cli = Ode::parse_from(["ode", "--login", "-C", directory.path().to_str().unwrap()]);
+    let cli = Ode::parse_from([
+        "ode",
+        "--login",
+        "-C",
+        directory.path().join("ode").to_str().unwrap(),
+    ]);
     let app = TestApp::with_options(110, 40, appearance::options());
     let ui = LoginUi::build(&app, Accounts::load(&cli).unwrap());
     (directory, app, ui)

@@ -1,25 +1,21 @@
 //! Account discovery and metadata persistence for native sign-in.
 //!
-//! Reading the account picker never creates a configuration file. Only `save`, called after
-//! authentication, writes public account metadata; passwords and tokens do not belong here.
+//! Discovery is read-only. Successful authentication records last-used state and only writes
+//! configuration for a new public account identity; passwords and tokens do not belong here.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use matrix_sdk::ruma::OwnedUserId;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::cli::Ode;
-use crate::config::{
-    ApplicationSettings,
-    OdeConfig,
-    load_config_includes,
-    validate_profile_name,
-};
+use crate::config::{ApplicationSettings, ConfigLocation, OdeConfig, validate_profile_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -28,162 +24,87 @@ pub struct Account {
     pub homeserver: String,
 }
 
-/// Ordered configuration layers, from shared XDG settings to platform-specific overrides.
-#[derive(Clone, Debug)]
-pub struct ConfigLocation {
-    directories: Vec<PathBuf>,
+/// Public UI state, independent of configured defaults and encrypted credentials.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AccountState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used: Option<String>,
+    #[serde(default)]
+    removed_profiles: BTreeSet<String>,
 }
 
-impl ConfigLocation {
-    pub fn from_cli(cli: &Ode) -> Result<Self, String> {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| dirs::home_dir().map(|home| home.join(".config")));
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let native = dirs::config_dir();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let native = None;
-        Self::from_bases(cli.config_directory.clone(), xdg, native)
+impl AccountState {
+    fn read(location: &ConfigLocation) -> Result<Self, String> {
+        let path = location.state_path();
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            },
+            Err(error) => {
+                return Err(format!("Could not read account state {}: {error}", path.display()));
+            },
+        };
+        let state: Self = serde_json::from_str(&source)
+            .map_err(|error| format!("Could not read account state {}: {error}", path.display()))?;
+        for name in state.last_used.iter().chain(state.removed_profiles.iter()) {
+            check_profile(name)
+                .map_err(|error| format!("Invalid account state {}: {error}", path.display()))?;
+        }
+        Ok(state)
     }
 
-    fn from_bases(
-        explicit: Option<PathBuf>,
-        xdg: Option<PathBuf>,
-        native: Option<PathBuf>,
-    ) -> Result<Self, String> {
-        if let Some(base) = explicit {
-            return Ok(Self { directories: vec![base.join("ode")] });
-        }
-        let mut directories = Vec::new();
-        if let Some(base) = xdg {
-            directories.push(base.join("ode"));
-        }
-        if let Some(base) = native {
-            let directory = base.join("ode");
-            if !directories.contains(&directory) {
-                directories.push(directory);
-            }
-        }
-        if directories.is_empty() {
-            return Err("No configuration directory was found. Specify one with -C.".into());
-        }
-        Ok(Self { directories })
+    fn write(&self, location: &ConfigLocation) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        atomic_write(&location.state_path(), &bytes)
     }
 
-    fn file_in(directory: &Path) -> PathBuf {
-        let toml = directory.join("config.toml");
-        let json = directory.join("config.json");
-        if toml.is_file() || !json.is_file() {
-            toml
-        } else {
-            json
+    fn apply(&self, config: &mut OdeConfig) {
+        for name in &self.removed_profiles {
+            config.profiles.remove(name);
         }
-    }
-
-    /// Update the highest-priority existing file; create in XDG (or AppData on Windows).
-    fn path(&self) -> PathBuf {
-        self.directories
-            .iter()
-            .rev()
-            .map(|directory| Self::file_in(directory))
-            .find(|path| path.exists())
-            .unwrap_or_else(|| {
-                let index = if cfg!(target_os = "windows") {
-                    self.directories.len() - 1
-                } else {
-                    0
-                };
-                Self::file_in(&self.directories[index])
-            })
-    }
-
-    fn read(&self) -> Result<(OdeConfig, Option<String>), String> {
-        let mut config = OdeConfig::default();
-        let mut preferred = None;
-        for directory in &self.directories {
-            let Some((layer, selection, removed)) = Self::read_layer(directory)? else {
-                continue;
-            };
-            let selection = selection.or_else(|| layer.default_profile.clone());
-            config = layer.merge(config);
-            if selection.is_some() {
-                preferred = selection;
-            }
-            // Removal in a higher layer must also mask accounts inherited from lower layers.
-            for name in removed {
-                config.profiles.remove(&name);
-            }
-        }
+        // Explicit account removal also masks a default inherited from an untouched include.
         if config
             .default_profile
             .as_ref()
-            .is_some_and(|name| !config.profiles.contains_key(name))
+            .is_some_and(|name| self.removed_profiles.contains(name))
         {
             config.default_profile = None;
         }
-        preferred = preferred.filter(|name| config.profiles.contains_key(name));
-        for name in config.profiles.keys() {
-            check_profile(name)?;
-        }
-        Ok((config, preferred))
-    }
-
-    fn read_layer(directory: &Path) -> Result<Option<ConfigLayer>, String> {
-        let path = Self::file_in(directory);
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-        };
-        let (config, preferred, removed) =
-            if path.extension().is_some_and(|extension| extension == "json") {
-                let value: serde_json::Value = serde_json::from_str(&source)
-                    .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-                let preferred = value
-                    .get("opentui")
-                    .and_then(|value| value.get("default_profile"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned);
-                let removed: Vec<String> = value
-                    .get("opentui")
-                    .and_then(|value| value.get("removed_profiles"))
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                let config: OdeConfig = serde_json::from_value(value)
-                    .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-                (config, preferred, removed)
-            } else {
-                let config: OdeConfig = toml::from_str(&source)
-                    .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-                let value: toml::Value =
-                    toml::from_str(&source).map_err(|error| error.to_string())?;
-                let preferred = value
-                    .get("opentui")
-                    .and_then(|value| value.get("default_profile"))
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned);
-                let removed: Vec<String> = value
-                    .get("opentui")
-                    .and_then(|value| value.get("removed_profiles"))
-                    .and_then(toml::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(toml::Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                (config, preferred, removed)
-            };
-        let config = load_config_includes(config, directory);
-        Ok(Some((config, preferred, removed)))
     }
 }
 
-type ConfigLayer = (OdeConfig, Option<String>, Vec<String>);
+/// Serialize ode's account metadata/state edits across accounts and processes.
+/// The lock is only created for an actual save or removal, never for discovery.
+fn edit_lock(location: &ConfigLocation) -> Result<fs::File, String> {
+    let path = location.state_path().with_extension("lock");
+    let parent = path.parent().ok_or("Account state path has no parent directory.")?;
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory
+        .create(parent)
+        .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(|error| {
+        format!("Could not open account state lock {}: {error}", path.display())
+    })?;
+    file.lock()
+        .map_err(|error| format!("Could not lock account state {}: {error}", path.display()))?;
+    Ok(file)
+}
 
 type Identity = (OwnedUserId, Option<Url>);
 
@@ -207,7 +128,9 @@ impl Accounts {
     }
 
     fn at(location: ConfigLocation, requested: Option<&str>) -> Result<Self, String> {
-        let (config, preferred) = location.read()?;
+        let mut config = location.load()?.config;
+        let state = AccountState::read(&location)?;
+        state.apply(&mut config);
         let entries: Vec<_> = config
             .profiles
             .iter()
@@ -219,19 +142,25 @@ impl Accounts {
                 })
             })
             .collect();
-        let selected = requested
-            .map(str::to_owned)
-            .or(preferred)
-            .or(config.default_profile.clone())
-            .filter(|name| entries.iter().any(|entry| &entry.name == name))
-            .or_else(|| (entries.len() == 1).then(|| entries[0].name.clone()));
+        let exists = |name: &str| entries.iter().any(|entry| entry.name == name);
         if let Some(requested) = requested &&
-            !entries.iter().any(|entry| entry.name == requested)
+            !exists(requested)
         {
             return Err(format!(
                 "No configured account named {requested:?}. Open sign-in without -P to add it."
             ));
         }
+        if let Some(default) = &config.default_profile &&
+            !exists(default)
+        {
+            return Err(format!(
+                "Configured default_profile {default:?} does not name an available account."
+            ));
+        }
+        let selected = requested
+            .map(str::to_owned)
+            .or(config.default_profile.clone())
+            .or(state.last_used.filter(|name| exists(name)));
         Ok(Self {
             entries,
             selected,
@@ -366,32 +295,36 @@ impl Accounts {
     /// Encryption stores, device metadata, and included configuration files are preserved.
     pub fn remove(&mut self, profile: &str) -> Result<(), String> {
         check_profile(profile)?;
-        let (latest, preferred) = self.location.read()?;
+        let _lock = edit_lock(&self.location)?;
+        let mut latest = self.location.load()?.config;
+        let mut state = AccountState::read(&self.location)?;
+        state.apply(&mut latest);
         let expected = self.config.profiles.get(profile);
-        if latest.profiles.get(profile).map(|entry| (&entry.user_id, &entry.url)) !=
-            expected.map(|entry| (&entry.user_id, &entry.url))
+        if expected.is_none() ||
+            latest.profiles.get(profile).map(|entry| (&entry.user_id, &entry.url)) !=
+                expected.map(|entry| (&entry.user_id, &entry.url))
         {
             return Err("This account changed while removal was in progress. Reopen accounts and try again.".into());
         }
-        let replacement = preferred
-            .filter(|name| name != profile && latest.profiles.contains_key(name))
-            .or_else(|| latest.default_profile.clone().filter(|name| name != profile))
-            .or_else(|| {
-                latest
-                    .profiles
-                    .iter()
-                    .find(|(name, entry)| name.as_str() != profile && entry.user_id.is_some())
-                    .map(|(name, _)| name.clone())
-            });
-        let path = self.location.path();
-        let source = fs::read_to_string(&path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-        let output = if path.extension().is_some_and(|extension| extension == "json") {
-            remove_json(&source, profile, replacement.as_deref())?
-        } else {
-            remove_toml(&source, profile, replacement.as_deref())?
+        let path = self.location.write_path();
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
         };
-        atomic_write(&path, output.as_bytes())?;
+        let output = if path.extension().is_some_and(|extension| extension == "json") {
+            remove_json(&source, profile)?
+        } else {
+            remove_toml(&source, profile)?
+        };
+        if output != source {
+            atomic_write(&path, output.as_bytes())?;
+        }
+        state.removed_profiles.insert(profile.to_owned());
+        if state.last_used.as_deref() == Some(profile) {
+            state.last_used = None;
+        }
+        state.write(&self.location)?;
         let drafts = self.drafts.clone();
         drafts.borrow_mut().remove(profile);
         *self = Self::at(self.location.clone(), None)?;
@@ -404,8 +337,10 @@ impl Accounts {
         let identity = parse_identity(user_id, homeserver)?;
         let profile = self.profile_name(profile, user_id, homeserver)?;
         self.check_identity(&profile, &identity)?;
+        let _lock = edit_lock(&self.location)?;
         // Reload before editing so changes made by the user while signing in are preserved.
-        let (latest, _) = self.location.read()?;
+        let latest = self.location.load()?.config;
+        let mut state = AccountState::read(&self.location)?;
         if let Some(existing) = latest.profiles.get(&profile) &&
             (existing.user_id.as_ref() != Some(&identity.0) || existing.url != identity.1)
         {
@@ -413,18 +348,25 @@ impl Accounts {
                 "Profile {profile:?} changed while signing in. Choose a new profile name."
             ));
         }
-        let path = self.location.path();
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-        };
-        let output = if path.extension().is_some_and(|extension| extension == "json") {
-            update_json(&source, &profile, &identity)?
-        } else {
-            update_toml(&source, &profile, &identity)?
-        };
-        atomic_write(&path, output.as_bytes())?;
+        // An existing identity needs no config write, including profiles supplied by includes.
+        // Restoring or switching only updates remembered state, never the configured default.
+        if !latest.profiles.contains_key(&profile) {
+            let path = self.location.write_path();
+            let source = match fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+            };
+            let output = if path.extension().is_some_and(|extension| extension == "json") {
+                update_json(&source, &profile, &identity)?
+            } else {
+                update_toml(&source, &profile, &identity)?
+            };
+            atomic_write(&path, output.as_bytes())?;
+        }
+        state.last_used = Some(profile.clone());
+        state.removed_profiles.remove(&profile);
+        state.write(&self.location)?;
         let drafts = self.drafts.clone();
         *self = Self::at(self.location.clone(), Some(&profile))?;
         self.drafts = drafts;
@@ -503,25 +445,13 @@ fn has_account_data(settings: &ApplicationSettings) -> bool {
 
 fn update_toml(source: &str, profile: &str, identity: &Identity) -> Result<String, String> {
     use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
-    fn set_string(item: &mut Item, text: &str) {
-        if item.as_str() == Some(text) {
-            return;
-        }
-        let decor = item.as_value().map(|value| value.decor().clone());
-        *item = value(text);
-        if let Some(decor) = decor {
-            *item.as_value_mut().unwrap().decor_mut() = decor;
-        }
-    }
     let mut document: DocumentMut =
         source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
-    for key in ["profiles", "opentui"] {
-        if document.get(key).is_none() {
-            document[key] = Item::Table(Table::new());
-        }
-        if !document[key].is_table_like() {
-            return Err(format!("Configuration {key:?} must be a table."));
-        }
+    if document.get("profiles").is_none() {
+        document["profiles"] = Item::Table(Table::new());
+    }
+    if !document["profiles"].is_table_like() {
+        return Err("Configuration profiles must be a table.".into());
     }
     if document["profiles"].get(profile).is_none() {
         document["profiles"][profile] = if document["profiles"].is_inline_table() {
@@ -537,11 +467,6 @@ fn update_toml(source: &str, profile: &str, identity: &Identity) -> Result<Strin
     if !document["profiles"][profile].is_table_like() {
         return Err(format!("Profile {profile:?} must be a table."));
     }
-    if let Some(removed) = document["opentui"]["removed_profiles"].as_array_mut() {
-        removed.retain(|value| value.as_str() != Some(profile));
-    }
-    set_string(&mut document["default_profile"], profile);
-    set_string(&mut document["opentui"]["default_profile"], profile);
     let output = document.to_string();
     let _: OdeConfig = toml::from_str(&output)
         .map_err(|error| format!("Updated configuration is invalid: {error}"))?;
@@ -556,11 +481,9 @@ fn update_json(source: &str, profile: &str, identity: &Identity) -> Result<Strin
         serde_json::from_str(source).map_err(|error| format!("Could not update JSON: {error}"))?
     };
     let root = document.as_object_mut().ok_or("Configuration must be a JSON object.")?;
-    for key in ["profiles", "opentui"] {
-        root.entry(key).or_insert_with(|| Value::Object(Map::new()));
-        if !root[key].is_object() {
-            return Err(format!("Configuration {key:?} must be an object."));
-        }
+    root.entry("profiles").or_insert_with(|| Value::Object(Map::new()));
+    if !root["profiles"].is_object() {
+        return Err("Configuration profiles must be an object.".into());
     }
     let profiles = root.get_mut("profiles").and_then(Value::as_object_mut).unwrap();
     if !profiles.contains_key(profile) {
@@ -571,19 +494,6 @@ fn update_json(source: &str, profile: &str, identity: &Identity) -> Result<Strin
         }
         profiles.insert(profile.to_owned(), Value::Object(entry));
     }
-    if let Some(removed) = root
-        .get_mut("opentui")
-        .and_then(|item| item.get_mut("removed_profiles"))
-        .and_then(Value::as_array_mut)
-    {
-        removed.retain(|value| value.as_str() != Some(profile));
-    }
-    root.insert("default_profile".into(), Value::String(profile.into()));
-    root.get_mut("opentui")
-        .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .insert("default_profile".into(), Value::String(profile.into()));
     let _: OdeConfig =
         serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
     serde_json::to_string_pretty(&document)
@@ -594,66 +504,38 @@ fn update_json(source: &str, profile: &str, identity: &Identity) -> Result<Strin
         .map_err(|error| error.to_string())
 }
 
-fn remove_toml(source: &str, profile: &str, replacement: Option<&str>) -> Result<String, String> {
-    use toml_edit::{DocumentMut, Item, Table, value};
+fn remove_toml(source: &str, profile: &str) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item};
     let mut document: DocumentMut =
         source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
     if let Some(profiles) = document.get_mut("profiles").and_then(Item::as_table_like_mut) {
         profiles.remove(profile);
     }
-    if document.get("opentui").is_none() {
-        document["opentui"] = Item::Table(Table::new());
-    }
-    if !document["opentui"].is_table_like() {
-        return Err("Configuration opentui must be a table.".into());
-    }
-    let mut removed = document
-        .get("opentui")
-        .and_then(|native| native.get("removed_profiles"))
-        .and_then(Item::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if !removed.iter().any(|name| name.as_str() == Some(profile)) {
-        removed.push(profile);
-    }
-    document["opentui"]["removed_profiles"] = value(removed);
-    if let Some(replacement) = replacement {
-        document["default_profile"] = value(replacement);
-        document["opentui"]["default_profile"] = value(replacement);
-    } else {
+    if document.get("default_profile").and_then(Item::as_str) == Some(profile) {
         document.remove("default_profile");
-        document["opentui"].as_table_like_mut().unwrap().remove("default_profile");
     }
     Ok(document.to_string())
 }
 
-fn remove_json(source: &str, profile: &str, replacement: Option<&str>) -> Result<String, String> {
+fn remove_json(source: &str, profile: &str) -> Result<String, String> {
     use serde_json::{Map, Value};
+    if source.trim().is_empty() {
+        return Ok(String::new());
+    }
     let mut document: Value =
         serde_json::from_str(source).map_err(|error| format!("Could not update JSON: {error}"))?;
     let root = document.as_object_mut().ok_or("Configuration must be a JSON object.")?;
     if let Some(profiles) = root.get_mut("profiles").and_then(Value::as_object_mut) {
         profiles.remove(profile);
     }
-    let native = root
-        .entry("opentui")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or("Configuration opentui must be an object.")?;
-    let removed = native
-        .entry("removed_profiles")
-        .or_insert_with(|| Value::Array(vec![]))
-        .as_array_mut()
-        .ok_or("Removed profiles must be an array.")?;
-    if !removed.iter().any(|name| name.as_str() == Some(profile)) {
-        removed.push(Value::String(profile.into()));
-    }
-    if let Some(replacement) = replacement {
-        native.insert("default_profile".into(), Value::String(replacement.into()));
-        root.insert("default_profile".into(), Value::String(replacement.into()));
-    } else {
-        native.remove("default_profile");
+    if root.get("default_profile").and_then(Value::as_str) == Some(profile) {
         root.remove("default_profile");
+    }
+    // Avoid reformatting a file that supplied neither this account nor its default.
+    let before: Map<String, Value> =
+        serde_json::from_str(source).map_err(|error| error.to_string())?;
+    if *root == before {
+        return Ok(source.to_owned());
     }
     serde_json::to_string_pretty(&document)
         .map(|mut output| {
@@ -704,6 +586,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use clap::Parser;
 
     use super::*;
@@ -725,17 +609,16 @@ mod tests {
             Self { base }
         }
         fn location(&self) -> ConfigLocation {
-            ConfigLocation { directories: vec![self.base.join("ode")] }
+            ConfigLocation::from_bases(Some(self.base.join("ode")), None, None).unwrap()
         }
         fn path(&self) -> PathBuf {
-            self.location().path()
+            self.location().write_path()
         }
         fn directories(&self) -> String {
             format!(
-                "[dirs]\ncache = {:?}\ndata = {:?}\nlogs = {:?}\ndownloads = {:?}\n",
+                "[dirs]\ncache = {:?}\ndata = {:?}\ndownloads = {:?}\n",
                 self.base.join("cache").to_str().unwrap(),
                 self.base.join("data").to_str().unwrap(),
-                self.base.join("logs").to_str().unwrap(),
                 self.base.join("downloads").to_str().unwrap()
             )
         }
@@ -755,7 +638,9 @@ mod tests {
             fs::create_dir_all(xdg.join("ode")).unwrap();
             fs::create_dir_all(native.join("ode")).unwrap();
             let location =
-                ConfigLocation::from_bases(None, Some(xdg.clone()), Some(native.clone())).unwrap();
+                ConfigLocation::from_bases(None, Some(xdg.clone()), Some(native.clone()))
+                    .unwrap()
+                    .with_state_path(self.base.join("state/account-state.json"));
             (location, xdg.join("ode").join("config.toml"), native.join("ode").join("config.toml"))
         }
     }
@@ -780,8 +665,6 @@ user_id = "@bob:example.org"
 [settings]
 request_timeout = 37
 typing_notice_send = true
-[opentui]
-default_profile = "alice"
 "#,
         )
         .unwrap();
@@ -815,7 +698,7 @@ typing_notice_send = false
                 .request_timeout,
             11
         );
-        assert_eq!(location.path(), native);
+        assert_eq!(location.write_path(), native);
     }
 
     #[test]
@@ -825,21 +708,21 @@ typing_notice_send = false
         for path in [&xdg, &native] {
             fs::write(path, "include = [\"options.toml\"]\n").unwrap();
         }
+        fs::write(xdg.with_file_name("options.toml"), "[settings]\nrequest_timeout = 19\n")
+            .unwrap();
         fs::write(
-            xdg.with_file_name("options.toml"),
-            "[settings]\nlog_level = \"warn\"\nrequest_timeout = 19\n",
+            native.with_file_name("options.toml"),
+            "[settings]\ntyping_notice_send = false\n",
         )
         .unwrap();
-        fs::write(native.with_file_name("options.toml"), "[settings]\nlog_level = \"error\"\n")
-            .unwrap();
-        let (config, _) = location.read().unwrap();
+        let config = location.load().unwrap().config;
         let settings = config.settings.unwrap().values();
-        assert_eq!(settings.log_level, "error");
+        assert!(!settings.typing_notice_send);
         assert_eq!(settings.request_timeout, 19);
     }
 
     #[test]
-    fn account_saves_update_only_highest_existing_layer_and_preserve_comments() {
+    fn restoring_inherited_account_leaves_every_config_layer_unchanged() {
         let fixture = Fixture::new();
         let (location, xdg, native) = fixture.layers();
         let lower = "# portable account\n[profiles.alice]\nuser_id = \"@alice:example.org\"\n";
@@ -852,7 +735,7 @@ typing_notice_send = false
         let saved = fs::read_to_string(&native).unwrap();
         assert!(saved.contains("# machine options"));
         assert!(saved.contains("request_timeout = 17"));
-        assert!(saved.contains("@alice:example.org"));
+        assert_eq!(saved, upper);
         assert_eq!(Accounts::at(location, None).unwrap().selected.as_deref(), Some("alice"));
     }
 
@@ -869,7 +752,11 @@ typing_notice_send = false
         assert_eq!(reloaded.entries.len(), 1);
         assert_eq!(reloaded.entries[0].name, "bob");
         assert_eq!(fs::read_to_string(&xdg).unwrap(), lower);
-        assert!(fs::read_to_string(&native).unwrap().contains("removed_profiles"));
+        assert!(
+            fs::read_to_string(location.state_path())
+                .unwrap()
+                .contains("removed_profiles")
+        );
         accounts.save("alice", "@alice:example.org", "").unwrap();
         assert_eq!(Accounts::at(location, None).unwrap().entries.len(), 2);
         assert_eq!(fs::read_to_string(&xdg).unwrap(), lower);
@@ -884,13 +771,13 @@ typing_notice_send = false
         } else {
             (&xdg, &native)
         };
-        assert_eq!(&location.path(), expected);
+        assert_eq!(&location.write_path(), expected);
         assert!(!xdg.exists() && !native.exists());
         let mut accounts = Accounts::at(location.clone(), None).unwrap();
         accounts.save("alice", "@alice:example.org", "").unwrap();
         assert!(expected.exists());
         assert!(!untouched.exists());
-        assert_eq!(&location.path(), expected);
+        assert_eq!(&location.write_path(), expected);
     }
 
     #[test]
@@ -902,7 +789,7 @@ typing_notice_send = false
         accounts.save("alice", "@alice:example.org", "").unwrap();
         assert!(xdg.exists());
         assert!(!native.exists());
-        assert_eq!(location.path(), xdg);
+        assert_eq!(location.write_path(), xdg);
     }
 
     #[test]
@@ -926,7 +813,7 @@ typing_notice_send = false
         let mut accounts = Accounts::at(location.clone(), None).unwrap();
         accounts.save("alice", "@alice:example.org", "").unwrap();
         assert!(!xdg.exists());
-        assert_eq!(location.path(), native);
+        assert_eq!(location.write_path(), native);
         assert!(fs::read_to_string(&native).unwrap().contains("# existing native config"));
     }
 
@@ -942,7 +829,7 @@ typing_notice_send = false
             Some(fixture.base.join("native")),
         )
         .unwrap();
-        assert_eq!(location.directories, vec![fixture.base.join("ode")]);
+        assert_eq!(location.paths(), vec![fixture.base.join("config.toml")]);
         assert!(Accounts::at(location, None).unwrap().entries.is_empty());
     }
 
@@ -952,7 +839,7 @@ typing_notice_send = false
         let (location, xdg, native) = fixture.layers();
         fs::write(&xdg, "[profiles.alice]\nuser_id = \"@alice:example.org\"\n").unwrap();
         fs::write(&native, "invalid = [").unwrap();
-        let error = location.read().err().expect("invalid native file must fail");
+        let error = location.load().err().expect("invalid native file must fail");
         assert!(error.contains(native.to_str().unwrap()));
         assert_eq!(fs::read_to_string(&native).unwrap(), "invalid = [");
     }
@@ -967,16 +854,16 @@ typing_notice_send = false
             "[profiles.alice]\nuser_id = \"@alice:example.org\"\n[settings]\nrequest_timeout = 7\n",
         )
         .unwrap();
-        fs::write(&json, r#"{"settings":{"request_timeout":13},"custom":"preserve"}"#).unwrap();
+        fs::write(&json, r#"{"settings":{"request_timeout":13}}"#).unwrap();
         let mut accounts = Accounts::at(location.clone(), None).unwrap();
         assert_eq!(accounts.config.settings.clone().unwrap().values().request_timeout, 13);
         accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert_eq!(location.path(), json);
+        assert_eq!(location.write_path(), json);
         assert!(!native.exists());
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert_eq!(saved["custom"], "preserve");
-        assert_eq!(saved["profiles"]["alice"]["user_id"], "@alice:example.org");
+        assert_eq!(saved["settings"]["request_timeout"], 13);
+        assert!(saved.get("profiles").is_none());
     }
 
     #[test]
@@ -988,7 +875,7 @@ typing_notice_send = false
             Some(fixture.base.clone()),
         )
         .unwrap();
-        assert_eq!(same.directories.len(), 1);
+        assert_eq!(same.paths().len(), 1);
         assert!(ConfigLocation::from_bases(None, None, None).is_err());
     }
 
@@ -1002,7 +889,7 @@ typing_notice_send = false
         fs::write(legacy.join("config.toml"), original).unwrap();
         let cli = Ode::try_parse_from(["ode", "-C", fixture.base.to_str().unwrap()]).unwrap();
         let location = ConfigLocation::from_cli(&cli).unwrap();
-        assert_eq!(location.path().parent().unwrap(), fixture.base.join("ode"));
+        assert_eq!(location.write_path().parent().unwrap(), fixture.base);
         let accounts = Accounts::load(&cli).unwrap();
         assert!(accounts.entries.is_empty());
         assert_eq!(fs::read_to_string(legacy.join("config.toml")).unwrap(), original);
@@ -1073,7 +960,7 @@ typing_notice_send = false
     #[test]
     fn saving_preserves_toml_comments_includes_other_profiles_and_options() {
         let fixture = Fixture::new();
-        fixture.write("# Personal configuration\ninclude = ['included.toml'] # Keep this include\n[settings]\nlog_level = 'warn' # Keep this option\n[profiles.work]\nuser_id = '@alice:example.org'\n");
+        fixture.write("# Personal configuration\ninclude = ['included.toml'] # Keep this include\n[settings]\nrequest_timeout = 23 # Keep this option\n[profiles.work]\nuser_id = '@alice:example.org'\n");
         let included = "# Managed elsewhere\ndefault_profile = 'work'\n[profiles.second]\nuser_id = '@bob:example.org'\n";
         fs::write(fixture.base.join("ode/included.toml"), included).unwrap();
         let mut accounts = fixture.accounts();
@@ -1091,18 +978,18 @@ typing_notice_send = false
         let output = fs::read_to_string(fixture.path()).unwrap();
         assert!(output.contains("# Personal configuration"));
         assert!(output.contains("include = ['included.toml'] # Keep this include"));
-        assert!(output.contains("log_level = 'warn' # Keep this option"));
+        assert!(output.contains("request_timeout = 23 # Keep this option"));
         assert_eq!(fs::read_to_string(fixture.base.join("ode/included.toml")).unwrap(), included);
         let reloaded = fixture.accounts();
         assert_eq!(reloaded.entries.len(), 3);
-        assert_eq!(reloaded.selected.as_deref(), Some("new-account"));
+        assert_eq!(reloaded.selected.as_deref(), Some("work"));
         assert_eq!(reloaded.settings("work").unwrap().user_id.as_str(), "@alice:example.org");
         assert!(!output.contains("password"));
         assert!(!output.contains("access_token"));
     }
 
     #[test]
-    fn saved_account_switching_changes_preference_only_on_save_and_keeps_other_accounts() {
+    fn saved_account_switching_updates_state_without_changing_configured_default() {
         let fixture = Fixture::new();
         fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
         let mut accounts = fixture.accounts();
@@ -1112,17 +999,22 @@ typing_notice_send = false
         assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
         accounts.save("second", "@bob:example.org", "").unwrap();
         let reloaded = fixture.accounts();
-        assert_eq!(reloaded.selected.as_deref(), Some("second"));
+        assert_eq!(reloaded.selected.as_deref(), Some("first"));
+        assert_eq!(
+            AccountState::read(&fixture.location()).unwrap().last_used.as_deref(),
+            Some("second")
+        );
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), before);
         assert_eq!(reloaded.entries.len(), 2);
         assert!(reloaded.entries.iter().any(|entry| entry.name == "first"));
     }
 
     #[test]
-    fn saving_json_keeps_unknown_options_includes_and_existing_profile_settings() {
+    fn saving_json_keeps_includes_and_existing_profile_settings() {
         let fixture = Fixture::new();
         let source = serde_json::json!({
-            "include": [], "custom_option": {"keep": true}, "profiles": {
-                "first": {"user_id": "@alice:example.org", "settings": {"log_level": "warn"}}
+            "include": [], "profiles": {
+                "first": {"user_id": "@alice:example.org", "settings": {"request_timeout": 17}}
             }
         });
         fs::write(
@@ -1137,7 +1029,6 @@ typing_notice_send = false
         assert!(!fixture.base.join("ode/config.toml").exists());
         let output: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
-        assert_eq!(output["custom_option"], source["custom_option"]);
         assert_eq!(output["include"], source["include"]);
         assert_eq!(output["profiles"]["first"], source["profiles"]["first"]);
         assert_eq!(fixture.accounts().entries.len(), 2);
@@ -1222,13 +1113,13 @@ typing_notice_send = false
     #[test]
     fn account_settings_keep_profile_paths_and_option_merges() {
         let fixture = Fixture::new();
-        fixture.write("[settings]\nlog_level = 'error'\n[profiles.work]\nuser_id = '@alice:example.org'\n[profiles.work.settings]\nlog_level = 'warn'\n");
+        fixture.write("[settings]\nrequest_timeout = 31\n[profiles.work]\nuser_id = '@alice:example.org'\n[profiles.work.settings]\nrequest_timeout = 17\n");
         let native = fixture.accounts().settings("work").unwrap();
         assert!(native.sqlite_dir.ends_with("profiles/work/sqlite"));
         assert!(native.sqlite_cache_dir.ends_with("profiles/work/sqlite"));
         assert_ne!(native.sqlite_dir, native.sqlite_cache_dir);
         assert!(native.session_json.ends_with("profiles/work/session.json"));
-        assert_eq!(native.tunables.log_level, "warn");
+        assert_eq!(native.tunables.request_timeout, 17);
     }
 
     #[test]
@@ -1281,7 +1172,7 @@ typing_notice_send = false
     #[test]
     fn removing_root_metadata_preserves_comments_other_accounts_and_encryption_data() {
         let fixture = Fixture::new();
-        fixture.write("# Keep this note\ndefault_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.net'\n[opentui]\ncustom_option = 'keep'\n");
+        fixture.write("# Keep this note\ndefault_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.net'\n");
         let mut accounts = fixture.accounts();
         let settings = accounts.settings("first").unwrap();
         fs::create_dir_all(&settings.sqlite_dir).unwrap();
@@ -1290,20 +1181,19 @@ typing_notice_send = false
         fs::write(&settings.device_json, b"preserved-device").unwrap();
         accounts.remove("first").unwrap();
         assert_eq!(accounts.entries.len(), 1);
-        assert_eq!(accounts.selected.as_deref(), Some("second"));
+        assert!(accounts.selected.is_none());
         assert_eq!(fs::read(settings.sqlite_dir.join("crypto-marker")).unwrap(), b"preserved");
         assert_eq!(fs::read(&settings.device_json).unwrap(), b"preserved-device");
         let output = fs::read_to_string(fixture.path()).unwrap();
         assert!(output.contains("# Keep this note"));
-        assert!(output.contains("custom_option = 'keep'"));
         assert!(!output.contains("[profiles.first]"));
         assert_eq!(fixture.accounts().entries[0].name, "second");
     }
 
     #[test]
-    fn removing_included_account_uses_native_tombstone_and_preserves_include_source() {
+    fn removing_included_account_masks_in_state_and_preserves_include_source() {
         let fixture = Fixture::new();
-        let included = "# Shared configuration\n[profiles.team]\nuser_id = '@alice:example.org'\n[profiles.team.settings]\nlog_level = 'warn'\n";
+        let included = "# Shared configuration\n[profiles.team]\nuser_id = '@alice:example.org'\n[profiles.team.settings]\nrequest_timeout = 17\n";
         fs::write(fixture.base.join("ode/team.toml"), included).unwrap();
         fixture.write("include = ['team.toml'] # Keep include\ndefault_profile = 'team'\n[profiles.personal]\nuser_id = '@bob:example.net'\n");
         let mut accounts = fixture.accounts();
@@ -1312,25 +1202,232 @@ typing_notice_send = false
         assert_eq!(fs::read_to_string(fixture.base.join("ode/team.toml")).unwrap(), included);
         let output = fs::read_to_string(fixture.path()).unwrap();
         assert!(output.contains("include = ['team.toml'] # Keep include"));
-        assert!(output.contains("removed_profiles"));
+        assert!(!output.contains("removed_profiles"));
+        assert!(
+            AccountState::read(&fixture.location())
+                .unwrap()
+                .removed_profiles
+                .contains("team")
+        );
         assert_eq!(fixture.accounts().entries.len(), 1);
         assert!(fixture.accounts().settings("team").is_err());
-        assert_eq!(fixture.accounts().selected.as_deref(), Some("personal"));
+        assert!(fixture.accounts().selected.is_none());
     }
 
     #[test]
-    fn removing_last_json_account_preserves_unknown_fields_and_clears_default() {
+    fn removing_last_json_account_preserves_settings_and_clears_default() {
         let fixture = Fixture::new();
         let path = fixture.base.join("ode/config.json");
-        fs::write(&path, r#"{"default_profile":"first","profiles":{"first":{"user_id":"@alice:example.org"}},"opentui":{"custom":42},"future":{"keep":true}}"#).unwrap();
+        fs::write(&path, r#"{"default_profile":"first","profiles":{"first":{"user_id":"@alice:example.org"}},"settings":{"request_timeout":19}}"#).unwrap();
         let mut accounts = fixture.accounts();
         accounts.remove("first").unwrap();
         let output: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert!(output.get("default_profile").is_none());
-        assert_eq!(output["opentui"]["custom"], 42);
-        assert_eq!(output["future"]["keep"], true);
+        assert_eq!(output["settings"]["request_timeout"], 19);
         assert!(fixture.accounts().entries.is_empty());
         assert!(fixture.accounts().selected.is_none());
+    }
+    #[test]
+    fn selection_precedence_is_explicit_then_configured_then_remembered_then_picker() {
+        let fixture = Fixture::new();
+        fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
+        let location = fixture.location();
+        AccountState {
+            last_used: Some("second".into()),
+            ..AccountState::default()
+        }
+        .write(&location)
+        .unwrap();
+        assert_eq!(
+            Accounts::at(location.clone(), Some("second")).unwrap().selected.as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            Accounts::at(location.clone(), None).unwrap().selected.as_deref(),
+            Some("first")
+        );
+        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
+        assert_eq!(
+            Accounts::at(location.clone(), None).unwrap().selected.as_deref(),
+            Some("second")
+        );
+        fs::remove_file(location.state_path()).unwrap();
+        assert!(Accounts::at(location.clone(), None).unwrap().selected.is_none());
+        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
+        assert!(
+            Accounts::at(location, None).unwrap().selected.is_none(),
+            "a single account still uses the picker without a preference"
+        );
+    }
+
+    #[test]
+    fn explicit_profile_override_and_restore_do_not_rewrite_default_or_profile_metadata() {
+        let fixture = Fixture::new();
+        fixture.write("# Stay on first at startup\ndefault_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
+        let before = fs::read(fixture.path()).unwrap();
+        let mut accounts = Accounts::at(fixture.location(), Some("second")).unwrap();
+        assert_eq!(accounts.selected.as_deref(), Some("second"));
+        for _ in 0..2 {
+            accounts.save("second", "@bob:example.org", "").unwrap();
+            assert_eq!(fs::read(fixture.path()).unwrap(), before);
+        }
+        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
+        assert_eq!(
+            AccountState::read(&fixture.location()).unwrap().last_used.as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn missing_requested_and_configured_accounts_error_but_stale_state_uses_picker() {
+        let fixture = Fixture::new();
+        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
+        let location = fixture.location();
+        assert!(
+            Accounts::at(location.clone(), Some("missing"))
+                .err()
+                .unwrap()
+                .contains("missing")
+        );
+        AccountState {
+            last_used: Some("missing".into()),
+            ..AccountState::default()
+        }
+        .write(&location)
+        .unwrap();
+        assert!(Accounts::at(location.clone(), None).unwrap().selected.is_none());
+        fixture.write(
+            "default_profile = 'missing'\n[profiles.first]\nuser_id = '@alice:example.org'\n",
+        );
+        assert!(Accounts::at(location, None).err().unwrap().contains("default_profile"));
+    }
+
+    #[test]
+    fn missing_state_is_read_only_and_malformed_or_unknown_state_is_reported() {
+        let fixture = Fixture::new();
+        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
+        let location = fixture.location();
+        assert!(!location.state_path().exists());
+        assert!(Accounts::at(location.clone(), None).is_ok());
+        assert!(!location.state_path().exists());
+        assert!(!location.state_path().with_extension("lock").exists());
+        let config = fs::read(fixture.path()).unwrap();
+        for source in [
+            "{",
+            r#"{"last_used":false}"#,
+            r#"{"unexpected":true}"#,
+            r#"{"last_used":"../escape"}"#,
+        ] {
+            fs::write(location.state_path(), source).unwrap();
+            let error = Accounts::at(location.clone(), None).err().unwrap();
+            assert!(error.contains(location.state_path().to_str().unwrap()), "{error}");
+            assert_eq!(fs::read_to_string(location.state_path()).unwrap(), source);
+            assert_eq!(fs::read(fixture.path()).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn new_account_writes_public_identity_and_state_without_a_default() {
+        let fixture = Fixture::new();
+        let mut accounts = fixture.accounts();
+        accounts
+            .save("first", "@alice:example.org", "https://matrix.example.org")
+            .unwrap();
+        let source = fs::read_to_string(fixture.path()).unwrap();
+        assert!(source.contains("@alice:example.org"));
+        assert!(!source.contains("default_profile"));
+        let state: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.location().state_path()).unwrap()).unwrap();
+        assert_eq!(state["last_used"], "first");
+        assert_eq!(state.as_object().unwrap().len(), 2);
+        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(fixture.location().state_path()).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(
+            fs::read_dir(fixture.base.join("ode"))
+                .unwrap()
+                .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        );
+    }
+
+    #[test]
+    fn removing_an_inherited_default_masks_it_without_rewriting_shared_source() {
+        let fixture = Fixture::new();
+        let included =
+            "default_profile = 'team'\n[profiles.team]\nuser_id = '@alice:example.org'\n";
+        fs::write(fixture.base.join("ode/team.toml"), included).unwrap();
+        fixture
+            .write("include = ['team.toml']\n[profiles.personal]\nuser_id = '@bob:example.org'\n");
+        let before = fs::read(fixture.path()).unwrap();
+        let mut accounts = fixture.accounts();
+        assert_eq!(accounts.selected.as_deref(), Some("team"));
+        accounts.remove("team").unwrap();
+        assert!(accounts.selected.is_none());
+        assert!(Accounts::at(fixture.location(), Some("team")).is_err());
+        assert_eq!(fs::read(fixture.path()).unwrap(), before);
+        assert_eq!(fs::read_to_string(fixture.base.join("ode/team.toml")).unwrap(), included);
+        assert!(fixture.accounts().config.default_profile.is_none());
+    }
+
+    #[test]
+    fn removing_another_account_preserves_default_and_remembered_selection() {
+        let fixture = Fixture::new();
+        fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
+        let mut accounts = fixture.accounts();
+        accounts.save("first", "@alice:example.org", "").unwrap();
+        accounts.remove("second").unwrap();
+        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
+        assert_eq!(fixture.accounts().config.default_profile.as_deref(), Some("first"));
+        let state = AccountState::read(&fixture.location()).unwrap();
+        assert_eq!(state.last_used.as_deref(), Some("first"));
+        assert!(state.removed_profiles.contains("second"));
+    }
+
+    #[test]
+    fn explicit_config_scopes_do_not_share_account_state() {
+        let first = Fixture::new();
+        let second = Fixture::new();
+        for fixture in [&first, &second] {
+            fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
+        }
+        first.accounts().save("first", "@alice:example.org", "").unwrap();
+        let path = second.path();
+        let cli = Ode::parse_from(["ode", "--config", path.to_str().unwrap()]);
+        let accounts = Accounts::load(&cli).unwrap();
+        assert!(accounts.selected.is_none());
+        assert_ne!(first.location().state_path(), second.location().state_path());
+        assert!(!second.location().state_path().exists());
+    }
+
+    #[test]
+    fn concurrent_account_removals_preserve_both_masks() {
+        let fixture = Fixture::new();
+        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|profile| {
+                let location = fixture.location();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    let mut accounts = Accounts::at(location, None).unwrap();
+                    start.wait();
+                    accounts.remove(profile).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let state = AccountState::read(&fixture.location()).unwrap();
+        assert_eq!(state.removed_profiles, BTreeSet::from(["first".into(), "second".into()]));
+        assert!(fixture.accounts().entries.is_empty());
     }
 }
