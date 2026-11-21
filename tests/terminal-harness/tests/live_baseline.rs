@@ -239,6 +239,24 @@ fn painted_image(screen: &vt100::Screen) -> bool {
     })
 }
 
+fn scroll_until(
+    terminal: &mut Terminal,
+    key: &[u8],
+    description: &str,
+    predicate: impl Fn(&vt100::Screen) -> bool,
+) -> Result<()> {
+    // Home/End are editor keys, not message-navigation bindings. Drive actual conversation
+    // PageUp/PageDown actions and wait for painted evidence after each bounded step.
+    for _ in 0..32 {
+        if predicate(terminal.screen()) {
+            return Ok(());
+        }
+        terminal.send(key)?;
+        terminal.pump(Duration::from_millis(150))?;
+    }
+    terminal.require(predicate(terminal.screen()), description)
+}
+
 fn image_count(server: &MatrixFixture) -> usize {
     server
         .snapshot()
@@ -337,17 +355,46 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
         }
     }
     terminal.click(&room_name(0))?;
-    terminal.wait_text(&marker(0))?;
-    terminal.send(b"\x0b\x1b[H\x1b[5~")?;
-    terminal.wait_text("Load earlier messages")?;
+    terminal.wait_for(
+        Duration::from_secs(20),
+        "room zero's conversation settles before paging",
+        |screen| {
+            let text = screen.contents();
+            text.contains(&marker(0)) &&
+                !text.contains("Loading conversation") &&
+                painted_image(screen)
+        },
+    )?;
+    terminal.send(b"\x0b")?;
+    terminal.wait_text("Esc compose")?;
+    scroll_until(
+        &mut terminal,
+        b"\x1b[5~",
+        "the earlier-messages control becomes visible",
+        |screen| {
+            let text = screen.contents();
+            text.contains("Load earlier messages") && !text.contains("Loading conversation")
+        },
+    )?;
     terminal.click("Load earlier messages")?;
     wait_observed(&mut terminal, "history pagination reaches the fixture", || {
         server.snapshot().history_events_served > 0
     })?;
-    terminal.send(b"\x1b[H")?;
-    terminal.wait_text("Historical room 00")?;
-    terminal.send(b"\x1b[F\x1b")?;
-    terminal.wait_text(&marker(0))?;
+    scroll_until(&mut terminal, b"\x1b[5~", "older history is actually painted", |screen| {
+        screen.contents().contains("Historical room 00")
+    })?;
+    scroll_until(
+        &mut terminal,
+        b"\x1b[6~",
+        "the latest conversation and image return",
+        |screen| screen.contents().contains(&marker(0)) && painted_image(screen),
+    )?;
+    terminal.send(b"\x1b")?;
+    terminal.wait_for(
+        Duration::from_secs(10),
+        "Escape returns focus to the composer",
+        |screen| !screen.contents().contains("Esc compose"),
+    )?;
     let activity_ms = activity.elapsed().as_millis();
     let after_memory = process_metrics(terminal.process_id()?)?;
     let after_activity = idle(&mut terminal, &server, "idle_after_room_activity")?;
