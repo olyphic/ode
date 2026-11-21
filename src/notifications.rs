@@ -10,10 +10,22 @@ use matrix_sdk::notification_settings::{
     RoomNotificationMode,
 };
 use matrix_sdk::ruma::events::room::message::Relation;
-use matrix_sdk::ruma::events::{AnyMessageLikeEventContent, AnySyncTimelineEvent};
+use matrix_sdk::ruma::events::{
+    AnyMessageLikeEventContent,
+    AnySyncMessageLikeEvent,
+    AnySyncTimelineEvent,
+    Mentions,
+    SyncMessageLikeEvent,
+};
+use matrix_sdk::ruma::push::{
+    FlattenedJson,
+    PatternedPushRule,
+    PatternedPushRuleInit,
+    PushConditionRoomCtx,
+};
 use matrix_sdk::ruma::serde::Raw;
 
-use crate::config::NotifyVia;
+use crate::config::Notifications;
 use crate::prelude::*;
 
 const ODE_XDG_NAME: &str = match option_env!("ODE_XDG_NAME") {
@@ -44,9 +56,7 @@ pub async fn register_notifications(
     if !settings.tunables.notifications.enabled {
         return;
     }
-    let notify_via = settings.tunables.notifications.via;
-    let show_message = settings.tunables.notifications.show_message;
-    let sound_hint = settings.tunables.notifications.sound_hint.clone();
+    let notifications = settings.tunables.notifications.clone();
     let Some(startup_ts) = MilliSecondsSinceUnixEpoch::from_system_time(SystemTime::now()) else {
         return;
     };
@@ -55,7 +65,7 @@ pub async fn register_notifications(
     client
         .register_notification_handler(move |notification, room: MatrixRoom, client: Client| {
             let store = store.upgrade();
-            let sound_hint = sound_hint.clone();
+            let notifications = notifications.clone();
             async move {
                 let Some(store) = store else {
                     return;
@@ -73,8 +83,8 @@ pub async fn register_notifications(
                 let room_id = room.room_id().to_owned();
                 match notification.event {
                     RawAnySyncOrStrippedTimelineEvent::Sync(e) => {
-                        match parse_full_notification(e, room, show_message, &store).await {
-                            Ok((summary, body, server_ts)) => {
+                        match parse_full_notification(e.clone(), room, &store).await {
+                            Ok((summary, body, server_ts, mentions)) => {
                                 if server_ts < startup_ts {
                                     return;
                                 }
@@ -83,19 +93,21 @@ pub async fn register_notifications(
                                     return;
                                 };
 
-                                if is_missing_mention(&body, mode, &client) {
+                                if is_missing_mention(
+                                    &e,
+                                    &mentions,
+                                    mode,
+                                    &client,
+                                    &server_settings,
+                                    &room_id,
+                                )
+                                .await
+                                {
                                     return;
                                 }
 
-                                send_notification(
-                                    &notify_via,
-                                    &summary,
-                                    &body,
-                                    room_id,
-                                    &store,
-                                    sound_hint.as_deref(),
-                                )
-                                .await;
+                                send_notification(&notifications, &summary, &body, room_id, &store)
+                                    .await;
                             },
                             Err(err) => {
                                 tracing::error!("Failed to extract notification data: {err}")
@@ -113,23 +125,22 @@ pub async fn register_notifications(
 }
 
 async fn send_notification(
-    via: &NotifyVia,
+    settings: &Notifications,
     summary: &str,
     body: &str,
     room_id: OwnedRoomId,
     store: &AsyncProgramStore,
-    sound_hint: Option<&str>,
 ) {
     #[cfg(feature = "desktop")]
-    if via.desktop {
-        send_notification_desktop(summary, body, room_id, store, sound_hint).await;
+    if settings.via.desktop {
+        send_notification_desktop(settings, summary, body, room_id, store).await;
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = (summary, body, ODE_XDG_NAME);
+        let _ = (summary, body, room_id, ODE_XDG_NAME);
     }
 
-    if via.bell {
+    if settings.via.bell {
         send_notification_bell(store).await;
     }
 }
@@ -142,27 +153,13 @@ async fn send_notification_bell(store: &AsyncProgramStore) {
 #[cfg(feature = "desktop")]
 #[cfg_attr(target_os = "macos", allow(unused_variables))]
 async fn send_notification_desktop(
+    settings: &Notifications,
     summary: &str,
     body: &str,
     room_id: OwnedRoomId,
     _store: &AsyncProgramStore,
-    sound_hint: Option<&str>,
 ) {
-    let mut desktop_notification = notify_rust::Notification::new();
-    desktop_notification
-        .summary(summary)
-        .appname(ODE_XDG_NAME)
-        .icon(ODE_XDG_NAME)
-        .action("default", "default");
-
-    if let Some(sound_hint) = sound_hint {
-        desktop_notification.sound_name(sound_hint);
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    desktop_notification.urgency(notify_rust::Urgency::Normal);
-
-    desktop_notification.body(body);
+    let desktop_notification = desktop_notification(settings, summary, body);
 
     #[cfg(all(unix, not(target_os = "macos")))]
     let res = desktop_notification.show_async().await;
@@ -183,6 +180,33 @@ async fn send_notification_desktop(
                 .push(NotificationHandle(Some(handle)));
         },
     }
+}
+
+#[cfg(feature = "desktop")]
+fn desktop_notification(
+    settings: &Notifications,
+    summary: &str,
+    body: &str,
+) -> notify_rust::Notification {
+    let mut desktop_notification = notify_rust::Notification::new();
+    desktop_notification
+        .summary(summary)
+        .appname(ODE_XDG_NAME)
+        .icon(ODE_XDG_NAME)
+        .action("default", "default");
+
+    if let Some(sound_hint) = &settings.sound_hint {
+        desktop_notification.sound_name(sound_hint);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    desktop_notification.urgency(notify_rust::Urgency::Normal);
+
+    if settings.show_message {
+        desktop_notification.body(body);
+    }
+
+    desktop_notification
 }
 
 async fn global_or_room_mode(
@@ -206,15 +230,48 @@ async fn global_or_room_mode(
         .await
 }
 
-fn is_missing_mention(body: &str, mode: RoomNotificationMode, client: &Client) -> bool {
-    if mode == RoomNotificationMode::MentionsAndKeywordsOnly {
-        let mentioned = match client.user_id() {
-            Some(user_id) => body.contains(user_id.localpart()),
-            _ => false,
-        };
-        return !mentioned;
+async fn is_missing_mention(
+    event: &Raw<AnySyncTimelineEvent>,
+    mentions: &Mentions,
+    mode: RoomNotificationMode,
+    client: &Client,
+    settings: &NotificationSettings,
+    room_id: &RoomId,
+) -> bool {
+    if mode != RoomNotificationMode::MentionsAndKeywordsOnly || mentions.room {
+        return false;
     }
-    false
+    let Some(user_id) = client.user_id() else {
+        return true;
+    };
+    if mentions.user_ids.contains(user_id) {
+        return false;
+    }
+
+    // Match the original content.body, without sender labels, truncation or thread prefixes.
+    // Ruma supplies Matrix's case-insensitive word/glob matching for content rules.
+    let event = FlattenedJson::from_raw(event);
+    // Only content.body is evaluated here, so member counts and power levels are unused.
+    let context = PushConditionRoomCtx::new(
+        room_id.to_owned(),
+        0u8.into(),
+        user_id.to_owned(),
+        String::new(),
+    );
+    for keyword in settings.enabled_keywords().await {
+        let rule: PatternedPushRule = PatternedPushRuleInit {
+            actions: Vec::new(),
+            default: false,
+            enabled: true,
+            rule_id: keyword.clone(),
+            pattern: keyword,
+        }
+        .into();
+        if rule.applies_to("content.body", &event, &context) {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_open(locked: &mut ProgramStore, room_id: &RoomId) -> bool {
@@ -240,9 +297,8 @@ async fn is_visible_room(store: &AsyncProgramStore, room_id: &RoomId) -> bool {
 pub async fn parse_full_notification(
     event: Raw<AnySyncTimelineEvent>,
     room: MatrixRoom,
-    show_body: bool,
     store: &AsyncProgramStore,
-) -> OdeResult<(String, Option<String>, MilliSecondsSinceUnixEpoch)> {
+) -> OdeResult<(String, Option<String>, MilliSecondsSinceUnixEpoch, Mentions)> {
     let event = event.deserialize().map_err(OdeError::from)?;
 
     let server_ts = event.origin_server_ts();
@@ -270,13 +326,17 @@ pub async fn parse_full_notification(
         sender_name.to_string()
     };
 
-    let body = if show_body {
-        event_notification_body(&event, &sender_name).map(truncate)
+    let body = event_notification_body(&event, &sender_name).map(truncate);
+    let mentions = if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+        SyncMessageLikeEvent::Original(event),
+    )) = event
+    {
+        event.content.mentions.unwrap_or_default()
     } else {
-        None
+        Mentions::default()
     };
 
-    return Ok((summary, body, server_ts));
+    return Ok((summary, body, server_ts, mentions));
 }
 
 pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) -> Option<String> {
@@ -347,12 +407,5 @@ fn truncate(s: String) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::thread_notification_body;
-
-    #[test]
-    fn thread_messages_are_identified_in_notifications() {
-        assert_eq!(thread_notification_body("hello".into(), true), "Thread: hello");
-        assert_eq!(thread_notification_body("hello".into(), false), "hello");
-    }
-}
+#[path = "notifications_tests.rs"]
+mod tests;

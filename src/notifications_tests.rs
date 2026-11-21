@@ -1,0 +1,267 @@
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::config::{RequestConfig, SyncSettings};
+use matrix_sdk::ruma::api::MatrixVersion;
+use matrix_sdk::ruma::push::Ruleset;
+use matrix_sdk::ruma::{room_id, user_id};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::*;
+
+fn room() -> &'static RoomId {
+    room_id!("!notifications:example.org")
+}
+
+fn user() -> &'static matrix_sdk::ruma::UserId {
+    user_id!("@recipient:example.org")
+}
+
+struct Fixture {
+    client: Client,
+    store: AsyncProgramStore,
+    responses: tokio::sync::mpsc::UnboundedSender<Value>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (responses, receiver) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let server = tokio::spawn(async move {
+            let mut requests = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut socket, _)) = accepted else { break };
+                        let receiver = receiver.clone();
+                        requests.spawn(async move {
+                            let response = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                async {
+                                    let mut bytes = [0; 8192];
+                                    let size = socket.read(&mut bytes).await.unwrap_or(0);
+                                    let request = String::from_utf8_lossy(&bytes[..size]);
+                                    let body = if request.starts_with("GET /_matrix/client/v3/sync?") {
+                                        let Some(body) = receiver.lock().await.recv().await else { return };
+                                        body
+                                    } else if request.contains("/keys/upload") {
+                                        json!({"one_time_key_counts":{}})
+                                    } else if request.contains("/keys/query") {
+                                        json!({"device_keys":{}, "failures":{}})
+                                    } else {
+                                        json!({})
+                                    }.to_string();
+                                    let reply = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                        body.len()
+                                    );
+                                    let _ = socket.write_all(reply.as_bytes()).await;
+                                },
+                            ).await;
+                            let _ = response;
+                        });
+                    },
+                    _ = requests.join_next(), if !requests.is_empty() => {},
+                }
+            }
+        });
+        let client = Client::builder()
+            .homeserver_url(url)
+            .server_versions([MatrixVersion::V1_11])
+            .request_config(
+                RequestConfig::new()
+                    .retry_limit(0)
+                    .timeout(std::time::Duration::from_secs(5)),
+            )
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: matrix_sdk::SessionMeta {
+                    user_id: user().to_owned(),
+                    device_id: "NOTIFICATIONS".into(),
+                },
+                tokens: matrix_sdk::SessionTokens {
+                    access_token: "synthetic-notification-token".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let mut rules = serde_json::to_value(Ruleset::server_default(user())).unwrap();
+        // A group room that notifies only for mentions and explicitly enabled keywords.
+        rules["room"] = json!([{
+            "rule_id":room().as_str(), "default":false, "enabled":true, "actions":[]
+        }]);
+        rules["content"] = json!([]);
+        for (pattern, enabled) in [("release", true), ("deploy*", true), ("private", false)] {
+            rules["content"].as_array_mut().unwrap().push(json!({
+                "actions":["notify"], "default":false, "enabled":enabled,
+                "rule_id":pattern, "pattern":pattern
+            }));
+        }
+        responses.send(json!({
+            "next_batch":"initial",
+            "account_data":{"events":[{"type":"m.push_rules","content":{"global":rules}}]},
+            "rooms":{"join":{room().as_str():{
+                "state":{"events":[
+                    {"type":"m.room.create","state_key":"","sender":"@sender:example.org","event_id":"$create","origin_server_ts":1,"content":{"creator":"@sender:example.org","room_version":"10"}},
+                    {"type":"m.room.member","state_key":user().as_str(),"sender":user().as_str(),"event_id":"$self","origin_server_ts":2,"content":{"membership":"join","displayname":"Robin"}},
+                    {"type":"m.room.member","state_key":"@sender:example.org","sender":"@sender:example.org","event_id":"$sender","origin_server_ts":3,"content":{"membership":"join","displayname":"Sender"}},
+                    {"type":"m.room.name","state_key":"","sender":"@sender:example.org","event_id":"$name","origin_server_ts":4,"content":{"name":"Notifications"}}
+                ]},
+                "timeline":{"events":[],"limited":false}
+            }}}
+        })).unwrap();
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let mut program = crate::tests::mock_store().await;
+        program.application.worker.client = client.clone();
+        program.application.settings.user_id = user().to_owned();
+        Self {
+            client,
+            store: Arc::new(tokio::sync::Mutex::new(program)),
+            responses,
+            server,
+        }
+    }
+
+    async fn missing(&self, body: &str, mentions: Value) -> bool {
+        self.missing_event(message(body, mentions)).await
+    }
+
+    async fn missing_event(&self, event: Raw<AnySyncTimelineEvent>) -> bool {
+        let (_, _, _, mentions) = parse_full_notification(
+            event.clone(),
+            self.client.get_room(room()).unwrap(),
+            &self.store,
+        )
+        .await
+        .unwrap();
+        is_missing_mention(
+            &event,
+            &mentions,
+            RoomNotificationMode::MentionsAndKeywordsOnly,
+            &self.client,
+            &self.client.notification_settings().await,
+            room(),
+        )
+        .await
+    }
+}
+
+fn message(body: &str, mentions: Value) -> Raw<AnySyncTimelineEvent> {
+    Raw::new(&json!({
+        "type":"m.room.message", "event_id":"$notification", "sender":"@sender:example.org",
+        "origin_server_ts":MilliSecondsSinceUnixEpoch::from_system_time(SystemTime::now()).unwrap(),
+        "content":{
+            "msgtype":"m.text", "body":body, "format":"org.matrix.custom.html",
+            "formatted_body":"<a href='https://matrix.to/#/@recipient:example.org'>Robin</a>",
+            "m.mentions":mentions
+        }
+    }))
+    .unwrap()
+    .cast_unchecked()
+}
+
+#[test]
+fn thread_messages_are_identified_in_notifications() {
+    assert_eq!(thread_notification_body("hello".into(), true), "Thread: hello");
+    assert_eq!(thread_notification_body("hello".into(), false), "hello");
+}
+
+#[tokio::test]
+async fn structured_mentions_use_full_account_identity_and_room_flag() {
+    let fixture = Fixture::new().await;
+    // The plaintext uses a display name, not the recipient's localpart.
+    assert!(!fixture.missing("Hello Robin", json!({"user_ids":[user().as_str()]})).await);
+    assert!(!fixture.missing("Everyone please read this", json!({"room":true})).await);
+    assert!(
+        fixture
+            .missing("Hello Robin", json!({"user_ids":["@recipient:another.org"]}))
+            .await
+    );
+    // Plain username substrings and an HTML anchor alone aren't intentional mentions.
+    assert!(fixture.missing("recipient received the package", json!({})).await);
+    assert!(fixture.missing("Hello Robin", json!({})).await);
+    // Legacy events without m.mentions also do not use the old substring heuristic.
+    let mut legacy = serde_json::to_value(message("recipient", json!({}))).unwrap();
+    legacy["content"].as_object_mut().unwrap().remove("m.mentions");
+    assert!(fixture.missing_event(Raw::new(&legacy).unwrap().cast_unchecked()).await);
+}
+
+#[tokio::test]
+async fn keywords_use_enabled_matrix_patterns_and_original_untruncated_body() {
+    let fixture = Fixture::new().await;
+    assert!(!fixture.missing("A RELEASE is available", json!({})).await);
+    assert!(!fixture.missing("Deployment starts soon", json!({})).await);
+    assert!(fixture.missing("prerelease discussion", json!({})).await);
+    assert!(fixture.missing("private discussion", json!({})).await);
+    assert!(fixture.missing("unrelated text", json!({})).await);
+    assert!(!fixture.missing(&format!("{} release", "x".repeat(6000)), json!({})).await);
+}
+
+#[tokio::test]
+async fn previews_disabled_still_deliver_registered_notifications_via_bell() {
+    let fixture = Fixture::new().await;
+    let mut settings = crate::tests::mock_settings();
+    settings.user_id = user().to_owned();
+    settings.tunables.notifications.enabled = true;
+    settings.tunables.notifications.show_message = false;
+    settings.tunables.notifications.via.bell = true;
+    #[cfg(feature = "desktop")]
+    {
+        settings.tunables.notifications.via.desktop = false;
+    }
+    register_notifications(&fixture.client, &settings, &fixture.store).await;
+    let sdk_room = fixture.client.get_room(room()).unwrap();
+    assert_eq!(
+        global_or_room_mode(&fixture.client.notification_settings().await, &sdk_room).await,
+        RoomNotificationMode::MentionsAndKeywordsOnly
+    );
+    let mut event =
+        serde_json::to_value(message("Hello Robin", json!({"user_ids":[user().as_str()]})))
+            .unwrap();
+    // A timestamp after the handler's startup cutoff, without sleeps.
+    event["origin_server_ts"] = json!(
+        MilliSecondsSinceUnixEpoch::from_system_time(SystemTime::now())
+            .unwrap()
+            .checked_add(std::time::Duration::from_millis(1))
+            .unwrap()
+    );
+    fixture
+        .responses
+        .send(json!({
+            "next_batch":"notification", "rooms":{"join":{room().as_str():{
+                "timeline":{"events":[event],"limited":false}
+            }}}
+        }))
+        .unwrap();
+    fixture
+        .client
+        .sync_once(SyncSettings::default().token("initial"))
+        .await
+        .unwrap();
+    assert!(fixture.store.lock().await.application.ring_bell);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_previews_hide_only_the_body() {
+    let mut settings = crate::tests::mock_settings().tunables.notifications;
+    settings.show_message = false;
+    let notification = desktop_notification(&settings, "Sender in Notifications", "sensitive body");
+    assert_eq!(notification.summary, "Sender in Notifications");
+    assert!(notification.body.is_empty());
+    settings.show_message = true;
+    let notification = desktop_notification(&settings, "Sender in Notifications", "visible body");
+    assert_eq!(notification.body, "visible body");
+}
