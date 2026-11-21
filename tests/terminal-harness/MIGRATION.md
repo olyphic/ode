@@ -55,8 +55,9 @@ Coverage maps: [accounts/storage](accounts-storage-coverage.md),
 
 All former Python terminal scenarios have passing Rust replacements. The exact
 inventory is `cases.json`: 33 applicable scenarios on macOS and 32 on Linux.
-The one additional macOS case tests native configuration layering. Python remains
-only in the infrastructure/bootstrap work listed below.
+The one additional macOS case tests native configuration layering. The subsequent
+infrastructure/bootstrap migration below also removed the remaining repository-owned
+Python files and inline workflow snippets.
 
 Reuse the existing Matrix fixture and Kitty inspector rather than introducing
 new independent fixture stacks. Some media fixtures will need additional
@@ -137,26 +138,33 @@ owned shim, independent of the host's encoder installation.
 5. Keep worker branches/worktrees until integration is committed and verified;
    remove only clean, fully integrated worktrees. No push is implied by this plan.
 
-### Following wave
+### Infrastructure/bootstrap wave: complete
 
-After the video/runner batch is integrated, separate worktrees can replace the
-embedded Python in the Tuwunel driver and Linux credential-store driver. Both
-should reuse the Rust test driver for subprocess/deadline/diagnostic behavior.
-They require actual disposable Docker/Secret Service runs before retirement;
-their resource ownership and secret cleanup remain part of acceptance.
-OpenTUI bootstrap tooling remains a separate task because it must build without
-the native library it installs.
+Three isolated workers ported Tuwunel, Linux credentials and OpenTUI setup. The
+integrator owned shared subprocess/discovery/redaction helpers, release archive
+verification, manifests, workflow rewiring and Python retirement.
 
-## Remaining orchestration
+- [x] `ode-test-driver tuwunel`: pinned disposable Docker server, bounded readiness,
+  actual SDK case discovery/exact execution, custom-command failure/interruption,
+  sanitized artifacts and verified removal of container and private profiles.
+  See [Tuwunel parity](../tuwunel/DRIVER_PARITY.md).
+- [x] `ode-test-driver linux-credentials`: attested private D-Bus session and
+  disposable GNOME Keyring, all nine real native checks, lock/restart/item cleanup,
+  failure/SIGINT/SIGTERM and early/TERM-resistant daemon teardown tests.
+  See [Linux credential driver](../native-credentials/linux-driver.md).
+- [x] `ode-opentui-setup`: independent Rust bootstrap, exact pinned checksums and
+  header fingerprint, safe bounded archives/HTTP, transactional install and repair,
+  cache validation, licenses and protection of unrelated directories. Cold builds
+  require no ode/OpenTUI native library. All 19 tests and real pinned installs/cache
+  reuse pass on macOS and Linux. See [bootstrap parity](../../tools/opentui-setup/README.md).
+- [x] `ode-test-driver verify-package`: replaces inline Python in binary/release
+  workflows; requires exactly one archive containing exactly one byte-identical
+  built executable, without extracting it. Invalid, duplicate and corrupt inputs
+  have Rust regression coverage.
 
-- [ ] Replace embedded Python helpers in the Tuwunel and Linux credential
-  drivers with Rust tooling. Actual test assertions are already Rust; retain
-  disposable Docker/private Secret Service setup, resource bounds, readiness,
-  cleanup and sanitized diagnostics. The Windows native driver is PowerShell.
-
-OpenTUI installation and archive-verification helpers are a separate,
-repository-wide Python cleanup, not missing test assertion coverage. A Rust
-bootstrap tool must build independently of the native OpenTUI library it installs.
+No repository-owned Python test/build driver remains. The Windows credential
+driver remains PowerShell; native Windows terminal-runner process ownership is a
+separate platform feature. Hosted CI and native Windows execution remain pending.
 
 ## Validation limits
 
@@ -171,3 +179,13 @@ All 13 runner safety/unit tests also passed natively in the Linux Docker fixture
 These Linux checks exercise process orchestration, not the complete Matrix TUI
 suite. Hosted CI execution remains pending; Windows compilation is checked
 separately from native Windows execution.
+
+Infrastructure/bootstrap integration verification: 584 workspace tests and all
+33 terminal cases pass on macOS. The default-build Tuwunel SDK scenario and both
+Docker failure/interruption lifecycle tests pass. Linux runs all nine real Secret
+Service checks and five teardown regressions, plus the merged driver's regular
+tests. The bootstrap's 19 tests, pinned native install and cache reuse pass on
+both macOS and Linux; a cold build without an installed OpenTUI library passes.
+Strict workspace Clippy, formatting, workflow lint, Nix package evaluation and
+Windows driver/harness compilation pass. Hosted CI and native Windows validation
+remain separate pending checks.

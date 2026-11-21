@@ -7,15 +7,15 @@ frontend has been removed.
 
 ## Build and run
 
-Install [rustup](https://rustup.rs/) and Python 3, then run from the repository
+Install [rustup](https://rustup.rs/), then run from the repository
 root:
 
 ```sh
-python3 scripts/setup-opentui.py
+cargo run -p ode-opentui-setup --locked --
 cargo run -- --demo
 ```
 
-Rustup uses this checkout's `rust-toolchain.toml`. The setup script downloads
+Rustup uses this checkout's `rust-toolchain.toml`. The Rust setup tool downloads
 the native library matching the exact OpenTUI Git revision pinned in
 `Cargo.toml`: OpenTUI **0.9.2**. It verifies the archive against the official
 release's SHA256 digest and checks the native header against the Rust bindings.
@@ -448,7 +448,7 @@ and ARM64, matching the available OpenTUI native release archives. It selects
 the current host by default. Cross-compilation can select an archive explicitly:
 
 ```sh
-python3 scripts/setup-opentui.py --target x86_64-unknown-linux-gnu
+cargo run -p ode-opentui-setup --locked -- --target x86_64-unknown-linux-gnu
 ```
 
 This installs artifacts, not a compiler or target sysroot. Use a separate
@@ -456,7 +456,7 @@ artifact directory when building for several targets:
 
 ```sh
 OPENTUI_LIB_DIR=/absolute/path/to/linux-artifacts \
-  python3 scripts/setup-opentui.py --target x86_64-unknown-linux-gnu
+  cargo run -p ode-opentui-setup --locked -- --target x86_64-unknown-linux-gnu
 OPENTUI_LIB_DIR=/absolute/path/to/linux-artifacts \
   cargo build --target x86_64-unknown-linux-gnu
 ```
@@ -464,7 +464,7 @@ OPENTUI_LIB_DIR=/absolute/path/to/linux-artifacts \
 For a previously downloaded matching archive:
 
 ```sh
-python3 scripts/setup-opentui.py --archive /absolute/path/to/opentui-native-v0.9.2-darwin-arm64.zip
+cargo run -p ode-opentui-setup --locked -- --archive /absolute/path/to/opentui-native-v0.9.2-darwin-arm64.zip
 ```
 
 Artifacts normally live in the ignored `.opentui/native` directory. An
@@ -492,7 +492,7 @@ restoration in [`dialog.rs`](../src/frontend/dialog.rs), and action metadata,
 shortcuts, palette entries, and help in [`commands.rs`](../src/frontend/commands.rs).
 
 ```sh
-python3 -m unittest discover -s scripts -p 'test_setup_opentui.py'
+cargo test -p ode-opentui-setup --locked
 cargo test frontend
 cargo build --locked --bin ode
 cargo test -p ode-test-driver --locked

@@ -76,6 +76,7 @@ pub fn verify(workspace: &Path, target: &str, profile: &str) -> Result<()> {
         );
         let mut buffer = [0u8; 8192];
         let mut reference = [0u8; 8192];
+        let mut compared = 0u64;
         loop {
             let count = entry.read(&mut buffer)?;
             if count == 0 {
@@ -83,7 +84,9 @@ pub fn verify(workspace: &Path, target: &str, profile: &str) -> Result<()> {
             }
             expected.read_exact(&mut reference[..count])?;
             ensure!(buffer[..count] == reference[..count], "Archived executable bytes differ");
+            compared += count as u64;
         }
+        ensure!(compared == entry.size(), "Archived executable is truncated");
     }
     ensure!(matches == 1, "Release archive omitted the executable");
     Ok(())

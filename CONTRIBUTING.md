@@ -142,7 +142,7 @@ With Docker running, use the same command as the `Matrix integration tests`
 workflow:
 
 ```sh
-bash scripts/test-tuwunel.sh
+cargo run -p ode-test-driver --locked -- tuwunel
 ```
 
 The driver builds the Rust integration executable, starts a pinned official
@@ -225,8 +225,8 @@ driver as the ordinary runner user:
 ```sh
 sudo apt-get update
 sudo apt-get install -y dbus dbus-x11 gnome-keyring libglib2.0-bin \
-  pkg-config build-essential python3
-bash scripts/test-native-credentials-linux.sh
+  pkg-config build-essential
+cargo run -p ode-test-driver --locked -- linux-credentials
 ```
 
 The driver builds only the lightweight workspace member. To use an already built

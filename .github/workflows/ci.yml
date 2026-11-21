@@ -51,7 +51,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
     - name: Install pinned OpenTUI native library
-      run: python3 scripts/setup-opentui.py
+      run: cargo run -p ode-opentui-setup --locked --
     - name: Check formatting and imports
       run: cargo +nightly-2026-11-20 fmt --all -- --check
     - name: Check Clippy

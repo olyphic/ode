@@ -1,4 +1,4 @@
-//! Opt-in network tests; scripts/test-tuwunel.sh supplies a disposable, pinned local homeserver.
+//! Opt-in network tests; cargo run -p ode-test-driver --locked -- tuwunel supplies a disposable, pinned local homeserver.
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,7 +28,8 @@ const STEP: Duration = Duration::from_secs(30);
 const PASSWORD: &str = "disposable-local-test-password-never-a-real-account";
 
 fn environment() -> Result<(String, String, String)> {
-    let url = std::env::var("ODE_TUWUNEL_URL").context("run scripts/test-tuwunel.sh")?;
+    let url = std::env::var("ODE_TUWUNEL_URL")
+        .context("run cargo run -p ode-test-driver --locked -- tuwunel")?;
     let parsed = url::Url::parse(&url)?;
     ensure!(
         parsed.scheme() == "http" &&
@@ -137,7 +138,7 @@ async fn assert_decrypts(room: &Room, event: &EventId, expected: &str) -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the disposable local server from scripts/test-tuwunel.sh"]
+#[ignore = "requires the disposable local server from cargo run -p ode-test-driver --locked -- tuwunel"]
 async fn real_accounts_sync_messages_media_spaces_and_encrypted_store_restart() -> Result<()> {
     timeout(Duration::from_secs(180), scenario())
         .await

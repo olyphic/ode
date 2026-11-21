@@ -28,13 +28,13 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev python3 ffmpeg
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev ffmpeg
       - name: Cache Rust dependencies and debug build
         uses: Swatinem/rust-cache@v2
         with:
           key: terminal-smoke-linux
       - name: Install verified pinned OpenTUI library
-        run: python3 scripts/setup-opentui.py
+        run: cargo run -p ode-opentui-setup --locked --
       - name: Build application once
         timeout-minutes: 20
         run: cargo build --locked --bin ode

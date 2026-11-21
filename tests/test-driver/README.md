@@ -1,5 +1,23 @@
 # Rust integration test driver
 
+The driver also owns disposable real-server/native-store lifecycles and release
+archive verification:
+
+```sh
+cargo run -p ode-test-driver --locked -- tuwunel
+cargo run -p ode-test-driver --locked -- linux-credentials # Linux, unprivileged
+cargo run -p ode-test-driver --locked -- verify-package \
+  --target x86_64-unknown-linux-gnu --profile release
+```
+
+See [Tuwunel](../tuwunel/README.md) and
+[Linux Secret Service](../native-credentials/linux-driver.md) for isolation,
+dependencies, prebuilt executables and opt-in failure/teardown checks. Both reuse
+the bounded process runner; teardown can ignore a pending interruption while
+retaining its own hard deadline. Private stderr is retained only when explicitly
+requested and sanitized before a fixture writes logs. Release verification reads
+tar/gzip members without extraction and compares the executable bytes directly.
+
 This tool builds/discovers the terminal **test executables**, then runs the expected
 inventory against a prebuilt application. It never builds the application.
 

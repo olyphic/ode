@@ -12,12 +12,12 @@ widgets, conventional text editing, a command palette, and keyboard navigation.
 ## Build and run
 
 ```sh
-python3 scripts/setup-opentui.py
+cargo run -p ode-opentui-setup --locked --
 cargo build --release --locked
 ./target/release/ode
 ```
 
-Rustup selects the toolchain in `rust-toolchain.toml`. The setup script installs
+Rustup selects the toolchain in `rust-toolchain.toml`. The Rust setup tool installs
 the matching OpenTUI native library; Bun and Zig are not needed. Release builds
 use optimization level 2, ThinLTO, one codegen unit, symbol stripping, and panic
 unwinding.
@@ -107,7 +107,7 @@ cargo build --locked --bin ode
 # Terminal video checks require ffmpeg in PATH.
 cargo run -p ode-test-driver --locked -- terminal \
   --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
-bash scripts/test-tuwunel.sh # requires Docker
+cargo run -p ode-test-driver --locked -- tuwunel # requires Docker
 ```
 
 The terminal smoke tests use isolated temporary directories and local synthetic

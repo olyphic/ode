@@ -1,6 +1,6 @@
 # Tuwunel driver parity
 
-`ode-test-driver tuwunel` replaces the orchestration in `scripts/test-tuwunel.sh` while leaving
+`ode-test-driver tuwunel` replaces the orchestration in the former `scripts/test-tuwunel.sh` while leaving
 the actual `ode-tuwunel-tests::real_server` SDK scenario unchanged.
 
 | Shell-runner contract | Rust implementation / proof |

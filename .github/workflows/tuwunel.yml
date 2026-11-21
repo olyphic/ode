@@ -29,11 +29,11 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: tuwunel-linux
-      - name: Check fixture driver syntax
-        run: bash -n scripts/test-tuwunel.sh
+      - name: Check fixture driver safety
+        run: cargo test -p ode-test-driver --locked
       - name: Exercise real Matrix workflows
         timeout-minutes: 35
-        run: bash scripts/test-tuwunel.sh
+        run: cargo run -p ode-test-driver --locked -- tuwunel
       - name: Retain fixture diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -43,5 +43,8 @@ jobs:
             target/test-artifacts/ode-tuwunel-*/image.txt
             target/test-artifacts/ode-tuwunel-*/server.log
             target/test-artifacts/ode-tuwunel-*/tests.log
+            target/test-artifacts/ode-tuwunel-*/tests.json
+            target/test-artifacts/ode-tuwunel-*/build.log
+            target/test-artifacts/ode-tuwunel-*/test-list.txt
           if-no-files-found: ignore
           retention-days: 7

@@ -57,7 +57,7 @@
         };
         rustFmtToolchain = rustNightly.withComponents [ "cargo" "rustc" "rust-std" "rustfmt" ];
 
-        # These ZIP hashes are the same flat archive hashes as scripts/setup-opentui.py.
+        # These ZIP hashes match the Rust OpenTUI bootstrap's pinned archives.
         # fetchurl verifies the download; extraction is an ordinary offline derivation.
         opentuiPlatforms = {
           aarch64-darwin = { platform = "darwin-arm64"; hash = "sha256-L4zB3dSPF/GHhSNXSIHBYKUed5+VvCn7yB7AW6jOty0="; };
@@ -165,6 +165,8 @@
         # Build the actual crate
         ode = craneLib.buildPackage (withLinuxCheckEnvironment (commonArgs // {
           inherit cargoArtifacts;
+          # Workspace test drivers and fixture executables are development tools.
+          cargoExtraArgs = "--locked --package ode --bin ode";
 
           nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
           postInstall = ''

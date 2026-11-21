@@ -65,7 +65,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y build-essential pkg-config libwayland-dev libxkbcommon-dev
     - name: Install pinned OpenTUI native library
-      run: python3 scripts/setup-opentui.py --target ${{ env.TARGET }}
+      run: cargo run -p ode-opentui-setup --locked -- --target ${{ env.TARGET }}
     - name: 'Build: binary'
       run: |
         cargo +1.96.1 build --profile=release-lto --locked --package ode --bin ode --target=${{ env.TARGET }}
@@ -74,20 +74,7 @@ jobs:
         cargo +1.96.1 install --locked cargo-tar --version 0.0.2
         cargo +1.96.1 tar --package ode --bin ode --no-build --profile=release-lto --target ${{ env.TARGET }}
     - name: Verify packaged executable
-      run: |
-        python3 - "${{ env.TARGET }}" "release-lto" <<'PYCODE'
-        import glob, pathlib, sys, tarfile
-        target, profile = sys.argv[1:]
-        name = "ode.exe" if "windows" in target else "ode"
-        binary = pathlib.Path("target") / target / profile / name
-        archives = glob.glob(f"target/tar/ode*-{target}.tar.gz")
-        assert len(archives) == 1, "Expected one release archive"
-        with tarfile.open(archives[0]) as archive:
-            matches = [member for member in archive.getmembers()
-                       if member.isfile() and pathlib.PurePosixPath(member.name).name == name]
-            assert len(matches) == 1, "Release archive must contain the executable"
-            assert archive.extractfile(matches[0]).read() == binary.read_bytes(), "Archived binary differs from build"
-        PYCODE
+      run: cargo run -p ode-test-driver --locked -- verify-package --target "${{ env.TARGET }}" --profile release-lto
     - name: 'Upload: tgz'
       run: |
         gh release upload "${TAG}" ./target/tar/ode*-${{ env.TARGET }}.tar.gz

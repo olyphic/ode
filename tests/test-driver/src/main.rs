@@ -24,12 +24,12 @@ fn entry() -> Result<bool> {
         .and_then(|path| path.parent())
         .context("No workspace")?
         .to_path_buf();
+    if command.as_deref().and_then(|value| value.to_str()) == Some("verify-package") {
+        return ode_test_driver::package::entry(arguments.collect(), &workspace);
+    }
     process::install_interrupt_handlers();
     match command.as_deref().and_then(|value| value.to_str()) {
         Some("tuwunel") => return ode_test_driver::tuwunel::entry(arguments.collect(), &workspace),
-        Some("verify-package") => {
-            return ode_test_driver::package::entry(arguments.collect(), &workspace);
-        },
         Some("linux-credentials") => {
             return ode_test_driver::linux_credentials::entry(
                 false,
@@ -46,7 +46,7 @@ fn entry() -> Result<bool> {
         },
         Some("--help" | "-h") => {
             println!(
-                "ode-test-driver terminal --binary ABS --artifacts ABS [--cases FILE] [--timeout SECONDS] [--offline]\node-test-driver tuwunel [--artifacts ABS] [--test-binary ABS] [-- COMMAND...]\node-test-driver linux-credentials [--artifacts ABS] [--test-binary ABS]"
+                "ode-test-driver terminal --binary ABS --artifacts ABS [--cases FILE] [--timeout SECONDS] [--offline]\node-test-driver tuwunel [--artifacts ABS] [--test-binary ABS] [-- COMMAND...]\node-test-driver linux-credentials [--artifacts ABS] [--test-binary ABS]\node-test-driver verify-package --target TRIPLE --profile release|release-lto"
             );
             return Ok(true);
         },
@@ -82,7 +82,6 @@ fn entry() -> Result<bool> {
             _ => bail!("Unknown argument"),
         }
     }
-    process::install_interrupt_handlers();
     terminal::run(&terminal::Options {
         workspace,
         binary: binary.context("Missing binary")?,
