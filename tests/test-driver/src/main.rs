@@ -27,6 +27,9 @@ fn entry() -> Result<bool> {
     process::install_interrupt_handlers();
     match command.as_deref().and_then(|value| value.to_str()) {
         Some("tuwunel") => return ode_test_driver::tuwunel::entry(arguments.collect(), &workspace),
+        Some("verify-package") => {
+            return ode_test_driver::package::entry(arguments.collect(), &workspace);
+        },
         Some("linux-credentials") => {
             return ode_test_driver::linux_credentials::entry(
                 false,

@@ -56,6 +56,22 @@ fn cleanup_ignores_cancellation_but_still_obeys_its_deadline() {
     assert_eq!(result.outcome.stop, Some(Stop::Timeout));
     assert!(marker.is_file());
 }
+
+#[test]
+fn stderr_capture_is_explicit_bounded_and_can_be_sanitized_before_persistence() {
+    let default = capture("secret-failure", None, &limits());
+    assert!(!String::from_utf8_lossy(default.output()).contains("private-password"));
+    let mut merged = limits();
+    merged.capture_stderr = true;
+    let output = capture("secret-failure", None, &merged);
+    assert!(String::from_utf8_lossy(output.output()).contains("private-password"));
+    let safe = ode_test_driver::infra::sanitized_log(output.output(), &[
+        "synthetic-access-token-private",
+        "Synthetic-local-vault-private-password",
+    ])
+    .unwrap();
+    assert!(!safe.contains("private-password") && !safe.contains("synthetic-access-token-private"));
+}
 #[test]
 fn artifacts_never_contain_raw_output_tokens_or_unknown_failure_text() {
     let record = terminal::classify(&case(), capture("secret-failure", None, &limits()));
