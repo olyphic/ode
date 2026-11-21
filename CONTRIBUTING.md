@@ -1,6 +1,9 @@
 <!-- Modified for ode in 2026; derived from iamb. See NOTICE for attribution. -->
 # Contributing to ode
 
+The [backend hardening plan](docs/backend-hardening-plan.md) records the phased
+architecture work, agent ownership, worktree boundaries, and acceptance checks.
+
 ## Building
 
 You can build `ode` locally by using `cargo build`.
