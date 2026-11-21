@@ -224,6 +224,9 @@ After confirmation, the dialog shows **Preparing attachment…** until the file
 enters the durable send queue. Preparation or admission errors retain the path
 and preview so you can retry. Other commands remain usable while preparation
 runs; an overloaded command queue reports an error and preserves unsent drafts.
+View, focus, and typing updates keep only their latest value while waiting.
+Read-receipt commands use a separate bounded queue that preserves accepted updates
+for each room and thread, including when you switch conversations quickly.
 
 Queued attachments show **uploading** with a percentage once their transfer
 starts, plus the transferred and total size below the attachment. **Queued**

@@ -1,4 +1,4 @@
-//! Bounded UI admission with latest-value delivery for disposable view/focus/read/typing updates.
+//! Bounded UI admission with latest-value view/focus/typing and ordered per-view read receipts.
 use tokio::sync::{mpsc, watch};
 
 use super::model::{BackendEvent, Intent, QueueAction, RecoveryStatus, ViewKey};
@@ -16,7 +16,7 @@ enum Sender {
         commands: mpsc::Sender<Intent>,
         view: watch::Sender<Option<ViewKey>>,
         focus: watch::Sender<Option<bool>>,
-        read: watch::Sender<Option<ViewKey>>,
+        read: mpsc::Sender<ViewKey>,
         typing: watch::Sender<Option<ViewKey>>,
     },
     #[cfg(test)]
@@ -33,16 +33,17 @@ pub(super) struct IntentReceiver {
     commands: mpsc::Receiver<Intent>,
     view: watch::Receiver<Option<ViewKey>>,
     focus: watch::Receiver<Option<bool>>,
-    read: watch::Receiver<Option<ViewKey>>,
+    read: mpsc::Receiver<ViewKey>,
     typing: watch::Receiver<Option<ViewKey>>,
-    open: [bool; 4],
+    open: [bool; 5],
+    prefer_read: bool,
 }
 
 pub(super) fn channel() -> (IntentSender, IntentReceiver) {
     let (commands, receiver) = mpsc::channel(CAPACITY);
     let (view, view_rx) = watch::channel(None);
     let (focus, focus_rx) = watch::channel(None);
-    let (read, read_rx) = watch::channel(None);
+    let (read, read_rx) = mpsc::channel(CAPACITY);
     let (typing, typing_rx) = watch::channel(None);
     (IntentSender(Sender::Bounded { commands, view, focus, read, typing }), IntentReceiver {
         commands: receiver,
@@ -50,7 +51,8 @@ pub(super) fn channel() -> (IntentSender, IntentReceiver) {
         focus: focus_rx,
         read: read_rx,
         typing: typing_rx,
-        open: [true; 4],
+        open: [true; 5],
+        prefer_read: true,
     })
 }
 
@@ -81,11 +83,13 @@ impl IntentSender {
                         })
                     },
                     Intent::Read(value) => {
-                        read.send(Some(value)).map_err(|error| {
-                            Rejected {
-                                intent: Intent::Read(error.0.unwrap()),
-                                reason: CLOSED,
-                            }
+                        read.try_send(value).map_err(|error| {
+                            let reason = if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                                BUSY
+                            } else {
+                                CLOSED
+                            };
+                            Rejected { intent: Intent::Read(error.into_inner()), reason }
                         })
                     },
                     Intent::Typing(value) => {
@@ -124,6 +128,9 @@ impl From<mpsc::UnboundedSender<Intent>> for IntentSender {
 impl IntentReceiver {
     pub async fn recv(&mut self) -> Option<Intent> {
         loop {
+            if !self.open[2] && !self.open[4] {
+                return None;
+            }
             tokio::select! {
                 biased;
                 value = self.view.changed(), if self.open[0] => match value {
@@ -134,15 +141,33 @@ impl IntentReceiver {
                     Ok(()) => return (*self.focus.borrow_and_update()).map(Intent::Focus),
                     Err(_) => self.open[1] = false,
                 },
-                value = self.read.changed(), if self.open[2] => match value {
-                    Ok(()) => return self.read.borrow_and_update().clone().map(Intent::Read),
-                    Err(_) => self.open[2] = false,
-                },
                 value = self.typing.changed(), if self.open[3] => match value {
                     Ok(()) => return self.typing.borrow_and_update().clone().map(Intent::Typing),
                     Err(_) => self.open[3] = false,
                 },
-                value = self.commands.recv() => return value,
+                // Keep navigation state current, then alternate read and durable-command priority.
+                // A continuously replenished receipt lane must never starve accepted sends.
+                value = async {
+                    if self.prefer_read {
+                        tokio::select! {
+                            biased;
+                            value = self.read.recv(), if self.open[2] => value.map(Intent::Read).ok_or(2),
+                            value = self.commands.recv(), if self.open[4] => value.ok_or(4),
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            value = self.commands.recv(), if self.open[4] => value.ok_or(4),
+                            value = self.read.recv(), if self.open[2] => value.map(Intent::Read).ok_or(2),
+                        }
+                    }
+                } => match value {
+                    Ok(intent) => {
+                        self.prefer_read = !matches!(intent, Intent::Read(_));
+                        return Some(intent);
+                    },
+                    Err(lane) => self.open[lane] = false,
+                },
             }
         }
     }
@@ -247,14 +272,105 @@ mod tests {
         for index in 0..1000 {
             tx.send(Intent::View(view(index))).unwrap();
             tx.send(Intent::Focus(index % 2 == 1)).unwrap();
-            tx.send(Intent::Read(view(index))).unwrap();
             tx.send(Intent::Typing(view(index))).unwrap();
         }
         assert!(matches!(rx.recv().await, Some(Intent::View(value)) if value == view(999)));
         assert!(matches!(rx.recv().await, Some(Intent::Focus(true))));
-        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(999)));
         assert!(matches!(rx.recv().await, Some(Intent::Typing(value)) if value == view(999)));
         assert!(matches!(rx.recv().await, Some(Intent::Join(_))));
+    }
+
+    #[tokio::test]
+    async fn reads_preserve_distinct_rooms_threads_and_repeated_same_view_updates() {
+        let (tx, mut rx) = channel();
+        // Reads must stay deliverable even while durable command admission is saturated.
+        for _ in 0..CAPACITY {
+            tx.send(Intent::Join("queued".into())).unwrap();
+        }
+        let a = view(0);
+        let b = view(1);
+        let first_thread = ViewKey {
+            room: a.room.clone(),
+            thread: Some("$first".into()),
+        };
+        let second_thread = ViewKey {
+            room: a.room.clone(),
+            thread: Some("$second".into()),
+        };
+        let reads = [a.clone(), b, first_thread, second_thread, a.clone(), a];
+        for value in &reads {
+            tx.send(Intent::Read(value.clone())).unwrap();
+        }
+        let mut observed = Vec::new();
+        while observed.len() < reads.len() {
+            match rx.recv().await {
+                Some(Intent::Read(value)) => observed.push(value),
+                Some(Intent::Join(_)) => {},
+                other => panic!("unexpected read delivery: {other:?}"),
+            }
+        }
+        assert_eq!(observed, reads);
+    }
+
+    #[tokio::test]
+    async fn read_admission_is_bounded_and_returns_the_unaccepted_view_for_retry() {
+        let (tx, mut rx) = channel();
+        for _ in 0..CAPACITY {
+            tx.send(Intent::Read(view(0))).unwrap();
+        }
+        let rejected = tx.send(Intent::Read(view(1))).unwrap_err();
+        assert_eq!(rejected.reason, BUSY);
+        assert!(matches!(rejected.intent, Intent::Read(value) if value == view(1)));
+        // Filling the independent read lane cannot consume durable-command capacity.
+        tx.send(Intent::Join("unrelated command".into())).unwrap();
+        let mut reads = 0;
+        let mut commands = 0;
+        for _ in 0..CAPACITY + 1 {
+            match rx.recv().await {
+                Some(Intent::Read(value)) => {
+                    assert_eq!(value, view(0));
+                    reads += 1;
+                },
+                Some(Intent::Join(value)) => {
+                    assert_eq!(value, "unrelated command");
+                    commands += 1;
+                },
+                other => panic!("unexpected bounded delivery: {other:?}"),
+            }
+        }
+        assert_eq!(reads, CAPACITY);
+        assert_eq!(commands, 1);
+        tx.send(Intent::Read(view(1))).unwrap();
+        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(1)));
+    }
+
+    #[tokio::test]
+    async fn continuously_replenished_reads_alternate_with_waiting_commands() {
+        let (tx, mut rx) = channel();
+        for index in 0..CAPACITY {
+            tx.send(Intent::Read(view(index))).unwrap();
+            tx.send(Intent::Join(index.to_string())).unwrap();
+        }
+        for index in 0..CAPACITY {
+            assert!(matches!(rx.recv().await, Some(Intent::Read(_))));
+            tx.send(Intent::Read(view(CAPACITY + index))).unwrap();
+            assert!(
+                matches!(rx.recv().await, Some(Intent::Join(value)) if value == index.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_producers_drains_both_lanes_before_reporting_completion() {
+        let (tx, mut rx) = channel();
+        tx.send(Intent::Read(view(0))).unwrap();
+        tx.send(Intent::Read(view(1))).unwrap();
+        tx.send(Intent::Join("last command".into())).unwrap();
+        drop(tx);
+        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(0)));
+        assert!(matches!(rx.recv().await, Some(Intent::Join(value)) if value == "last command"));
+        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(1)));
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]
