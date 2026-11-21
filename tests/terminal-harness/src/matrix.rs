@@ -315,6 +315,24 @@ impl MatrixFixture {
         locked(&self.state).snapshot.clone()
     }
 
+    /// Inspect only synthetic uploaded media, never HTTP/session response bodies.
+    /// Upload request bodies are bounded by MAX_BODY before they enter this store.
+    pub fn uploaded_media(&self, uri: &str) -> Result<Media> {
+        let id = uri
+            .strip_prefix("mxc://example.invalid/fixture-upload-")
+            .context("Expected an owned uploaded-media URI")?;
+        anyhow::ensure!(
+            !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()),
+            "Invalid uploaded-media ID"
+        );
+        locked(&self.state)
+            .options
+            .media
+            .get(&format!("fixture-upload-{id}"))
+            .cloned()
+            .context("Uploaded media is missing")
+    }
+
     /// Synthetic token formula, usable for redaction before the first sign-in attempt.
     pub fn token_for(&self, user: &str) -> String {
         format!("fixture-{user}")
@@ -1188,6 +1206,17 @@ mod tests {
         .unwrap();
         assert_eq!(uploaded.status, 200);
         assert_eq!(uploaded.json()["content_uri"], "mxc://example.invalid/fixture-upload-2");
+        let observed = server.uploaded_media("mxc://example.invalid/fixture-upload-2").unwrap();
+        assert_eq!(observed.bytes, b"accepted bytes");
+        assert_eq!(observed.content_type, "application/json");
+        for uri in [
+            "mxc://elsewhere.invalid/fixture-upload-2",
+            "mxc://example.invalid/fixture-upload-1",
+            "mxc://example.invalid/fixture-upload-2/../1",
+            "mxc://example.invalid/video-original",
+        ] {
+            assert!(server.uploaded_media(uri).is_err());
+        }
         let downloaded = request(
             server.url(),
             "GET",

@@ -1,0 +1,16 @@
+[package]
+name = "ode-test-driver"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+description = "Bounded orchestration for ode integration tests"
+
+[dependencies]
+anyhow = "1.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = "3.27"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

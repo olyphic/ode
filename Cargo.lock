@@ -3433,6 +3433,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ode-test-driver"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ode-tuwunel-tests"
 version = "0.1.0"
 dependencies = [

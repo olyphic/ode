@@ -33,6 +33,8 @@ pub struct SpawnOptions {
     pub graphics: Option<bool>,
     /// Emulate terminals that report cell counts but no physical pixel resolution.
     pub unknown_pixel_size: bool,
+    /// Replace only the child's command lookup path with an owned fixture directory.
+    pub command_path: Option<PathBuf>,
     /// A test-only launcher that retains independent stdin/stdout file descriptions.
     pub stdio_probe: Option<PathBuf>,
 }
@@ -293,6 +295,13 @@ impl Terminal {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
+        }
+        if let Some(path) = &options.command_path {
+            anyhow::ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Command path must be an absolute fixture directory"
+            );
+            command.env("PATH", path);
         }
         for (name, value) in [
             ("HOME", fixture.root().join("home")),

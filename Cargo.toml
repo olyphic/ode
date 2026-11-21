@@ -15,7 +15,7 @@ rust-version = "1.96"
 build = "build.rs"
 
 [workspace]
-members = ["tests/native-credentials", "tests/terminal-harness", "tests/tuwunel"]
+members = ["tests/native-credentials", "tests/terminal-harness", "tests/test-driver", "tests/tuwunel"]
 default-members = ["."]
 exclude = ["vendor/matrix-sdk", "vendor/matrix-sdk-sqlite"]
 resolver = "3"
