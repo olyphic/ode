@@ -77,7 +77,7 @@ These Rust regressions cover real refresh responses, cancellation, encrypted
 persistence, profile-lock retention/release, and send-queue quiescence. Terminal
 coverage includes upload policy/progress/retry/cancel and account lifecycle.
 
-`matrix-sdk.patch` alongside this directory records the changes relative to the
+`matrix-sdk.patch` alongside this directory records code and manifest changes relative to the
 published crate, for review and rebasing.
 
 `matrix-sdk-sqlite/` is the published 0.19.1 SQLite backend, with a small

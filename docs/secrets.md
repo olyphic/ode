@@ -96,7 +96,8 @@ wait does not detach the supervised work; a later drain still waits for it.
 This favors credential safety over immediate reuse of the old account. Switching
 back can temporarily report a busy profile while old requests finish. A normal
 Matrix sync long-poll can take 30 seconds, and failures use the configured request
-timeout/retry policy; multiple operations may need to settle. Final exit can show
+timeout/retry policy; multiple operations may need to settle. SDK media transfers
+can use longer upload timeouts than the general request timeout. Final exit can show
 "Finishing account requests before exiting…" during that wait. Failed remote
 logout keeps the account active. A successful remote logout with failed local
 cleanup can be retried without revoking the device a second time.

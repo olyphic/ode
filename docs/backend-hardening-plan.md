@@ -3,9 +3,9 @@
 Status: Initial Wave 1 changes and the startup credential-durability follow-up
 are implemented and validated locally.
 Wave 1.5, configuration and CLI cleanup, is implemented and validated locally.
-Remaining Wave 0 scale measurements and active-worker cancellation ownership
-remain prerequisites for Wave 2. Measurements and the scenario
-acceptance matrix are recorded in [the baseline record](backend-hardening-baseline.md).
+The active-worker ownership follow-up and remaining Wave 0 measurements are also
+implemented and validated locally. Wave 2 timeline ownership is next. Measurements,
+limits, and acceptance criteria are in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -205,10 +205,12 @@ removal controls. Existing worker commands route through the same controller.
 
 ### Active worker request ownership follow up
 
-The startup guarantee does not cover every active-chat cancellation. Once chat
-activates its worker, account switching or worker teardown still aborts existing
-sync/load tasks. If one of those tasks is reading an in-flight refresh response,
-its save callback may not have run yet. Keep this as a concrete lifecycle task:
+Status: Implemented and validated locally; the original follow-up scope and its
+implementation record are below.
+
+The startup guarantee did not cover active-chat cancellation. The inherited
+worker teardown aborted existing sync/load tasks when switching accounts. If one of those tasks is reading an in-flight refresh response,
+its save callback may not have run yet. The follow-up contract was:
 give finite authenticated worker requests an owner that can settle/checkpoint
 through cancellation, while stopping new requests and preserving prompt shutdown.
 Test switching accounts and quitting while a server holds a rotated refresh
@@ -216,7 +218,7 @@ response. Do not present the startup supervisor as proof that these active-worke
 paths are already safe.
 
 
-The next execution slice uses these worktrees from `4f433a9`:
+This execution slice used these worktrees from `4f433a9`:
 
 | Branch | Worktree | Ownership |
 | --- | --- | --- |
@@ -232,6 +234,57 @@ finite operations; disabling a queue flag alone is not proof that its currently
 issued HTTP future has finished. Retain the client/profile lease through
 quiescence and credential checkpointing. This is a narrowly scoped SDK patch,
 not an SDK version upgrade.
+
+### Active-worker implementation and validation record
+
+Integrated worker changes start at `1d905f1`, with cancellation-safe supervisor
+ownership in `fd67e02`, retryable logout cleanup in `4b49821`, and bounded
+pagination in `757a5a9`. Native Matrix refresh now detaches an admitted exchange,
+matching OAuth's existing behavior, and a shared retirement seal prevents later
+Matrix/OAuth rotations. Both queued and uncontended post-seal refresh paths are
+covered. The minimal SDK queue-drain API disables admission before waiting for
+issued operations and durable results. The app retains its profile lease until
+worker loops, queued operations, SDK initialization, refresh processing, and final
+checkpoint finish. Cancelling a drain wait preserves its task handles for retry.
+
+Terminal testing exposed an inherited `run_backwards_until` loop that could keep
+requesting empty pages indefinitely. Loading now owns one SDK page request at a
+time, checks stop between pages, and caps a pass at sixteen batches. Hitting that
+budget does not falsely mark end-of-history. Successful remote logout leaves the
+command worker available for a failed-local-deletion retry and does not revoke a
+second time; failed remote logout keeps the account active.
+
+Local validation passed 674 workspace unit/helper tests, all 33 applicable
+terminal scenarios across the full run and the focused graceful-upload restart
+rerun, the real Tuwunel SDK scenario, strict workspace Clippy, pinned formatting,
+and a headless compile. Both debug and release executables were rebuilt. The SDK
+patch inventory was regenerated and successfully applied to published 0.19.1 in a
+disposable directory. Hosted CI and native Windows/Linux execution were not run.
+Logs are `target/worker-hardening-*.log`; the real-server artifacts are under
+`target/test-artifacts/ode-tuwunel-91483-6d6b9ad43209a3f6`.
+
+Three opt-in scale fixtures passed in both debug and optimized profiles; the
+signed-in process baseline passed in both builds with isolated synthetic accounts.
+The [baseline record](backend-hardening-baseline.md#integrated-worker-and-scale-baseline-completion)
+and [raw measurements](baselines/2026-11-21-worker-hardening.json) include exact
+workloads, limitations, source/build identities, performance budgets, and evidence
+for the planned projection/retention work. The temporary worktrees were removed;
+their branches retain the original agent commits. Changes are committed locally.
+
+Graceful retirement deliberately settles issued operations. A normal 30-second
+sync long-poll or a longer SDK media timeout can delay final exit or temporarily
+keep an old profile busy during immediate switch-back. The terminal is restored
+while final requests finish. Faster cancellation after sealing refresh admission
+is a separate UX follow-up; do not claim a fixed one-request timeout or instant
+account reacquisition.
+
+Wave 0 and the targeted active-worker follow-up are complete within the recorded
+fixture scope. Wave 2 retains three tracks: authoritative timeline implementation,
+independent protocol regressions, and SDK patch maintenance. Allocation profiling
+of the retained RSS increase and real large-account contention extend the Wave 3
+performance track; structural retention and synthetic measurements do not prove
+live heap ownership. No SDK version upgrade or cache-encryption policy change is
+part of this slice.
 
 ## Wave 1.5 Configuration and CLI cleanup
 
@@ -388,9 +441,8 @@ change, appearance redesign, or lifecycle/timeline refactor.
   acceptance machinery remains for these changes.
 
 Exit: the documented schema, runtime behavior, CLI diagnostics, and tests agree,
-and the integrated checks pass. Resume the remaining baseline measurements and
-active-worker request-ownership work before starting Wave 2; this cleanup does
-not waive those prerequisites.
+and the integrated checks pass. The subsequent baseline and active-worker
+follow-up record above now satisfies the remaining prerequisites for Wave 2.
 
 ### Implementation and validation record
 
@@ -418,8 +470,8 @@ Logs are under `target/config-cleanup-*.log`, terminal artifacts under
 worktrees have been removed; their branches retain the agent commits for review.
 The debug executable is `target/debug/ode`; this wave did not rebuild release.
 
-Next: finish the remaining Wave 0 scale measurements and the active-worker
-request-ownership follow-up. Wave 2 remains gated on those results.
+The remaining Wave 0 and active-worker work was completed in the record above.
+Next: Wave 2 timeline ownership and its independent regressions.
 
 ## Wave 2 Timeline ownership and regressions
 
