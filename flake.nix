@@ -112,6 +112,10 @@
           nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake ];
           buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.wayland pkgs.libxkbcommon ];
           nativeCheckInputs = [ pkgs.ffmpeg ];
+          # Rust's self-contained lld can bypass Nix's ld-wrapper RUNPATH injection.
+          # Pass this through Cargo to rustc so test binaries work before fixup as well.
+          RUSTFLAGS = lib.optionalString pkgs.stdenv.hostPlatform.isLinux
+            "-C link-arg=-Wl,-rpath,${lib.makeLibraryPath buildInputs}";
           OPENTUI_LIB_DIR = "${opentuiNative}";
           pname = "ode";
           version = self.shortRev or self.dirtyShortRev;
@@ -139,6 +143,12 @@
             install -D $src/docs/ode.svg -t $out/share/icons/hicolor/scalable/apps
             install -D $src/docs/ode.metainfo.xml $out/share/appdata/ode.appdata.xml
             install -D $src/ode.desktop -t $out/share/applications
+          '';
+
+          postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            # Verify the installed ELF itself works, without a shell runtime-library override.
+            ${pkgs.binutils}/bin/readelf -d "$out/bin/ode" | grep -E 'NEEDED|RPATH|RUNPATH'
+            env -u LD_LIBRARY_PATH -u LD_PRELOAD "$out/bin/ode" --version
           '';
 
           meta = {
