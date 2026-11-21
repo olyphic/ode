@@ -1377,6 +1377,43 @@ impl Debug for WorkerTask {
     }
 }
 
+/// Persist the client's current session after changes, including changes lost by a lagging receiver.
+/// The worker serializes these requests with logout and reads the latest tokens when saving.
+async fn forward_session_changes(
+    mut changes: tokio::sync::broadcast::Receiver<matrix_sdk::SessionChange>,
+    tx: UnboundedSender<WorkerTask>,
+) {
+    loop {
+        let change = tokio::select! {
+            biased;
+            _ = tx.closed() => return,
+            change = changes.recv() => change,
+        };
+        match change {
+            Ok(matrix_sdk::SessionChange::UnknownToken(unknown_token)) => {
+                tracing::warn!(
+                    "client encountered an unknown token: soft logout = {}",
+                    unknown_token.soft_logout
+                );
+                continue;
+            },
+            Ok(matrix_sdk::SessionChange::TokensRefreshed) => {},
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                // Notifications carry no token data. Saving the current SDK session repairs
+                // missed refreshes without replaying credentials or replacing the listener.
+                tracing::warn!(
+                    skipped,
+                    "session change listener lagged; saving current credentials"
+                );
+            },
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+        if tx.send(WorkerTask::SaveTokens).is_err() {
+            return;
+        }
+    }
+}
+
 async fn create_client_inner(
     homeserver: &Option<Url>,
     settings: &ApplicationSettings,
@@ -2235,33 +2272,12 @@ impl ClientWorker {
     }
 
     fn setup_persistent_tokens(&mut self, tx: UnboundedSender<WorkerTask>) {
-        let client = self.client.clone();
-
         if let Some(previous) = self.token_handle.take() {
             previous.abort();
         }
-        self.token_handle = Some(tokio::spawn(async move {
-            let mut session_changes_sub = client.subscribe_to_session_changes();
-            while let Ok(change) = session_changes_sub.recv().await {
-                match change {
-                    matrix_sdk::SessionChange::UnknownToken(unknown_token) => {
-                        tracing::warn!(
-                            "client encountered an unknown token: soft logout = {}",
-                            unknown_token.soft_logout
-                        );
-                    },
-                    matrix_sdk::SessionChange::TokensRefreshed => {
-                        if let Err(e) = tx.send(WorkerTask::SaveTokens) {
-                            // Unable to send requests - the worker has probably ended
-                            // quit gracefully
-                            tracing::debug!(
-                                "persistent token task ending - tokens will no longer be saved: {e}"
-                            )
-                        }
-                    },
-                }
-            }
-        }));
+        // Subscribe before spawning so an immediate refresh cannot fall into a startup gap.
+        let changes = self.client.subscribe_to_session_changes();
+        self.token_handle = Some(tokio::spawn(forward_session_changes(changes, tx)));
     }
 
     async fn save_tokens(&mut self) {
@@ -2647,6 +2663,7 @@ mod native_lifetime_tests {
         let logout_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = logout_paths.clone();
         let server = tokio::spawn(async move {
+            let mut refreshes = 0;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = [0u8; 8192];
                 let size = stream.read(&mut buffer).await.unwrap_or(0);
@@ -2656,6 +2673,13 @@ mod native_lifetime_tests {
                 let reply = if is_logout {
                     captured.lock().unwrap().push(first.to_owned());
                     response.clone()
+                } else if first.starts_with("POST /_matrix/client/v3/refresh ") {
+                    refreshes += 1;
+                    let body = serde_json::json!({
+                        "access_token": format!("fixture-access-{refreshes}"),
+                        "refresh_token": format!("fixture-refresh-{refreshes}"),
+                    });
+                    logout_response("200 OK", &body.to_string())
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into()
                 };
@@ -2677,7 +2701,7 @@ mod native_lifetime_tests {
                 },
                 tokens: matrix_sdk::SessionTokens {
                     access_token: "fixture-token".into(),
-                    refresh_token: None,
+                    refresh_token: Some("fixture-refresh-0".into()),
                 },
             })
             .await
@@ -2723,6 +2747,112 @@ mod native_lifetime_tests {
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    async fn next_token_save(rx: &mut UnboundedReceiver<WorkerTask>) -> WorkerTask {
+        let task = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("session changes must reach the worker")
+            .expect("session listener must remain alive");
+        assert!(matches!(task, WorkerTask::SaveTokens));
+        task
+    }
+
+    fn assert_current_tokens_are_saved(fixture: &LogoutFixture) {
+        let saved = fixture
+            .worker
+            .settings
+            .read_session(&fixture.worker.settings.session_json)
+            .unwrap();
+        let matrix_sdk::AuthSession::Matrix(saved) = saved.into() else {
+            panic!("Matrix fixture session");
+        };
+        assert_eq!(saved.tokens, fixture.worker.client.matrix_auth().session().unwrap().tokens);
+        let encrypted = std::fs::read_to_string(&fixture.worker.settings.session_json).unwrap();
+        assert!(!encrypted.contains("fixture-access-"));
+        assert!(!encrypted.contains("fixture-refresh-"));
+    }
+
+    #[test]
+    fn session_listener_subscribes_before_first_poll_and_persists_real_refresh() {
+        // Refresh on a separate runtime while the listener's current-thread runtime is idle.
+        // A subscription created inside the spawned task would miss this SDK notification.
+        let network = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut fixture = network.block_on(logout_fixture(&logout_response("200 OK", "{}")));
+        let listener = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (tx, mut rx) = unbounded_channel();
+        listener.block_on(async { fixture.worker.setup_persistent_tokens(tx) });
+        network
+            .block_on(fixture.worker.client.matrix_auth().refresh_access_token())
+            .unwrap();
+        listener.block_on(async {
+            fixture.worker.run(next_token_save(&mut rx).await).await;
+            assert_current_tokens_are_saved(&fixture);
+        });
+    }
+
+    #[tokio::test]
+    async fn lagged_session_listener_saves_latest_tokens_and_keeps_receiving_refreshes() {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        let (events, changes) = tokio::sync::broadcast::channel(1);
+        let (tx, mut rx) = unbounded_channel();
+        for _ in 0..3 {
+            fixture.worker.client.matrix_auth().refresh_access_token().await.unwrap();
+            events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        }
+        // Two notifications have been lost before the listener runs. Both the lag recovery
+        // and retained notification request the *current* SDK session, not an old token.
+        let _listener = WorkerGuard(tokio::spawn(forward_session_changes(changes, tx)));
+        for _ in 0..2 {
+            fixture.worker.run(next_token_save(&mut rx).await).await;
+            assert_current_tokens_are_saved(&fixture);
+        }
+        fixture.worker.client.matrix_auth().refresh_access_token().await.unwrap();
+        events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        fixture.worker.run(next_token_save(&mut rx).await).await;
+        assert_current_tokens_are_saved(&fixture);
+    }
+
+    #[tokio::test]
+    async fn session_listener_exits_when_event_channel_closes() {
+        let (events, changes) = tokio::sync::broadcast::channel(1);
+        let (tx, mut rx) = unbounded_channel();
+        drop(events);
+        tokio::time::timeout(Duration::from_secs(1), forward_session_changes(changes, tx))
+            .await
+            .expect("closed SDK notifications must stop the listener");
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn session_listener_exits_when_idle_worker_channel_closes() {
+        let (_events, changes) = tokio::sync::broadcast::channel(1);
+        let (tx, rx) = unbounded_channel();
+        let listener = tokio::spawn(forward_session_changes(changes, tx));
+        tokio::task::yield_now().await;
+        drop(rx);
+        tokio::time::timeout(Duration::from_secs(1), listener)
+            .await
+            .expect("an idle listener must stop when its worker exits")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lag_recovery_token_saves_queued_before_logout_cannot_restore_session() {
+        let mut fixture = logout_fixture(&logout_response("200 OK", "{}")).await;
+        let (events, changes) = tokio::sync::broadcast::channel(1);
+        let (tx, mut rx) = unbounded_channel();
+        events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        let _listener = WorkerGuard(tokio::spawn(forward_session_changes(changes, tx)));
+        let lag_recovery = next_token_save(&mut rx).await;
+        let retained_refresh = next_token_save(&mut rx).await;
+        fixture.worker.logout("@user:example.com".into()).await.unwrap();
+        fixture.worker.run(lag_recovery).await;
+        fixture.worker.run(retained_refresh).await;
+        assert!(fixture.worker.signed_out);
+        assert!(!fixture.worker.credentials_dirty);
+        assert!(!fixture.worker.settings.session_json.exists());
     }
 
     #[tokio::test]
