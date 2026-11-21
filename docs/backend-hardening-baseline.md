@@ -109,6 +109,26 @@ After integration through code commit `0330b58`, validation passed:
 The read-queue follow-up preserves separate room/thread effects with bounded FIFO
 delivery, alternates read and user-command priority, and drains accepted requests
 on producer closure. Its four added regressions are included in the final count.
-The startup failure/cancellation credential-durability follow-up remains open;
-these results do not establish its safety. No release rebuild or hosted CI run
-was performed for this wave.
+At that checkpoint the startup failure/cancellation credential-durability gap
+remained open. No release rebuild or hosted CI run was performed for that wave.
+
+## Startup durability validation
+
+Code commit `ab03fb9` implements the startup supervisor and gated credential
+persistence, with 17 additional regressions. The combined run passed 623 workspace
+unit/helper tests, all 33 terminal scenarios against the rebuilt debug binary,
+the real Tuwunel SDK scenario, strict workspace Clippy, pinned formatting, and a
+headless build check.
+
+The new coverage includes real Matrix/OAuth refresh callbacks, cancelled/failed
+startup after rotation, SDK device rejection preserving the previous session,
+real profile-lock retention through storage failure, terminal deletion retry,
+bounded auth admission, and worker activation only after chat accepts a connection.
+Tests use synthetic credentials and disposable local profiles/servers.
+
+This closes the documented startup scope. Active-chat worker teardown can still
+abort an in-flight authenticated request before a refresh response is processed;
+its ownership/drain behavior remains a separate task in the
+[hardening plan](backend-hardening-plan.md). Scale measurements listed above also
+remain pending. Hosted CI, native Windows execution, and a release rebuild were
+not part of this follow-up.

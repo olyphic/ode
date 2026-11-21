@@ -1,9 +1,10 @@
 # Backend hardening plan
 
-Status: Initial Wave 1 changes are integrated locally. The session durability
-follow-up and remaining Wave 0 scale measurements precede Wave 2; later waves
-have not started. Measurements and the scenario acceptance matrix are recorded
-in [the baseline record](backend-hardening-baseline.md).
+Status: Initial Wave 1 changes and the startup credential-durability follow-up
+are implemented and validated locally.
+Remaining Wave 0 scale measurements and active-worker cancellation ownership
+still need attention before Wave 2. Measurements and the scenario acceptance
+matrix are recorded in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -89,8 +90,8 @@ their local branches remain available for reviewing the original agent commits.
 Independent review caught synchronous rejection reentering timeline rendering,
 attachment rejection clearing the reviewed path, and global read coalescing
 replacing other rooms' reads. These were corrected before final validation.
-The review also confirmed the broader startup credential durability gap described
-below; that follow-up remains open.
+The review also confirmed the startup credential durability gap addressed below.
+Active-chat worker cancellation remains a separate lifecycle task.
 
 Integrated validation on macOS passed 606 workspace unit/helper tests, all 33
 applicable terminal scenarios against the rebuilt debug binary, the disposable
@@ -100,6 +101,16 @@ Windows validation were not run. Changes are committed locally and have not been
 pushed. Native test artifacts are under `target/backend-hardening-terminal-final`
 and `target/backend-hardening-tuwunel`; command logs are under
 `target/backend-hardening-baseline`.
+
+The startup follow-up is implemented in `ab03fb9`, with 17 additional regressions.
+Validation passed 623 workspace unit/helper tests, all 33 applicable terminal
+cases against the rebuilt debug binary, the real Tuwunel SDK scenario, strict
+workspace Clippy, pinned formatting, and the headless build check. Logs are under
+`target/session-durability`; terminal and server artifacts are under
+`target/session-durability-terminal` and `target/session-durability-tuwunel`.
+The source was reviewed independently for callback, cancellation, profile-lock,
+device-validation, and admission races. No SDK vendor patch or credential-file
+format change was needed. Hosted CI and native Windows execution remain pending.
 
 ## Wave 0 Baselines and acceptance criteria
 
@@ -148,51 +159,59 @@ their scheduling fair alongside user commands.
 Exit: focused regressions and the integrated validation checks pass. Reassess
 Wave 2 scope against the baseline results.
 
-### Session durability follow up
+### Startup session durability
 
-Wave 1 review identified an additional startup failure/cancellation gap. The
-restored-session `whoami()` request may rotate credentials before the subsequent
-save. Later, worker startup awaits `first_sync` before running its persistence
-command loop; an error drops queued token-save requests. Cancelling the auth task
-can also drop the owner before it checkpoints the latest credentials. The lag
-listener and early-subscription fixes do not close these lifetime gaps.
+The original startup gap allowed refreshed credentials to be discarded when
+retried `whoami` or initial sync failed, or when the auth task was aborted.
+The implementation now uses an app-owned
+[session supervisor](../src/session_persistence.rs) with guarded SDK callbacks.
+SDK encryption initialization is joined on success, error, cancellation, and
+client handoff. Background sync, history, and queued sends wait for explicit chat
+activation. Fresh sessions replace existing credentials only after server
+identity and SDK crypto-store device validation; cleanup never revokes existing
+or reused devices merely because a fresh attempt was cancelled.
 
-Prioritize this follow-up before the larger timeline refactor. Design an owned
-persistence/cleanup path covering both auth restore and worker startup. Test a
-successful refresh followed by failed retried `whoami`/sync, and cancellation
-after refresh but before startup completes. Checkpoint failures need a surviving
-retry owner and a visible error. A flush on the ordinary error path alone must
-not be presented as a cancellation fix. Preserve logout serialization and profile
-locking throughout cleanup.
+Four auth/removal jobs may run concurrently. Their admission slots remain held
+until issued work finishes, even after UI cancellation. Critical credential-repair
+jobs have separate ownership and cannot be rejected by auth admission limits.
 
-The follow-up design is a small app-owned session supervisor with guarded SDK
-save callbacks. Establish it after unlocking a restored session and before
-authenticated restore/`whoami` requests. Preserve fresh-login identity validation
-before writes to an existing profile. The pinned SDK invokes callbacks immediately
+The supervisor is established after unlocking a restored session and before
+authenticated restore/`whoami` requests. The pinned SDK invokes callbacks immediately
 after installing refreshed tokens but only logs callback failures, so callbacks
 need an independent retry owner. They also cannot recover a refresh response
 discarded by aborting its HTTP future.
 
-- Treat UI cancellation as a stop request: stop further work and UI publication,
-  let issued authenticated requests settle within their request timeout, and
-  checkpoint credentials before releasing ownership. Graceful app shutdown must
-  drain these supervisors before stopping Tokio.
-- Use one account/generation-scoped persistence gate for callbacks, worker saves,
-  dirty retries, and local credential deletion. Avoid capturing a `Client` in the
-  controller, which would risk an ownership cycle through the SDK callback.
-- Retain the latest protected session snapshot and unlocked-account/profile-lock
-  owner after write failure, with an app-owned retry task and visible status.
-- Keep persistence active while remote logout is pending. After confirmed logout,
-  make the generation terminal, invalidate pending saves, and remove credentials
-  through the same gate. Retain a cleanup retry owner if deletion fails; failed
-  remote logout keeps the session active. Old generations cannot overwrite a
-  replacement connection.
+- UI cancellation stops further startup work and publication while issued
+  requests settle within their request timeout. Normal app shutdown drains the
+  supervisor before stopping Tokio.
+- One account/device/generation gate serializes callbacks, worker checkpoints,
+  retries, and credential deletion. Weak SDK callbacks avoid a client/controller
+  ownership cycle and allow clean profiles to release their lock.
+- Failed writes retain the latest serialized session in a buffer cleared on
+  release. An app-owned retry task retains the actual profile lock and reports
+  status transitions until the encrypted write or deletion succeeds.
+- Persistence remains active while remote logout is pending. Confirmed logout
+  terminalizes the generation before deletion; delayed callbacks cannot recreate
+  credentials. Failed deletion retains a retry owner. A local cleanup retry does
+  not repeat remote revocation, and failed remote logout preserves the session.
 
-Exercise Matrix and OAuth separately. Include a server-held refresh response
-during cancellation, failed retried `whoami`, failed initial sync, storage recovery
-after cancellation, dirty-save/callback races with logout, and eventual profile
-lock release. Existing worker commands can route through the controller; this
-does not require a wholesale backend actor rewrite.
+Regressions exercise real Matrix and OAuth SDK refresh APIs, a server-held Matrix
+refresh response during cancellation, failed retried `whoami`/initial sync,
+storage repair after owner release, real profile-lock retention, delayed callbacks
+after logout, old generations, device mismatch, and saturated native sign-in and
+removal controls. Existing worker commands route through the same controller.
+
+### Active worker request ownership follow up
+
+The startup guarantee does not cover every active-chat cancellation. Once chat
+activates its worker, account switching or worker teardown still aborts existing
+sync/load tasks. If one of those tasks is reading an in-flight refresh response,
+its save callback may not have run yet. Keep this as a concrete lifecycle task:
+give finite authenticated worker requests an owner that can settle/checkpoint
+through cancellation, while stopping new requests and preserving prompt shutdown.
+Test switching accounts and quitting while a server holds a rotated refresh
+response. Do not present the startup supervisor as proof that these active-worker
+paths are already safe.
 
 ## Wave 2 Timeline ownership and regressions
 

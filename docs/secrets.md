@@ -60,3 +60,29 @@ backup; ode does not reset or replace it automatically. Keep the vault and its
 matching keychain entry or storage passphrase together with backups of the local
 crypto store. Matrix encrypted-history recovery is a separate flow after the
 local account has been opened.
+
+## Refresh and sign in cancellation
+
+Restoring a saved session can refresh its tokens before the account opens. Closing
+the sign-in screen stops later steps and UI updates, while already-issued
+authenticated requests finish within their configured request timeout. Refreshed
+credentials are saved through SDK callbacks, including when the retried sign-in
+request subsequently fails. Background room sync, history loading, and queued
+sends start only after chat accepts the connection.
+
+Failed credential writes retain the latest serialized session in a memory buffer
+that is cleared when released, and retry the encrypted write. The profile stays
+locked until the repair succeeds, including after the sign-in screen closes.
+Failed local deletion after logout is retried
+through the same controller; delayed refresh callbacks cannot recreate a revoked
+session. A persistent storage error appears in the interface. During normal
+shutdown, the terminal is restored and ode waits for supervised sign-in requests
+and pending credential repairs before stopping its runtime. Repair the reported
+storage problem if shutdown is waiting on an unsaved session.
+
+Fresh sign-ins still validate the server identity and existing crypto-store
+device before replacing saved credentials. Cancelling a new attempt does not
+authorize revocation of an existing or reused device. Abrupt process termination
+and power loss are outside these normal-cancellation guarantees. Active-chat
+worker cancellation during account switching remains a separate lifecycle task
+in the [backend hardening plan](backend-hardening-plan.md).
