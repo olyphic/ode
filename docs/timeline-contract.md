@@ -50,3 +50,12 @@ and its receive loop exits on errors. Ode must preserve ordered removals/resets
 and explicitly recover from lag rather than copying that behavior. The pinned
 SDK's room cache includes thread events; enabled-threading regressions protect
 that assumption without introducing a second writer for the same events.
+
+Redaction preserves routing and hidden-relation identity when either raw relation
+metadata or the existing projection supplies evidence. A canonical redacted
+message loaded without that evidence cannot reveal whether it was originally an
+edit or a thread reply. This can happen on cold start or after the original
+classification has left the loaded cache. Ode does not fabricate a relation;
+durable classification metadata is a follow-up consideration, rather than a
+claim that the server can reconstruct erased content. This limitation also
+applies to historical data first received after it was already redacted.
