@@ -3,12 +3,14 @@
 From the repository root:
 
 ```sh
-scripts/test-tuwunel.sh
+cargo run --locked -p ode-test-driver -- tuwunel
 ```
 
-Requires a running Docker daemon, Python 3, and the repository's Rust toolchain. On Linux Docker
+Requires a running Docker daemon and the repository's Rust toolchain. On Linux Docker
 must permit the current user to start containers. No desktop, terminal emulator, credentials
 service, Matrix account, or external homeserver is required.
+The driver's process-ownership implementation runs on Linux and macOS. Windows builds are
+checked, but this disposable-server CLI is not executed there.
 
 The runner builds the Rust integration executable **before** starting the server. It then runs
 exactly one opt-in scenario against a fresh, official Tuwunel **v2.0.0**, pinned to multi-platform
@@ -52,15 +54,25 @@ accidental green runs with zero tests. Server readiness is bounded to 90 seconds
 30 seconds, the Rust scenario to 180 seconds, and the test process group to 300 seconds. The
 container is limited to two CPUs, 2 GiB memory, and 512 MiB temporary server storage.
 
-Diagnostics are saved under `target/test-artifacts/ode-tuwunel-*/`: image pin, server URL, build
-log, test list, test output and server log. Fixture registration tokens/passwords, Bearer tokens
-and JSON token fields are redacted. No server database, client store, environment dump or full
-container inspection is archived.
+Diagnostics are saved under `target/test-artifacts/ode-tuwunel-*/`: image pin, container identity,
+server URL, build classification, validated test list, typed test outcome and sanitized server log.
+Raw SDK/Cargo output remains private; a passing `tests.json` requires the exact registered test
+and exactly one passing libtest result. Custom-command stdout/stderr is bounded and sanitized
+before persistence. Fixture registration tokens/passwords, Bearer tokens and JSON token fields
+are redacted. No server database, client store, environment dump or full container inspection
+is archived. Teardown captures bounded Docker stdout/stderr and removes the owned container
+even after an interrupt; errors while saving diagnostics cannot prevent container removal.
+
+`--artifacts /absolute/empty/directory` selects a diagnostic directory. It must be empty to
+prevent stale SDK results from being mistaken for a later custom run. `--test-binary
+/absolute/path/to/real_server` uses an already compiled SDK test executable, with the same
+registration and exact-result checks. Otherwise Cargo builds only the SDK test package before
+starting Docker; the application and native OpenTUI bootstrap are not required.
 
 ## Reusing the server for another local integration harness
 
 ```sh
-scripts/test-tuwunel.sh -- python3 path/to/local-harness.py
+cargo run --locked -p ode-test-driver -- tuwunel -- /absolute/path/to/local-harness
 ```
 
 This skips Cargo and runs the command with `ODE_TUWUNEL_URL`, `ODE_TUWUNEL_SERVER_NAME`,
@@ -68,3 +80,16 @@ This skips Cargo and runs the command with `ODE_TUWUNEL_URL`, `ODE_TUWUNEL_SERVE
 The command owns any synthetic accounts it creates; the runner owns server setup and cleanup.
 The URL always points to the disposable local server. The SDK test independently rejects
 non-loopback URLs. Passing a custom command does not claim the SDK scenario ran.
+`custom-result.json` retains its actual exit/stop classification; any nonzero result fails the
+driver. `--test-binary` and a custom command are mutually exclusive.
+
+The driver's ordinary unit tests cover CLI validation, configuration/port isolation, private
+temporary paths, JSON/chunked readiness and absolute deadlines. Its opt-in lifecycle tests
+exercise real Docker cleanup after a nonzero command and an actual interrupt:
+
+```sh
+cargo test --locked -p ode-test-driver --test tuwunel_lifecycle -- --ignored --test-threads=1
+```
+
+The lifecycle probe is a Rust fixture executable, with no shell or Python dependency. All
+fixtures use synthetic tokens/accounts and never inspect existing Ode profiles or keychains.
