@@ -441,4 +441,29 @@ async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicati
     let info = &store.application.rooms[room];
     assert_eq!(info.get_thread(Some(event_id!("$root"))).unwrap().len(), 1);
     assert_eq!(info.get_thread(None).unwrap().len(), 3);
+    drop(store);
+    fixture
+        .sync(
+            "fifth",
+            vec![json!({"type":"m.room.redaction","event_id":"$redact-reply",
+                "sender":"@remote:example.org","origin_server_ts":102,
+                "redacts":"$encrypted-reply","content":{}})],
+            false,
+        )
+        .await;
+    fixture
+        .wait_for(|info| {
+            info.get_event(event_id!("$encrypted-reply")).is_some_and(|message| {
+                matches!(
+                    message.event,
+                    crate::message::MessageEvent::Redacted(..) |
+                        crate::message::MessageEvent::EncryptedRedacted(..)
+                )
+            })
+        })
+        .await;
+    let store = fixture.store.lock().await;
+    let info = &store.application.rooms[room];
+    assert_eq!(info.get_thread(Some(event_id!("$root"))).unwrap().len(), 1);
+    assert_eq!(info.get_thread(None).unwrap().len(), 3);
 }
