@@ -28,7 +28,7 @@ use matrix_sdk::ruma::events::sticker::{StickerEvent, StickerEventContent};
 use matrix_sdk::ruma::events::{MessageLikeEvent, OriginalMessageLikeEvent};
 use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::{OwnedMxcUri, OwnedTransactionId};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Notify;
 
 use crate::message::poll::{
     Poll,
@@ -74,7 +74,7 @@ impl ProgramStore {
     }
 }
 
-pub type AsyncProgramStore = Arc<AsyncMutex<ProgramStore>>;
+pub type AsyncProgramStore = Arc<crate::store::StateStore<ProgramStore>>;
 pub type OdeResult<T> = Result<T, OdeError>;
 
 /// Insert a default value without tying Matrix state to an editor completion map.

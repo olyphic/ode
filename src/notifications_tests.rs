@@ -128,7 +128,7 @@ impl Fixture {
         program.application.settings.user_id = user().to_owned();
         Self {
             client,
-            store: Arc::new(tokio::sync::Mutex::new(program)),
+            store: Arc::new(crate::store::StateStore::new(program)),
             responses,
             server,
         }

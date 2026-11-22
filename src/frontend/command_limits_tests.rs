@@ -98,7 +98,7 @@ async fn dispatcher_limits_network_tasks_rejects_overload_and_recovers_after_com
     let mut program = crate::tests::mock_store().await;
     program.application.worker.client = client;
     let settings = program.application.settings.clone();
-    let store = Arc::new(Mutex::new(program));
+    let store = Arc::new(crate::store::StateStore::new(program));
     let app = opentui::testing::TestApp::with_options(100, 30, super::super::appearance::options());
     let results = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = results.clone();

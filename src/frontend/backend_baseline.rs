@@ -295,7 +295,7 @@ async fn lock_contention_baseline() {
     const BATCH: usize = 10;
     for (name, rooms, events, readers) in SCENARIOS {
         let (store, server) = fixture(rooms, events, readers).await;
-        let store = Arc::new(Mutex::new(store));
+        let store = Arc::new(crate::store::StateStore::new(store));
         let barrier = Arc::new(Barrier::new(2));
         let mut tasks = JoinSet::new();
         tasks.spawn({

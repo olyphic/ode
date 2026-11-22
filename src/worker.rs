@@ -2015,7 +2015,7 @@ impl Deref for WorkerStore {
 
 impl EventHandlerContext for WorkerStore {
     fn from_data(data: &EventHandlerData<'_>) -> Option<Self> {
-        Ctx::<std::sync::Weak<tokio::sync::Mutex<ProgramStore>>>::from_data(data)?
+        Ctx::<std::sync::Weak<crate::store::StateStore<ProgramStore>>>::from_data(data)?
             .0
             .upgrade()
             .map(Self)
@@ -2177,7 +2177,7 @@ impl ClientWorker {
         };
         let chat = ChatStore::new(requester.clone(), settings.clone())?;
         let program = ProgramStore::new(chat);
-        let store = Arc::new(tokio::sync::Mutex::new(program));
+        let store = Arc::new(crate::store::StateStore::new(program));
         let mut worker = ClientWorker {
             lifetime_stop: WorkerStop::default(),
             stop: WorkerStop::default(),
@@ -2732,7 +2732,7 @@ mod native_lifetime_tests {
         let mut program = crate::tests::mock_store().await;
         program.application.worker.client = client.clone();
         program.application.settings.tunables.state_event_display = false;
-        let store = Arc::new(tokio::sync::Mutex::new(program));
+        let store = Arc::new(crate::store::StateStore::new(program));
         let (_receipt_tx, receipt_rx) = unbounded_channel();
         let mut worker_settings = crate::tests::mock_settings();
         worker_settings.tunables.state_event_display = false;
@@ -3331,7 +3331,7 @@ mod native_lifetime_tests {
     async fn dropping_a_native_connection_releases_the_store_while_sdk_client_still_exists() {
         let program = crate::tests::mock_store().await;
         let client = program.application.worker.client.clone();
-        let store = Arc::new(tokio::sync::Mutex::new(program));
+        let store = Arc::new(crate::store::StateStore::new(program));
         let weak_store = Arc::downgrade(&store);
         let (_receipt_tx, receipt_rx) = unbounded_channel();
         let (_tx, rx) = unbounded_channel();

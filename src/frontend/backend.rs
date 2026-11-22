@@ -2445,7 +2445,7 @@ mod tests {
         program.application.settings = settings.clone();
         ReactionFixture {
             client,
-            store: Arc::new(Mutex::new(program)),
+            store: Arc::new(crate::store::StateStore::new(program)),
             settings,
             requests,
             server,
@@ -3805,7 +3805,7 @@ mod tests {
         let updates = client.event_cache().subscribe_to_room_generic_updates();
         let mut program = mock_store().await;
         program.application.worker.client = client.clone();
-        let store = Arc::new(Mutex::new(program));
+        let store = Arc::new(crate::store::StateStore::new(program));
         let bridge = tokio::spawn({
             let client = client.clone();
             let store = store.clone();
@@ -4250,7 +4250,7 @@ mod tests {
 
     #[tokio::test]
     async fn backend_shutdown_drains_command_ownership_even_when_the_ui_queue_is_full() {
-        let store = Arc::new(Mutex::new(mock_store().await));
+        let store = Arc::new(crate::store::StateStore::new(mock_store().await));
         let settings = mock_settings();
         let app = opentui::testing::TestApp::new(20, 3);
         for _ in 0..opentui::app::PROXY_CAPACITY {

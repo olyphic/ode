@@ -31,6 +31,7 @@ mod refresh_ownership_tests;
 mod secrets;
 mod secure_store;
 mod session_persistence;
+mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -233,7 +233,7 @@ async fn ordered_cache_ingestion_baseline() {
     let mut program = crate::tests::mock_store().await;
     program.application.rooms.clear();
     program.application.worker.client = client.clone();
-    let store = Arc::new(tokio::sync::Mutex::new(program));
+    let store = Arc::new(crate::store::StateStore::new(program));
 
     for (case, history) in [("small", 100), ("medium", 5_000), ("large", 20_000)] {
         let snapshot: Vec<_> = (0..history)

@@ -97,7 +97,7 @@ impl Fixture {
         let mut program = crate::tests::mock_store().await;
         program.application.worker.client = client.clone();
         program.application.settings.tunables.state_event_display = false;
-        let store = Arc::new(Mutex::new(program));
+        let store = Arc::new(crate::store::StateStore::new(program));
         let bridge = tokio::spawn({
             let client = client.clone();
             let store = store.clone();

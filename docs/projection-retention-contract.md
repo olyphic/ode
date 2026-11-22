@@ -1,0 +1,78 @@
+# Projection and retention contract
+
+Wave 3 interface decisions, 2026-11-21. The SDK remains the owner of remote
+timeline order and durable history, as defined in [the timeline contract](timeline-contract.md).
+
+## Changes and projection ownership
+
+`AsyncProgramStore` wraps `StateStore<ProgramStore>`. The ordinary `.lock().await`
+guard invalidates a watch revision when it has been mutably dereferenced, after
+releasing its state lock. Read-only access does not invalidate. A revision means
+that state may have changed; it is not an event count. Conservative invalidations
+are acceptable, while silently missing a visible change is not.
+
+Projection consumers subscribe before their initial read. They observe and mark
+the watch revision before reading domain state; marking a revision after reading
+could consume an intervening write without projecting it. Coalesced changes read
+the latest state. Watch references must not be held across state-lock awaits.
+
+`lock_quiet()` is only for consuming presentation effects such as pending notices
+and bells. It must not mutate rendered domain data. This prevents effects drains
+from feeding back into another projection. SDK-owned metadata changes use an
+explicit invalidation for actual changed rooms, memberships, or unread values;
+unchanged sync responses must not force a full snapshot.
+
+View selection, history-window movement, and configuration changes invalidate
+their relevant projections. Typing expiration has an explicit deadline. A full
+proxy queue retries publication without rebuilding unchanged state. Closed
+channels terminate their consumers. There is no periodic full snapshot fallback.
+
+Reader data is shared once per snapshot. Each message keeps its eligible-reader
+range/count and marker data, with detail iteration available on demand. Storage
+must grow with visible messages plus readers, rather than their product. Snapshot
+and message-list equality compare each shared reader pool once; standalone
+message equality and UI updates must still detect changed reader identities,
+names, and avatars. Partial UI snapshot merges must retain the matching pool.
+
+## Bounded history and SDK caches
+
+The retention owner coordinates the active room/thread, a bounded visible window,
+and stable event-ID anchors. Loading older history at the cap moves the window
+with overlap; it does not grow an unlimited newest-tail limit. Historical views
+offer both newer-window movement and a return to latest. Failed/offline reloads
+preserve the current view and expose a usable retry.
+
+Pending sends, referenced reply/thread roots, receipt positions, and known
+redaction classifications need explicit retention/reload treatment. Protecting
+every historical anchor indefinitely is not an effective bound. Limits and
+exceptions must be measurable; missing historical relation evidence must not be
+invented. The SDK's disk/media cache policy is separate from these in-memory
+limits.
+
+SDK release/compaction APIs use the opt-in `ode-memory-retention` feature and
+preserve upstream defaults without it. They remove only in-memory state, retain
+durable history and pagination tokens, and refuse while live handles,
+subscriptions, or admitted operations could be invalidated. Registry and state
+locks follow existing SDK lock ordering. Active latest-cache compaction requires
+the designated sole observer, idle pagination, and durable reload support;
+pagination's scoped subscription continues to prevent mid-request shrink.
+
+Focused historical caches are bounded and released after their owners and
+operations settle. Transitions are serialized, with at most one active view and
+one retiring overlap. Cache disposal must not cancel an issued authenticated
+request, split event ownership, or falsely report end of history. Fresh SDK
+snapshot/subscription pairs rebuild an evicted projection when reopening it.
+
+## Implementation boundaries
+
+The coordinator owns this contract, the observable-store module and initial
+constructor conversions, shared manifests, test inventories, and integration.
+The projections agent owns frontend projection/model/reader consumers. The
+retention agent owns room/message state and worker/cache/window changes, including
+the approved narrow SDK APIs. The performance agent owns opt-in profiling and
+measurement fixtures. Shared interface changes go through the coordinator before
+consumers diverge.
+
+Defaults follow measured domain/object counts and allocation attribution. RSS is
+reported separately from live allocations. Compilation and stress fixtures stop
+before collecting comparable timing and idle measurements.
