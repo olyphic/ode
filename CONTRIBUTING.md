@@ -179,15 +179,17 @@ The Rust `accounts_storage` terminal target checks setup, unlock, and
 cross-process locking using temporary passphrase profiles and a localhost Matrix
 fixture. It never accesses the OS credential store.
 
-The lightweight `ode-native-credentials` workspace member tests the application's
-actual native-provider implementation without building Matrix or OpenTUI. Native
-cases are ignored by ordinary test runs. The app and harness inherit the same
-provider dependency versions and features from the workspace and share Cargo.lock.
+The lightweight `ode-credential-store` production library owns the application's
+native-provider implementation and its disposable native tests without depending
+on Matrix or OpenTUI. The app imports this library directly; tests no longer
+path-include a second copy of production source. Native cases are ignored by
+ordinary test runs. Provider dependency versions and features come from the
+workspace and share Cargo.lock.
 On macOS, an explicit disposable
 Keychain roundtrip can be run with:
 
 ```sh
-cargo test -p ode-native-credentials --locked \
+cargo test -p ode-credential-store --locked \
   provider::tests::native_disposable_roundtrip -- --ignored --exact --test-threads=1
 ```
 

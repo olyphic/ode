@@ -469,7 +469,7 @@ mod linux {
         let binary = match arguments.binary {
             Some(path) => path,
             None => {
-                let binaries = infra::build(workspace, "ode-native-credentials", None, false)?;
+                let binaries = infra::build(workspace, "ode-credential-store", None, false)?;
                 ensure!(binaries.len() == 1, "Expected one native credential executable");
                 binaries.into_values().next().context("No native credential executable")?
             },

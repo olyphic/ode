@@ -1,8 +1,9 @@
 # Disposable Linux Secret Service driver
 
 The Rust driver replaces the former `scripts/test-native-credentials-linux.sh`
-workflow. It exercises the production provider through the small
-`ode-native-credentials` test crate; it does not build or start the Matrix client.
+workflow. It exercises native tests owned by the small `ode-credential-store`
+production library; the app imports that same provider instead of tests
+path-including a copy. The driver does not build or start the Matrix client.
 
 Run as an unprivileged Linux user with `dbus-run-session`,
 `gnome-keyring-daemon`, and `gdbus` installed:

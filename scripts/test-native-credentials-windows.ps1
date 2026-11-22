@@ -13,11 +13,11 @@ if (-not $IsWindows) {
 $repository = Split-Path $PSScriptRoot -Parent
 Push-Location $repository
 try {
-    $messages = & cargo test -p ode-native-credentials --locked --no-run --message-format=json
+    $messages = & cargo test -p ode-credential-store --locked --no-run --message-format=json
     if ($LASTEXITCODE -ne 0) { throw 'Native credential test build failed.' }
     $artifacts = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
         $_.reason -eq 'compiler-artifact' -and $_.profile.test -and
-        $_.target.name -eq 'ode_native_credentials' -and $_.executable
+        $_.target.name -eq 'ode_credential_store' -and $_.executable
     })
     if ($artifacts.Count -ne 1) { throw 'Expected one native credential test executable.' }
     $binary = $artifacts[0].executable
