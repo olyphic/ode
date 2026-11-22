@@ -1,12 +1,10 @@
 # Backend hardening plan
 
-Status: Initial Wave 1 changes and the startup credential-durability follow-up
-are implemented and validated locally.
-Wave 1.5, configuration and CLI cleanup, is implemented and validated locally.
-The active-worker ownership follow-up and remaining Wave 0 measurements are also
-implemented and validated locally. Wave 2 timeline ownership is implemented and
-validated locally. Wave 3 incremental projections and retention is in progress. Measurements,
-limits, and acceptance criteria are in [the baseline record](backend-hardening-baseline.md).
+Status: Waves 0, 1, 1.5, 2, and 3 are implemented and validated locally.
+Wave 3 results and its remaining steady-idle CPU target miss are recorded in
+[the performance report](wave3-performance.md). Wave 4 has not started; work
+stops here at the user's request. Original measurements, limits, and acceptance
+criteria are in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
 
@@ -550,12 +548,13 @@ Exit: regression coverage passes, memory behavior is bounded under the agreed
 workloads, and measurements demonstrate whether the changes meet the targets
 established after Wave 0.
 
-### Wave 3 implementation checkpoint
+### Wave 3 implementation and completion
 
-Status: **IN PROGRESS**. The implementation is integrated. Final functional checks
-and quiet-host performance acceptance must be recorded against the same final
-source and rebuilt binaries before this wave is marked complete. Earlier passing
-runs do not validate the later cache-feedback fix or establish its idle CPU cost.
+Status: **Complete**, validated locally on macOS against production revision
+`fe21288`. The final debug/release binaries include the cache-feedback fix and
+cached reader sort keys. Later commits only document the results. The numeric
+targets were measured rather than made into timing-sensitive CI assertions;
+the steady-idle CPU target remains a documented miss.
 
 The shared store now publishes a watch revision for mutable access after unlocking;
 read-only access stays quiet. Snapshot construction follows those changes and an
@@ -595,14 +594,28 @@ unchanged durable room cache caused latest-event computation to reopen a cache
 that retention had just released. The opt-in SDK path now separates cache
 materialization from real timeline notifications. A regression registers actual
 SDK latest-event listeners and checks that navigation and idle cleanup settle.
-The final quiet profile must verify that this fixes the measured CPU escalation.
+The final quiet profile verifies that the measured CPU escalation is resolved
+under the same sixty-visit workload, both with and without native diagnostics.
 
-The final completion record must include current-source workspace tests, all 37
-routine terminal cases, the real Tuwunel scenario (including focused thread
-history), strict Clippy/formatting, SDK-patch reproduction, fresh debug/release
-builds, and the baseline comparison with exact source/build identities. Record
-native platform and hosted-CI checks separately; local macOS results must not be
-presented as native Windows/Linux execution.
+Final validation passes: 761 workspace tests, all 37 routine terminal cases, the
+real Tuwunel scenario including focused thread history, strict workspace Clippy,
+formatting, the headless build, SDK-patch reproduction, and fresh debug/release
+builds. The three optimized fixtures and all three live performance cases pass.
+Ignored opt-in cases are recorded separately from the workspace test count.
+
+Large snapshot construction falls from 11.340 to 1.765 ms median and writer wait
+p95 from 16.856 to 2.428 ms. Medium/large construction, combined publication, and
+writer-wait targets are met. Repeated navigation no longer shows linear occupied
+allocation growth: warmed text/PNG malloc totals decrease from 28.4/31.5 to
+25.6/27.3 MiB across the last thirty visits. The former 109% one-core CPU loop
+does not recur. Steady post-activity CPU is 0.865%, above the 0.75% target; this
+remaining target miss is explicit rather than treated as a passed threshold.
+Restore and reconnect remain within their agreed budgets.
+
+The [performance report](wave3-performance.md) and its raw datasets retain exact
+source/build identities, workload proofs, all samples, and pre-fix evidence.
+These are local macOS results; native Windows/Linux execution and hosted CI were
+not rerun in this wave. No Wave 4 implementation has begun.
 
 ## Wave 4 Core boundaries trust UX and portability
 

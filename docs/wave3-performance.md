@@ -7,8 +7,8 @@ live scenarios: steady/startup/reconnect, diagnostics-free repeated navigation,
 and repeated navigation with native allocation summaries. The [final numeric
 dataset](baselines/2026-11-21-wave3-final.json) retains every sample and executable
 hash. Host, release settings, fixture contents, and timing boundaries are the
-same as the earlier integrated run below. Final source adds cached room/member
-sorting and the narrow SDK unchanged-cache-notification fix.
+same as the earlier integrated run below. Final source adds cached reader sort
+keys and the narrow SDK unchanged-cache-notification fix.
 
 | Optimized metric | Wave 2 | Initial integrated Wave 3 | Final | Budget |
 | --- | --- | --- | --- | --- |

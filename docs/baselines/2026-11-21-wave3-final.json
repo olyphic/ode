@@ -15,7 +15,7 @@
   },
   "collection": [
     "Serial quiet collection after final application/harness compilation and cooldown.",
-    "Final source includes cached account room/member sorting and feature-scoped suppression of synthetic unchanged cache-materialization notifications.",
+    "Final source includes cached reader sort keys and feature-scoped suppression of synthetic unchanged cache-materialization notifications.",
     "Same schema2 history hydration, exact80-ID union per room,60roomvisits and200latestcards across before/after profiles.",
     "Native diagnostics run outside CPU windows; diagnostics-free control separately checks loop behavior."
   ],
