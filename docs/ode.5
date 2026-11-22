@@ -199,6 +199,9 @@ Notification configuration; see
 .It Sy cache_policy
 Media-cache retention policy; see
 .Sx MEDIA CACHE .
+.It Sy history
+Loaded conversation limits; see
+.Sx LOADED HISTORY .
 .El
 .Sh PROXY
 Omitting the proxy table uses system proxy settings.
@@ -258,6 +261,32 @@ Images, generated video posters, and avatars share the selected profile's SDK
 media store.
 Cached previews are decoded media; this store is not an encrypted archive.
 Original playback files are private temporary files removed when released.
+.Sh LOADED HISTORY
+Configure in-memory conversation limits globally in
+.Dq [settings.history]
+or per profile in
+.Dq [profiles.NAME.settings.history] .
+.Bl -tag -width Ds
+.It Sy window_events
+Maximum loaded history window; defaults to 2000.
+Accepts integers from 256 through 65535.
+One referenced thread root may accompany the window as context.
+.It Sy cached_rooms
+Maximum materialized conversation rooms, including the active room;
+defaults to 8.
+Accepts integers from 1 through 1024.
+Pending local sends retain their own state beyond this room budget.
+.El
+.Pp
+Complete member and reader lists remain available for cached conversations.
+These limits do not remove server messages or durable SDK room history,
+and do not change media-cache policy.
+Focused context-only history may still require the server when reloaded.
+.Bd -literal -offset indent
+[settings.history]
+window_events = 2000
+cached_rooms = 8
+.Ed
 .Sh LOGGING
 Logging is application-wide in
 .Dq [logging] ,

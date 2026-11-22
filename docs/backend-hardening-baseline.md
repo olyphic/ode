@@ -284,7 +284,7 @@ cargo build --locked --bin ode
 cargo build --release --locked --bin ode
 cargo run -p ode-test-driver --locked -- terminal \
   --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/live-baseline-debug" \
-  --cases "$PWD/tests/terminal-harness/baseline-cases.json" --timeout 300
+  --cases "$PWD/tests/terminal-harness/baseline-cases.json" --timeout 600
 # Repeat with target/release/ode and a fresh artifact directory.
 ```
 

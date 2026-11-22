@@ -11,7 +11,7 @@ name: CI
 
 jobs:
   sdk-patches:
-    name: Verify vendored SDK patches
+    name: Verify vendored dependency patches
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -27,6 +27,15 @@ jobs:
         done
     - name: Verify checksums and reproduce complete vendor trees
       run: cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- --archives target/sdk-archives
+    - name: Checkout pinned OpenTUI reference
+      uses: actions/checkout@v4
+      with:
+        repository: anomalyco/opentui
+        ref: 3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80
+        path: target/opentui-reference
+        persist-credentials: false
+    - name: Verify sparse OpenTUI Rust bindings
+      run: cargo run -p ode-test-driver --locked --bin verify-opentui-patch -- --source target/opentui-reference
 
   test:
     strategy:

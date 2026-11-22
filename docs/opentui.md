@@ -16,8 +16,9 @@ cargo run -- --demo
 ```
 
 Rustup uses this checkout's `rust-toolchain.toml`. The Rust setup tool downloads
-the native library matching the exact OpenTUI Git revision pinned in
-`Cargo.toml`: OpenTUI **0.9.2**. It verifies the archive against the official
+the pinned OpenTUI **0.9.2** native library. The Rust bindings are vendored at
+the exact upstream revision recorded in `vendor/opentui-pin.json`; their small
+weak-handle patch preserves the native ABI. It verifies the archive against the official
 release's SHA256 digest and checks the native header against the Rust bindings.
 It preserves the release's license and attribution files. Bun and Zig are not
 needed to build this application with the release artifacts.
@@ -327,6 +328,33 @@ destructive styles, with visible hover, keyboard focus, and disabled states.
 Closing a dialog restores focus to the control that opened it when that control
 is still available; otherwise, focus returns to the composer. Unsent drafts
 are preserved.
+
+## Loaded conversation history
+
+Ode keeps a bounded in-memory conversation window and recently visited rooms.
+Use **Load earlier messages** at the top of the timeline to move backward;
+historical views offer **Newer** and **Latest** controls, also available through
+`Ctrl+P`. Loading history keeps the visible anchor and draft in place. A failed
+request leaves the displayed conversation available to retry.
+
+Optional global or per-profile settings control these counts:
+
+```toml
+[settings.history]
+window_events = 2000
+cached_rooms = 8
+```
+
+`window_events` accepts 256–65,535 events; `cached_rooms` accepts 1–1,024 and
+includes the active room. The event count includes relation/state events, so
+fewer message cards may be visible. A thread root can accompany its window as context.
+Pending sends retain their local state when a room is evicted. Member and reader
+lists remain complete for cached conversations, so actual memory also depends on
+participants and media. These settings do not delete messages from the server
+or change the SDK's disk/media cache policy.
+
+Existing durable SDK room history can reload offline. Context-only history may
+still need the server; see [the exact offline scope](offline-focused-history.md).
 
 ## Pictures, videos, and web links
 

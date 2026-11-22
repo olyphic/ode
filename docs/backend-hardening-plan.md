@@ -5,7 +5,7 @@ are implemented and validated locally.
 Wave 1.5, configuration and CLI cleanup, is implemented and validated locally.
 The active-worker ownership follow-up and remaining Wave 0 measurements are also
 implemented and validated locally. Wave 2 timeline ownership is implemented and
-validated locally; Wave 3 incremental projections and retention is next. Measurements,
+validated locally. Wave 3 incremental projections and retention is in progress. Measurements,
 limits, and acceptance criteria are in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
@@ -522,6 +522,15 @@ obsolete ingestion paths are removed after equivalent behavior is covered.
 Existing SDK patch checks continue to pass without an unrelated SDK upgrade.
 
 ## Wave 3 Incremental projections and memory retention
+
+The [projection and retention contract](projection-retention-contract.md) defines
+change publication, shared reader data, bounded history windows, SDK cache release,
+and the agent ownership boundaries. All three worktrees started at `bc12a9b`:
+`ode-projections` on `hardening/projections`, `ode-retention` on
+`hardening/retention`, and `ode-performance` on `hardening/performance`.
+The coordinator's observable-store contract is `a22d3e2`; agents integrate that
+shared interface before their dependent changes. Memory profiling precedes final
+history-limit defaults, and compilation pauses during profiling measurements.
 
 | Agent and suggested branch | Ownership | Deliverable |
 | --- | --- | --- |

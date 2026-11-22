@@ -4,3 +4,6 @@
 
 # Empty context lines in unified patches contain a meaningful space.
 vendor/*.patch -whitespace
+
+# Preserve pinned upstream conformance bytes, including terminal fixture streams.
+vendor/opentui/** -text

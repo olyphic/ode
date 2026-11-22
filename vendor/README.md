@@ -61,6 +61,31 @@ Pending sends stay in durable storage; explicit user upload cancellation retains
 its existing semantics. A caller must stop other queue producers and keep its
 Client alive until drain finishes.
 
+The opt-in `ode-memory-retention` feature adds refusal-based in-memory cache
+release, live-cache compaction from existing durable chunks, and structural cache
+counts. It also lets focused operations issue HTTP outside the global cache lock,
+serialize each focus independently, reject stale page commits, and receive live
+edits, redactions, and decryption updates. The latest-event helper uses temporary
+room-cache handles so idle rooms can actually be released. Delayed shrink notices
+do not recreate an already released cache. These operations retain durable data.
+
+Focused thread pagination uses the room `/messages` continuation associated with
+its `/context` cursor and filters by an explicit known thread root. It does not
+assume a server's `/relations` accepts another endpoint's opaque cursor. See
+[the real-server protocol checks](../docs/focused-thread-protocol-validation.md).
+Thread latest views refresh through a genuine newest `/relations` page, and a
+limited room sync invalidates cached threads even when its aggregator omits
+them. Generation checks reject concurrent stale refreshes. Explicit SDK room
+focus keeps raw thread/reaction-only room windows navigable without inferring
+a different thread scope.
+
+Local redaction hints retain only known relation kind and target event ID in the
+existing encrypted event-cache record. Network `/sync`, `/context`, `/messages`,
+`/event`, and `/relations` results strip the reserved unsigned field before cache
+use. No original body or reaction emoji survives in the hint; unknown cold
+redactions stay unknown. Focused network-only windows have distinct offline
+limits documented in [the projection/retention contract](../docs/projection-retention-contract.md).
+
 Upstream behavior is preserved without these opt-in features. When updating the
 SDK, reapply these decisions (or replace them with upstream APIs), then run:
 
@@ -138,6 +163,7 @@ of the current timeline hardening work.
 | `ode-send-queue-drain` | `src/worker_teardown_tests.rs`: queued-send refresh settles before profile release; `tests/terminal-harness/tests/upload_queue.rs`: graceful shutdown preserves later queued events across restart. |
 | `ode-skip-failed-uploads` | `tests/terminal-harness/tests/upload_queue.rs`: permanent rejection, retry/cancel, multiple failed heads, and later upload/text ordering across restart. |
 | `ode-upload-progress` | The same terminal target checks real preparing/queued/waiting/sending/completion/failure transitions; `video_uploads.rs` checks thumbnail-plus-original upload behavior. |
+| `ode-memory-retention` | `src/retention_sdk_tests.rs`, controller/terminal history regressions, and `tests/tuwunel/tests/real_server.rs`: held requests, live focused redactions, safe release/compaction and durable reload, explicit-root thread history. |
 | `ode-encrypted-store` | `vendor/matrix-sdk-sqlite/src/crypto_guard.rs` and `src/secure_store.rs`: encrypted reopen, wrong account/key, plaintext rejection, and cryptographic material roundtrips. |
 
 Patch reproduction is a source-integrity check; it does not replace these runtime
@@ -154,3 +180,31 @@ cargo test -p ode-test-driver --locked --bin verify-sdk-patches
 `matrix-sdk-sqlite/` is the published 0.19.1 SQLite backend, with a small
 encrypted-only opening guard. See its [patch notes](matrix-sdk-sqlite/ODE_PATCH.md).
 Both vendored components retain their upstream licenses and copyright notices.
+
+## Pinned OpenTUI Rust bindings
+
+`opentui/` contains the Rust workspace and its required fixtures from
+[anomalyco/opentui](https://github.com/anomalyco/opentui), pinned to commit
+`3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80` (bindings 0.9.2). The upstream MIT
+license is retained. The native OpenTUI library remains the same pinned 0.9.2
+artifact; this patch changes no native ABI or runtime behavior.
+
+`opentui.patch` adds typed `WeakView` and `WeakText` handles so widget callbacks
+can update their owners without creating reference cycles. Existing generic
+weak handles remain unchanged. `opentui-pin.json` records the sparse source
+inventory and explains omitted upstream fixture generators. Generated fixtures
+are retained; the generators are unnecessary to build or test these bindings.
+
+Verify against a clean checkout at the pinned commit:
+
+```sh
+cargo run -p ode-test-driver --locked --bin verify-opentui-patch -- \
+  --source /path/to/pinned/opentui
+cargo test -p ode-test-driver --locked --bin verify-opentui-patch
+```
+
+The verifier reads committed Git objects, applies the patch in a disposable
+directory, and compares the complete maintained tree. It does not run upstream
+code or trust dirty checkout contents. CI runs this alongside the Matrix patch
+checks. When changing the bindings, update the patch and exact inventory together
+and rerun the widget collectability regressions in the application tests.

@@ -10,3 +10,9 @@ user_id = "@user:matrix.org"
 
 [settings]
 default_markup = "markdown"
+
+# Loaded conversation history; pending sends and real unsent drafts are preserved.
+# These counts do not change server history or the SDK media-cache policy.
+[settings.history]
+window_events = 2000
+cached_rooms = 8

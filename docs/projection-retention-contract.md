@@ -18,8 +18,8 @@ the latest state. Watch references must not be held across state-lock awaits.
 
 `lock_quiet()` is only for consuming presentation effects such as pending notices
 and bells. It must not mutate rendered domain data. This prevents effects drains
-from feeding back into another projection. SDK-owned metadata changes use an
-explicit invalidation for actual changed rooms, memberships, or unread values;
+from feeding back into another projection. View selection and SDK-owned metadata
+changes use an explicit invalidation for actual changed rooms, memberships, or unread values;
 unchanged sync responses must not force a full snapshot.
 
 View selection, history-window movement, and configuration changes invalidate
@@ -39,7 +39,10 @@ names, and avatars. Partial UI snapshot merges must retain the matching pool.
 The retention owner coordinates the active room/thread, a bounded visible window,
 and stable event-ID anchors. Loading older history at the cap moves the window
 with overlap; it does not grow an unlimited newest-tail limit. Historical views
-offer both newer-window movement and a return to latest. Failed/offline reloads
+offer both newer-window movement and a return to latest. Room navigation uses
+an explicit SDK room focus; a raw thread/reaction anchor must not silently
+change the requested conversation scope. Raw SDK boundaries keep windows
+containing only hidden events navigable. Failed/offline reloads
 preserve the current view and expose a usable retry.
 
 Pending sends, referenced reply/thread roots, receipt positions, and known
@@ -58,8 +61,10 @@ the designated sole observer, idle pagination, and durable reload support;
 pagination's scoped subscription continues to prevent mid-request shrink.
 
 Focused historical caches are bounded and released after their owners and
-operations settle. Transitions are serialized, with at most one active view and
-one retiring overlap. Cache disposal must not cancel an issued authenticated
+operations settle. One desired view is retained; rapid navigation coalesces to
+that latest request. At most four transition tasks may be admitted, allowing a
+new selection while earlier issued HTTP requests settle. At most one is the
+current desired generation; retiring tasks cannot publish into that generation. Cache disposal must not cancel an issued authenticated
 request, split event ownership, or falsely report end of history. Fresh SDK
 snapshot/subscription pairs rebuild an evicted projection when reopening it.
 
@@ -76,3 +81,26 @@ consumers diverge.
 Defaults follow measured domain/object counts and allocation attribution. RSS is
 reported separately from live allocations. Compilation and stress fixtures stop
 before collecting comparable timing and idle measurements.
+
+## Count policy and offline scope
+
+`[settings.history]` defaults to `window_events = 2000` and `cached_rooms = 8`.
+The room budget includes the active materialized room. Pending sends may retain
+explicit local-only remnants beyond it; one referenced thread root can accompany
+a window without counting as another history event. Membership and reader lists
+remain complete for materialized rooms, so their storage depends on participant
+count as well as the configured history limits. No silent participant truncation
+is part of this policy.
+
+Offline focused navigation reuses history already present in durable SDK room
+chunks. Focused `/context` responses are not automatically inserted into that
+ordered durable history. An anchor outside the locally contiguous segment may
+require the server; failure retains the displayed window. Network pagination uses
+real stored endpoint cursors and never synthesizes a token or end-of-history.
+
+Known redacted relation identity is stored alongside canonical-redacted SDK
+cache events, inside the existing encrypted cache. The local hint contains only
+relation kind and target event ID. All network ingress strips this reserved field;
+only a locally known original can generate it during redaction. Erased content
+and reaction emoji are not retained. A cold canonical-redacted event with no
+previously known identity remains unknown.
