@@ -18,7 +18,12 @@ not evidence that a Windows or hosted job ran successfully.
   integrations; it does not claim a separate terminal-free backend target.
 - Terminal smoke CI now has separate Linux and macOS jobs, with ffmpeg installed
   on each host. Each uses the same bounded Rust driver and applicable case
-  inventory, with separate caches and sanitized failure artifacts.
+  inventory, with separate caches and sanitized failure artifacts. Linux video
+  fixtures install PulseAudio and use an owned, private clocked null sink. The
+  native audio engine still runs, including pause/seek/mute assertions; no sound
+  card, user audio server, or desktop session is contacted. Other terminal
+  scenarios do not start the audio daemon. Its owned guard kills/reaps it on
+  normal exit, setup failure, and test failure.
 - The existing real Linux Secret Service and native Windows Credential Manager
   jobs remain separate from terminal tests. The canonical production credential
   library from 4A.1 is used; no mock provider substitutes for native execution.
@@ -78,6 +83,25 @@ owned priming container was then deliberately stopped at terminal discovery so
 the coordinator can run the final integrated trust/UI revision and inventory
 using the warmed volumes. The interrupted terminal command is not counted as a
 passed suite. The final-source Linux terminal result remains pending here.
+
+The first final-source Linux discovery reused an old harness library after the
+read-only checkout changed at the same `/src` path. Cleaning only
+`ode-terminal-harness` resolved discovery without changing source. The following
+full run against production revision `fbaa02e` passed 35 of 38 applicable cases,
+including both new live trust cases. The three native video playback cases
+failed because the headless container had no audio device and ALSA diagnostics
+corrupted its terminal. An isolated ALSA null PCM probe removed diagnostics but
+was unclocked, immediately exhausting the eight-second clip. Both failures are
+retained in local logs; neither is counted as a successful run. The clocked
+PulseAudio fixture preserves all existing native playback assertions. Its targeted
+retry passed all three cases against the unchanged production executable
+`ode 0.14.0-alpha.1 (fbaa02e)`, SHA-256
+`896fce8b95f5031adc2d8063d01777c0500d641fa19bae80d76249cf68cfd4d2`.
+The Rust driver recorded exit 0 and no leftover owned descendants for each case;
+the owned container was removed. This proves native decoding, frame advancement,
+pause/seek/mute controls, and private-file cleanup with virtual audio, not audible
+hardware output. A complete suite against the integrated fixture remains the
+final validation gate.
 
 The first full-symbol priming attempt made the local Docker VM/control calls
 unresponsive during compilation/linking. Only the owned fixture container was
