@@ -14,6 +14,10 @@ fn request_matches(app: &ChatStore, request: &HistoryRequest) -> bool {
         .is_some_and(|current| current.generation == request.generation)
 }
 
+fn projection_matches(app: &ChatStore, request: &HistoryRequest) -> bool {
+    request_matches(app, request) || app.history.committed_generation == Some(request.generation)
+}
+
 async fn project(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
@@ -23,7 +27,7 @@ async fn project(
     has_newer: bool,
     reached_start: bool,
 ) {
-    if !request_matches(&store.lock().await.application, request) {
+    if !projection_matches(&store.lock().await.application, request) {
         return;
     }
     if let Some(root) = &request.view.thread {
@@ -124,7 +128,7 @@ async fn drive(
                         let Some(value) = value else { return Ok(()); };
                         let reached = matches!(value, PaginationStatus::Idle { hit_timeline_start: true });
                         let mut locked = store.lock().await;
-                        if request_matches(&locked.application, &request)
+                        if projection_matches(&locked.application, &request)
                             && locked.application.rooms.get(room.room_id()).is_some_and(|info| info.reached_timeline_start != reached) {
                             locked.application.rooms.get_mut(room.room_id()).unwrap().reached_timeline_start = reached;
                         }
@@ -170,14 +174,16 @@ async fn drive(
                         .get(&request.view.room)
                         .and_then(|info| info.get_thread(request.view.thread.as_deref()));
                     messages.and_then(|messages| {
-                        let key = if matches!(request.action, HistoryAction::Newer) {
-                            messages.keys().next_back()
+                        let remote = |key: &MessageKey| {
+                            match &key.id {
+                                MessageId::Origin(id) => Some(id.clone()),
+                                _ => None,
+                            }
+                        };
+                        if matches!(request.action, HistoryAction::Newer) {
+                            messages.keys().rev().find_map(remote)
                         } else {
-                            messages.keys().next()
-                        }?;
-                        match &key.id {
-                            MessageId::Origin(id) => Some(id.clone()),
-                            _ => None,
+                            messages.keys().find_map(remote)
                         }
                     })
                 },
@@ -188,6 +194,9 @@ async fn drive(
             // A fresh bounded SDK view replaces the previous one only after context succeeds.
             let count = (limit / 2).min(u16::MAX as usize) as u16;
             let cache = focused(&client, &request, &anchor, count).await?;
+            if cache.events().await?.len() > limit.saturating_sub(MIN_MSG_LOAD as usize) {
+                cache.reset_window(count).await?;
+            }
             if stop.stopped() {
                 return Ok(());
             }
@@ -249,12 +258,20 @@ pub(super) async fn run(
 ) {
     let notify = store.lock().await.application.history.notifier();
     let mut tasks = tokio::task::JoinSet::new();
-    let mut current: Option<(u64, WorkerStop)> = None;
+    let mut stops: BTreeMap<u64, WorkerStop> = BTreeMap::new();
+    let mut started = None;
+    let mut revisions = store.subscribe();
+    let mut cleanup: BTreeSet<OwnedRoomId> = client
+        .joined_rooms()
+        .into_iter()
+        .map(|room| room.room_id().to_owned())
+        .collect();
     let mut retry = tokio::time::interval(Duration::from_secs(1));
     loop {
-        let (request, released) = {
+        let (request, committed, released) = {
             let mut locked = store.lock().await;
             let request = locked.application.history.request.clone();
+            let committed = locked.application.history.committed_generation;
             let released = if locked.application.history.recent.len() >
                 locked.application.settings.tunables.history.cached_rooms
             {
@@ -262,57 +279,68 @@ pub(super) async fn run(
             } else {
                 Vec::new()
             };
-            (request, released)
+            (request, committed, released)
         };
-        // Large message/member trees are destroyed outside the UI lock.
         drop(released);
-        if let Some(request) = request {
-            if current
-                .as_ref()
-                .is_none_or(|(generation, _)| *generation != request.generation)
+        for (generation, previous) in &stops {
+            if Some(*generation) != committed &&
+                request.as_ref().is_none_or(|request| request.generation != *generation)
             {
-                if let Some((_, previous)) = current.take() {
-                    previous.stop();
-                }
-                if tasks.len() < MAX_TRANSITIONS && !stop.stopped() {
-                    let task_stop = WorkerStop::default();
-                    current = Some((request.generation, task_stop.clone()));
-                    let client = client.clone();
-                    let store = store.clone();
-                    tasks.spawn(async move {
-                        let result =
-                            drive(client.clone(), store.clone(), request.clone(), task_stop).await;
-                        if let Err(error) = result {
-                            let mut locked = store.lock().await;
-                            if request_matches(&locked.application, &request) {
-                                locked.application.draw_error =
-                                    Some(format!("Could not load history: {error}"));
+                previous.stop();
+            }
+        }
+        if let Some(request) = request {
+            if started != Some(request.generation) &&
+                tasks.len() < MAX_TRANSITIONS &&
+                !stop.stopped()
+            {
+                let task_stop = WorkerStop::default();
+                started = Some(request.generation);
+                stops.insert(request.generation, task_stop.clone());
+                cleanup.insert(request.view.room.clone());
+                let client = client.clone();
+                let store = store.clone();
+                tasks.spawn(async move {
+                    let result =
+                        drive(client.clone(), store.clone(), request.clone(), task_stop).await;
+                    if let Err(error) = result {
+                        let mut locked = store.lock().await;
+                        if request_matches(&locked.application, &request) {
+                            locked.application.draw_error =
+                                Some(format!("Could not load history: {error}"));
+                            if let Some(info) = locked.application.rooms.get_mut(&request.view.room)
+                            {
+                                info.fetching = false;
                             }
                         }
-                        let _ =
-                            client.event_cache().release_unused_focused(&request.view.room).await;
-                    });
-                }
+                    }
+                    let _ = client.event_cache().release_unused_focused(&request.view.room).await;
+                    (request.generation, request.view.room)
+                });
             }
         }
         // Dormant SDK buffers can be re-opened from durable cache. Refusal means an
         // admitted task or observer still owns it; retry after it naturally settles.
-        for room in client.joined_rooms() {
-            let active = store
-                .lock()
-                .await
-                .application
-                .history
-                .request
-                .as_ref()
-                .is_some_and(|r| r.view.room == room.room_id());
-            if !active {
-                let _ = client.event_cache().release_room_memory(room.room_id()).await;
+        let desired = store
+            .lock()
+            .await
+            .application
+            .history
+            .request
+            .as_ref()
+            .map(|r| r.view.room.clone());
+        let candidates = cleanup.iter().take(32).cloned().collect::<Vec<_>>();
+        for room in candidates {
+            cleanup.remove(&room);
+            if desired.as_ref() != Some(&room) &&
+                !client.event_cache().release_room_memory(&room).await.unwrap_or(false)
+            {
+                cleanup.insert(room);
             }
         }
         if stop.stopped() {
-            if let Some((_, current)) = current.take() {
-                current.stop();
+            for previous in stops.values() {
+                previous.stop();
             }
             while tasks.join_next().await.is_some() {}
             return;
@@ -321,8 +349,15 @@ pub(super) async fn run(
             _ = stop.cancelled() => {},
             _ = notify.notified() => {},
             _ = retry.tick() => {},
-            _ = tasks.join_next(), if !tasks.is_empty() => {},
-            event = updates.recv() => { if event.is_err_and(|error| matches!(error, tokio::sync::broadcast::error::RecvError::Closed)) { return; } }
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Ok((generation, room))) = result { stops.remove(&generation); cleanup.insert(room); }
+            },
+            _ = revisions.changed() => {},
+            event = updates.recv() => match event {
+                Ok(update) => { cleanup.insert(update.room_id); },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { cleanup.extend(client.joined_rooms().into_iter().map(|room|room.room_id().to_owned())); },
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
         }
     }
 }

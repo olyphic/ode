@@ -28,6 +28,8 @@ pub struct HistoryRetention {
     pub request: Option<HistoryRequest>,
     pub recent: VecDeque<OwnedRoomId>,
     pub generation: u64,
+    /// The source currently installed; a failed replacement leaves this observer alive.
+    pub committed_generation: Option<u64>,
     notify: Arc<Notify>,
 }
 

@@ -13,6 +13,7 @@ use super::*;
 
 struct Gates {
     context: AtomicBool,
+    context_failure: AtomicBool,
     page: AtomicBool,
     context_seen: Semaphore,
     context_release: Semaphore,
@@ -64,6 +65,7 @@ impl Fixture {
         let responses = Arc::new(tokio::sync::Mutex::new(responses));
         let gates = Arc::new(Gates {
             context: AtomicBool::new(false),
+            context_failure: AtomicBool::new(false),
             page: AtomicBool::new(false),
             context_seen: Semaphore::new(0),
             context_release: Semaphore::new(0),
@@ -112,7 +114,8 @@ impl Fixture {
                                 } else if line.contains("/keys/upload") { json!({"one_time_key_counts":{}}) }
                                 else if line.contains("/keys/query") { json!({"device_keys":{},"failures":{}}) }
                                 else { json!({}) }.to_string();
-                                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                                let status = if line.contains("/context/") && gates.context_failure.load(Ordering::SeqCst) { "503 Service Unavailable" } else { "200 OK" };
+                                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
                                 let _ = socket.write_all(reply.as_bytes()).await;
                             });
                         },
@@ -544,4 +547,8 @@ async fn sync_redaction_during_initial_context_is_applied_before_first_snapshot(
 
 mod local_tests {
     include!("retention_local_tests.rs");
+}
+
+mod controller_tests {
+    include!("retention_controller_tests.rs");
 }

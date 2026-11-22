@@ -77,6 +77,8 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::RoomStateFilter;
 use matrix_sdk_base::store::QueueWedgeError;
+#[cfg(test)]
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -313,7 +315,7 @@ async fn load_plans(store: &AsyncProgramStore) -> Vec<Plan> {
 }
 
 fn history_room_retained(app: &ChatStore, room: &RoomId) -> bool {
-    app.history.request.is_none() || app.history.recent.iter().any(|retained| retained == room)
+    app.history.recent.iter().any(|retained| retained == room)
 }
 
 async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: &WorkerStop) {
@@ -345,11 +347,29 @@ async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: 
         },
         Plan::Members(room_id) => {
             let res = members_load(client, &room_id).await;
+            let users = res
+                .as_ref()
+                .map(|members| {
+                    members.iter().map(|member| member.user_id.clone()).collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let presences =
+                client.state_store().get_presence_events(&users).await.unwrap_or_default();
             let mut locked = store.lock().await;
             if !history_room_retained(&locked.application, &room_id) {
                 return;
             }
             members_insert(room_id, res, locked.deref_mut());
+            for presence in presences.into_iter().filter_map(|event| event.deserialize().ok()) {
+                if locked.application.presences.get(&presence.sender) !=
+                    Some(&presence.content.presence)
+                {
+                    locked
+                        .application
+                        .presences
+                        .insert(presence.sender, presence.content.presence);
+                }
+            }
         },
         Plan::Pinned(room_id, event_ids) => {
             let msgs = pinned_load(client, &room_id, event_ids, stop).await;
@@ -909,14 +929,19 @@ async fn project_cached_timeline_generation(
     insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
     if generation.is_some_and(|generation| {
-        locked
-            .application
-            .history
-            .request
-            .as_ref()
-            .is_none_or(|request| request.generation != generation)
+        !history_room_retained(&locked.application, room.room_id()) ||
+            (locked.application.history.committed_generation != Some(generation) &&
+                locked
+                    .application
+                    .history
+                    .request
+                    .as_ref()
+                    .is_none_or(|request| request.generation != generation))
     }) {
         return;
+    }
+    if let Some(generation) = generation {
+        locked.application.history.committed_generation = Some(generation);
     }
     let ChatStore { presences, rooms, .. } = &mut locked.application;
     for sender in senders.into_keys() {
@@ -977,12 +1002,14 @@ async fn append_cached_timeline_generation(
     let messages = hydrate_timeline_receipts(room, decoded, &mut scopes).await;
     let mut locked = store.lock().await;
     if generation.is_some_and(|generation| {
-        locked
-            .application
-            .history
-            .request
-            .as_ref()
-            .is_none_or(|request| request.generation != generation)
+        !history_room_retained(&locked.application, room.room_id()) ||
+            (locked.application.history.committed_generation != Some(generation) &&
+                locked
+                    .application
+                    .history
+                    .request
+                    .as_ref()
+                    .is_none_or(|request| request.generation != generation))
     }) {
         return false;
     }
@@ -2383,6 +2410,9 @@ impl ClientWorker {
                 async move {
                     let room_id = room.room_id().to_owned();
                     let mut locked = store.lock().await;
+                    if !history_room_retained(&locked.application, &room_id) {
+                        return;
+                    }
 
                     let users = ev
                         .content
@@ -2399,6 +2429,15 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(|ev: PresenceEvent, store: WorkerStore| {
             async move {
                 let mut locked = store.lock().await;
+                let retained_user = locked.application.history.recent.iter().any(|room| {
+                    locked.application.rooms.get(room).is_some_and(|info| {
+                        info.memberships.contains_key(&ev.sender) ||
+                            info.display_names.get(&ev.sender).is_some()
+                    })
+                });
+                if !retained_user && !locked.application.presences.contains_key(&ev.sender) {
+                    return;
+                }
                 if locked.application.presences.get(&ev.sender) != Some(&ev.content.presence) {
                     locked.application.presences.insert(ev.sender, ev.content.presence);
                 }
@@ -2464,6 +2503,9 @@ impl ClientWorker {
                     let room_id = room.room_id();
 
                     let mut locked = store.lock().await;
+                    if !history_room_retained(&locked.application, room_id) {
+                        return;
+                    }
 
                     for (event_id, receipts) in ev.content.0.into_iter() {
                         let Some(receipts) = receipts.get(&ReceiptType::Read) else {
@@ -2510,6 +2552,9 @@ impl ClientWorker {
             |ev: OriginalSyncRoomMemberEvent, room: MatrixRoom, store: WorkerStore| {
                 async move {
                     let room_id = room.room_id();
+                    if !history_room_retained(&store.lock().await.application, room_id) {
+                        return;
+                    }
                     let user_id = ev.state_key;
                     // The SDK has already applied this sync's member state. This is a local store read.
                     let summary = room.get_member_no_sync(&user_id).await.ok().flatten();
@@ -2523,6 +2568,9 @@ impl ClientWorker {
                     });
 
                     let mut locked = store.lock().await;
+                    if !history_room_retained(&locked.application, room_id) {
+                        return;
+                    }
                     if locked
                         .application
                         .rooms
@@ -2879,6 +2927,9 @@ mod native_lifetime_tests {
         let mut program = crate::tests::mock_store().await;
         program.application.worker.client = client.clone();
         program.application.settings.tunables.state_event_display = false;
+        program
+            .application
+            .select_history_view(room_id!("!receipts:example.com").to_owned(), None);
         let store = Arc::new(crate::store::StateStore::new(program));
         let (_receipt_tx, receipt_rx) = unbounded_channel();
         let mut worker_settings = crate::tests::mock_settings();
