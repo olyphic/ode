@@ -904,13 +904,13 @@ async fn older_history_view(
     let (room, thread) = history_keys(view)?;
     let cap = store.lock().await.application.history_window_limit();
     let limit = {
-        let mut selected = selection.lock().await;
+        let selected = selection.lock().await;
         if selected.view.as_ref() != Some(view) {
             return Ok(());
         }
-        let previous = selected.limit;
-        selected.limit = selected.limit.saturating_add(PAGE_SIZE).min(cap);
-        previous
+        // A pending history request must not enlarge the current live window. The
+        // worker publishes the replacement and historical flags only after success.
+        selected.limit
     };
     let mut locked = store.lock().await;
     let anchor = locked

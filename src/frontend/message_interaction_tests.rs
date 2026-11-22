@@ -184,6 +184,39 @@ fn prepending_a_historical_window_keeps_the_visible_event_at_its_screen_position
     assert!((next_y - old_y).abs() < 1.0, "historical anchor moved from {old_y} to {next_y}");
     assert_eq!(ui.composer.text(), DRAFT);
 }
+#[test]
+fn a_history_notice_keeps_the_viewport_and_draft_and_allows_an_immediate_retry() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.can_load_more = true;
+    snapshot.history_is_historical = true;
+    snapshot.history_has_newer = true;
+    snapshot.messages = (0..64)
+        .map(|index| message(&format!("$retry-{index}"), &format!("Retained message {index}")))
+        .collect();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    ui.timeline.scroll_to(0.0, 0.0);
+    let (x, y) = find(&app.render(), "Load earlier messages");
+    app.click(x, y);
+    app.render();
+    let position = ui.timeline.scroll_position();
+    let before = ui.model.borrow().snapshot.clone();
+    ui.receive(
+        &app,
+        BackendEvent::Notice("Could not load history: synthetic offline error".into()),
+    );
+    app.render();
+    assert_eq!(ui.timeline.scroll_position(), position);
+    assert_eq!(ui.model.borrow().snapshot, before);
+    assert_eq!(ui.composer.text(), DRAFT);
+    let (x, y) = find(&app.render(), "Load earlier messages");
+    app.click(x, y);
+    let requests = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|intent| matches!(intent, Intent::LoadMore(current) if current == &view()))
+        .count();
+    assert_eq!(requests, 2, "a failed history notice must not leave its control disabled");
+}
+
 fn find(frame: &Capture, text: &str) -> (u16, u16) {
     for y in 0..frame.height {
         for x in 0..frame.width {

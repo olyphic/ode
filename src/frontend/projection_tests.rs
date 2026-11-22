@@ -164,7 +164,7 @@ async fn member_cache_refreshes_name_avatar_and_membership_changes() {
 }
 
 #[tokio::test]
-async fn historical_snapshots_project_the_retained_window_and_latest_limits_remain_capped() {
+async fn historical_snapshots_use_retained_window_and_pending_older_keeps_latest_view_size() {
     let mut program = crate::tests::mock_store().await;
     let room = crate::tests::TEST_ROOM1_ID.clone();
     let view = ViewKey { room: room.to_string(), thread: None };
@@ -174,13 +174,17 @@ async fn historical_snapshots_project_the_retained_window_and_latest_limits_rema
     let historical = snapshot(&program, Some(view.clone()), 2);
     assert_eq!(historical.messages.len(), retained);
     assert!(historical.history_is_historical && historical.history_has_newer);
+    program.application.rooms.get_mut(&room).unwrap().history_is_historical = false;
+    program.application.rooms.get_mut(&room).unwrap().history_has_newer = false;
+    let before = snapshot(&program, Some(view.clone()), PAGE_SIZE);
     let cap = program.application.history_window_limit();
     let store = Arc::new(crate::store::StateStore::new(program));
     let selection = Mutex::new(Selection { view: Some(view.clone()), limit: PAGE_SIZE });
     for _ in 0..cap / PAGE_SIZE + 3 {
         older_history_view(&store, &selection, &view).await.unwrap();
     }
-    assert_eq!(selection.lock().await.limit, cap);
+    assert_eq!(selection.lock().await.limit, PAGE_SIZE);
+    assert_eq!(snapshot(&store.lock().await, Some(view.clone()), PAGE_SIZE), before);
     move_history_view(&store, &selection, &view, true).await.unwrap();
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
 }
