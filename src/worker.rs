@@ -3357,6 +3357,18 @@ mod native_lifetime_tests {
                 SyncConnectionState::Disconnected,
             ),
             (("200 OK", r#"{"next_batch":"two","rooms":{}}"#), SyncConnectionState::Connected),
+            (
+                ("403 Forbidden", r#"{"errcode":"M_FORBIDDEN","error":"fixture denied"}"#),
+                SyncConnectionState::Disconnected,
+            ),
+            (("200 OK", r#"{"next_batch":"three","rooms":{}}"#), SyncConnectionState::Connected),
+            (
+                (
+                    "401 Unauthorized",
+                    r#"{"errcode":"M_UNKNOWN_TOKEN","error":"expired","soft_logout":true}"#,
+                ),
+                SyncConnectionState::SessionExpired,
+            ),
         ] {
             responses.send(response).unwrap();
             tokio::time::timeout(Duration::from_secs(10), observed.changed())
@@ -3365,6 +3377,13 @@ mod native_lifetime_tests {
                 .unwrap();
             assert_eq!(*observed.borrow_and_update(), expected);
         }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !_sync.0.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a final expired session must stop sync retries");
     }
 
     #[tokio::test]
@@ -3375,6 +3394,54 @@ mod native_lifetime_tests {
         assert_eq!(*observed.borrow_and_update(), SyncConnectionState::Connected);
         publish_connection(&status, SyncConnectionState::Connected);
         assert!(!observed.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn final_expiry_is_sticky_and_does_not_rewrite_credentials() {
+        let (events, changes) = tokio::sync::broadcast::channel(4);
+        let (tx, mut rx) = unbounded_channel();
+        let (status, mut observed) = watch::channel(SyncConnectionState::Connected);
+        let _listener =
+            TestTask(tokio::spawn(forward_session_changes(changes, tx, status.clone(), true)));
+        events
+            .send(matrix_sdk::SessionChange::UnknownToken(
+                matrix_sdk::ruma::api::error::UnknownTokenErrorData::new(),
+            ))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), observed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*observed.borrow_and_update(), SyncConnectionState::SessionExpired);
+        assert!(rx.try_recv().is_err());
+        publish_connection(&status, SyncConnectionState::Connected);
+        publish_connection(&status, SyncConnectionState::Disconnected);
+        assert_eq!(*observed.borrow(), SyncConnectionState::SessionExpired);
+        events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap(),
+            Some(WorkerTask::SaveTokens)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_transient_native_refresh_notification_does_not_expire_the_session() {
+        let (events, changes) = tokio::sync::broadcast::channel(4);
+        let (tx, mut rx) = unbounded_channel();
+        let (status, observed) = watch::channel(SyncConnectionState::Connected);
+        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx, status, false)));
+        events
+            .send(matrix_sdk::SessionChange::UnknownToken(
+                matrix_sdk::ruma::api::error::UnknownTokenErrorData::new(),
+            ))
+            .unwrap();
+        events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap(),
+            Some(WorkerTask::SaveTokens)
+        ));
+        assert_eq!(*observed.borrow(), SyncConnectionState::Connected);
+        assert!(rx.try_recv().is_err());
     }
 
     struct LogoutFixture {

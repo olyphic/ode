@@ -62,6 +62,62 @@ fn identity_needs_warning(identity: &CryptoIdentity) -> bool {
             if other.identity_needs_user_approval())
 }
 
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::api::client::keys::get_keys;
+    use matrix_sdk::ruma::{TransactionId, device_id, user_id};
+    use matrix_sdk_crypto::OlmMachine;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_real_own_identity_reset_warns_without_accepting_the_new_identity() {
+        let user = user_id!("@identity-reset:example.org");
+        let machine = OlmMachine::new(user, device_id!("FIRST")).await;
+        machine.bootstrap_cross_signing(false).await.unwrap();
+        let original = machine.get_identity(user, None).await.unwrap().unwrap();
+        assert!(original.is_verified());
+        assert!(!identity_needs_warning(&original));
+
+        let replacement = OlmMachine::new(user, device_id!("SECOND")).await;
+        let keys = replacement
+            .bootstrap_cross_signing(false)
+            .await
+            .unwrap()
+            .upload_signing_keys_req;
+        let mut response = get_keys::v3::Response::new();
+        response.master_keys.insert(
+            user.to_owned(),
+            serde_json::from_value(serde_json::to_value(keys.master_key.unwrap()).unwrap())
+                .unwrap(),
+        );
+        response.self_signing_keys.insert(
+            user.to_owned(),
+            serde_json::from_value(serde_json::to_value(keys.self_signing_key.unwrap()).unwrap())
+                .unwrap(),
+        );
+        response.user_signing_keys.insert(
+            user.to_owned(),
+            serde_json::from_value(serde_json::to_value(keys.user_signing_key.unwrap()).unwrap())
+                .unwrap(),
+        );
+        machine
+            .mark_request_as_sent(&TransactionId::new(), &response)
+            .await
+            .unwrap();
+        let changed = machine.get_identity(user, None).await.unwrap().unwrap();
+        assert!(!changed.is_verified());
+        assert!(changed.has_verification_violation());
+        assert!(identity_needs_warning(&changed));
+        assert!(
+            changed.has_verification_violation(),
+            "formatting a warning must not acknowledge keys"
+        );
+        changed.withdraw_verification().await.unwrap();
+        assert!(!identity_needs_warning(&changed));
+    }
+}
+
 async fn warnings(client: &matrix_sdk::Client, room: Option<&Room>) -> Vec<TrustWarning> {
     let mut warnings = Vec::new();
     if let Some(own) = client.user_id() &&

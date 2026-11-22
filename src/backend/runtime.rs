@@ -3464,6 +3464,156 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_sessions_reject_new_text_and_uploads_before_file_or_queue_work() {
+        let fixture = reaction_fixture(false).await;
+        fixture.store.lock().await.application.worker.connection_status =
+            tokio::sync::watch::channel(crate::worker::SyncConnectionState::SessionExpired).1;
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        let error = send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            "Keep my unsent text".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, super::super::context::SESSION_EXPIRED);
+        let error = upload(
+            &fixture.client,
+            &fixture.store,
+            &view,
+            "/a-missing-file-that-must-not-be-read.png".into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, super::super::context::SESSION_EXPIRED);
+        assert!(
+            fixture
+                .client
+                .state_store()
+                .load_send_queue_requests(&TEST_ROOM1_ID)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(request, _)| request.contains("/send/") || request.contains("/media/"))
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_power_changes_block_text_and_uploads_and_restore_composition() {
+        use matrix_sdk::ruma::events::AnySyncStateEvent;
+        use matrix_sdk::ruma::serde::Raw;
+        use matrix_sdk_base::store::StateChanges;
+
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(false);
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        for required in [50, 0] {
+            let raw: Raw<AnySyncStateEvent> = Raw::from_json(serde_json::value::to_raw_value(&serde_json::json!({
+                "type":"m.room.power_levels","state_key":"","event_id":format!("$power-{required}"),
+                "sender":TEST_USER1.as_str(),"origin_server_ts":5,
+                "content":{"users":{TEST_USER1.as_str():0},"users_default":0,"events_default":required,"state_default":50}
+            })).unwrap());
+            let mut changes = StateChanges::default();
+            changes.add_state_event(&TEST_ROOM1_ID, raw.deserialize().unwrap(), raw);
+            fixture.client.state_store().save_changes(&changes).await.unwrap();
+            let permission = super::super::context::compose_permission(&room).await;
+            assert_eq!(permission.reason().is_some(), required != 0);
+            if required != 0 {
+                assert!(
+                    send(
+                        &fixture.client,
+                        &fixture.store,
+                        &fixture.settings,
+                        &view,
+                        "Not permitted".into(),
+                        None,
+                        None
+                    )
+                    .await
+                    .is_err()
+                );
+                let error = upload(
+                    &fixture.client,
+                    &fixture.store,
+                    &view,
+                    "/a-file-that-must-not-be-opened.png".into(),
+                )
+                .await
+                .unwrap_err();
+                assert!(error.contains("permission"));
+                assert!(
+                    fixture
+                        .client
+                        .state_store()
+                        .load_send_queue_requests(&TEST_ROOM1_ID)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                assert!(
+                    !fixture.requests.lock().unwrap().iter().any(|(request, _)| {
+                        request.contains("/send/") || request.contains("/media/")
+                    })
+                );
+            } else {
+                send(
+                    &fixture.client,
+                    &fixture.store,
+                    &fixture.settings,
+                    &view,
+                    "Allowed again".into(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    fixture
+                        .client
+                        .state_store()
+                        .load_send_queue_requests(&TEST_ROOM1_ID)
+                        .await
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn expired_admission_keeps_local_cancel_navigation_and_download_available() {
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        assert!(!requires_active_session(&Intent::CancelQueued {
+            view: view.clone(),
+            transaction_id: "local".into()
+        }));
+        assert!(!requires_active_session(&Intent::Download {
+            view: view.clone(),
+            event: MSG1_EVID.to_string()
+        }));
+        assert!(!requires_active_session(&Intent::View(view.clone())));
+        assert!(!requires_active_session(&Intent::Logout));
+        assert!(requires_active_session(&Intent::RetryQueued {
+            view,
+            transaction_id: "local".into()
+        }));
+        assert!(requires_active_session(&Intent::RequestUserVerification(TEST_USER2.to_string())));
+    }
+
+    #[tokio::test]
     async fn upload_preflight_rejects_an_oversized_file_before_enqueuing_or_uploading_it() {
         let fixture = reaction_fixture(false).await;
         let directory = tempfile::tempdir().unwrap();
