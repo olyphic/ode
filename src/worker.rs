@@ -3572,3 +3572,7 @@ mod projection_revision_tests {
 #[cfg(test)]
 #[path = "retention_sdk_tests.rs"]
 mod retention_sdk_tests;
+
+#[cfg(test)]
+#[path = "retention_hint_tests.rs"]
+mod retention_hint_tests;
