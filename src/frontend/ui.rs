@@ -47,6 +47,16 @@ struct Draft {
     before_edit: Option<String>,
 }
 
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() &&
+            self.reply.is_none() &&
+            self.edit.is_none() &&
+            self.context.is_empty() &&
+            self.before_edit.as_ref().is_none_or(String::is_empty)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Navigation {
     Accounts,
@@ -958,8 +968,15 @@ impl ClientUi {
 
     pub(super) fn save_drafts(&self) -> SavedDrafts {
         let m = self.model.borrow();
-        let mut drafts = m.drafts.clone();
-        if let Some(view) = &m.view {
+        let mut drafts: HashMap<_, _> = m
+            .drafts
+            .iter()
+            .filter(|(_, draft)| !draft.is_empty())
+            .map(|(view, draft)| (view.clone(), draft.clone()))
+            .collect();
+        if let Some(view) = &m.view &&
+            !m.draft.is_empty()
+        {
             drafts.insert(view.clone(), m.draft.clone());
         }
         SavedDrafts { drafts, view: m.view.clone() }
@@ -1008,8 +1025,12 @@ impl ClientUi {
                 return;
             }
             if let Some(old) = m.view.clone() {
-                let draft = m.draft.clone();
-                m.drafts.insert(old, draft);
+                let draft = std::mem::take(&mut m.draft);
+                if draft.is_empty() {
+                    m.drafts.remove(&old);
+                } else {
+                    m.drafts.insert(old, draft);
+                }
             }
             m.draft = m.drafts.remove(&view).unwrap_or_default();
             m.view = Some(view.clone());

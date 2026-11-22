@@ -185,6 +185,47 @@ fn prepending_a_historical_window_keeps_the_visible_event_at_its_screen_position
     assert_eq!(ui.composer.text(), DRAFT);
 }
 #[test]
+fn visiting_empty_threads_does_not_cache_drafts_and_active_work_survives_navigation() {
+    let (app, ui, _rx) = setup();
+    for index in 0..80 {
+        ui.select_view(&app, ViewKey {
+            room: ROOM.into(),
+            thread: Some(format!("$empty-{index}")),
+        });
+        assert_eq!(ui.model.borrow().drafts.len(), 1, "empty views must not grow the draft cache");
+        assert_eq!(ui.save_drafts().drafts.len(), 1);
+    }
+    ui.select_view(&app, view());
+    assert_eq!(ui.composer.text(), DRAFT);
+    for (index, draft) in [
+        Draft {
+            reply: Some(EVENT.into()),
+            context: "Reply to Alice".into(),
+            ..Default::default()
+        },
+        Draft {
+            edit: Some(EVENT.into()),
+            before_edit: Some(DRAFT.into()),
+            ..Default::default()
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.model.borrow_mut().draft = draft.clone();
+        ui.select_view(&app, ViewKey {
+            room: ROOM.into(),
+            thread: Some(format!("$active-{index}")),
+        });
+        ui.select_view(&app, view());
+        let model = ui.model.borrow();
+        assert_eq!(model.draft.reply, draft.reply);
+        assert_eq!(model.draft.edit, draft.edit);
+        assert_eq!(model.draft.before_edit, draft.before_edit);
+    }
+}
+
+#[test]
 fn a_history_notice_keeps_the_viewport_and_draft_and_allows_an_immediate_retry() {
     let (app, ui, mut rx) = setup();
     let mut snapshot = ui.model.borrow().snapshot.clone();
