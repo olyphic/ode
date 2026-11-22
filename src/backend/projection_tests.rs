@@ -195,15 +195,27 @@ async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_res
     let room = crate::tests::TEST_ROOM1_ID.clone();
     let view = ViewKey { room: room.to_string(), thread: None };
     let settings = program.application.settings.clone();
-    let (receipts, mut rx) = mpsc::unbounded_channel();
+    let (receipts, mut rx) = crate::worker::receipt_delivery::channel();
     program.application.worker.receipts = receipts;
     program.application.focused = true;
+    let info = program.application.rooms.get_mut(&room).unwrap();
+    let order = info
+        .get_thread(None)
+        .unwrap()
+        .values()
+        .filter_map(|message| message.event.event_id().map(ToOwned::to_owned))
+        .collect();
+    info.append_timeline_order(order);
+    let observation = ReadObservation {
+        target: snapshot(&program, Some(view.clone()), PAGE_SIZE).read_target.unwrap(),
+        sequence: 1,
+    };
     let info = program.application.rooms.get_mut(&room).unwrap();
     info.history_is_historical = true;
     info.user_receipts.clear();
     info.event_receipts.clear();
     let store = Arc::new(crate::store::StateStore::new(program));
-    mark_read(&store, &settings, &view).await.unwrap();
+    assert_eq!(mark_read(&store, &settings, &observation).await, ReadOutcome::Stale);
     {
         let locked = store.lock().await;
         assert!(locked.application.draw_curr.is_some());
@@ -215,7 +227,7 @@ async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_res
         );
     }
     assert!(
-        rx.try_recv().is_err(),
+        rx.try_next().is_none(),
         "historical focus cannot enqueue an automatic server read receipt"
     );
     store
@@ -226,10 +238,11 @@ async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_res
         .get_mut(&room)
         .unwrap()
         .history_is_historical = false;
-    mark_read(&store, &settings, &view).await.unwrap();
+    assert_eq!(mark_read(&store, &settings, &observation).await, ReadOutcome::Accepted);
     let (receipt_room, _, _, _) = rx
-        .try_recv()
-        .expect("returning to the live view resumes automatic read receipts");
+        .try_next()
+        .expect("returning to the live view resumes automatic read receipts")
+        .update;
     assert_eq!(receipt_room, room);
     assert!(!store.lock().await.application.rooms[&room].user_receipts.is_empty());
 }

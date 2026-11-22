@@ -32,8 +32,11 @@ use video_ui::VideoUi;
 mod details_focus_ui;
 #[path = "emoji_completion_ui.rs"]
 mod emoji_completion_ui;
+#[path = "read_admission_ui.rs"]
+mod read_admission_ui;
 #[path = "read_receipts_ui.rs"]
 mod read_receipts_ui;
+use read_admission_ui::ReadAdmissionUi;
 
 #[path = "send_queue_ui.rs"]
 mod send_queue_ui;
@@ -189,6 +192,7 @@ struct PreviewEntry {
 pub(super) struct ClientUi {
     model: Rc<RefCell<Model>>,
     tx: Option<IntentSender>,
+    read_admission: Rc<RefCell<ReadAdmissionUi>>,
     pub(super) composer: Textarea,
     composer_frame: View,
     composer_title: Text,
@@ -420,6 +424,7 @@ impl ClientUi {
         .height(1)
         .focusable(true);
         let ui = Self {
+            read_admission: Rc::new(RefCell::new(ReadAdmissionUi::default())),
             model: Rc::new(RefCell::new(Model {
                 user_id: user.into(),
                 snapshot: Snapshot::default(),
@@ -980,9 +985,7 @@ impl ClientUi {
         app.on_terminal_focus(move |cx, focused| {
             ui.model.borrow_mut().focused = focused;
             ui.emit(cx, Intent::Focus(focused));
-            if focused {
-                ui.mark_read(cx);
-            }
+            ui.mark_read(cx);
         });
         let ui = self.clone();
         self.timeline.on_scroll(move |cx, _| ui.mark_read(cx));
@@ -1038,6 +1041,9 @@ impl ClientUi {
     }
 
     pub fn select_view(&self, app: &App, view: ViewKey) {
+        if self.model.borrow().view.as_ref() != Some(&view) {
+            self.cancel_read_observation(app);
+        }
         let close_image = {
             let m = self.model.borrow();
             matches!(
@@ -1073,6 +1079,7 @@ impl ClientUi {
             m.view = Some(view.clone());
             m.selected_message = None;
             m.snapshot.messages.clear();
+            m.snapshot.read_target = None;
             m.compose_permission = ComposePermission::Allowed;
             m.trust_warnings.retain(|warning| warning.own);
             m.snapshot.view = Some(view.clone());
@@ -1418,6 +1425,9 @@ impl ClientUi {
                 }
                 self.render_connection(app);
                 self.render_safety(app);
+                if self.model.borrow().connection_status == ConnectionStatus::SessionExpired {
+                    self.stop_read_admission(app);
+                }
                 if self.model.borrow().dialog == Some(Dialog::Palette) {
                     self.render_palette(app);
                 }
@@ -1662,6 +1672,7 @@ impl ClientUi {
                         m.snapshot.can_load_more = snapshot.can_load_more;
                         m.snapshot.history_is_historical = snapshot.history_is_historical;
                         m.snapshot.history_has_newer = snapshot.history_has_newer;
+                        m.snapshot.read_target = snapshot.read_target;
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
                 }
@@ -1714,6 +1725,9 @@ impl ClientUi {
                 {
                     self.render_verifications(app);
                 }
+            },
+            BackendEvent::ReadFinished { observation, outcome } => {
+                self.read_finished(app, observation, outcome);
             },
             BackendEvent::Notice(notice) => {
                 self.set_status(notice);
@@ -3098,6 +3112,10 @@ impl ClientUi {
     }
 
     fn emit(&self, app: &App, intent: Intent) {
+        if let Intent::Read(observation) = intent {
+            self.send_read_observation(app, observation);
+            return;
+        }
         if let Some(tx) = &self.tx {
             if let Err(error) = tx.send(intent) {
                 let ui = self.clone();
@@ -3404,25 +3422,6 @@ impl ClientUi {
         }
     }
 
-    fn mark_read(&self, app: &App) {
-        // Only read receipts from a visible, focused conversation at its live edge.
-        let m = self.model.borrow();
-        if !m.focused || m.dialog.is_some() || self.search.is_visible() {
-            return;
-        }
-        let (_, y) = self.timeline.scroll_position();
-        let content = self.timeline.content_view().rect().height;
-        let height = self.timeline.rect().height;
-        if y + f64::from(height) + 1.0 < f64::from(content) {
-            return;
-        }
-        let view = m.view.clone();
-        drop(m);
-        if let Some(view) = view {
-            self.emit(app, Intent::Read(view));
-        }
-    }
-
     fn apply_sidebar_theme(&self, app: &App) {
         let theme = app.theme();
         let background = theme.background;
@@ -3485,7 +3484,8 @@ impl ClientUi {
         self.connection_label.set_text(label).fg(theme.muted);
     }
 
-    fn open_search(&self, _app: &App) {
+    fn open_search(&self, app: &App) {
+        self.cancel_read_observation(app);
         self.search.visible(true).focus();
     }
     fn toggle_sidebar(&self, app: &App) {
@@ -3794,6 +3794,7 @@ impl ClientUi {
     }
 
     fn open_dialog(&self, app: &App, dialog: Dialog) {
+        self.cancel_read_observation(app);
         if dialog != Dialog::Upload {
             self.clear_attachment();
         }
@@ -4886,3 +4887,7 @@ mod trust_ui_tests;
 #[cfg(test)]
 #[path = "gallery_tests.rs"]
 mod gallery_tests;
+
+#[cfg(test)]
+#[path = "read_admission_ui_tests.rs"]
+mod read_admission_ui_tests;

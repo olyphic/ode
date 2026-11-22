@@ -89,6 +89,7 @@ pub fn snapshot() -> Snapshot {
         can_load_more: false,
         history_is_historical: false,
         history_has_newer: false,
+        read_target: None,
     }
 }
 

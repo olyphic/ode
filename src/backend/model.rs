@@ -470,6 +470,28 @@ pub struct ViewKey {
     pub thread: Option<String>,
 }
 
+/// The exact visible read boundary from a backend projection, never a future room tail.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadTarget {
+    pub view: ViewKey,
+    pub remote_event: Option<String>,
+    pub local_event: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadObservation {
+    pub target: ReadTarget,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOutcome {
+    Accepted,
+    Full,
+    Closed,
+    Stale,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VerificationItem {
     pub id: String,
@@ -491,6 +513,7 @@ pub struct Snapshot {
     pub can_load_more: bool,
     pub history_is_historical: bool,
     pub history_has_newer: bool,
+    pub read_target: Option<ReadTarget>,
 }
 
 impl PartialEq for Snapshot {
@@ -506,6 +529,7 @@ impl PartialEq for Snapshot {
             can_load_more,
             history_is_historical,
             history_has_newer,
+            read_target,
         } = self;
         let Self {
             rooms: b_rooms,
@@ -518,6 +542,7 @@ impl PartialEq for Snapshot {
             can_load_more: b_can_load_more,
             history_is_historical: b_history_is_historical,
             history_has_newer: b_history_has_newer,
+            read_target: b_read_target,
         } = other;
         (
             rooms,
@@ -529,6 +554,7 @@ impl PartialEq for Snapshot {
             can_load_more,
             history_is_historical,
             history_has_newer,
+            read_target,
         ) == (
             b_rooms,
             b_view,
@@ -539,6 +565,7 @@ impl PartialEq for Snapshot {
             b_can_load_more,
             b_history_is_historical,
             b_history_has_newer,
+            b_read_target,
         ) && messages_equal(messages, b_messages)
     }
 }
@@ -633,12 +660,16 @@ pub enum Intent {
     Recover(RecoveryKey),
     Logout,
     Focus(bool),
-    Read(ViewKey),
+    Read(ReadObservation),
     Typing(ViewKey),
 }
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    ReadFinished {
+        observation: ReadObservation,
+        outcome: ReadOutcome,
+    },
     RoomAccess {
         view: ViewKey,
         permission: ComposePermission,

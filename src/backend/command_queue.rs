@@ -1,7 +1,15 @@
 //! Bounded UI admission with latest-value view/focus/typing and ordered per-view read receipts.
 use tokio::sync::{mpsc, watch};
 
-use super::model::{BackendEvent, Intent, QueueAction, RecoveryStatus, ViewKey};
+use super::model::{
+    BackendEvent,
+    Intent,
+    QueueAction,
+    ReadObservation,
+    ReadOutcome,
+    RecoveryStatus,
+    ViewKey,
+};
 
 pub(crate) const CAPACITY: usize = 128;
 pub(crate) const BUSY: &str = "Too many requests are pending. Try again in a moment.";
@@ -16,7 +24,7 @@ enum Sender {
         commands: mpsc::Sender<Intent>,
         view: watch::Sender<Option<ViewKey>>,
         focus: watch::Sender<Option<bool>>,
-        read: mpsc::Sender<ViewKey>,
+        read: mpsc::Sender<ReadObservation>,
         typing: watch::Sender<Option<ViewKey>>,
     },
     #[cfg(test)]
@@ -33,7 +41,7 @@ pub(crate) struct IntentReceiver {
     commands: mpsc::Receiver<Intent>,
     view: watch::Receiver<Option<ViewKey>>,
     focus: watch::Receiver<Option<bool>>,
-    read: mpsc::Receiver<ViewKey>,
+    read: mpsc::Receiver<ReadObservation>,
     typing: watch::Receiver<Option<ViewKey>>,
     open: [bool; 5],
     prefer_read: bool,
@@ -178,6 +186,16 @@ impl IntentReceiver {
 pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
     let error = reason.to_owned();
     match intent {
+        Intent::Read(observation) => {
+            BackendEvent::ReadFinished {
+                observation,
+                outcome: if reason == BUSY {
+                    ReadOutcome::Full
+                } else {
+                    ReadOutcome::Closed
+                },
+            }
+        },
         Intent::Send { nonce, .. } => BackendEvent::Sent { nonce, result: Err(error) },
         Intent::ToggleReaction { view, event, emoji } => {
             BackendEvent::ReactionToggled { view, event, emoji, result: Err(error) }
@@ -233,6 +251,17 @@ mod tests {
         ViewKey {
             room: format!("!room-{index}:example.org"),
             thread: None,
+        }
+    }
+
+    fn observation(view: ViewKey) -> ReadObservation {
+        ReadObservation {
+            target: super::super::model::ReadTarget {
+                view,
+                local_event: "$visible".into(),
+                remote_event: Some("$visible".into()),
+            },
+            sequence: 1,
         }
     }
 
@@ -297,7 +326,7 @@ mod tests {
             room: a.room.clone(),
             thread: Some("$second".into()),
         };
-        let reads = [a.clone(), b, first_thread, second_thread, a.clone(), a];
+        let reads = [a.clone(), b, first_thread, second_thread, a.clone(), a].map(observation);
         for value in &reads {
             tx.send(Intent::Read(value.clone())).unwrap();
         }
@@ -316,11 +345,11 @@ mod tests {
     async fn read_admission_is_bounded_and_returns_the_unaccepted_view_for_retry() {
         let (tx, mut rx) = channel();
         for _ in 0..CAPACITY {
-            tx.send(Intent::Read(view(0))).unwrap();
+            tx.send(Intent::Read(observation(view(0)))).unwrap();
         }
-        let rejected = tx.send(Intent::Read(view(1))).unwrap_err();
+        let rejected = tx.send(Intent::Read(observation(view(1)))).unwrap_err();
         assert_eq!(rejected.reason, BUSY);
-        assert!(matches!(rejected.intent, Intent::Read(value) if value == view(1)));
+        assert!(matches!(rejected.intent, Intent::Read(value) if value == observation(view(1))));
         // Filling the independent read lane cannot consume durable-command capacity.
         tx.send(Intent::Join("unrelated command".into())).unwrap();
         let mut reads = 0;
@@ -328,7 +357,7 @@ mod tests {
         for _ in 0..CAPACITY + 1 {
             match rx.recv().await {
                 Some(Intent::Read(value)) => {
-                    assert_eq!(value, view(0));
+                    assert_eq!(value, observation(view(0)));
                     reads += 1;
                 },
                 Some(Intent::Join(value)) => {
@@ -340,20 +369,22 @@ mod tests {
         }
         assert_eq!(reads, CAPACITY);
         assert_eq!(commands, 1);
-        tx.send(Intent::Read(view(1))).unwrap();
-        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(1)));
+        tx.send(Intent::Read(observation(view(1)))).unwrap();
+        assert!(
+            matches!(rx.recv().await, Some(Intent::Read(value)) if value == observation(view(1)))
+        );
     }
 
     #[tokio::test]
     async fn continuously_replenished_reads_alternate_with_waiting_commands() {
         let (tx, mut rx) = channel();
         for index in 0..CAPACITY {
-            tx.send(Intent::Read(view(index))).unwrap();
+            tx.send(Intent::Read(observation(view(index)))).unwrap();
             tx.send(Intent::Join(index.to_string())).unwrap();
         }
         for index in 0..CAPACITY {
             assert!(matches!(rx.recv().await, Some(Intent::Read(_))));
-            tx.send(Intent::Read(view(CAPACITY + index))).unwrap();
+            tx.send(Intent::Read(observation(view(CAPACITY + index)))).unwrap();
             assert!(
                 matches!(rx.recv().await, Some(Intent::Join(value)) if value == index.to_string())
             );
@@ -363,13 +394,17 @@ mod tests {
     #[tokio::test]
     async fn closing_producers_drains_both_lanes_before_reporting_completion() {
         let (tx, mut rx) = channel();
-        tx.send(Intent::Read(view(0))).unwrap();
-        tx.send(Intent::Read(view(1))).unwrap();
+        tx.send(Intent::Read(observation(view(0)))).unwrap();
+        tx.send(Intent::Read(observation(view(1)))).unwrap();
         tx.send(Intent::Join("last command".into())).unwrap();
         drop(tx);
-        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(0)));
+        assert!(
+            matches!(rx.recv().await, Some(Intent::Read(value)) if value == observation(view(0)))
+        );
         assert!(matches!(rx.recv().await, Some(Intent::Join(value)) if value == "last command"));
-        assert!(matches!(rx.recv().await, Some(Intent::Read(value)) if value == view(1)));
+        assert!(
+            matches!(rx.recv().await, Some(Intent::Read(value)) if value == observation(view(1)))
+        );
         assert!(rx.recv().await.is_none());
     }
 
@@ -381,7 +416,7 @@ mod tests {
             Intent::Join("room".into()),
             Intent::View(view(0)),
             Intent::Focus(true),
-            Intent::Read(view(0)),
+            Intent::Read(observation(view(0))),
             Intent::Typing(view(0)),
         ] {
             assert_eq!(tx.send(intent).unwrap_err().reason, CLOSED);

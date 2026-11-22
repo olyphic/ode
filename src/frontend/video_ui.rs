@@ -146,6 +146,7 @@ impl ClientUi {
     }
 
     pub(crate) fn release_videos(&self, app: &App) {
+        self.stop_read_admission(app);
         self.reset_video_viewer(app);
         let mut state = self.videos.borrow_mut();
         for entry in state.entries.values() {

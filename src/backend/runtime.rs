@@ -50,6 +50,10 @@ mod command_limits_tests;
 #[cfg(test)]
 #[path = "projection_tests.rs"]
 mod projection_tests;
+
+#[cfg(test)]
+#[path = "read_admission_tests.rs"]
+mod read_admission_tests;
 // A blocking read keeps this permit even if its async caller is cancelled. This prevents a new
 // account/backend from starting another preparation while a cancelled read is still finishing.
 static UPLOAD_PREPARATION: Semaphore = Semaphore::const_new(1);
@@ -545,7 +549,15 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             store.lock().await.application.focused = focused;
                             Some(Ok(()))
                         },
-                        Intent::Read(view) => Some(mark_read(&store, &settings, &view).await),
+                        Intent::Read(observation) => {
+                            let outcome = mark_read(&store, &settings, &observation).await;
+                            if !deliver(&proxy, BackendEvent::ReadFinished { observation, outcome })
+                                .await
+                            {
+                                return;
+                            }
+                            Some(Ok(()))
+                        },
                         Intent::CheckRecovery => {
                             if recovery.check().is_err() {
                                 deliver(
@@ -1155,6 +1167,22 @@ fn snapshot_cached(
             .skip(count.saturating_sub(limit))
             .map(|message| message_item(message, info, &app.settings))
             .collect();
+        if !info.history_is_historical {
+            let shown = || messages.values().skip(count.saturating_sub(limit));
+            let local_event = shown().filter_map(|message| message.event.event_id()).next_back();
+            if let Some(local_event) = local_event {
+                let remote_event = shown()
+                    .filter(|message| message.sender != app.settings.user_id)
+                    .filter_map(|message| message.event.event_id())
+                    .next_back()
+                    .map(ToString::to_string);
+                snapshot.read_target = Some(ReadTarget {
+                    view: view.clone(),
+                    local_event: local_event.to_string(),
+                    remote_event,
+                });
+            }
+        }
         snapshot.can_load_more = count > limit || !info.reached_timeline_start;
     } else {
         snapshot.can_load_more = !info.reached_timeline_start;
@@ -2199,24 +2227,34 @@ async fn queue_action(
 async fn mark_read(
     store: &AsyncProgramStore,
     settings: &ApplicationSettings,
-    view: &ViewKey,
-) -> Result<(), String> {
+    observation: &ReadObservation,
+) -> ReadOutcome {
     if session_expired(store).await {
-        return Ok(());
+        return ReadOutcome::Closed;
     }
-    let room_id: OwnedRoomId = view
-        .room
-        .as_str()
-        .try_into()
-        .map_err(|error| format!("Invalid room: {error}"))?;
-    let thread = match &view.thread {
+    let target = &observation.target;
+    let Ok(room_id) = target.view.room.as_str().try_into() else {
+        return ReadOutcome::Stale;
+    };
+    let room_id: OwnedRoomId = room_id;
+    let Ok(local_event) = target.local_event.as_str().try_into() else {
+        return ReadOutcome::Stale;
+    };
+    let remote_event = match &target.remote_event {
         Some(event) => {
-            ReceiptThread::Thread(
-                event
-                    .as_str()
-                    .try_into()
-                    .map_err(|error| format!("Invalid thread: {error}"))?,
-            )
+            match event.as_str().try_into() {
+                Ok(event) => Some(event),
+                Err(_) => return ReadOutcome::Stale,
+            }
+        },
+        None => None,
+    };
+    let thread = match &target.view.thread {
+        Some(event) => {
+            let Ok(event) = event.as_str().try_into() else {
+                return ReadOutcome::Stale;
+            };
+            ReceiptThread::Thread(event)
         },
         None => ReceiptThread::Main,
     };
@@ -2234,10 +2272,26 @@ async fn mark_read(
         *draw_curr = Some(now);
         info.draw_last = Some(now);
         if !info.history_is_historical {
-            info.fully_read(room_id, thread, worker, settings, open_notifications);
+            return match info.fully_read(
+                room_id,
+                thread,
+                crate::base::ReadPosition {
+                    local_event,
+                    remote_event,
+                    sequence: observation.sequence,
+                },
+                worker,
+                settings,
+                open_notifications,
+            ) {
+                Ok(true) => ReadOutcome::Accepted,
+                Ok(false) | Err(crate::worker::ReceiptError::Obsolete) => ReadOutcome::Stale,
+                Err(crate::worker::ReceiptError::Full) => ReadOutcome::Full,
+                Err(crate::worker::ReceiptError::Closed) => ReadOutcome::Closed,
+            };
         }
     }
-    Ok(())
+    ReadOutcome::Stale
 }
 
 async fn verify(store: &AsyncProgramStore, id: &str, action: VerifyAction) -> Result<(), String> {

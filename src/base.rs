@@ -103,6 +103,13 @@ pub type MessageReactions = HashMap<OwnedEventId, (String, OwnedUserId, Option<M
 pub type MessageEdits = BTreeMap<MessageKey, RoomMessageEventContentWithoutRelation>;
 pub type UserReceipts = HashMap<ReceiptThread, HashMap<OwnedUserId, OwnedEventId>>;
 
+/// Captured projection IDs and their immutable UI observation order.
+pub(crate) struct ReadPosition {
+    pub local_event: OwnedEventId,
+    pub remote_event: Option<OwnedEventId>,
+    pub sequence: u64,
+}
+
 /// Keep the author until the original arrives; a replacement's target ID alone
 /// never authorizes it to change a message.
 struct PendingMessageEdit {
@@ -1418,52 +1425,76 @@ impl RoomInfo {
     /// > action such as viewing the room that the event was sent to or dismissing a notification
     /// > in order for the event to count as “read”. Clients SHOULD NOT send read receipts for
     /// > events sent by their own user.
-    pub fn fully_read(
+    pub(crate) fn fully_read(
         &mut self,
         room_id: OwnedRoomId,
         thread: ReceiptThread,
+        observed: ReadPosition,
         worker: &Requester,
         settings: &ApplicationSettings,
         open_notifications: &mut HashMap<OwnedRoomId, Vec<NotificationHandle>>,
-    ) {
+    ) -> Result<bool, crate::worker::ReceiptError> {
         let user_id = &settings.user_id;
-
-        let messages = match &thread {
-            ReceiptThread::Main => self.get_thread(None),
-            ReceiptThread::Thread(root) => self.get_thread(Some(root)),
-            _ => None,
+        let Some(local) = self.get_event(&observed.local_event) else {
+            return Ok(false);
         };
-
-        let Some(messages) = messages else {
-            return;
+        let Some(local_order) =
+            self.timeline_positions.get(&observed.local_event).map(|key| key.order)
+        else {
+            return Ok(false);
         };
-
-        let event_id = messages
-            .iter()
-            .filter(|(_, msg)| {
-                // Handle the "do not send read receipts for our own events" part of the
-                // specification quoted above.
-                msg.sender != *user_id
-            })
-            .flat_map(|(_, msg)| msg.event.event_id())
-            .next_back()
-            .map(ToOwned::to_owned);
-
-        if let Some((_, msg)) = messages.last_key_value() &&
-            let Some(event_id) = msg.event.event_id()
+        if self.get_receipt_thread(&observed.local_event).as_ref() != Some(&thread) ||
+            matches!(&thread, ReceiptThread::Thread(root) if root == &observed.local_event)
         {
-            // Always update the local receipt info for this room so that we aren't reliant
-            // on the homeserver echoing it back to us to update this and clear the trackbar:
-            self.set_receipt(thread.clone(), user_id.clone(), event_id.to_owned());
+            return Ok(false);
         }
-
-        if let Some(event_id) = event_id {
-            // Clear any desktop notifications for the room:
+        if let Some(previous) = self.user_receipts.get(&thread).and_then(|users| users.get(user_id)) &&
+            let Some(previous) = self.timeline_positions.get(previous) &&
+            previous.order > local_order
+        {
+            return Ok(false);
+        }
+        if let Some(remote) = &observed.remote_event {
+            let Some(message) = self.get_event(remote) else {
+                return Ok(false);
+            };
+            let Some(remote_order) = self.timeline_positions.get(remote).map(|key| key.order)
+            else {
+                return Ok(false);
+            };
+            if message.sender == *user_id ||
+                remote_order > local_order ||
+                self.get_receipt_thread(remote).as_ref() != Some(&thread) ||
+                matches!(&thread, ReceiptThread::Thread(root) if root == remote)
+            {
+                return Ok(false);
+            }
+        } else if local.sender != *user_id {
+            return Ok(false);
+        }
+        if worker.receipts.is_closed() {
+            return Err(crate::worker::ReceiptError::Closed);
+        }
+        if let Some(remote) = observed.remote_event {
+            worker.send_receipt(
+                room_id.clone(),
+                thread.clone(),
+                remote,
+                settings,
+                observed.sequence,
+            )?;
+        }
+        let covers_room_tail = thread == ReceiptThread::Main &&
+            self.get_thread(None)
+                .into_iter()
+                .flat_map(|messages| messages.values().rev())
+                .find_map(|message| message.event.event_id()) ==
+                Some(observed.local_event.as_ref());
+        self.set_receipt(thread, user_id.clone(), observed.local_event);
+        if covers_room_tail {
             open_notifications.remove(&room_id);
-
-            // Update the homeserver with the latest receipt:
-            worker.send_receipt(room_id, thread, event_id, settings);
         }
+        Ok(true)
     }
 
     /// Update typing information for this room.
