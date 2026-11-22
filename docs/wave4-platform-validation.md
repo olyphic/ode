@@ -39,11 +39,14 @@ target, and native-artifact volumes. No personal profiles, credential bus, or
 desktop session is mounted. The container and Rust driver both impose deadlines.
 The native installation uses `/work/native/current`, a child of its mounted
 volume, so verified atomic activation can rename the installation directory.
+The memory-bounded local fixture builds one crate at a time and omits DWARF debug
+symbols in dev/test artifacts; debug assertions and overflow checks remain on.
+This is functional platform validation, not an optimized performance measurement.
 
 ```sh
 docker build -f tests/platforms/Dockerfile.linux \
   -t ode-linux-platform:wave4 tests/platforms
-docker run --rm --init --cpus=2 --memory=6g \
+docker run --rm --init --cpus=2 --memory=6g --memory-swap=6g \
   --mount type=bind,src="$PWD",dst=/src,readonly \
   --mount type=volume,src=ode-platform-cargo,dst=/work/cargo \
   --mount type=volume,src=ode-platform-target,dst=/work/target \
