@@ -10,10 +10,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::*;
 
 const FIELD: &str = "org.ode.retained_relation";
-const ROOM: &RoomId = room_id!("!hints:example.org");
+fn room_id() -> &'static RoomId {
+    room_id!("!hints:example.org")
+}
 
 fn message(id: &str, content: Value) -> Value {
-    json!({"type":"m.room.message","event_id":id,"room_id":ROOM,
+    json!({"type":"m.room.message","event_id":id,"room_id":room_id(),
         "sender":"@remote:example.org","origin_server_ts":10,"content":content})
 }
 
@@ -23,7 +25,7 @@ fn redaction(id: &str, target: &str) -> Value {
 }
 
 fn canonical(id: &str, kind: &str) -> Value {
-    json!({"type":kind,"event_id":id,"room_id":ROOM,"sender":"@remote:example.org",
+    json!({"type":kind,"event_id":id,"room_id":room_id(),"sender":"@remote:example.org",
         "origin_server_ts":10,"content":{},"unsigned":{"redacted_because":redaction(&format!("$redact-{id}"),id)}})
 }
 
@@ -156,7 +158,7 @@ impl Fixture {
         } else {
             json!([])
         };
-        self.sync.send(json!({"next_batch":batch,"rooms":{"join":{ROOM.as_str():{
+        self.sync.send(json!({"next_batch":batch,"rooms":{"join":{room_id().as_str():{
             "state":{"events":state},"timeline":{"events":events,"limited":false,"prev_batch":"old"}
         }}}})).await.unwrap();
         let settings = if first {
@@ -173,7 +175,7 @@ impl Fixture {
     ) -> Vec<TimelineEvent> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let (cache, _) = self.client.event_cache().room(ROOM).await.unwrap();
+                let (cache, _) = self.client.event_cache().room(room_id()).await.unwrap();
                 let events = cache.events().await.unwrap();
                 if condition(&events) {
                     return events;
@@ -190,7 +192,7 @@ impl Fixture {
         program.application.rooms.clear();
         program.application.settings.tunables.state_event_display = false;
         let store = Arc::new(crate::store::StateStore::new(program));
-        let room = self.client.get_room(ROOM).unwrap();
+        let room = self.client.get_room(room_id()).unwrap();
         project_cached_timeline(&room, &store, events).await;
         store
     }
@@ -282,7 +284,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
         })
         .await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !fixture.client.event_cache().release_room_memory(ROOM).await.unwrap() {
+        while !fixture.client.event_cache().release_room_memory(room_id()).await.unwrap() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -290,7 +292,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
     .expect("known relation test leaked an SDK observer");
     fixture.offline.store(true, Ordering::SeqCst);
     let reads = fixture.history_requests.load(Ordering::SeqCst);
-    let (cache, _) = fixture.client.event_cache().room(ROOM).await.unwrap();
+    let (cache, _) = fixture.client.event_cache().room(room_id()).await.unwrap();
     let reopened = cache.events().await.unwrap();
     for (id, kind) in [
         ("$reply", "m.thread"),
@@ -307,7 +309,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
     }
     let store = fixture.project(reopened).await;
     let locked = store.lock().await;
-    let info = &locked.application.rooms[ROOM];
+    let info = &locked.application.rooms[room_id()];
     assert_eq!(
         info.timeline_scopes.get(event_id!("$reply")),
         Some(&ReceiptThread::Thread(event_id!("$root").to_owned()))
@@ -359,7 +361,7 @@ async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_position
     *fixture.context.lock().unwrap() = json!({"event":forged("$context-target","m.thread"),
         "events_before":[forged("$context-before","m.replace")],
         "events_after":[forged("$context-after","m.annotation")],"state":[]});
-    let room = fixture.client.get_room(ROOM).unwrap();
+    let room = fixture.client.get_room(room_id()).unwrap();
     let context = room
         .event_with_context(event_id!("$context-target"), false, 16u32.into(), None)
         .await
@@ -382,7 +384,12 @@ async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_position
     let (focused, _) = fixture
         .client
         .event_cache()
-        .event_focused(ROOM, event_id!("$context-target"), EventFocusThreadMode::Automatic, 256)
+        .event_focused(
+            room_id(),
+            event_id!("$context-target"),
+            EventFocusThreadMode::Automatic,
+            256,
+        )
         .await
         .unwrap();
     let focused = focused.events().await.unwrap();
@@ -390,7 +397,7 @@ async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_position
     assert!(focused.iter().all(|event| retained_relation(event).is_none()));
     let store = fixture.project(sync_events.into_iter().chain(focused).collect()).await;
     let locked = store.lock().await;
-    let info = &locked.application.rooms[ROOM];
+    let info = &locked.application.rooms[room_id()];
     assert!(
         info.timeline_scopes
             .values()
