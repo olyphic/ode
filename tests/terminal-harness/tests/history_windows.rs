@@ -1,0 +1,211 @@
+//! Real-app bounded history windows, clock skew, and navigation during an admitted context request.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use ode_terminal_harness::matrix::{Gate, MatrixFixture, MatrixOptions, Room};
+use ode_terminal_harness::{Fixture, Terminal};
+use serde_json::{Value, json};
+
+#[path = "support/account_flow.rs"]
+pub mod account_flow;
+
+const ALICE: &str = "@alice:example.invalid";
+const BOB: &str = "@bob:example.invalid";
+const A: &str = "!history-a:example.invalid";
+const B: &str = "!history-b:example.invalid";
+const C: &str = "!history-c:example.invalid";
+const DRAFT: &str = "Keep this historical navigation draft";
+const WAIT: Duration = Duration::from_secs(6);
+const WINDOW: usize = 256;
+
+fn event(room: char, index: usize) -> Value {
+    // Deliberately reverse timestamps. Server response order, not these clocks, owns the timeline.
+    json!({"type":"m.room.message","event_id":format!("$window-{room}-{index}"),
+        "sender":BOB,"origin_server_ts":1_700_000_000_000u64-index as u64*1000,
+        "content":{"msgtype":"m.text","body":format!("Window {room} {index:04}")}})
+}
+
+fn room(label: char, range: std::ops::Range<usize>) -> Room {
+    let state = |kind: &str, key: &str, content: Value| {
+        json!({"type":kind,"state_key":key,
+        "event_id":format!("$window-{label}-{kind}-{key}"),"sender":ALICE,
+        "origin_server_ts":1_700_000_000_000u64,"content":content})
+    };
+    Room {
+        state: vec![
+            state("m.room.create", "", json!({"creator":ALICE,"room_version":"10"})),
+            state("m.room.name", "", json!({"name":format!("History {label}")})),
+            state("m.room.member", ALICE, json!({"membership":"join","displayname":"Alice"})),
+            state("m.room.member", BOB, json!({"membership":"join","displayname":"Bob"})),
+        ],
+        timeline: range.map(|index| event(label, index)).collect(),
+        ephemeral: vec![],
+    }
+}
+
+fn command(terminal: &mut Terminal, name: &str) -> Result<()> {
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste(name)?;
+    terminal.send(b"\r")?;
+    terminal.wait("the chosen keyboard command closes the palette", |screen| {
+        !screen.contents().contains("Command palette")
+    })
+}
+
+fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
+    command(terminal, &format!("Open History {label}"))?;
+    terminal.wait_text_for(WAIT, marker)
+}
+
+fn top(terminal: &mut Terminal, label: &str) -> Result<()> {
+    // Drive actual conversation page actions; Home belongs to text/list editors.
+    for _ in 0..64 {
+        if terminal.text().contains(label) {
+            return Ok(());
+        }
+        terminal.send(b"\x1b[5~")?;
+        terminal.pump(Duration::from_millis(50))?;
+    }
+    terminal.require(false, "the bounded timeline's history controls must be reachable")
+}
+
+fn visible_indices(screen: &vt100::Screen) -> Vec<usize> {
+    screen
+        .contents()
+        .lines()
+        .filter_map(|line| {
+            let (_, tail) = line.split_once("Window A ")?;
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect()
+}
+
+fn scan_window(terminal: &mut Terminal) -> Result<BTreeSet<usize>> {
+    top(terminal, "Load earlier messages")?;
+    let mut found = BTreeSet::new();
+    let mut previous = Vec::new();
+    for _ in 0..80 {
+        let visible = visible_indices(terminal.screen());
+        terminal.require(
+            visible.windows(2).all(|pair| pair[0] < pair[1]),
+            "visible history must preserve authoritative order despite reverse timestamps",
+        )?;
+        found.extend(visible.iter().copied());
+        terminal.require(
+            found.len() <= WINDOW,
+            "a projected history window exceeded its configured bound",
+        )?;
+        if !visible.is_empty() && visible == previous {
+            return Ok(found);
+        }
+        previous = visible;
+        terminal.send(b"\x1b[6~")?;
+        terminal.pump(Duration::from_millis(50))?;
+    }
+    terminal.require(false, "bounded historical scanning must reach its end")?;
+    Ok(found)
+}
+
+fn observed(
+    terminal: &mut Terminal,
+    description: &str,
+    condition: impl Fn() -> bool,
+) -> Result<()> {
+    let until = Instant::now() + WAIT;
+    while !condition() && Instant::now() < until {
+        terminal.pump(Duration::from_millis(30))?;
+    }
+    terminal.require(condition(), description)
+}
+
+#[test]
+#[ignore = "prebuilt ode; bounded history and held real SDK context requests across room navigation"]
+fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Result<()> {
+    let started = Instant::now();
+    let fixture = Fixture::new()?;
+    writeln!(
+        OpenOptions::new().append(true).open(fixture.config())?,
+        "\n[settings.history]\nwindow_events = 256\ncached_rooms = 2"
+    )?;
+    // 916 authoritative events across three rooms; only the latest 200 A events enter initial sync.
+    let server = MatrixFixture::start(MatrixOptions {
+        rooms: BTreeMap::from([
+            (A.into(), room('A', 700..900)),
+            (B.into(), room('B', 0..8)),
+            (C.into(), room('C', 0..8)),
+        ]),
+        ..Default::default()
+    })?;
+    server.set_incremental_sync(true);
+    server.set_room_history(A, (0..700).rev().map(|index| event('A', index)).collect())?;
+    let mut terminal = Terminal::spawn(&fixture, "bounded-history", &["--login"], 120, 44)?;
+    terminal.set_session_timeout(Duration::from_secs(58));
+    let credentials = account_flow::Credentials::new(ALICE, "alice");
+    account_flow::prepare_sign_in(&mut terminal, &server, &credentials)?;
+    account_flow::wait_text(&mut terminal, &server, &credentials, "Window A 0899")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste(DRAFT)?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
+
+    let gate = Gate::closed();
+    server.set_context_gate(Some(gate.clone()));
+    top(&mut terminal, "Load earlier messages")?;
+    terminal.click("Load earlier messages")?;
+    observed(&mut terminal, "an actual context HTTP request starts before navigation", || {
+        server.snapshot().context_requests_started > 0
+    })?;
+    open_room(&mut terminal, 'B', "Window B 0007")?;
+    let mut live = event('B', 8);
+    live["content"]["body"] = "Other room updates while history context is held".into();
+    server.queue_room_timeline(B, vec![live], false)?;
+    terminal.wait_text_for(WAIT, "Other room updates while history context is held")?;
+    terminal.require(
+        server.snapshot().context_events_served == 0,
+        "another room must receive its update before the held context response is released",
+    )?;
+    open_room(&mut terminal, 'C', "Window C 0007")?;
+    gate.release();
+    server.set_context_gate(None);
+    observed(&mut terminal, "the admitted context response eventually settles", || {
+        server.snapshot().context_events_served > 0
+    })?;
+    terminal.pump(Duration::from_millis(200))?;
+    terminal.require(
+        terminal.text().contains("Window C 0007") && !terminal.text().contains("Window A "),
+        "a stale historical response must not replace the newly selected room",
+    )?;
+
+    open_room(&mut terminal, 'A', "Window A 0899")?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
+    top(&mut terminal, "Load earlier messages")?;
+    terminal.click("Load earlier messages")?;
+    terminal.wait_text_for(WAIT, "Jump to latest")?;
+    let older = scan_window(&mut terminal)?;
+    terminal.require(
+        older.len() > 100 && older.last().is_some_and(|last| *last < 899),
+        "Older must reveal a substantial bounded historical window rather than the latest tail",
+    )?;
+    command(&mut terminal, "Show newer messages")?;
+    let newer = scan_window(&mut terminal)?;
+    terminal.require(
+        newer.last() > older.last(),
+        "Newer must advance the window toward live history",
+    )?;
+    command(&mut terminal, "Jump to latest messages")?;
+    terminal.wait_text_for(WAIT, "Window A 0899")?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
+    terminal.require(
+        server.snapshot().message_sends.is_empty(),
+        "history navigation must not send the draft",
+    )?;
+    terminal.require(
+        started.elapsed() < Duration::from_secs(60),
+        "routine history coverage must remain bounded under 60 seconds",
+    )?;
+    terminal.quit_cleanly()
+}
