@@ -128,8 +128,8 @@ fn publish_connection(status: &watch::Sender<SyncConnectionState>, state: SyncCo
     });
 }
 
-/// Cooperative worker cancellation. Only idle waits may be cancelled; an issued SDK future
-/// must settle so refresh callbacks can save tokens before its profile lease is released.
+/// Cooperative worker cancellation. Idle waits and the SDK's explicit sync transport seam may
+/// stop promptly; state/crypto processing and issued writes retain their credential owner.
 #[derive(Clone)]
 struct WorkerStop(watch::Sender<bool>);
 
@@ -176,9 +176,15 @@ async fn sync_forever(
     let mut settings = SyncSettings::default();
     let mut last_sync_time: Option<Instant> = None;
     while !stop.stopped() && *status.borrow() != SyncConnectionState::SessionExpired {
-        // One complete SDK operation owns both the sync request and outgoing crypto requests.
-        // Never select cancellation against this future: a refresh response may be in flight.
-        let result = client.sync_once(settings.clone()).await;
+        // Cancel only the long-poll transport through the SDK's typed seam. Its outgoing crypto
+        // and response processing still settle normally. Any admitted token rotation survives
+        // cancellation and remains covered by settle_worker's refresh barrier and profile lease.
+        let result = match client.sync_once_with_cancelled(settings.clone(), stop.cancelled()).await
+        {
+            Ok(Some(response)) => Ok(response),
+            Ok(None) => break,
+            Err(error) => Err(error),
+        };
         if result.as_ref().is_err_and(is_expired_session_error) {
             if let Some(receipts) = &receipts {
                 receipts.close(CloseReason::SessionExpired);
@@ -2541,10 +2547,12 @@ impl Drop for ClientWorker {
     }
 }
 
-/// Signals cooperative shutdown without aborting an issued authenticated operation.
-/// The app supervisor retains the worker until final checkpoint and lease release.
+/// Signals background retirement immediately, including while a worker command settles.
+/// The app supervisor retains issued writes, crypto processing, and refresh ownership until
+/// final checkpoint and lease release; only the typed sync transport seam may stop early.
 pub struct WorkerGuard {
     stop: WorkerStop,
+    background_stop: WorkerStop,
     receipts: ReceiptSender,
     worker: Option<JoinHandle<()>>,
     settings: ApplicationSettings,
@@ -2553,18 +2561,26 @@ pub struct WorkerGuard {
 impl WorkerGuard {
     fn spawn(mut worker: ClientWorker, rx: UnboundedReceiver<WorkerTask>) -> Self {
         let stop = worker.lifetime_stop.clone();
+        let background_stop = worker.stop.clone();
         let settings = worker.settings.clone();
         let receipts = worker.receipt_sender.clone();
         let worker = tokio::spawn(async move {
             worker.work(rx).await;
         });
-        Self { stop, receipts, worker: Some(worker), settings }
+        Self {
+            stop,
+            background_stop,
+            receipts,
+            worker: Some(worker),
+            settings,
+        }
     }
 }
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
         self.receipts.close(CloseReason::Retired);
+        self.background_stop.stop();
         self.stop.stop();
         if let Some(worker) = self.worker.take() {
             supervise_worker(&self.settings, async move {

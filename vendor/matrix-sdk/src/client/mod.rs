@@ -3203,6 +3203,36 @@ impl Client {
         &self,
         sync_settings: crate::config::SyncSettings,
     ) -> Result<SyncResponse> {
+        self.sync_once_inner(sync_settings, std::future::pending())
+            .await
+            .map(|response| response.expect("a sync without cancellation always returns a response"))
+    }
+
+    /// Perform one sync, allowing cancellation only while awaiting its HTTP response.
+    ///
+    /// Returns `Ok(None)` if `cancelled` completes before the sync transport. Outgoing crypto
+    /// requests before and after the transport, and processing an accepted response, are never
+    /// cancelled by this future. If both branches are ready, cancellation takes precedence.
+    ///
+    /// Dropping the transport may leave an already admitted native Matrix or OAuth token
+    /// refresh running. Retiring callers must retain their session persistence and profile
+    /// lease, stop request producers, and await [`Self::close_refresh_admission`] before
+    /// releasing that ownership. This method does not seal refresh admission itself.
+    #[cfg(feature = "ode-owned-refresh")]
+    #[instrument(skip(self, cancelled))]
+    pub async fn sync_once_with_cancelled(
+        &self,
+        sync_settings: crate::config::SyncSettings,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Option<SyncResponse>> {
+        self.sync_once_inner(sync_settings, cancelled).await
+    }
+
+    async fn sync_once_inner(
+        &self,
+        sync_settings: crate::config::SyncSettings,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Option<SyncResponse>> {
         // The sync might not return for quite a while due to the timeout.
         // We'll see if there's anything crypto related to send out before we
         // sync, i.e. if we closed our client after a sync but before the
@@ -3234,7 +3264,11 @@ impl Client {
             request_config.timeout = Some(base_timeout + timeout);
         }
 
-        let response = self.send(request).with_request_config(request_config).await?;
+        let response = tokio::select! {
+            biased;
+            _ = cancelled => return Ok(None),
+            response = self.send(request).with_request_config(request_config) => response?,
+        };
         let next_batch = response.next_batch.clone();
         let response = self.process_sync(response).await?;
 
@@ -3245,7 +3279,7 @@ impl Client {
 
         self.inner.sync_beat.notify(usize::MAX);
 
-        Ok(SyncResponse::new(next_batch, response))
+        Ok(Some(SyncResponse::new(next_batch, response)))
     }
 
     /// Repeatedly synchronize the client state with the server.
