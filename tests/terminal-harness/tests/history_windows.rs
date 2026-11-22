@@ -191,11 +191,15 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
         "Older must reveal a substantial bounded historical window rather than the latest tail",
     )?;
     command(&mut terminal, "Show newer messages")?;
-    let newer = scan_window(&mut terminal)?;
-    terminal.require(
-        newer.last() > older.last(),
-        "Newer must advance the window toward live history",
-    )?;
+    let until = Instant::now() + WAIT;
+    loop {
+        let newer = scan_window(&mut terminal)?;
+        if newer.last() > older.last() {
+            break;
+        }
+        terminal
+            .require(Instant::now() < until, "Newer must advance the window toward live history")?;
+    }
     command(&mut terminal, "Jump to latest messages")?;
     terminal.wait_text_for(WAIT, "Window A 0899")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
