@@ -1,5 +1,5 @@
 // Licensed under the Apache License, Version 2.0.
-//! SDK-oracle checks for the Ode-only custom-value codec and state cutover.
+//! SDK-oracle checks for custom-value protection and encrypted queue restoration.
 
 use matrix_sdk_base::store::SerializableEventContent;
 use ruma::events::room::message::RoomMessageEventContent;
@@ -150,10 +150,17 @@ fn dependent_snapshot(requests: Vec<DependentQueuedRequest>) -> Vec<serde_json::
 }
 
 #[tokio::test]
-async fn ode_cache_state_conversion_preserves_sync_custom_values_and_durable_queue_order() {
-    let source = tempfile::tempdir().unwrap();
+async fn ode_cache_encrypted_state_restores_sync_custom_values_and_durable_queue_order() {
     let target = tempfile::tempdir().unwrap();
-    let store = SqliteStateStore::open(source.path(), None).await.unwrap();
+    crate::initialize_encrypted_cache(
+        crate::CacheStoreKind::State,
+        &target.path().join(DATABASE_NAME),
+        &[43; 32],
+    )
+    .unwrap();
+    let store = SqliteStateStore::open_with_key(target.path(), Some(&[43; 32]))
+        .await
+        .unwrap();
     let room = room_id!("!queued:example.invalid");
     store.set_custom_value(b"private-fixture", CANARY.to_vec()).await.unwrap();
     store
@@ -216,16 +223,12 @@ async fn ode_cache_state_conversion_preserves_sync_custom_values_and_durable_que
     let dependents = dependent_snapshot(store.load_dependent_queued_requests(room).await.unwrap());
     store.close().await.unwrap();
 
-    let database = source.path().join(DATABASE_NAME);
-    let original = std::fs::read(&database).unwrap();
-    crate::create_encrypted_cache(
+    crate::validate_encrypted_cache(
         crate::CacheStoreKind::State,
-        Some(&database),
         &target.path().join(DATABASE_NAME),
         &[43; 32],
     )
     .unwrap();
-    assert_eq!(std::fs::read(database).unwrap(), original, "source database must remain unchanged");
 
     let restored = SqliteStateStore::open_with_key(target.path(), Some(&[43; 32]))
         .await

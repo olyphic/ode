@@ -1,14 +1,11 @@
 // Licensed under the Apache License, Version 2.0.
-//! The exact state-store v16 schema and codecs used by the owned cache cutover.
-//!
-//! A fresh destination avoids copying plaintext freelist pages. Keep the table
-//! names used by `state_store::keys` as hash domains, including for columns
-//! whose values are also used as lookup keys in a different table.
+//! Canonical state-store v16 schema and protected fields for encrypted initialization/preflight.
+//! These definitions validate the current wire format; they do not import prior stores.
 
-use super::{Column, StorePlan, Table};
+use super::{Column, StoreSchema, Table};
 
-pub(super) fn plan() -> &'static StorePlan {
-    &StorePlan {
+pub(super) fn schema() -> &'static StoreSchema {
+    &StoreSchema {
         version: 16,
         allowed_kv: &["version"],
         indices: &[
@@ -22,24 +19,24 @@ pub(super) fn plan() -> &'static StorePlan {
                 rowid: true,
                 name: "kv",
                 create_sql: "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
-                columns: &[("key", Column::Keep), ("value", Column::Keep)],
+                columns: &[("key", Column::Metadata), ("value", Column::Metadata)],
             },
             Table {
                 rowid: true,
                 name: "kv_blob",
                 create_sql: "CREATE TABLE kv_blob (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
-                // This includes custom values: the Ode-gated custom-value APIs
-                // below use the same record codec as every other kv_blob value.
-                columns: &[("key", Column::Hash("kv_blob")), ("value", Column::Encrypt)],
+                // The Ode-gated custom-value APIs use the same record codec
+                // as every other protected kv_blob value.
+                columns: &[("key", Column::Metadata), ("value", Column::Encrypted)],
             },
             Table {
                 rowid: true,
                 name: "room_info",
                 create_sql: "CREATE TABLE room_info (room_id BLOB PRIMARY KEY NOT NULL, state BLOB NOT NULL, data BLOB NOT NULL)",
                 columns: &[
-                    ("room_id", Column::Hash("room_info")),
-                    ("state", Column::Hash("room_info")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("state", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -47,12 +44,12 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "state_event",
                 create_sql: "CREATE TABLE state_event (room_id BLOB NOT NULL, event_type BLOB NOT NULL, state_key BLOB NOT NULL, stripped BOOLEAN NOT NULL, event_id BLOB, data BLOB NOT NULL, PRIMARY KEY (room_id, event_type, state_key))",
                 columns: &[
-                    ("room_id", Column::Hash("state_event")),
-                    ("event_type", Column::Hash("state_event")),
-                    ("state_key", Column::Hash("state_event")),
-                    ("stripped", Column::Keep),
-                    ("event_id", Column::NullableHash("state_event")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("event_type", Column::Metadata),
+                    ("state_key", Column::Metadata),
+                    ("stripped", Column::Metadata),
+                    ("event_id", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -60,8 +57,8 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "global_account_data",
                 create_sql: "CREATE TABLE global_account_data (event_type BLOB PRIMARY KEY NOT NULL, data BLOB NOT NULL)",
                 columns: &[
-                    ("event_type", Column::Hash("global_account_data")),
-                    ("data", Column::Encrypt),
+                    ("event_type", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -69,9 +66,9 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "room_account_data",
                 create_sql: "CREATE TABLE room_account_data (room_id BLOB NOT NULL, event_type BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, event_type))",
                 columns: &[
-                    ("room_id", Column::Hash("room_account_data")),
-                    ("event_type", Column::Hash("room_account_data")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("event_type", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -79,11 +76,11 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "member",
                 create_sql: "CREATE TABLE member (room_id BLOB NOT NULL, user_id BLOB NOT NULL, membership BLOB NOT NULL, stripped BOOLEAN NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id))",
                 columns: &[
-                    ("room_id", Column::Hash("member")),
-                    ("user_id", Column::Hash("member")),
-                    ("membership", Column::Hash("member")),
-                    ("stripped", Column::Keep),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("user_id", Column::Metadata),
+                    ("membership", Column::Metadata),
+                    ("stripped", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -91,9 +88,9 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "profile",
                 create_sql: "CREATE TABLE profile (room_id BLOB NOT NULL, user_id BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id))",
                 columns: &[
-                    ("room_id", Column::Hash("profile")),
-                    ("user_id", Column::Hash("profile")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("user_id", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -101,12 +98,12 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "receipt",
                 create_sql: "CREATE TABLE receipt (room_id BLOB NOT NULL, user_id BLOB NOT NULL, receipt_type BLOB NOT NULL, thread BLOB NOT NULL, event_id BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id, receipt_type, thread))",
                 columns: &[
-                    ("room_id", Column::Hash("receipt")),
-                    ("user_id", Column::Hash("receipt")),
-                    ("receipt_type", Column::Hash("receipt")),
-                    ("thread", Column::Hash("receipt")),
-                    ("event_id", Column::Hash("receipt")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("user_id", Column::Metadata),
+                    ("receipt_type", Column::Metadata),
+                    ("thread", Column::Metadata),
+                    ("event_id", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -114,9 +111,9 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "display_name",
                 create_sql: "CREATE TABLE display_name (room_id BLOB NOT NULL, name BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, name))",
                 columns: &[
-                    ("room_id", Column::Hash("display_name")),
-                    ("name", Column::Hash("display_name")),
-                    ("data", Column::Encrypt),
+                    ("room_id", Column::Metadata),
+                    ("name", Column::Metadata),
+                    ("data", Column::Encrypted),
                 ],
             },
             Table {
@@ -124,13 +121,13 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "send_queue_events",
                 create_sql: "CREATE TABLE send_queue_events (room_id BLOB NOT NULL, room_id_val BLOB NOT NULL, transaction_id BLOB NOT NULL, content BLOB NOT NULL, wedge_reason BLOB, priority INTEGER NOT NULL DEFAULT 0, created_at INTEGER DEFAULT NULL, PRIMARY KEY (room_id, transaction_id))",
                 columns: &[
-                    ("room_id", Column::Hash("send_queue_events")),
-                    ("room_id_val", Column::Encrypt),
-                    ("transaction_id", Column::Keep),
-                    ("content", Column::Encrypt),
-                    ("wedge_reason", Column::NullableEncrypt),
-                    ("priority", Column::Keep),
-                    ("created_at", Column::Keep),
+                    ("room_id", Column::Metadata),
+                    ("room_id_val", Column::Encrypted),
+                    ("transaction_id", Column::Metadata),
+                    ("content", Column::Encrypted),
+                    ("wedge_reason", Column::NullableEncrypted),
+                    ("priority", Column::Metadata),
+                    ("created_at", Column::Metadata),
                 ],
             },
             Table {
@@ -138,12 +135,12 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "dependent_send_queue_events",
                 create_sql: "CREATE TABLE dependent_send_queue_events (room_id BLOB NOT NULL, parent_transaction_id BLOB NOT NULL, own_transaction_id BLOB NOT NULL, parent_key BLOB NULL, content BLOB NOT NULL, created_at INTEGER DEFAULT NULL)",
                 columns: &[
-                    ("room_id", Column::Hash("dependent_send_queue_events")),
-                    ("parent_transaction_id", Column::Keep),
-                    ("own_transaction_id", Column::Keep),
-                    ("parent_key", Column::NullableEncrypt),
-                    ("content", Column::Encrypt),
-                    ("created_at", Column::Keep),
+                    ("room_id", Column::Metadata),
+                    ("parent_transaction_id", Column::Metadata),
+                    ("own_transaction_id", Column::Metadata),
+                    ("parent_key", Column::NullableEncrypted),
+                    ("content", Column::Encrypted),
+                    ("created_at", Column::Metadata),
                 ],
             },
             Table {
@@ -151,10 +148,10 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "thread_subscriptions",
                 create_sql: "CREATE TABLE thread_subscriptions (room_id BLOB NOT NULL, event_id BLOB NOT NULL, status TEXT NOT NULL, bump_stamp INTEGER, PRIMARY KEY (room_id, event_id))",
                 columns: &[
-                    ("room_id", Column::Hash("thread_subscriptions")),
-                    ("event_id", Column::Hash("thread_subscriptions")),
-                    ("status", Column::Keep),
-                    ("bump_stamp", Column::Keep),
+                    ("room_id", Column::Metadata),
+                    ("event_id", Column::Metadata),
+                    ("status", Column::Metadata),
+                    ("bump_stamp", Column::Metadata),
                 ],
             },
             Table {
@@ -162,8 +159,8 @@ pub(super) fn plan() -> &'static StorePlan {
                 name: "global_profiles",
                 create_sql: "CREATE TABLE global_profiles (user_id BLOB PRIMARY KEY NOT NULL, profile_data BLOB NOT NULL)",
                 columns: &[
-                    ("user_id", Column::Hash("global_profiles")),
-                    ("profile_data", Column::Encrypt),
+                    ("user_id", Column::Metadata),
+                    ("profile_data", Column::Encrypted),
                 ],
             },
         ],

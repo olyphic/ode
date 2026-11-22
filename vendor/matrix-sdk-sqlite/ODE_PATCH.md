@@ -8,27 +8,32 @@ The opt-in `ode-encrypted-store` feature supplies:
 
 - `crypto_guard.rs`: read-only protected-store probing and guarded private-crypto
   opening, authenticating the saved raw key and expected Matrix account before
-  any cache conversion. Existing nonempty plaintext private-crypto databases are
-  rejected unchanged. Session/crypto key derivations remain unchanged.
-- `cache_conversion`: closed, plaintext state v16 / event v18 / media v2 stores
-  can be copied into fresh encrypted destinations using exact schema/codecs.
-  Source connections are read-only and include committed WAL state. Destinations
-  never copy plaintext pages/freelists. Unknown/altered schemas, keyed sources,
-  unsupported metadata, keys and corrupt records fail closed. ROWIDs, chunk
-  topology, queue dependencies and protection/retention metadata are preserved.
-- Read-only cache cipher/format/schema/record authentication before the app calls
-  SDK constructors, which otherwise can migrate schemas before key validation.
+  persistent cache opening. Existing nonempty plaintext private-crypto databases
+  are rejected unchanged. Session/crypto key derivations remain unchanged.
+- `encrypted_cache`: canonical state v16 / event v18 / media v2 schemas for fresh
+  encrypted initialization and read-only existing-store validation. The initializer
+  accepts only a new destination and rejects existing files or SQLite sidecars;
+  it has no source/import argument, plaintext parser, row copier or transformation
+  path. Unknown/altered schemas, missing format markers, wrong keys and corrupt
+  protected records fail closed before SDK constructors can migrate schemas.
+- The permanent encrypted format remains unchanged: the same `ode_cache_format`
+  value, SDK cipher export and encoded payloads, schema, and key domains continue
+  to open already secured profiles. Removing the one-time converter does not
+  reinterpret or reset their records.
 - State custom-value APIs use the record codec under this feature, including
   decode-before-mutation for previous values. Other feature combinations retain
   upstream behavior. This is for fresh Ode generations, not an in-place upgrade
   of arbitrary preexisting SDK-keyed custom-value formats.
 
 Ode's `crates/matrix-store` owns separate account-derived keys, both-root locks,
-source stability checks, staged-generation publication, plaintext-source cleanup
+encrypted-generation publication, cleanup of owned incomplete initialization,
 and missing-vault protection. Its manifest authenticates account/generation,
 not absolute paths, so intact relocated stores remain usable with their keys.
-The sole user's one-time conversion is scheduled for removal after their retained
-profiles are verified; see `../../docs/cache-converter-retirement.md`.
+The sole user's retained profile was converted and verified before retiring the
+one-time plaintext converter; the completed operational gate and removal record
+belong to `../../docs/cache-converter-retirement.md` and the hardening results.
+Ordinary upstream SDK schema migrations remain dependency behavior; they are
+not removed with Ode's retired plaintext-to-encrypted conversion path.
 
 This is SDK record encryption and keyed lookups, not SQLCipher/full-file
 protection. Operational SQLite metadata, file sizes, some ordering/retention
@@ -36,10 +41,14 @@ fields, user exports, logs and active decoder inputs remain outside the encrypte
 record boundary. See `../../docs/cache-privacy-policy.md` and
 `../../docs/secrets.md`. Plaintext deletion is not forensic erasure.
 
-Coverage includes SDK state/event/media roundtrips and corruption/unknown-schema
-checks, plus the app's generation interruption, committed-WAL, partial-cleanup,
-wrong-key/root, lost-vault, relocation, actual profile-lock ownership and normal
-terminal restoration cases. The SDK's two upstream test-vector database fixtures
-are absent from the published crate, so broad local/CI SDK tests explicitly skip
-only `crypto_store::tests::test_open_test_vector_store` and
+Coverage includes fresh initialization, encrypted state/event/media reopening,
+queue/dependent-request and protected-media restoration, wrong keys, malformed
+schema/format/payload rejection, and existing-destination/sidecar refusal.
+Historical conversion-specific parity coverage is retired with that converter;
+its pre-removal results remain in the hardening record. App regressions retain
+encrypted-generation interruption, account isolation, lost-vault protection,
+relocation, profile-lock ownership and normal terminal restoration cases.
+The SDK's two upstream test-vector database fixtures are absent from the published
+crate, so broad local/CI SDK tests explicitly skip only
+`crypto_store::tests::test_open_test_vector_store` and
 `crypto_store::tests::test_open_test_vector_encrypted_store`.
