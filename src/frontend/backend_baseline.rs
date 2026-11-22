@@ -22,6 +22,25 @@ const SCENARIOS: [(&str, usize, usize, usize); 3] = [
     ("large", 500, 20_000, 2_000),
 ];
 
+/// Count shared reader payloads once, separately from the cumulative logical
+/// memberships exposed to each message. Pointer identity is never serialized.
+fn projected_reader_storage(value: &Snapshot) -> Value {
+    let mut pools = BTreeMap::new();
+    for message in &value.messages {
+        let count = message.read_by.storage_len();
+        if count > 0 {
+            pools.entry(message.read_by.storage_id()).or_insert(count);
+        }
+    }
+    let shared_entries: usize = pools.values().sum();
+    let marker_entries: usize =
+        value.messages.iter().map(|message| message.read_markers.len()).sum();
+    json!({"shared_read_by_pools":pools.len(),"shared_read_by_entries":shared_entries,
+        "marker_entries":marker_entries,"reader_payload_entries":shared_entries+marker_entries,
+        "visible_message_reader_handles":value.messages.len(),
+        "scope":"structural retained entries; not allocated bytes or cumulative logical memberships"})
+}
+
 struct Server(tokio::task::JoinHandle<()>);
 
 impl Server {
@@ -207,6 +226,25 @@ async fn fixture(rooms: usize, events: usize, readers: usize) -> (ProgramStore, 
 }
 
 #[tokio::test]
+async fn cumulative_reader_details_share_storage_through_snapshot_publication() {
+    let (store, server) = fixture(10, 100, 10).await;
+    let value = snapshot(
+        &store,
+        Some(ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None }),
+        PAGE_SIZE,
+    );
+    assert_eq!(value.messages.iter().map(|message| message.read_by.len()).sum::<usize>(), 1000);
+    let retained = projected_reader_storage(&value);
+    assert_eq!(retained["shared_read_by_pools"], 1);
+    assert_eq!(retained["shared_read_by_entries"], 10);
+    assert_eq!(retained["reader_payload_entries"], 20);
+    let published = value.clone();
+    assert_eq!(value.messages[0].read_by.storage_id(), published.messages[0].read_by.storage_id());
+    assert_eq!(published.messages[0].read_by.iter().count(), 10);
+    server.stop().await;
+}
+
+#[tokio::test]
 #[ignore = "opt-in snapshot measurements; run serially with --nocapture"]
 async fn snapshot_scaling_baseline() {
     // Preserve the original active-room-only workload for debug/optimized comparisons.
@@ -257,6 +295,7 @@ async fn snapshot_scaling_baseline() {
         let locked = store.lock().await;
         let counts = retained_counts(&locked);
         drop(locked);
+        let reader_storage = projected_reader_storage(previous.as_ref().expect("snapshot samples"));
         println!(
             "{}",
             json!({
@@ -264,6 +303,7 @@ async fn snapshot_scaling_baseline() {
                 "active_history":events, "members_and_readers":readers,
                 "populated_history_rooms":1, "visible_messages":visible,
                 "projected_reader_entries":reader_entries, "retained":counts,
+                "projected_reader_storage":reader_storage,
                 "snapshot":distribution(&construction),
                 "lock_wait":distribution(&lock_wait), "lock_hold":distribution(&lock_hold),
                 "unchanged_compare":distribution(&unchanged_compare),
@@ -386,6 +426,11 @@ async fn lock_contention_baseline() {
             events + SAMPLES * BATCH
         );
         let counts = retained_counts(&locked);
+        let reader_storage = projected_reader_storage(&snapshot(
+            &locked,
+            Some(ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None }),
+            PAGE_SIZE,
+        ));
         drop(locked);
         println!(
             "{}",
@@ -398,6 +443,7 @@ async fn lock_contention_baseline() {
                 "writer_wait":distribution(&writer.wait), "writer_hold":distribution(&writer.hold),
                 "projection_wait":distribution(&projection.wait), "projection_hold":distribution(&projection.hold),
                 "projected_reader_entries":projected_reader_entries, "retained":counts,
+                "projected_reader_storage":reader_storage,
                 "profile":profile(), "debug_assertions":cfg!(debug_assertions),
                 "scope":"controlled model writer and production projection; excludes real SDK sync, server I/O, renderer"
             })
@@ -452,6 +498,14 @@ async fn history_retention_baseline() {
             assert_eq!(after["event_index_entries"], after["loaded_main_messages"]);
             assert_eq!(after["member_entries"], readers * POPULATED_ROOMS);
             assert_eq!(after["receipt_users"], readers * POPULATED_ROOMS);
+            let reader_storage = projected_reader_storage(&snapshot(
+                &store,
+                Some(ViewKey {
+                    room: room_id(POPULATED_ROOMS - 1).to_string(),
+                    thread: None,
+                }),
+                PAGE_SIZE * stage,
+            ));
             println!(
                 "{}",
                 json!({
@@ -463,6 +517,7 @@ async fn history_retention_baseline() {
                     "fixed_window_snapshot":distribution(&fixed_window),
                     "expanded_window_snapshot":distribution(&expanded_window),
                     "expanded_projected_reader_entries":reader_entries,
+                    "projected_reader_storage":reader_storage,
                     "retained":after, "profile":profile(), "debug_assertions":cfg!(debug_assertions),
                     "scope":"direct history hydration and production projection; structural counts are not heap/RSS bytes"
                 })
