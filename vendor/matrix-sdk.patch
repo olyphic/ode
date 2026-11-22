@@ -1412,7 +1412,30 @@ diff --git a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
      /// Create a new [`Caches`].
      pub async fn new(
          weak_client: &WeakClient,
-@@ -274,7 +306,10 @@
+@@ -135,6 +167,7 @@
+             )
+             .await?;
+ 
++        #[cfg(not(feature = "ode-memory-retention"))]
+         let timeline_is_not_empty =
+             room_state.read().await?.room_linked_chunk().revents().next().is_some();
+ 
+@@ -148,8 +181,12 @@
+             update_sender,
+         );
+ 
+-        // If at least one event has been loaded, it means there is a timeline. Let's
+-        // emit a generic update.
++        // Upstream announces materialization of an existing durable timeline.
++        // Ode can evict this unobserved registry between latest-event computations:
++        // announcing its unchanged reload would make LatestEvents reopen it and
++        // retention evict it again forever. Registration already schedules initial
++        // latest-event computation; actual timeline mutations publish their own updates.
++        #[cfg(not(feature = "ode-memory-retention"))]
+         if timeline_is_not_empty {
+             let _ = generic_update_sender
+                 .send(room::RoomEventCacheGenericUpdate { room_id: room_id.to_owned() });
+@@ -274,7 +311,10 @@
                          self.internals.linked_chunk_update_sender.clone(),
                      )
                      .await?;
@@ -1423,7 +1446,7 @@ diff --git a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                      event_focused_caches.insert(key.clone(), cache);
  
-@@ -338,6 +373,15 @@
+@@ -338,6 +378,15 @@
  
          // Threads.
          {
@@ -1439,7 +1462,7 @@ diff --git a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in the room cache
                  // and the thread caches. We acquire a read lock over all the caches, and select
-@@ -389,7 +433,12 @@
+@@ -389,7 +438,12 @@
          {
              // An event-focused cache isn't listening to live update. Consequently, it is
              // not interested by this kind of update.
