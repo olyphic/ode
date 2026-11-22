@@ -2,8 +2,9 @@
 
 Status: Waves 0, 1, 1.5, 2, and 3 are implemented and validated locally.
 Wave 3 results and its remaining steady-idle CPU target miss are recorded in
-[the performance report](wave3-performance.md). Wave 4 has not started; work
-stops here at the user's request. Original measurements, limits, and acceptance
+[the performance report](wave3-performance.md). Wave 4 has resumed in bounded
+slices, starting with shared production libraries for the store/provider tests.
+Original measurements, limits, and acceptance
 criteria are in [the baseline record](backend-hardening-baseline.md).
 
 Date: 2026-11-21.
@@ -615,9 +616,20 @@ Restore and reconnect remain within their agreed budgets.
 The [performance report](wave3-performance.md) and its raw datasets retain exact
 source/build identities, workload proofs, all samples, and pre-fix evidence.
 These are local macOS results; native Windows/Linux execution and hosted CI were
-not rerun in this wave. No Wave 4 implementation has begun.
+not rerun in this wave. At the Wave 3 handoff, Wave 4 had not begun.
 
 ## Wave 4 Core boundaries trust UX and portability
+
+Execute this wave as independently validated slices rather than one final
+integration. The [library boundary record](backend-library-boundaries.md)
+documents the first slice and the remaining extraction interfaces.
+
+| Slice | Scope | Status |
+| --- | --- | --- |
+| 4A.1 | Shared native-credential and Matrix-store production libraries; remove external source inclusion and shadow settings from tests. | Complete; production `e1571e9`, workspace/terminal/real-server and isolated Linux credential checks pass. |
+| 4A.2 | Move commands/events and backend operations outside the frontend behind a bounded publishing interface. | Planned; not implemented by 4A.1. |
+| 4B | Trust and account UX with focused regression coverage. | Planned. |
+| 4C | Native platform validation and portability fixes. | Planned; checks required by earlier slices remain part of their validation. |
 
 | Agent and suggested branch | Ownership | Deliverable |
 | --- | --- | --- |
@@ -676,3 +688,8 @@ Keep cache encryption policy as a separate decision. Document the current bounda
 between encrypted credentials/private crypto records and unencrypted caches now;
 scope any change to cache protection separately. Reassess additional backlog
 features after the correctness and scaling work is measured and integrated.
+
+The [Element X gallery rendering report](gallery-rendering-followup.md) records
+the user's blank multi-image message symptom and the confirmed MSC4274 support
+gap. Receiving/rendering support is deferred separately from Wave 4's architecture
+work; the user's exact event has not yet been captured or reproduced.
