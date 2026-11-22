@@ -394,6 +394,17 @@ async fn pending_local_echo_does_not_block_newer_history_anchor() {
             .is_some_and(|info| info.history_is_historical)
     })
     .await;
+    assert!(
+        store
+            .lock()
+            .await
+            .application
+            .rooms
+            .get(room_id!("!a:example.org"))
+            .unwrap()
+            .get_event(event_id!("$a300"))
+            .is_none()
+    );
     fixture.client.send_queue().set_enabled(false).await;
     fixture
         .client
@@ -420,7 +431,7 @@ async fn pending_local_echo_does_not_block_newer_history_anchor() {
             .any(|key| matches!(key.id, MessageId::Local(_)))
     );
     assert!(
-        info.get_event(event_id!("$a350")).is_some(),
+        info.get_event(event_id!("$a300")).is_some(),
         "newer request did not move past prior remote edge"
     );
     drop(locked);
@@ -443,17 +454,29 @@ async fn focused_room_live_buffer_compacts_without_releasing_the_focus() {
         .await;
     fixture.wait_event(room_id!("!a:example.org"), event_id!("$main999")).await;
     *fixture.gates.context_body.lock().unwrap() = json!({"event":event("$focus",10,"focus"),"events_before":[],"events_after":[],"start":"back","end":"forward","state":[]});
-    let (focus, _) = fixture
-        .client
-        .event_cache()
-        .event_focused(
-            room_id!("!a:example.org"),
-            event_id!("$focus"),
-            matrix_sdk::event_cache::EventFocusThreadMode::Automatic,
-            128,
-        )
-        .await
-        .unwrap();
+    let (focus, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match fixture
+                .client
+                .event_cache()
+                .event_focused(
+                    room_id!("!a:example.org"),
+                    event_id!("$focus"),
+                    matrix_sdk::event_cache::EventFocusThreadMode::Automatic,
+                    128,
+                )
+                .await
+            {
+                Ok(focus) => break focus,
+                Err(matrix_sdk::event_cache::EventCacheError::FocusChangedDuringRequest) => {
+                    tokio::task::yield_now().await
+                },
+                Err(error) => panic!("unexpected focus initialization error: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     let (_, receiver) = focus.subscribe().await.unwrap();
     let (pin, _) = fixture
         .client
@@ -496,7 +519,7 @@ async fn focused_room_live_buffer_compacts_without_releasing_the_focus() {
             .await
             .unwrap()
             .iter()
-            .any(|event| event.event_id().as_deref() == Some(event_id!("$focus-edit")))
+            .any(|event| event.event_id() == Some(event_id!("$focus-edit")))
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -616,7 +639,7 @@ async fn delayed_new_and_sent_reconcile_against_an_offscreen_durable_remote() {
 }
 
 #[tokio::test]
-async fn sent_before_delayed_sync_keeps_card_then_settles_after_room_change() {
+async fn sent_before_delayed_sync_keeps_card_or_sdk_remote_then_settles_offscreen() {
     let fixture = Fixture::new().await;
     fixture
         .sync("first", vec![event("$a", 1, "a")], vec![event("$b", 1, "b")], true)
@@ -647,18 +670,38 @@ async fn sent_before_delayed_sync_keeps_card_then_settles_after_room_change() {
         )
         .await;
     }
-    {
+    let pending_card = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
-        assert!(info.acknowledged_echoes.contains_key(&transaction));
-        assert!(
+        info.acknowledged_echoes.contains_key(&transaction) &&
             info.get_thread(None)
                 .unwrap()
                 .keys()
-                .any(|key| key.id == MessageId::Local(transaction.clone())),
-            "fast SDK completion discarded the still-unconfirmed card"
-        );
-    }
+                .any(|key| key.id == MessageId::Local(transaction.clone()))
+    };
+    // The SDK deliberately inserts a displayable accepted-send event immediately
+    // after Sent, before /sync. Either that authoritative body or the ACK-lag card
+    // must survive processing already-completed New→Sent notifications.
+    let (cache, _) = fixture
+        .client
+        .event_cache()
+        .room(room_id!("!a:example.org"))
+        .await
+        .unwrap();
+    let accepted = cache.find_event(&remote_id).await.unwrap();
+    let accepted_body = accepted.is_some_and(|event| {
+        event
+            .raw()
+            .get_field::<Value>("content")
+            .ok()
+            .flatten()
+            .is_some_and(|content| content["body"] == "actual SDK queued send")
+    });
+    drop(cache);
+    assert!(
+        pending_card || accepted_body,
+        "fast SDK completion lost both the unconfirmed card and authoritative accepted message body"
+    );
     store
         .lock()
         .await

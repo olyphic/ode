@@ -30,16 +30,16 @@ async fn project(
     if !projection_matches(&store.lock().await.application, request) {
         return;
     }
-    if let Some(root) = &request.view.thread {
-        if !events.iter().any(|event| event.event_id() == Some(root)) {
-            // One explicit context anchor is outside the conversation window bound.
-            // Fetch through the SDK and persist its authoritative result for later reloads.
-            if let Ok(anchor) = room.load_or_fetch_event(root, None).await {
-                if let Ok((cache, _)) = room.event_cache().await {
-                    let _ = cache.remember_context_events([anchor.clone()]).await;
-                }
-                events.insert(0, anchor);
+    if let Some(root) = &request.view.thread &&
+        !events.iter().any(|event| event.event_id() == Some(root))
+    {
+        // One explicit context anchor is outside the conversation window bound.
+        // Fetch through the SDK and persist its authoritative result for later reloads.
+        if let Ok(anchor) = room.load_or_fetch_event(root, None).await {
+            if let Ok((cache, _)) = room.event_cache().await {
+                let _ = cache.remember_context_events([anchor.clone()]).await;
             }
+            events.insert(0, anchor);
         }
     }
     project_cached_timeline_generation(
@@ -478,36 +478,33 @@ pub(super) async fn run(
                 previous.stop();
             }
         }
-        if let Some(request) = request {
-            if started != Some(request.generation) &&
-                tasks.len() < MAX_TRANSITIONS &&
-                !stop.stopped()
-            {
-                let task_stop = WorkerStop::default();
-                started = Some(request.generation);
-                stops.insert(request.generation, task_stop.clone());
-                cleanup.insert(request.view.room.clone());
-                let client = client.clone();
-                let store = store.clone();
-                tasks.spawn(async move {
-                    let result =
-                        drive(client.clone(), store.clone(), request.clone(), task_stop).await;
-                    if let Err(error) = result {
-                        let mut locked = store.lock().await;
-                        if request_matches(&locked.application, &request) {
-                            locked.application.draw_error =
-                                Some(format!("Could not load history: {error}"));
-                            if let Some(info) = locked.application.rooms.get_mut(&request.view.room)
-                            {
-                                info.fetching = false;
-                            }
+        if let Some(request) = request &&
+            started != Some(request.generation) &&
+            tasks.len() < MAX_TRANSITIONS &&
+            !stop.stopped()
+        {
+            let task_stop = WorkerStop::default();
+            started = Some(request.generation);
+            stops.insert(request.generation, task_stop.clone());
+            cleanup.insert(request.view.room.clone());
+            let client = client.clone();
+            let store = store.clone();
+            tasks.spawn(async move {
+                let result = drive(client.clone(), store.clone(), request.clone(), task_stop).await;
+                if let Err(error) = result {
+                    let mut locked = store.lock().await;
+                    if request_matches(&locked.application, &request) {
+                        locked.application.draw_error =
+                            Some(format!("Could not load history: {error}"));
+                        if let Some(info) = locked.application.rooms.get_mut(&request.view.room) {
+                            info.fetching = false;
                         }
                     }
-                    let _ = client.event_cache().release_unused_focused(&request.view.room).await;
-                    let _ = client.event_cache().release_unused_threads(&request.view.room).await;
-                    (request.generation, request.view.room)
-                });
-            }
+                }
+                let _ = client.event_cache().release_unused_focused(&request.view.room).await;
+                let _ = client.event_cache().release_unused_threads(&request.view.room).await;
+                (request.generation, request.view.room)
+            });
         }
         // Dormant SDK buffers can be re-opened from durable cache. Refusal means an
         // admitted task or observer still owns it; retry after it naturally settles.

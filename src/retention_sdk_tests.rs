@@ -183,13 +183,7 @@ impl Fixture {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let (cache, _) = self.client.event_cache().room(room).await.unwrap();
-                if cache
-                    .events()
-                    .await
-                    .unwrap()
-                    .iter()
-                    .any(|e| e.event_id().as_deref() == Some(event))
-                {
+                if cache.events().await.unwrap().iter().any(|e| e.event_id() == Some(event)) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -403,7 +397,7 @@ async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_comm
             .await
             .unwrap()
             .iter()
-            .any(|e| e.event_id().as_deref() == Some(event_id!("$edit")))
+            .any(|e| e.event_id() == Some(event_id!("$edit")))
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -421,7 +415,7 @@ async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_comm
             .await
             .unwrap()
             .iter()
-            .any(|e| e.event_id().as_deref() == Some(event_id!("$older")))
+            .any(|e| e.event_id() == Some(event_id!("$older")))
     );
     let redaction = json!({"type":"m.room.redaction","event_id":"$redact","sender":"@remote:example.org","origin_server_ts":12,"redacts":"$edit","content":{}});
     fixture.sync("third", vec![redaction], vec![], false).await;
@@ -432,7 +426,7 @@ async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_comm
                 .await
                 .unwrap()
                 .iter()
-                .find(|e| e.event_id().as_deref() == Some(event_id!("$edit")))
+                .find(|e| e.event_id() == Some(event_id!("$edit")))
                 .is_some_and(|e| {
                     e.raw()
                         .get_field::<Value>("unsigned")
@@ -453,7 +447,7 @@ async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_comm
     let values = focus.events().await.unwrap();
     let erased = values
         .iter()
-        .find(|event| event.event_id().as_deref() == Some(event_id!("$edit")))
+        .find(|event| event.event_id() == Some(event_id!("$edit")))
         .unwrap();
     assert!(
         erased
@@ -496,7 +490,7 @@ async fn known_thread_root_survives_a_redacted_focus_anchor() {
             .await
             .unwrap()
             .iter()
-            .any(|event| event.event_id().as_deref() == Some(event_id!("$a"))),
+            .any(|event| event.event_id() == Some(event_id!("$a"))),
         "redacted known reply disappeared from its thread"
     );
 }
@@ -537,7 +531,7 @@ async fn sync_redaction_during_initial_context_is_applied_before_first_snapshot(
     let values = focus.events().await.unwrap();
     let anchor = values
         .iter()
-        .find(|event| event.event_id().as_deref() == Some(event_id!("$a")))
+        .find(|event| event.event_id() == Some(event_id!("$a")))
         .unwrap();
     assert!(
         anchor

@@ -227,7 +227,19 @@ async fn held_refresh_finishes_after_guard_drop(held: HeldRequest) {
     let path = settings.session_json.clone();
     let (store, worker) =
         ClientWorker::spawn_authenticated(client.clone(), settings).await.unwrap();
-    store.lock().await.application.worker.activate().unwrap();
+    {
+        let mut locked = store.lock().await;
+        locked
+            .application
+            .select_history_view(room_id!("!teardown:example.org").to_owned(), None);
+        if matches!(held, HeldRequest::Pagination | HeldRequest::StalledPagination) {
+            locked
+                .application
+                .need_load
+                .need_messages(room_id!("!teardown:example.org").to_owned());
+        }
+        locked.application.worker.activate().unwrap();
+    }
     if held == HeldRequest::Send {
         let queue = client.get_room(room_id!("!teardown:example.org")).unwrap().send_queue();
         queue
@@ -258,6 +270,14 @@ async fn held_refresh_finishes_after_guard_drop(held: HeldRequest) {
                 tokio::select! {
                     seen = refresh_seen.recv() => { seen.unwrap(); break; },
                     _ = retry.tick() => store.lock().await.application.need_load.need_members(room_id!("!teardown:example.org").to_owned()),
+                }
+            }
+        } else if matches!(held, HeldRequest::Pagination | HeldRequest::StalledPagination) {
+            let mut retry = tokio::time::interval(Duration::from_millis(10));
+            loop {
+                tokio::select! {
+                    seen = refresh_seen.recv() => { seen.unwrap(); break; },
+                    _ = retry.tick() => store.lock().await.application.need_load.need_messages(room_id!("!teardown:example.org").to_owned()),
                 }
             }
         } else {
