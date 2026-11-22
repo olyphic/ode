@@ -211,6 +211,7 @@ struct Controls {
     corrupt_media: BTreeMap<String, Vec<u8>>,
     sync_delay: Option<Duration>,
     sync_unavailable: bool,
+    sync_unauthorized: bool,
     incremental_sync: bool,
     room_history: BTreeMap<String, Vec<Value>>,
     timeline_updates: VecDeque<(String, Vec<Value>, bool)>,
@@ -231,6 +232,7 @@ impl Default for Controls {
             corrupt_media: BTreeMap::new(),
             sync_delay: None,
             sync_unavailable: false,
+            sync_unauthorized: false,
             incremental_sync: false,
             room_history: BTreeMap::new(),
             timeline_updates: VecDeque::new(),
@@ -435,6 +437,11 @@ impl MatrixFixture {
 
     pub fn set_sync_unavailable(&self, unavailable: bool) {
         locked(&self.state).controls.sync_unavailable = unavailable;
+    }
+
+    /// Simulate a final expired session independently of a temporary homeserver outage.
+    pub fn set_sync_unauthorized(&self, unauthorized: bool) {
+        locked(&self.state).controls.sync_unauthorized = unauthorized;
     }
 
     /// After the initial response, send empty incremental updates for a truly unchanged account.
@@ -715,8 +722,8 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     };
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     let sync_request = path.ends_with("/sync");
-    let (sync_unavailable, incremental_sync) = if sync_request {
-        let (delay, unavailable, incremental) = {
+    let (sync_unavailable, sync_unauthorized, incremental_sync) = if sync_request {
+        let (delay, unavailable, unauthorized, incremental) = {
             let inner = locked(&shared);
             (
                 inner.controls.sync_delay.unwrap_or_else(|| {
@@ -727,13 +734,14 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
                     }
                 }),
                 inner.controls.sync_unavailable,
+                inner.controls.sync_unauthorized,
                 inner.controls.incremental_sync,
             )
         };
         sleep(delay).await;
-        (unavailable, incremental && query.contains_key("since"))
+        (unavailable, unauthorized, incremental && query.contains_key("since"))
     } else {
-        (false, false)
+        (false, false, false)
     };
     let (user, authorized) = {
         let inner = locked(&shared);
@@ -919,7 +927,11 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     } else if path.ends_with("/capabilities") {
         result = json!({"capabilities":{}});
     } else if path.ends_with("/sync") {
-        if sync_unavailable {
+        if sync_unauthorized {
+            status = StatusCode::UNAUTHORIZED;
+            result = json!({"errcode":"M_UNKNOWN_TOKEN", "soft_logout":true,
+                "error":"Controlled synthetic expired session"});
+        } else if sync_unavailable {
             status = StatusCode::SERVICE_UNAVAILABLE;
             result = json!({"errcode":"M_UNKNOWN","error":"Controlled synthetic sync outage"});
         } else if incremental_sync {

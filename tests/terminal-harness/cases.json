@@ -183,5 +183,15 @@
     "target": "history_windows",
     "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
     "platform": "all"
+  },
+  {
+    "target": "trust_accounts",
+    "name": "readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft",
+    "platform": "linux-macos"
+  },
+  {
+    "target": "trust_accounts",
+    "name": "expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft",
+    "platform": "linux-macos"
   }
 ]
