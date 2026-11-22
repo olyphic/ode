@@ -69,6 +69,9 @@ would violate the Wave 1 contract.
 
 ## Other remaining work
 
+The [Wave 5+ execution plan](backend-hardening-plan.md#waves-5-onward) sequences
+these items and defines ownership, acceptance checks, and decision gates.
+
 - **Windows validation and terminal ownership:** hosted jobs cannot start while
   GitHub's account billing/spending restriction is active. Native Windows
   Credential Manager and application checks remain unverified. The terminal

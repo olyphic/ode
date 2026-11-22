@@ -656,6 +656,230 @@ Exit: the backend has a reusable test surface, trust/account transitions have
 regression coverage, and platform results identify which native behaviors were
 actually exercised.
 
+## Waves 5 onward
+
+Status: **Wave 5 started; later waves remain proposed.** This sequence addresses the
+remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
+its own integration and stop point. Windows validation and dependency maintenance
+are parallel lanes; a blocked Windows runner does not prevent the independent
+receipt, retirement, or measurement work.
+
+### Wave 5 Bounded receipt delivery
+
+Priority: next. Own the complete path from backend read admission through
+`Requester::send_receipt` to the worker's network delivery and deduplication maps.
+Bounding only the frontend queue would leave the inherited worker queue exposed.
+
+1. Freeze the admission/coalescing contract and internal memory budgets. Keys are
+   account/room/thread/receipt type; newer accepted updates may supersede older
+   updates for the same key. Preserve the existing authoritative ordering rules;
+   timestamps and opaque event IDs are not a substitute for timeline order.
+2. Replace the unbounded channel with bounded admission and per-key coalescing
+   that continues while HTTP is in flight. Saturation and closure need explicit
+   outcomes and a bounded caller retry policy. Do not move the backlog into an
+   unbounded map, waiter list, or spawned-task collection.
+3. Bound successful-send deduplication separately from pending work. Evicting a
+   successful deduplication entry may cause a harmless duplicate send; pending
+   accepted reads must not disappear through eviction. Keep retry/backoff fair
+   across keys and prevent an older completion from clearing a newer update.
+4. Preserve private/public receipt separation, historical-view read behavior,
+   per-key request ordering, and ownership of issued SDK requests during account
+   retirement. Define retirement outcomes without adding a new durable outbox.
+
+Worktree split after the coordinator freezes interfaces:
+
+| Agent | Ownership |
+| --- | --- |
+| Delivery owner — `hardening/receipt-delivery` | New receipt coordinator, worker/requester integration, internal limits, owned request lifecycle. Sole writer for production `worker.rs` changes. |
+| Admission owner — `hardening/receipt-admission` | Backend command admission and caller outcomes/retries, with focused UI regressions. No second buffering layer. |
+| Validation owner — `hardening/receipt-regressions` | Synthetic held/failing HTTP fixtures and protocol/terminal regressions in separate test files. |
+
+Exit: tests hold one receipt HTTP request while submitting at least 10,000
+same-key updates and more distinct keys than capacity. All retained structures
+stay within declared limits. Latest accepted targets arrive in the correct
+room/thread/privacy scope, overload outcomes are explicit, and unrelated keys
+make progress after failure/reconnect. Cancellation, account isolation, and the
+existing receipt/history terminal cases pass against the integrated binary.
+
+#### Wave 5 execution contract (2026-11-22)
+
+Independent entry review confirmed the delivery seam and found that the existing
+view-only read intent can acknowledge newer unseen messages after queueing. The
+implementation therefore freezes both observation and delivery semantics:
+
+- `Snapshot.read_target` carries the exact scoped visible local marker and last
+  visible non-own remote event, excluding pending sends and an inserted thread
+  root. `ReadObservation` adds a monotonic account-UI sequence assigned once at
+  observation and retained on retries. `Intent::Read` carries that observation;
+  processing must never resolve a newer tail. Snapshot equality includes its
+  read target.
+- `BackendEvent::ReadFinished` reports `Accepted`, `Full`, `Closed`, or `Stale`
+  with the original observation. Backend processing stays inline/ordered. IDs
+  and scope must still be retained and valid; unknown/evicted targets are stale.
+  Known local read positions do not move backwards.
+- Worker admission is synchronous and returns `Queued`, `Coalesced`, or
+  `Duplicate` (already represented/superseded), or `Full`/`Closed`. Side effects
+  follow admission. An own-only observation can update its captured local
+  position while the worker is open without sending a receipt for an own event.
+- Outstanding capacity is **256 distinct room/thread/privacy keys**, including
+  the one globally in-flight key. Successful-send deduplication is capped at
+  **512 keys**. Account-instance ownership supplies isolation. There is at most
+  one ready/retry record per outstanding key and one immutable flight descriptor;
+  no append-only scheduling records or per-update tasks/waiters are allowed.
+- Observation sequence/order watermarks prevent stale retries from replacing
+  newer work. Separate delivery generations protect completion races. Same-target
+  duplicates do not force another HTTP operation; known older successful or
+  in-flight duplicates cannot roll back a newer pending target. Opaque event IDs
+  and sender timestamps are never sorted to infer read order.
+- Failed keys retain their two-second backoff when superseded. Ready unrelated
+  keys bypass that delay; the scheduler rotates fairly. Shared admission can
+  coalesce while the single issued SDK future is awaited. Wake registration and
+  a consistent clock prevent missed wakes and nondeterministic backoff tests.
+- UI retries use one current-visible observation slot and one cancellable timer
+  (250 ms), active only after `Full`. The target must still match the focused,
+  live, unobstructed current snapshot. `Closed` stops retries. Stale outcomes
+  cannot revive old targets. Read rejection handling must not enqueue one deferred
+  callback per failure.
+- No rejected observation changes local read markers or dismisses notifications.
+  An accepted delayed observation applies only its captured IDs. Whole-room
+  notifications are dismissed only for a main-conversation observation covering
+  its current live tail; reading a thread cannot clear unrelated room notices.
+- Actual retirement, receiver drop, and final session expiry seal admission and
+  retire pending work with an explicit bounded disposition. Successful logout
+  seals; failed remote logout keeps receipt delivery usable. Issued SDK work
+  still settles under the existing credential/profile lease owner. No new durable
+  receipt outbox or secret-storage surface is introduced.
+
+The coordinator owns this contract and integration. The delivery owner writes
+production `worker.rs` and proper fixture receiver lifetimes; the admission owner
+writes base/backend/frontend changes. The entry reviewer provides independent
+protocol regressions before reviewing the integrated implementation. Root owns
+host Cargo; builds are scheduled explicitly rather than run concurrently in the
+shared target directory. No personal account/profile is used for validation.
+
+### Wave 6 Responsive account retirement
+
+Depends on Wave 5 because both touch worker request ownership. First reproduce
+and measure account switching, immediate switch-back, quit, and sign-in-again
+with held sync, media, and refresh responses.
+
+- Separate idle waits, issued work that can refresh credentials, credential
+  repair, and work proven safe to cancel. Establish the SDK cancellation contract
+  before changing any abort behavior.
+- Seal new request admission promptly. Shorten retirement only where issued
+  refresh exchanges and durable credential checkpoints remain owned.
+- Keep waiting/failure status visible. A storage failure may legitimately retain
+  an account lease; a timeout must not falsely report that the account is free.
+- Add or narrow an SDK cancellation seam only when the existing API cannot meet
+  the contract, with patch reproduction and real refresh-response regressions.
+
+Split into one lifecycle implementation owner, one independent held-request
+regression owner, and a coordinator/reviewer. Avoid multiple writers to worker
+and session persistence code.
+
+Exit: recorded before/after retirement latency and a justified normal-case
+budget, with successful rotated-token persistence, no premature lease release,
+no orphaned tasks, and retryable dirty-storage recovery. Adverse storage/network
+cases retain truthful status rather than an unconditional shutdown deadline.
+
+### Wave 7 Measured idle-cost tuning
+
+Run after lifecycle work settles. Rebaseline the current release on a quiet host
+with the existing small/large and text/image scenarios. The 0.865% post-activity
+sample belongs to Wave 3; it is not a measurement of the current implementation.
+
+Investigate measured wakeups, timers, invalidations, and retry activity. Limit
+each change to a demonstrated source of work and rerun its behavioral regressions.
+Retain notification delivery, typing expiry, read receipts, reconnect latency,
+and bounded history behavior.
+
+Exit: a reproducible profile with exact source/binary identities and no concurrent
+builds. Meet the existing 0.75% idle CPU target, or record the remaining dominant
+cost and an explicit decision to stop tuning. If the new baseline already meets
+the target, this wave closes with measurement evidence alone.
+
+### Wave 8 Cache privacy policy and conditional implementation
+
+8A is a decision/design slice. Inventory cached state, events, thumbnails,
+originals, temporary playback files, metadata, and logs; document what remains
+readable with the vault locked. Check the pinned SDK's actual protection options
+and identify what each option protects, including metadata and temporary files.
+
+Choose the intended policy before 8B: retain/document the existing cache policy,
+protect selected sensitive surfaces, or protect all supported cache surfaces.
+Compare offline access, search, media performance, key ownership, disk cost, and
+the handling of existing caches. Do not silently erase offline history or claim
+that encrypted credentials also encrypt cached message contents.
+
+8B implements only the selected policy, using existing account unlock/key
+ownership. It requires tests for wrong keys, locked state, crash recovery,
+temporary-file cleanup, account isolation, and offline restoration, plus measured
+startup/media costs. No cache-format changes precede the policy/cutover decision.
+
+### Parallel platform and maintenance lanes
+
+- **Windows P1:** once billing permits hosted execution or a native host is
+  available, run the existing Credential Manager, workspace/build, and headless
+  jobs. Capture actual results and fix native failures before claiming coverage.
+- **Windows P2:** implement native process/descendant ownership and cleanup for
+  the terminal driver. Cover normal exit, failure, timeout, interruption,
+  detached descendants, and pipe owners before enabling Windows PTY CI. Then run
+  account/storage and text UI cases first, followed by supported graphics/media
+  cases; capability exclusions remain explicit.
+- **Dependency maintenance:** keep a behavioral test attached to each Matrix SDK
+  and OpenTUI patch. Reproduce changed vendor trees during integration. Review
+  upgrades separately, and remove local patches only after equivalent upstream
+  behavior and regressions are verified. No opportunistic SDK upgrade is bundled
+  into the receipt or retirement refactor.
+
+### Separate product track
+
+Media-caption editing, per-item mixed-media gallery controls, and gallery sending
+are independent feature slices. Implement and validate them separately from the
+hardening waves, preserving the original typed media and parent Matrix event ID.
+The current guards remain until safe editing and controls are implemented.
+
+### Execution gates
+
+Use a clean shared starting commit and one worktree per implementation task.
+The coordinator owns shared APIs, integration, and Cargo scheduling. Each slice
+gets focused tests and independent review before its combined validation; do not
+wait for several waves to accumulate into one integration.
+
+Review is an explicit deliverable, with a reviewer other than the implementation
+author. Scale its scope to the change:
+
+1. **Contract review before implementation** for credential/crypto boundaries,
+   cancellation, queue admission, retention, and SDK patches. Check invariants,
+   ownership, overload behavior, and the proposed failure scenarios first.
+2. **Independent slice review before integration.** Inspect the diff, affected
+   inherited paths, and tests for missing adversarial/concurrent cases. Findings
+   include a concrete failure, severity, source location, and proposed regression;
+   the reviewer reports coverage and remaining uncertainty even with no findings.
+3. **Integration review after fixes and branch combination.** Re-review changed
+   paths and interface assumptions, then run combined validation. A fix is not
+   closed merely because its author says it is fixed or existing tests pass.
+
+Security, data-loss, ownership, and credential-durability findings block release
+until resolved. Other confirmed correctness findings are fixed or explicitly
+accepted with rationale, an owner, and a follow-up; they are not silently treated
+as complete. Record the reviewed revision, disposition, regression evidence, and
+re-review outcome in the wave's results. Keep broad audits as occasional
+cross-cutting checks, alongside these smaller reviews at every implementation
+slice. Reviewers do not duplicate the coordinator's full build/test runs.
+
+Run the workspace, relevant real-server/native credential checks, and affected
+terminal scenarios. Changes to shared receipt/lifecycle paths also receive the
+complete applicable macOS/Linux terminal inventory. Retain strict Clippy,
+formatting, headless, and changed-dependency patch checks. Build release after
+integration and smoke-test the changed flows against that binary.
+
+Freeze source and record binary identity for platform runs. Serialize heavy
+host/container compilation and quiet performance measurements; the Wave 4 Docker
+stalls are evidence to avoid overlapping resource-heavy validation. Keep original
+failures and corrected runs distinct. Report unavailable Windows execution as a
+gap, not a pass.
+
 ## Integration checks for every wave
 
 Each agent hands off a focused diff, acceptance results, commands run, and any
