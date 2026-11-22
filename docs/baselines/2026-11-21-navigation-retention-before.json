@@ -1,0 +1,2007 @@
+{
+  "date": "2026-11-21",
+  "application_revision": "70bc99f",
+  "fixture_base_revision": "bc12a9b",
+  "host": {
+    "cpu": "Apple M4 Pro",
+    "logical_cpus": 14,
+    "memory_bytes": 25769803776,
+    "os": "macOS27.0",
+    "arch": "aarch64",
+    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)"
+  },
+  "collection": "Quiet host; no concurrent compilation/stress. Bounded Rust driver; original release executable. Native malloc fields named after collection from retained numeric-only vmmap tables; source arrays preserved.",
+  "profile": {
+    "binary": {
+      "profile": "release",
+      "version": "ode 0.14.0-alpha.1 (70bc99f)"
+    },
+    "limitations": [
+      "VM and malloc totals do not identify reachable Rust or native object ownership.",
+      "Diagnostic tools can pause the child; CPU samples are collected outside their execution.",
+      "This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.",
+      "No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."
+    ],
+    "schema": 1,
+    "variants": [
+      {
+        "checkpoints": [
+          {
+            "cycle": 0,
+            "idle": {
+              "cpu_percent_one_core": 0.989200662830094,
+              "elapsed_seconds": 12.131006833,
+              "process_cpu_seconds": 0.12,
+              "rss_end_bytes": 143015936,
+              "rss_start_bytes": 142934016,
+              "samples": [
+                {
+                  "elapsed_ms": 257,
+                  "process_cpu_seconds": 0.6,
+                  "rss_bytes": 142950400
+                },
+                {
+                  "elapsed_ms": 518,
+                  "process_cpu_seconds": 0.6,
+                  "rss_bytes": 142950400
+                },
+                {
+                  "elapsed_ms": 775,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 142950400
+                },
+                {
+                  "elapsed_ms": 1034,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 142950400
+                },
+                {
+                  "elapsed_ms": 1295,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 142950400
+                },
+                {
+                  "elapsed_ms": 1556,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 1808,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 2066,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 2320,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 2581,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 2833,
+                  "process_cpu_seconds": 0.63,
+                  "rss_bytes": 142966784
+                },
+                {
+                  "elapsed_ms": 3094,
+                  "process_cpu_seconds": 0.63,
+                  "rss_bytes": 142983168
+                },
+                {
+                  "elapsed_ms": 3354,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 142999552
+                },
+                {
+                  "elapsed_ms": 3620,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 142999552
+                },
+                {
+                  "elapsed_ms": 3878,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 142999552
+                },
+                {
+                  "elapsed_ms": 4143,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 142999552
+                },
+                {
+                  "elapsed_ms": 4403,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 142999552
+                },
+                {
+                  "elapsed_ms": 4661,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 4917,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 5176,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 5431,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 5695,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 5951,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 6214,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 6468,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 6724,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 6985,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 7245,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 7503,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 7757,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 8016,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 8278,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 8540,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 8794,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 9047,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 9309,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 9570,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 9825,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 10079,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 10336,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 10595,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 10851,
+                  "process_cpu_seconds": 0.71,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 11108,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 11366,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 11621,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 11875,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 143015936
+                },
+                {
+                  "elapsed_ms": 12128,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 143015936
+                }
+              ],
+              "stage": "before_navigation",
+              "successful_sync_responses": 15,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "48.6M    1200K    1200K       0K       0K       0K       0K       21",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.5G   419.7M   107.9M       0K       0K      16K       0K     2422",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "81.2M      38.7M      38.7M         0K      70099      33.8M      4982K     13%      26",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 85144371,
+                  "resident_bytes": 40579891,
+                  "dirty_bytes": 40579891,
+                  "swapped_bytes": 0,
+                  "allocation_count": 70099,
+                  "allocated_bytes": 35441869,
+                  "unused_bytes": 5101568,
+                  "fragmentation_percent": 13.0,
+                  "regions": 26,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            }
+          },
+          {
+            "cycle": 1,
+            "idle": {
+              "cpu_percent_one_core": 1.2130734747989305,
+              "elapsed_seconds": 4.121761875,
+              "process_cpu_seconds": 0.050000000000000044,
+              "rss_end_bytes": 196689920,
+              "rss_start_bytes": 196673536,
+              "samples": [
+                {
+                  "elapsed_ms": 253,
+                  "process_cpu_seconds": 1.07,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 507,
+                  "process_cpu_seconds": 1.07,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 769,
+                  "process_cpu_seconds": 1.07,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 1024,
+                  "process_cpu_seconds": 1.07,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 1281,
+                  "process_cpu_seconds": 1.08,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 1539,
+                  "process_cpu_seconds": 1.08,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 1797,
+                  "process_cpu_seconds": 1.08,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 2058,
+                  "process_cpu_seconds": 1.09,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 2313,
+                  "process_cpu_seconds": 1.09,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 2569,
+                  "process_cpu_seconds": 1.09,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 2825,
+                  "process_cpu_seconds": 1.09,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 3082,
+                  "process_cpu_seconds": 1.09,
+                  "rss_bytes": 196673536
+                },
+                {
+                  "elapsed_ms": 3336,
+                  "process_cpu_seconds": 1.11,
+                  "rss_bytes": 196689920
+                },
+                {
+                  "elapsed_ms": 3596,
+                  "process_cpu_seconds": 1.11,
+                  "rss_bytes": 196689920
+                },
+                {
+                  "elapsed_ms": 3860,
+                  "process_cpu_seconds": 1.11,
+                  "rss_bytes": 196689920
+                },
+                {
+                  "elapsed_ms": 4119,
+                  "process_cpu_seconds": 1.11,
+                  "rss_bytes": 196689920
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "48.6M    1200K    1200K       0K       0K       0K       0K       21",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.5G   476.9M   159.0M       0K       0K      16K       0K     2434",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "127.9M      89.8M      89.8M         0K     216144      81.4M      8589K     10%      38",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 134112870,
+                  "resident_bytes": 94162125,
+                  "dirty_bytes": 94162125,
+                  "swapped_bytes": 0,
+                  "allocation_count": 216144,
+                  "allocated_bytes": 85354086,
+                  "unused_bytes": 8795136,
+                  "fragmentation_percent": 10.0,
+                  "regions": 38,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 10
+          },
+          {
+            "cycle": 2,
+            "idle": {
+              "cpu_percent_one_core": 2.421314418817995,
+              "elapsed_seconds": 4.129988209,
+              "process_cpu_seconds": 0.10000000000000009,
+              "rss_end_bytes": 253296640,
+              "rss_start_bytes": 252788736,
+              "samples": [
+                {
+                  "elapsed_ms": 253,
+                  "process_cpu_seconds": 1.52,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 510,
+                  "process_cpu_seconds": 1.52,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 772,
+                  "process_cpu_seconds": 1.52,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 1028,
+                  "process_cpu_seconds": 1.53,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 1289,
+                  "process_cpu_seconds": 1.53,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 1551,
+                  "process_cpu_seconds": 1.53,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 1805,
+                  "process_cpu_seconds": 1.53,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 2063,
+                  "process_cpu_seconds": 1.53,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 2319,
+                  "process_cpu_seconds": 1.54,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 2583,
+                  "process_cpu_seconds": 1.55,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 2837,
+                  "process_cpu_seconds": 1.55,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 3101,
+                  "process_cpu_seconds": 1.55,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 3360,
+                  "process_cpu_seconds": 1.55,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 3620,
+                  "process_cpu_seconds": 1.55,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 3873,
+                  "process_cpu_seconds": 1.56,
+                  "rss_bytes": 253280256
+                },
+                {
+                  "elapsed_ms": 4128,
+                  "process_cpu_seconds": 1.56,
+                  "rss_bytes": 253296640
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 20
+          },
+          {
+            "cycle": 3,
+            "idle": {
+              "cpu_percent_one_core": 1.2173143489102918,
+              "elapsed_seconds": 4.1074025,
+              "process_cpu_seconds": 0.050000000000000044,
+              "rss_end_bytes": 305233920,
+              "rss_start_bytes": 305233920,
+              "samples": [
+                {
+                  "elapsed_ms": 256,
+                  "process_cpu_seconds": 1.72,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 514,
+                  "process_cpu_seconds": 1.72,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 775,
+                  "process_cpu_seconds": 1.73,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 1031,
+                  "process_cpu_seconds": 1.73,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 1287,
+                  "process_cpu_seconds": 1.73,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 1546,
+                  "process_cpu_seconds": 1.73,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 1800,
+                  "process_cpu_seconds": 1.73,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 2054,
+                  "process_cpu_seconds": 1.74,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 2310,
+                  "process_cpu_seconds": 1.75,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 2567,
+                  "process_cpu_seconds": 1.75,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 2828,
+                  "process_cpu_seconds": 1.75,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 3083,
+                  "process_cpu_seconds": 1.75,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 3337,
+                  "process_cpu_seconds": 1.75,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 3592,
+                  "process_cpu_seconds": 1.76,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 3844,
+                  "process_cpu_seconds": 1.77,
+                  "rss_bytes": 305233920
+                },
+                {
+                  "elapsed_ms": 4104,
+                  "process_cpu_seconds": 1.77,
+                  "rss_bytes": 305233920
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "48.6M    1200K    1200K       0K       0K       0K       0K       21",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.6G   579.9M   262.7M       0K       0K      16K       0K     2462",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "229.8M     193.4M     193.4M         0K     534683     188.0M      5514K      3%      65",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 240962765,
+                  "resident_bytes": 202794598,
+                  "dirty_bytes": 202794598,
+                  "swapped_bytes": 0,
+                  "allocation_count": 534683,
+                  "allocated_bytes": 197132288,
+                  "unused_bytes": 5646336,
+                  "fragmentation_percent": 3.0,
+                  "regions": 65,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 30
+          },
+          {
+            "cycle": 4,
+            "idle": {
+              "cpu_percent_one_core": 0.961266632203256,
+              "elapsed_seconds": 4.161176375,
+              "process_cpu_seconds": 0.040000000000000036,
+              "rss_end_bytes": 353058816,
+              "rss_start_bytes": 353026048,
+              "samples": [
+                {
+                  "elapsed_ms": 264,
+                  "process_cpu_seconds": 1.93,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 518,
+                  "process_cpu_seconds": 1.93,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 775,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 1027,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 1285,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 1552,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 1814,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 2076,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 2340,
+                  "process_cpu_seconds": 1.94,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 2597,
+                  "process_cpu_seconds": 1.95,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 2859,
+                  "process_cpu_seconds": 1.96,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 3124,
+                  "process_cpu_seconds": 1.96,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 3378,
+                  "process_cpu_seconds": 1.96,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 3639,
+                  "process_cpu_seconds": 1.96,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 3898,
+                  "process_cpu_seconds": 1.96,
+                  "rss_bytes": 353058816
+                },
+                {
+                  "elapsed_ms": 4157,
+                  "process_cpu_seconds": 1.97,
+                  "rss_bytes": 353058816
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 40
+          },
+          {
+            "cycle": 5,
+            "idle": {
+              "cpu_percent_one_core": 0.9662463090043222,
+              "elapsed_seconds": 4.139731208,
+              "process_cpu_seconds": 0.040000000000000036,
+              "rss_end_bytes": 357548032,
+              "rss_start_bytes": 402735104,
+              "samples": [
+                {
+                  "elapsed_ms": 255,
+                  "process_cpu_seconds": 2.14,
+                  "rss_bytes": 402767872
+                },
+                {
+                  "elapsed_ms": 511,
+                  "process_cpu_seconds": 2.14,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 766,
+                  "process_cpu_seconds": 2.14,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 1026,
+                  "process_cpu_seconds": 2.14,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 1284,
+                  "process_cpu_seconds": 2.15,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 1541,
+                  "process_cpu_seconds": 2.15,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 1803,
+                  "process_cpu_seconds": 2.16,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 2061,
+                  "process_cpu_seconds": 2.16,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 2315,
+                  "process_cpu_seconds": 2.16,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 2577,
+                  "process_cpu_seconds": 2.16,
+                  "rss_bytes": 402784256
+                },
+                {
+                  "elapsed_ms": 2836,
+                  "process_cpu_seconds": 2.16,
+                  "rss_bytes": 357253120
+                },
+                {
+                  "elapsed_ms": 3094,
+                  "process_cpu_seconds": 2.17,
+                  "rss_bytes": 358055936
+                },
+                {
+                  "elapsed_ms": 3352,
+                  "process_cpu_seconds": 2.18,
+                  "rss_bytes": 357367808
+                },
+                {
+                  "elapsed_ms": 3614,
+                  "process_cpu_seconds": 2.18,
+                  "rss_bytes": 357548032
+                },
+                {
+                  "elapsed_ms": 3873,
+                  "process_cpu_seconds": 2.18,
+                  "rss_bytes": 357548032
+                },
+                {
+                  "elapsed_ms": 4133,
+                  "process_cpu_seconds": 2.18,
+                  "rss_bytes": 357548032
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 50
+          },
+          {
+            "cycle": 6,
+            "idle": {
+              "cpu_percent_one_core": 0.7267395060764754,
+              "elapsed_seconds": 4.128026583,
+              "process_cpu_seconds": 0.029999999999999805,
+              "rss_end_bytes": 409288704,
+              "rss_start_bytes": 409255936,
+              "samples": [
+                {
+                  "elapsed_ms": 255,
+                  "process_cpu_seconds": 2.35,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 511,
+                  "process_cpu_seconds": 2.35,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 768,
+                  "process_cpu_seconds": 2.35,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 1021,
+                  "process_cpu_seconds": 2.35,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 1275,
+                  "process_cpu_seconds": 2.35,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 1531,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 1784,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 2046,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 2303,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 2565,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 2819,
+                  "process_cpu_seconds": 2.36,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 3084,
+                  "process_cpu_seconds": 2.37,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 3347,
+                  "process_cpu_seconds": 2.37,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 3602,
+                  "process_cpu_seconds": 2.38,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 3859,
+                  "process_cpu_seconds": 2.38,
+                  "rss_bytes": 409288704
+                },
+                {
+                  "elapsed_ms": 4122,
+                  "process_cpu_seconds": 2.38,
+                  "rss_bytes": 409288704
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "48.6M    1152K    1152K      48K       0K       0K       0K       21",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.8G   679.4M   362.1M    42.5M       0K      16K       0K     2505",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "385.3M     325.1M     325.1M      10.1M    1005700     339.4M         0K      0%     106",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 404016333,
+                  "resident_bytes": 340892058,
+                  "dirty_bytes": 340892058,
+                  "swapped_bytes": 10590618,
+                  "allocation_count": 1005700,
+                  "allocated_bytes": 355886694,
+                  "unused_bytes": 0,
+                  "fragmentation_percent": 0.0,
+                  "regions": 106,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 60
+          }
+        ],
+        "cycles": 6,
+        "decoded_fixture_image_pixel_bytes": 0,
+        "history_events_served": 800,
+        "image_sources_requested": 0,
+        "initial_events_per_room": 200,
+        "members_per_room": 10,
+        "rooms": 10,
+        "variant": "text_only"
+      },
+      {
+        "checkpoints": [
+          {
+            "cycle": 0,
+            "idle": {
+              "cpu_percent_one_core": 0.9916383777730858,
+              "elapsed_seconds": 12.101185542,
+              "process_cpu_seconds": 0.12,
+              "rss_end_bytes": 85819392,
+              "rss_start_bytes": 152797184,
+              "samples": [
+                {
+                  "elapsed_ms": 258,
+                  "process_cpu_seconds": 0.6,
+                  "rss_bytes": 152829952
+                },
+                {
+                  "elapsed_ms": 515,
+                  "process_cpu_seconds": 0.6,
+                  "rss_bytes": 152829952
+                },
+                {
+                  "elapsed_ms": 772,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 152829952
+                },
+                {
+                  "elapsed_ms": 1033,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 152829952
+                },
+                {
+                  "elapsed_ms": 1291,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 152829952
+                },
+                {
+                  "elapsed_ms": 1553,
+                  "process_cpu_seconds": 0.61,
+                  "rss_bytes": 152846336
+                },
+                {
+                  "elapsed_ms": 1806,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 152862720
+                },
+                {
+                  "elapsed_ms": 2068,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 152862720
+                },
+                {
+                  "elapsed_ms": 2322,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 152862720
+                },
+                {
+                  "elapsed_ms": 2584,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 152862720
+                },
+                {
+                  "elapsed_ms": 2837,
+                  "process_cpu_seconds": 0.62,
+                  "rss_bytes": 152862720
+                },
+                {
+                  "elapsed_ms": 3102,
+                  "process_cpu_seconds": 0.63,
+                  "rss_bytes": 152879104
+                },
+                {
+                  "elapsed_ms": 3359,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152895488
+                },
+                {
+                  "elapsed_ms": 3613,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152895488
+                },
+                {
+                  "elapsed_ms": 3869,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152895488
+                },
+                {
+                  "elapsed_ms": 4126,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152895488
+                },
+                {
+                  "elapsed_ms": 4385,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152895488
+                },
+                {
+                  "elapsed_ms": 4641,
+                  "process_cpu_seconds": 0.64,
+                  "rss_bytes": 152911872
+                },
+                {
+                  "elapsed_ms": 4897,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 5156,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 5410,
+                  "process_cpu_seconds": 0.65,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 5667,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 5923,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 6178,
+                  "process_cpu_seconds": 0.66,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 6434,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 6697,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 6952,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 7211,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 7465,
+                  "process_cpu_seconds": 0.67,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 7723,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 7978,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 8233,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 8488,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 8750,
+                  "process_cpu_seconds": 0.68,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 9005,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 9264,
+                  "process_cpu_seconds": 0.69,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 9522,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 9776,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 10035,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 10292,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 10554,
+                  "process_cpu_seconds": 0.7,
+                  "rss_bytes": 152928256
+                },
+                {
+                  "elapsed_ms": 10812,
+                  "process_cpu_seconds": 0.71,
+                  "rss_bytes": 85819392
+                },
+                {
+                  "elapsed_ms": 11065,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 85819392
+                },
+                {
+                  "elapsed_ms": 11322,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 85819392
+                },
+                {
+                  "elapsed_ms": 11580,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 85819392
+                },
+                {
+                  "elapsed_ms": 11844,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 85819392
+                },
+                {
+                  "elapsed_ms": 12098,
+                  "process_cpu_seconds": 0.72,
+                  "rss_bytes": 85819392
+                }
+              ],
+              "stage": "before_navigation",
+              "successful_sync_responses": 15,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "68.9M    1488K    1488K       0K       0K       0K       0K       31",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.4G   370.6M    52.9M       0K       0K      16K       0K     2462",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "85.2M      47.5M      47.5M         0K      85853      42.1M      5524K     12%      27",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 89338675,
+                  "resident_bytes": 49807360,
+                  "dirty_bytes": 49807360,
+                  "swapped_bytes": 0,
+                  "allocation_count": 85853,
+                  "allocated_bytes": 44145050,
+                  "unused_bytes": 5656576,
+                  "fragmentation_percent": 12.0,
+                  "regions": 27,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            }
+          },
+          {
+            "cycle": 1,
+            "idle": {
+              "cpu_percent_one_core": 0.9705762626150358,
+              "elapsed_seconds": 4.121262959,
+              "process_cpu_seconds": 0.040000000000000036,
+              "rss_end_bytes": 187629568,
+              "rss_start_bytes": 187596800,
+              "samples": [
+                {
+                  "elapsed_ms": 257,
+                  "process_cpu_seconds": 1.18,
+                  "rss_bytes": 187596800
+                },
+                {
+                  "elapsed_ms": 514,
+                  "process_cpu_seconds": 1.18,
+                  "rss_bytes": 187596800
+                },
+                {
+                  "elapsed_ms": 773,
+                  "process_cpu_seconds": 1.18,
+                  "rss_bytes": 187596800
+                },
+                {
+                  "elapsed_ms": 1035,
+                  "process_cpu_seconds": 1.18,
+                  "rss_bytes": 187596800
+                },
+                {
+                  "elapsed_ms": 1287,
+                  "process_cpu_seconds": 1.18,
+                  "rss_bytes": 187596800
+                },
+                {
+                  "elapsed_ms": 1548,
+                  "process_cpu_seconds": 1.19,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 1806,
+                  "process_cpu_seconds": 1.2,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 2066,
+                  "process_cpu_seconds": 1.2,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 2320,
+                  "process_cpu_seconds": 1.2,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 2584,
+                  "process_cpu_seconds": 1.2,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 2841,
+                  "process_cpu_seconds": 1.2,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 3095,
+                  "process_cpu_seconds": 1.21,
+                  "rss_bytes": 187613184
+                },
+                {
+                  "elapsed_ms": 3354,
+                  "process_cpu_seconds": 1.21,
+                  "rss_bytes": 187629568
+                },
+                {
+                  "elapsed_ms": 3607,
+                  "process_cpu_seconds": 1.21,
+                  "rss_bytes": 187629568
+                },
+                {
+                  "elapsed_ms": 3863,
+                  "process_cpu_seconds": 1.21,
+                  "rss_bytes": 187629568
+                },
+                {
+                  "elapsed_ms": 4118,
+                  "process_cpu_seconds": 1.21,
+                  "rss_bytes": 187629568
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "68.9M    1904K    1904K       0K       0K       0K       0K       31",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.5G   467.6M   150.0M       0K       0K      16K       0K     2489",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "184.4M     144.1M     144.1M         0K     372298     139.8M      4342K      3%      53",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 193357414,
+                  "resident_bytes": 151099802,
+                  "dirty_bytes": 151099802,
+                  "swapped_bytes": 0,
+                  "allocation_count": 372298,
+                  "allocated_bytes": 146590925,
+                  "unused_bytes": 4446208,
+                  "fragmentation_percent": 3.0,
+                  "regions": 53,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 10
+          },
+          {
+            "cycle": 2,
+            "idle": {
+              "cpu_percent_one_core": 2.1790511392173384,
+              "elapsed_seconds": 4.130238083,
+              "process_cpu_seconds": 0.08999999999999986,
+              "rss_end_bytes": 244252672,
+              "rss_start_bytes": 243548160,
+              "samples": [
+                {
+                  "elapsed_ms": 256,
+                  "process_cpu_seconds": 1.63,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 510,
+                  "process_cpu_seconds": 1.64,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 769,
+                  "process_cpu_seconds": 1.64,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 1031,
+                  "process_cpu_seconds": 1.65,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 1290,
+                  "process_cpu_seconds": 1.65,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 1550,
+                  "process_cpu_seconds": 1.65,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 1806,
+                  "process_cpu_seconds": 1.65,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 2065,
+                  "process_cpu_seconds": 1.66,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 2328,
+                  "process_cpu_seconds": 1.66,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 2582,
+                  "process_cpu_seconds": 1.66,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 2839,
+                  "process_cpu_seconds": 1.66,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 3094,
+                  "process_cpu_seconds": 1.66,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 3353,
+                  "process_cpu_seconds": 1.67,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 3612,
+                  "process_cpu_seconds": 1.67,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 3867,
+                  "process_cpu_seconds": 1.68,
+                  "rss_bytes": 244252672
+                },
+                {
+                  "elapsed_ms": 4124,
+                  "process_cpu_seconds": 1.68,
+                  "rss_bytes": 244252672
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 20
+          },
+          {
+            "cycle": 3,
+            "idle": {
+              "cpu_percent_one_core": 0.7270349353835912,
+              "elapsed_seconds": 4.126349167,
+              "process_cpu_seconds": 0.029999999999999805,
+              "rss_end_bytes": 292814848,
+              "rss_start_bytes": 292814848,
+              "samples": [
+                {
+                  "elapsed_ms": 256,
+                  "process_cpu_seconds": 1.86,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 512,
+                  "process_cpu_seconds": 1.86,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 771,
+                  "process_cpu_seconds": 1.87,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 1025,
+                  "process_cpu_seconds": 1.87,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 1279,
+                  "process_cpu_seconds": 1.87,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 1540,
+                  "process_cpu_seconds": 1.87,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 1795,
+                  "process_cpu_seconds": 1.88,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 2051,
+                  "process_cpu_seconds": 1.88,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 2309,
+                  "process_cpu_seconds": 1.88,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 2571,
+                  "process_cpu_seconds": 1.88,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 2834,
+                  "process_cpu_seconds": 1.88,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 3095,
+                  "process_cpu_seconds": 1.89,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 3351,
+                  "process_cpu_seconds": 1.89,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 3610,
+                  "process_cpu_seconds": 1.89,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 3871,
+                  "process_cpu_seconds": 1.89,
+                  "rss_bytes": 292814848
+                },
+                {
+                  "elapsed_ms": 4124,
+                  "process_cpu_seconds": 1.89,
+                  "rss_bytes": 292814848
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "68.9M    1936K    1936K       0K       0K       0K       0K       31",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.6G   568.1M   250.5M       0K       0K      16K       0K     2519",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "286.0M     244.5M     244.5M         0K     687645     248.0M         0K      0%      81",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 299892736,
+                  "resident_bytes": 256376832,
+                  "dirty_bytes": 256376832,
+                  "swapped_bytes": 0,
+                  "allocation_count": 687645,
+                  "allocated_bytes": 260046848,
+                  "unused_bytes": 0,
+                  "fragmentation_percent": 0.0,
+                  "regions": 81,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 30
+          },
+          {
+            "cycle": 4,
+            "idle": {
+              "cpu_percent_one_core": 0.9685776266816168,
+              "elapsed_seconds": 4.129767083,
+              "process_cpu_seconds": 0.040000000000000036,
+              "rss_end_bytes": 337133568,
+              "rss_start_bytes": 343752704,
+              "samples": [
+                {
+                  "elapsed_ms": 262,
+                  "process_cpu_seconds": 2.05,
+                  "rss_bytes": 343752704
+                },
+                {
+                  "elapsed_ms": 519,
+                  "process_cpu_seconds": 2.05,
+                  "rss_bytes": 343752704
+                },
+                {
+                  "elapsed_ms": 776,
+                  "process_cpu_seconds": 2.06,
+                  "rss_bytes": 337641472
+                },
+                {
+                  "elapsed_ms": 1028,
+                  "process_cpu_seconds": 2.06,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 1286,
+                  "process_cpu_seconds": 2.06,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 1542,
+                  "process_cpu_seconds": 2.07,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 1798,
+                  "process_cpu_seconds": 2.07,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 2054,
+                  "process_cpu_seconds": 2.07,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 2319,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 2575,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 2831,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 3095,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 3349,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 3612,
+                  "process_cpu_seconds": 2.08,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 3872,
+                  "process_cpu_seconds": 2.09,
+                  "rss_bytes": 337133568
+                },
+                {
+                  "elapsed_ms": 4126,
+                  "process_cpu_seconds": 2.09,
+                  "rss_bytes": 337133568
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 40
+          },
+          {
+            "cycle": 5,
+            "idle": {
+              "cpu_percent_one_core": 0.9675006164085515,
+              "elapsed_seconds": 4.134364291,
+              "process_cpu_seconds": 0.040000000000000036,
+              "rss_end_bytes": 385171456,
+              "rss_start_bytes": 386940928,
+              "samples": [
+                {
+                  "elapsed_ms": 254,
+                  "process_cpu_seconds": 2.26,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 516,
+                  "process_cpu_seconds": 2.26,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 775,
+                  "process_cpu_seconds": 2.26,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 1036,
+                  "process_cpu_seconds": 2.27,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 1298,
+                  "process_cpu_seconds": 2.27,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 1551,
+                  "process_cpu_seconds": 2.27,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 1810,
+                  "process_cpu_seconds": 2.27,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 2062,
+                  "process_cpu_seconds": 2.28,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 2328,
+                  "process_cpu_seconds": 2.28,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 2592,
+                  "process_cpu_seconds": 2.29,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 2857,
+                  "process_cpu_seconds": 2.29,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 3113,
+                  "process_cpu_seconds": 2.29,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 3370,
+                  "process_cpu_seconds": 2.29,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 3625,
+                  "process_cpu_seconds": 2.29,
+                  "rss_bytes": 386940928
+                },
+                {
+                  "elapsed_ms": 3879,
+                  "process_cpu_seconds": 2.3,
+                  "rss_bytes": 386367488
+                },
+                {
+                  "elapsed_ms": 4132,
+                  "process_cpu_seconds": 2.3,
+                  "rss_bytes": 385171456
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 5,
+              "terminal_output_bytes": 0
+            },
+            "native": null,
+            "room_visits": 50
+          },
+          {
+            "cycle": 6,
+            "idle": {
+              "cpu_percent_one_core": 1.2130659699543531,
+              "elapsed_seconds": 4.121787375,
+              "process_cpu_seconds": 0.04999999999999982,
+              "rss_end_bytes": 433520640,
+              "rss_start_bytes": 433520640,
+              "samples": [
+                {
+                  "elapsed_ms": 257,
+                  "process_cpu_seconds": 2.47,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 510,
+                  "process_cpu_seconds": 2.47,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 762,
+                  "process_cpu_seconds": 2.47,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 1021,
+                  "process_cpu_seconds": 2.47,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 1278,
+                  "process_cpu_seconds": 2.47,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 1534,
+                  "process_cpu_seconds": 2.48,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 1789,
+                  "process_cpu_seconds": 2.48,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 2050,
+                  "process_cpu_seconds": 2.49,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 2308,
+                  "process_cpu_seconds": 2.49,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 2574,
+                  "process_cpu_seconds": 2.49,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 2830,
+                  "process_cpu_seconds": 2.49,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 3090,
+                  "process_cpu_seconds": 2.49,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 3345,
+                  "process_cpu_seconds": 2.5,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 3606,
+                  "process_cpu_seconds": 2.51,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 3858,
+                  "process_cpu_seconds": 2.51,
+                  "rss_bytes": 433520640
+                },
+                {
+                  "elapsed_ms": 4116,
+                  "process_cpu_seconds": 2.51,
+                  "rss_bytes": 433520640
+                }
+              ],
+              "stage": "after_navigation_cycle",
+              "successful_sync_responses": 6,
+              "terminal_output_bytes": 0
+            },
+            "native": {
+              "diagnostic_scope": "owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded",
+              "heap": {
+                "available": false,
+                "reason": "numeric malloc total unavailable"
+              },
+              "vm": {
+                "available": true,
+                "columns": "vmmap -summary numeric columns in host tool order; byte suffixes preserved",
+                "regions": [
+                  {
+                    "numeric_columns": "68.9M    1408K    1408K     544K       0K       0K       0K       31",
+                    "region": "Stack"
+                  },
+                  {
+                    "numeric_columns": "387.8G   702.6M   384.9M    10.6M       0K      16K       0K     2561",
+                    "region": "TOTAL"
+                  },
+                  {
+                    "numeric_columns": "444.5M     379.5M     379.5M       9.9M    1154029     401.0M         0K      0%     123",
+                    "region": "TOTAL"
+                  }
+                ],
+                "malloc_zone_totals": {
+                  "mapped_bytes": 466092032,
+                  "resident_bytes": 397934592,
+                  "dirty_bytes": 397934592,
+                  "swapped_bytes": 10380902,
+                  "allocation_count": 1154029,
+                  "allocated_bytes": 420478976,
+                  "unused_bytes": 0,
+                  "fragmentation_percent": 0.0,
+                  "regions": 123,
+                  "precision": "byte totals inherit host tool rounded suffix units"
+                }
+              }
+            },
+            "room_visits": 60
+          }
+        ],
+        "cycles": 6,
+        "decoded_fixture_image_pixel_bytes": 3072000,
+        "history_events_served": 800,
+        "image_sources_requested": 10,
+        "initial_events_per_room": 200,
+        "members_per_room": 10,
+        "rooms": 10,
+        "variant": "with_images"
+      }
+    ]
+  }
+}

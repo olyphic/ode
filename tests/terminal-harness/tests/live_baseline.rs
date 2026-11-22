@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,10 @@ fn png(index: usize) -> Result<Vec<u8>> {
     Ok(bytes.into_inner())
 }
 fn server() -> Result<MatrixFixture> {
+    server_with_images(true)
+}
+
+fn server_with_images(images: bool) -> Result<MatrixFixture> {
     let mut rooms = BTreeMap::new();
     let mut media = BTreeMap::new();
     for index in 0..ROOMS {
@@ -178,17 +182,26 @@ fn server() -> Result<MatrixFixture> {
         }
         let mut timeline: Vec<_> = (0..INITIAL_EVENTS-2).map(|event|message(index,event,false,
             json!({"msgtype":"m.text","body":format!("Room {index:02} text {event:03} synthetic conversation https://example.invalid/reference")}))).collect();
-        let bytes = png(index)?;
-        let image_id = format!("live-image-{index}");
-        timeline.push(message(index,INITIAL_EVENTS-2,false,json!({"msgtype":"m.image","body":format!("baseline-{index:02}.png"),
-            "url":format!("mxc://example.invalid/{image_id}"),"info":{"mimetype":"image/png","w":320,"h":240,"size":bytes.len()}})));
+        if images {
+            let bytes = png(index)?;
+            let image_id = format!("live-image-{index}");
+            timeline.push(message(index,INITIAL_EVENTS-2,false,json!({"msgtype":"m.image","body":format!("baseline-{index:02}.png"),
+                "url":format!("mxc://example.invalid/{image_id}"),"info":{"mimetype":"image/png","w":320,"h":240,"size":bytes.len()}})));
+            media.insert(image_id, Media { content_type: "image/png".into(), bytes });
+        } else {
+            timeline.push(message(
+                index,
+                INITIAL_EVENTS - 2,
+                false,
+                json!({"msgtype":"m.text","body":"Text-only control in place of image"}),
+            ));
+        }
         timeline.push(message(
             index,
             INITIAL_EVENTS - 1,
             false,
             json!({"msgtype":"m.text","body":marker(index)}),
         ));
-        media.insert(image_id, Media { content_type: "image/png".into(), bytes });
         rooms.insert(id, Room { state, timeline, ..Default::default() });
     }
     let server = MatrixFixture::start(MatrixOptions { rooms, media, ..Default::default() })?;
@@ -266,13 +279,22 @@ fn image_count(server: &MatrixFixture) -> usize {
         .count()
 }
 fn idle(terminal: &mut Terminal, server: &MatrixFixture, label: &str) -> Result<Value> {
+    idle_for(terminal, server, label, IDLE_WINDOW)
+}
+
+fn idle_for(
+    terminal: &mut Terminal,
+    server: &MatrixFixture,
+    label: &str,
+    window: Duration,
+) -> Result<Value> {
     let pid = terminal.process_id()?;
     let before = process_metrics(pid)?;
     let before_sync = server.snapshot().sequence;
     let before_output = terminal.output_bytes();
     let start = Instant::now();
     let mut samples = Vec::new();
-    while start.elapsed() < IDLE_WINDOW {
+    while start.elapsed() < window {
         terminal.pump(Duration::from_millis(250))?;
         ensure!(!terminal.process_exited()?, "Measured child exited during idle window");
         let current = process_metrics(pid)?;
@@ -297,6 +319,264 @@ fn launch(fixture: &Fixture, name: &str, login: bool) -> Result<Terminal> {
         Terminal::spawn(fixture, name, if login { &["--login"] } else { &[] }, 120, 44)?;
     terminal.set_session_timeout(Duration::from_secs(300));
     Ok(terminal)
+}
+
+#[cfg(target_os = "macos")]
+fn diagnostic_output(
+    terminal: &mut Terminal,
+    tool: &str,
+    arguments: &[&str],
+) -> Result<Option<String>> {
+    use std::process::{Command, Stdio};
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut child = Command::new(tool)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child.stdout.take().context("Missing diagnostic stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(LIMIT + 1).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let outcome = (|| -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status.success());
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            terminal.pump(Duration::from_millis(50))?;
+        }
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let bytes = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("Diagnostic reader panicked"))??;
+    if !outcome? || bytes.len() as u64 > LIMIT {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(bytes).ok())
+}
+
+#[cfg(target_os = "macos")]
+fn diagnostic_bytes(value: &str) -> Option<u64> {
+    let (number, factor) = match value.as_bytes().last().copied()? {
+        b'K' => (&value[..value.len() - 1], 1024.0),
+        b'M' => (&value[..value.len() - 1], 1024.0_f64.powi(2)),
+        b'G' => (&value[..value.len() - 1], 1024.0_f64.powi(3)),
+        b'T' => (&value[..value.len() - 1], 1024.0_f64.powi(4)),
+        _ => (value, 1.0),
+    };
+    let bytes = number.parse::<f64>().ok()? * factor;
+    (bytes.is_finite() && bytes >= 0.0 && bytes < u64::MAX as f64).then_some(bytes.round() as u64)
+}
+
+#[cfg(target_os = "macos")]
+fn vm_summary(output: &str) -> Value {
+    // Retain only fixed region labels and numeric table cells. No addresses, paths,
+    // process headers, guessed object contents, or arbitrary tool diagnostics survive.
+    let labels = [
+        "MALLOC metadata",
+        "MALLOC_LARGE",
+        "MALLOC_SMALL",
+        "MALLOC_TINY",
+        "MALLOC_NANO",
+        "MALLOC_MEDIUM",
+        "MALLOC",
+        "VM_ALLOCATE",
+        "STACK GUARD",
+        "Stack",
+        "TOTAL",
+    ];
+    let mut regions = Vec::new();
+    let mut malloc_total = Value::Null;
+    for line in output.lines().map(str::trim) {
+        for label in labels {
+            let Some(values) = line.strip_prefix(label).filter(|rest| rest.starts_with(' ')) else {
+                continue;
+            };
+            let values = values.trim();
+            if !values.is_empty() &&
+                values.chars().all(|ch| {
+                    ch.is_ascii_digit() || ch.is_ascii_whitespace() || ".-+KMGTPB%[]()".contains(ch)
+                })
+            {
+                regions.push(json!({"region":label,"numeric_columns":values}));
+                let columns: Vec<_> = values.split_whitespace().collect();
+                if label == "TOTAL" && columns.len() == 9 && columns[7].ends_with('%') {
+                    malloc_total = json!({"mapped_bytes":diagnostic_bytes(columns[0]),"resident_bytes":diagnostic_bytes(columns[1]),
+                        "dirty_bytes":diagnostic_bytes(columns[2]),"swapped_bytes":diagnostic_bytes(columns[3]),
+                        "allocation_count":columns[4].parse::<u64>().ok(),"allocated_bytes":diagnostic_bytes(columns[5]),
+                        "unused_bytes":diagnostic_bytes(columns[6]),"fragmentation_percent":columns[7].trim_end_matches('%').parse::<f64>().ok(),
+                        "regions":columns[8].parse::<u64>().ok(),"precision":"byte totals inherit the host tool's rounded suffix units"});
+                }
+                break;
+            }
+        }
+    }
+    json!({"available":!regions.is_empty(),"malloc_zone_totals":malloc_total,"regions":regions,"columns":"vmmap -summary numeric columns in host tool order; byte suffixes preserved"})
+}
+
+#[cfg(target_os = "macos")]
+fn heap_summary(output: &str) -> Value {
+    for line in output.lines() {
+        if let Some((nodes, size)) = line.split_once("nodes malloced for") &&
+            let (Ok(nodes), Some(kib)) = (
+                nodes.trim().parse::<u64>(),
+                size.split_whitespace().next().and_then(|size| size.parse::<u64>().ok()),
+            )
+        {
+            return json!({"available":true,"malloc_nodes":nodes,"malloc_allocated_bytes":kib.saturating_mul(1024),"scope":"malloc enumerated allocations; not reachability or Rust/native ownership"});
+        }
+    }
+    json!({"available":false,"reason":"numeric malloc total unavailable"})
+}
+
+fn native_memory(terminal: &mut Terminal) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        let pid = terminal.process_id()?.to_string();
+        let vm = diagnostic_output(terminal, "/usr/bin/vmmap", &["-summary", &pid])?;
+        let heap =
+            diagnostic_output(terminal, "/usr/bin/heap", &["--noContent", "-s", "-q", &pid])?;
+        Ok(
+            json!({"vm":vm.as_deref().map(vm_summary),"heap":heap.as_deref().map(heap_summary),"diagnostic_scope":"owned synthetic child; subprocesses bounded20s/2MiB; raw output discarded"}),
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut output = String::new();
+        fs::File::open(format!("/proc/{}/smaps_rollup", terminal.process_id()?))?
+            .take(64 * 1024)
+            .read_to_string(&mut output)?;
+        let mut values = BTreeMap::new();
+        for line in output.lines() {
+            let Some((name, raw)) = line.split_once(':') else {
+                continue;
+            };
+            if [
+                "Rss",
+                "Pss",
+                "Private_Clean",
+                "Private_Dirty",
+                "Anonymous",
+                "LazyFree",
+                "Swap",
+            ]
+            .contains(&name) &&
+                let Some(kib) =
+                    raw.split_whitespace().next().and_then(|value| value.parse::<u64>().ok())
+            {
+                values.insert(name, kib * 1024);
+            }
+        }
+        Ok(
+            json!({"smaps_rollup_bytes":values,"scope":"VM accounting only; no malloc reachability or Rust/native ownership"}),
+        )
+    }
+}
+
+#[test]
+#[ignore = "opt-in repeated navigation/media retention profile; run on a quiet host"]
+fn live_process_repeated_navigation_retention_profile() -> Result<()> {
+    const CYCLES: usize = 6;
+    let identity = binary_identity()?;
+    let mut variants = Vec::new();
+    for images in [false, true] {
+        let name = if images { "with_images" } else { "text_only" };
+        let fixture = Fixture::new()?;
+        let server = server_with_images(images)?;
+        fs::write(
+            fixture.config(),
+            fs::read_to_string(fixture.config())? +
+                &format!("\n[settings]\ndefault_room = '{}'\nrequest_timeout = 5\n", room_id(0)),
+        )?;
+        let credentials = account_flow::Credentials::new("@alice:example.invalid", "alice");
+        let mut terminal = launch(&fixture, &format!("retention-{name}"), true)?;
+        terminal.set_session_timeout(Duration::from_secs(600));
+        account_flow::sign_in(&mut terminal, &server, &credentials)?;
+        terminal.wait_text("Connected")?;
+        let warm = server.snapshot().sequence;
+        wait_observed(&mut terminal, "initial sync warms the profile", || {
+            server.snapshot().sequence >= warm + 12
+        })?;
+        let mut checkpoints = Vec::new();
+        checkpoints.push(json!({"cycle":0,"idle":idle(&mut terminal,&server,"before_navigation")?,"native":native_memory(&mut terminal)?}));
+        for cycle in 1..=CYCLES {
+            for index in 0..ROOMS {
+                terminal.click(&room_name(index))?;
+                terminal.wait_text(&marker(index))?;
+                if images {
+                    terminal.wait_for(
+                        Duration::from_secs(20),
+                        "room paints its decoded image",
+                        |screen| {
+                            !screen.contents().contains("Loading image") && painted_image(screen)
+                        },
+                    )?;
+                    wait_observed(&mut terminal, "image request completes", || {
+                        server.snapshot().media_requests[&format!("live-image-{index}")]
+                            .iter()
+                            .any(|authorized| *authorized)
+                    })?;
+                }
+            }
+            let diagnostic = if [1, 3, CYCLES].contains(&cycle) {
+                native_memory(&mut terminal)?
+            } else {
+                Value::Null
+            };
+            checkpoints.push(json!({"cycle":cycle,"room_visits":cycle*ROOMS,"idle":idle_for(&mut terminal,&server,"after_navigation_cycle",Duration::from_secs(4))?,"native":diagnostic}));
+        }
+        let snapshot = server.snapshot();
+        terminal.require(snapshot.message_sends.is_empty(), "profiling must not send messages")?;
+        terminal.require(
+            !images || image_count(&server) == ROOMS,
+            "every image must actually download",
+        )?;
+        variants.push(json!({"variant":name,"cycles":CYCLES,"rooms":ROOMS,"initial_events_per_room":INITIAL_EVENTS,"members_per_room":MEMBERS,"image_sources_requested":image_count(&server),"history_events_served":snapshot.history_events_served,"decoded_fixture_image_pixel_bytes":if images {ROOMS*320*240*4} else {0},"checkpoints":checkpoints}));
+        terminal.quit_cleanly()?;
+    }
+    let directory =
+        std::env::var_os("ODE_TEST_ARTIFACTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/retention-profile")
+            });
+    fs::create_dir_all(&directory)?;
+    fs::write(
+        directory.join("retention-profile.json"),
+        serde_json::to_vec_pretty(
+            &json!({"schema":1,"binary":identity,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
+        )?,
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_memory_summary_discards_addresses_paths_and_contents() {
+    let vm = vm_summary(
+        "Process: private path\nMALLOC_SMALL 16.0M 12.0M 12.0M 0K 0K 0K 0K 4\nMALLOC private\nTOTAL 99.0M 24.0M 1.0M 0K 0K 0K 0K 12\nTOTAL 81.2M 38.7M 38.7M 0K 70099 33.8M 4982K 13% 26",
+    );
+    assert_eq!(vm["regions"].as_array().unwrap().len(), 3);
+    assert!(!vm.to_string().contains("private"));
+    assert_eq!(vm["malloc_zone_totals"]["allocation_count"], 70099);
+    assert_eq!(
+        vm["malloc_zone_totals"]["allocated_bytes"],
+        (33.8_f64 * 1024.0 * 1024.0).round() as u64
+    );
+    assert_eq!(diagnostic_bytes("1.5M"), Some(1572864));
+    assert_eq!(diagnostic_bytes("invalid"), None);
+    let heap = heap_summary("private object payload\n1234 nodes malloced for 2048 KB\n");
+    assert_eq!(heap["malloc_nodes"], 1234);
+    assert_eq!(heap["malloc_allocated_bytes"], 2 * 1024 * 1024);
+    assert!(!heap.to_string().contains("private"));
 }
 
 #[test]
