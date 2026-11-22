@@ -370,7 +370,7 @@ mod tests {
             format: MediaFormat::File,
         };
         let policy = MediaRetentionPolicy::default()
-            .with_max_file_size(None)
+            .with_max_file_size(Some(1024 * 1024))
             .with_max_cache_size(None)
             .with_last_access_expiry(None)
             .with_cleanup_frequency(None);
@@ -400,6 +400,7 @@ mod tests {
             .unwrap();
         store.clean_inner(policy, access + Duration::from_secs(20)).await.unwrap();
         let cleanup_before = store.last_media_cleanup_time_inner().await.unwrap();
+        assert_eq!(cleanup_before, Some(access + Duration::from_secs(20)));
         store.close().await.unwrap();
         drop(store);
         let source_db = source.path().join("matrix-sdk-media.sqlite3");
