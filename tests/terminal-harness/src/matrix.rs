@@ -213,6 +213,7 @@ struct Controls {
     sync_unavailable: bool,
     sync_unauthorized: bool,
     incremental_sync: bool,
+    coherent_device_keys: bool,
     room_history: BTreeMap<String, Vec<Value>>,
     timeline_updates: VecDeque<(String, Vec<Value>, bool)>,
     timeline_archive: BTreeMap<String, Vec<Value>>,
@@ -234,6 +235,7 @@ impl Default for Controls {
             sync_unavailable: false,
             sync_unauthorized: false,
             incremental_sync: false,
+            coherent_device_keys: false,
             room_history: BTreeMap::new(),
             timeline_updates: VecDeque::new(),
             timeline_archive: BTreeMap::new(),
@@ -248,6 +250,8 @@ struct Inner {
     controls: Controls,
     snapshot: MatrixSnapshot,
     tokens: BTreeMap<String, String>,
+    // Public DeviceKeys messages only, never uploaded one-time keys or complete HTTP bodies.
+    device_keys: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -270,6 +274,107 @@ fn room_members(room: &Room) -> Vec<Value> {
         .filter(|event| event["type"] == "m.room.member")
         .cloned()
         .collect()
+}
+
+fn store_public_device_keys(
+    inner: &mut Inner,
+    user: &str,
+    payload: &Value,
+) -> Result<(), (StatusCode, &'static str)> {
+    let Some(device) = payload.get("device_keys") else {
+        // Subsequent one-time-key uploads must not erase the device's public identity.
+        return Ok(());
+    };
+    let invalid = (StatusCode::BAD_REQUEST, "M_BAD_JSON");
+    let object = device.as_object().ok_or(invalid)?;
+    if object.get("user_id").and_then(Value::as_str) != Some(user) {
+        return Err((StatusCode::FORBIDDEN, "M_FORBIDDEN"));
+    }
+    let id = object.get("device_id").and_then(Value::as_str).ok_or(invalid)?;
+    let fields = [
+        "user_id",
+        "device_id",
+        "algorithms",
+        "keys",
+        "signatures",
+        "unsigned",
+    ];
+    let algorithms = object.get("algorithms").and_then(Value::as_array).ok_or(invalid)?;
+    let keys = object.get("keys").and_then(Value::as_object).ok_or(invalid)?;
+    let signatures = object.get("signatures").and_then(Value::as_object).ok_or(invalid)?;
+    if id.is_empty() ||
+        id.len() > 255 ||
+        device.to_string().len() > 64 * 1024 ||
+        !object.keys().all(|key| fields.contains(&key.as_str())) ||
+        algorithms.is_empty() ||
+        algorithms.len() > 16 ||
+        !algorithms.iter().all(|algorithm| {
+            algorithm
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 255)
+        }) ||
+        keys.is_empty() ||
+        keys.len() > 16 ||
+        !keys
+            .values()
+            .all(|key| key.as_str().is_some_and(|value| value.len() <= 1024)) ||
+        signatures.len() > 16 ||
+        !signatures.values().all(|signatures| {
+            signatures.as_object().is_some_and(|values| {
+                values.len() <= 16 &&
+                    values.values().all(|signature| {
+                        signature.as_str().is_some_and(|value| value.len() <= 1024)
+                    })
+            })
+        }) ||
+        object.get("unsigned").is_some_and(|unsigned| !unsigned.is_object())
+    {
+        return Err(invalid);
+    }
+    let devices = inner.device_keys.get(user);
+    if (devices.is_none() && inner.device_keys.len() >= 256) ||
+        devices.is_some_and(|devices| !devices.contains_key(id) && devices.len() >= 16)
+    {
+        return Err((StatusCode::BAD_REQUEST, "M_LIMIT_EXCEEDED"));
+    }
+    // Retain the supplied public message exactly, including signatures; never invent keys or
+    // alter signed fields. The real SDK validates this response in the live steady cases.
+    inner
+        .device_keys
+        .entry(user.to_owned())
+        .or_default()
+        .insert(id.to_owned(), device.clone());
+    Ok(())
+}
+
+fn public_device_key_query(inner: &Inner, payload: &Value) -> Option<Value> {
+    let requested = payload.get("device_keys")?.as_object()?;
+    if requested.len() > 256 {
+        return None;
+    }
+    let mut users = serde_json::Map::new();
+    for (user, ids) in requested {
+        let ids = ids.as_array()?;
+        if !ids
+            .iter()
+            .all(|id| id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 255))
+        {
+            return None;
+        }
+        let mut result = serde_json::Map::new();
+        if let Some(devices) = inner.device_keys.get(user) {
+            for (id, device) in devices {
+                if ids.is_empty() ||
+                    ids.iter().any(|requested| requested.as_str() == Some(id.as_str()))
+                {
+                    result.insert(id.clone(), device.clone());
+                }
+            }
+        }
+        // The explicit empty result also marks a legitimate no-device user's query complete.
+        users.insert(user.clone(), Value::Object(result));
+    }
+    Some(json!({"device_keys":users,"failures":{}}))
 }
 
 pub struct MatrixFixture {
@@ -298,6 +403,7 @@ impl MatrixFixture {
             options,
             controls: Controls::default(),
             tokens: BTreeMap::new(),
+            device_keys: BTreeMap::new(),
         }));
         let server_state = state.clone();
         let (shutdown, stopped) = oneshot::channel();
@@ -447,6 +553,13 @@ impl MatrixFixture {
     /// After the initial response, send empty incremental updates for a truly unchanged account.
     pub fn set_incremental_sync(&self, incremental: bool) {
         locked(&self.state).controls.incremental_sync = incremental;
+    }
+
+    /// Opt in to retaining authenticated public device-key uploads and serving coherent key
+    /// queries. Default false preserves the existing account/smoke fixture responses. Enable
+    /// before signing in; neither this control nor the uploaded public keys enter snapshots.
+    pub fn set_coherent_device_keys(&self, enabled: bool) {
+        locked(&self.state).controls.coherent_device_keys = enabled;
     }
 
     /// Deliver one bounded room timeline batch on the next successful incremental sync.
@@ -951,9 +1064,38 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             result = sync_snapshot(&mut locked(&shared), &user);
         }
     } else if path.ends_with("/keys/upload") {
-        result = json!({"one_time_key_counts":{"signed_curve25519":50}});
+        let mut inner = locked(&shared);
+        let rejected = if !inner.controls.coherent_device_keys {
+            None
+        } else if !authorized {
+            Some((StatusCode::UNAUTHORIZED, "M_UNKNOWN_TOKEN"))
+        } else if method != "POST" {
+            Some((StatusCode::METHOD_NOT_ALLOWED, "M_UNRECOGNIZED"))
+        } else {
+            store_public_device_keys(&mut inner, &user, &payload).err()
+        };
+        if let Some((rejected, kind)) = rejected {
+            status = rejected;
+            result = json!({"errcode":kind,"error":"Synthetic public device-key upload rejected"});
+        } else {
+            result = json!({"one_time_key_counts":{"signed_curve25519":50}});
+        }
     } else if path.ends_with("/keys/query") {
-        result = json!({"device_keys":{},"failures":{}});
+        let inner = locked(&shared);
+        if !inner.controls.coherent_device_keys {
+            result = json!({"device_keys":{},"failures":{}});
+        } else if !authorized {
+            status = StatusCode::UNAUTHORIZED;
+            result = unknown_token();
+        } else if method != "POST" {
+            status = StatusCode::METHOD_NOT_ALLOWED;
+            result = json!({"errcode":"M_UNRECOGNIZED","error":"Public device-key queries require POST"});
+        } else if let Some(response) = public_device_key_query(&inner, &payload) {
+            result = response;
+        } else {
+            status = StatusCode::BAD_REQUEST;
+            result = json!({"errcode":"M_BAD_JSON","error":"Synthetic public device-key query rejected"});
+        }
     } else if path.ends_with("/keys/claim") {
         result = json!({"one_time_keys":{},"failures":{}});
     } else if path.ends_with("/filter") {
@@ -1238,6 +1380,155 @@ mod tests {
         assert_eq!(response.status, 200);
         assert!(response.json()["access_token"] == token);
         token
+    }
+
+    fn public_device_upload(user: &str, device: &str, marker: &str) -> Value {
+        // An opaque public DeviceKeys message, including signatures. The fixture must echo
+        // the posted object exactly; live SDK cases supply genuinely generated signed keys.
+        json!({"device_keys":{
+            "user_id":user,"device_id":device,
+            "algorithms":["m.olm.v1.curve25519-aes-sha2","m.megolm.v1.aes-sha2"],
+            "keys":{(format!("curve25519:{device}")):format!("public-curve-{marker}"),
+                (format!("ed25519:{device}")):format!("public-ed-{marker}")},
+            "signatures":{(user):{(format!("ed25519:{device}")):format!("public-signature-{marker}")}},
+            "unsigned":{"device_display_name":"Synthetic public device"}
+        }})
+    }
+
+    fn post_json(server: &MatrixFixture, path: &str, token: &str, value: &Value) -> Reply {
+        request(server.url(), "POST", path, token, &serde_json::to_vec(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn coherent_device_keys_are_opt_in_preserve_public_uploads_and_filter_queries() {
+        const ALICE: &str = "@alice:example.invalid";
+        const BOB: &str = "@bob:example.invalid";
+        let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
+        let alice = login(&server);
+        let first = public_device_upload(ALICE, "FIRST", "first");
+        let all_alice = json!({"device_keys":{(ALICE):[]}});
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/upload", &alice, &first).status,
+            200
+        );
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &alice, &all_alice).json(),
+            json!({"device_keys":{},"failures":{}}),
+            "legacy fixtures must keep their original empty key-query response"
+        );
+        server.set_coherent_device_keys(true);
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &alice, &all_alice).json(),
+            json!({"device_keys":{(ALICE):{}},"failures":{}}),
+            "uploads made before opting in must not have been retained"
+        );
+        let second = public_device_upload(ALICE, "SECOND", "second");
+        for payload in [&first, &second] {
+            let response = post_json(&server, "/_matrix/client/v3/keys/upload", &alice, payload);
+            assert_eq!(response.status, 200);
+            assert_eq!(response.json()["one_time_key_counts"]["signed_curve25519"], 50);
+        }
+        let bob_login = post_json(
+            &server,
+            "/_matrix/client/v3/login",
+            "",
+            &json!({
+                "identifier":{"user":BOB},"password":"synthetic-never-logged"
+            }),
+        );
+        assert_eq!(bob_login.status, 200);
+        let bob = server.token_for(BOB);
+        let third = public_device_upload(BOB, "THIRD", "third");
+        assert_eq!(post_json(&server, "/_matrix/client/v3/keys/upload", &bob, &third).status, 200);
+        let query = json!({"device_keys":{(ALICE):[],(BOB):[],"@no-devices:example.invalid":[]}});
+        let expected = json!({"device_keys":{
+            (ALICE):{"FIRST":first["device_keys"],"SECOND":second["device_keys"]},
+            (BOB):{"THIRD":third["device_keys"]},"@no-devices:example.invalid":{}
+        },"failures":{}});
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &alice, &query).json(),
+            expected
+        );
+        let selected = post_json(
+            &server,
+            "/_matrix/client/v3/keys/query",
+            &alice,
+            &json!({
+                "device_keys":{(ALICE):["SECOND","UNKNOWN"],(BOB):["UNKNOWN"]}
+            }),
+        );
+        assert_eq!(
+            selected.json(),
+            json!({"device_keys":{
+            (ALICE):{"SECOND":second["device_keys"]},(BOB):{}
+        },"failures":{}})
+        );
+
+        let otk_only = post_json(
+            &server,
+            "/_matrix/client/v3/keys/upload",
+            &alice,
+            &json!({
+                "one_time_keys":{"signed_curve25519:fixture":{"key":"synthetic-unused-one-time-key"}}
+            }),
+        );
+        assert_eq!(otk_only.status, 200);
+        assert_eq!(otk_only.json()["one_time_key_counts"]["signed_curve25519"], 50);
+        let forged = public_device_upload(BOB, "THIRD", "must-not-replace");
+        assert_eq!(post_json(&server, "/_matrix/client/v3/keys/upload", "", &first).status, 401);
+        assert_eq!(post_json(&server, "/_matrix/client/v3/keys/query", "", &query).status, 401);
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/upload", &alice, &forged).status,
+            403
+        );
+        let mut non_public = first.clone();
+        non_public["device_keys"]["private_key"] = "synthetic-rejected-private-field".into();
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/upload", &alice, &non_public).status,
+            400
+        );
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &alice, &query).json(),
+            expected
+        );
+        server.set_coherent_device_keys(false);
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &alice, &query).json(),
+            json!({"device_keys":{},"failures":{}})
+        );
+    }
+
+    #[test]
+    fn coherent_device_key_capacity_and_size_rejections_preserve_existing_entries() {
+        const ALICE: &str = "@alice:example.invalid";
+        let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
+        server.set_coherent_device_keys(true);
+        let token = login(&server);
+        for index in 0..16 {
+            let device = public_device_upload(ALICE, &format!("DEVICE{index}"), "stored");
+            assert_eq!(
+                post_json(&server, "/_matrix/client/v3/keys/upload", &token, &device).status,
+                200
+            );
+        }
+        let query = json!({"device_keys":{(ALICE):[]}});
+        let original = post_json(&server, "/_matrix/client/v3/keys/query", &token, &query).json();
+        assert_eq!(original["device_keys"][ALICE].as_object().unwrap().len(), 16);
+        let excess = public_device_upload(ALICE, "EXCESS", "rejected");
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/upload", &token, &excess).status,
+            400
+        );
+        let mut oversized = public_device_upload(ALICE, "DEVICE0", "must-not-replace");
+        oversized["device_keys"]["unsigned"]["device_display_name"] = "x".repeat(64 * 1024).into();
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/upload", &token, &oversized).status,
+            400
+        );
+        assert_eq!(
+            post_json(&server, "/_matrix/client/v3/keys/query", &token, &query).json(),
+            original
+        );
     }
 
     fn wait_for(mut condition: impl FnMut() -> bool) {

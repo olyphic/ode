@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use ode_terminal_harness::matrix::{MatrixFixture, MatrixOptions, Media, Room};
+use ode_terminal_harness::matrix::{MatrixFixture, MatrixOptions, MatrixSnapshot, Media, Room};
 use ode_terminal_harness::{Fixture, Terminal};
 use serde_json::{Value, json};
 
@@ -353,6 +353,20 @@ fn idle(terminal: &mut Terminal, server: &MatrixFixture, label: &str) -> Result<
     idle_for(terminal, server, label, IDLE_WINDOW)
 }
 
+fn crypto_key_requests(snapshot: &MatrixSnapshot) -> (usize, usize) {
+    let queries = snapshot
+        .requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path.ends_with("/keys/query"))
+        .count();
+    let uploads = snapshot
+        .requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path.ends_with("/keys/upload"))
+        .count();
+    (queries, uploads)
+}
+
 fn idle_for(
     terminal: &mut Terminal,
     server: &MatrixFixture,
@@ -361,7 +375,9 @@ fn idle_for(
 ) -> Result<Value> {
     let pid = terminal.process_id()?;
     let before = process_metrics(pid)?;
-    let before_sync = server.snapshot().sequence;
+    let before_snapshot = server.snapshot();
+    let before_sync = before_snapshot.sequence;
+    let (before_key_queries, before_key_uploads) = crypto_key_requests(&before_snapshot);
     let before_output = terminal.output_bytes();
     let start = Instant::now();
     let mut samples = Vec::new();
@@ -388,7 +404,13 @@ fn idle_for(
             elapsed > 0.0,
         "Invalid owned process CPU sample boundaries"
     );
-    let after_sync = server.snapshot().sequence;
+    let after_snapshot = server.snapshot();
+    let after_sync = after_snapshot.sequence;
+    let (after_key_queries, after_key_uploads) = crypto_key_requests(&after_snapshot);
+    ensure!(
+        after_key_queries >= before_key_queries && after_key_uploads >= before_key_uploads,
+        "Fixture crypto request counters moved backwards"
+    );
     terminal.require(
         after_sync > before_sync,
         "live idle window did not complete Matrix sync requests",
@@ -397,7 +419,9 @@ fn idle_for(
         json!({"stage":label,"elapsed_seconds":elapsed,"process_cpu_seconds":after.cpu_seconds-before.cpu_seconds,
         "cpu_percent_one_core":100.0*(after.cpu_seconds-before.cpu_seconds)/elapsed,
         "rss_start_bytes":before.rss_bytes,"rss_end_bytes":after.rss_bytes,
-        "successful_sync_responses":after_sync-before_sync,"terminal_output_bytes":terminal.output_bytes()-before_output,"samples":samples}),
+        "successful_sync_responses":after_sync-before_sync,"terminal_output_bytes":terminal.output_bytes()-before_output,
+        "crypto_key_requests":{"queries":after_key_queries-before_key_queries,"uploads":after_key_uploads-before_key_uploads,
+            "scope":"all POST /keys/query and /keys/upload attempts completed at the fixture during this window, regardless of response status"},"samples":samples}),
     )
 }
 
@@ -431,6 +455,7 @@ fn settle_steady_idle(
     terminal: &mut Terminal,
     server: &MatrixFixture,
     phase: &str,
+    progress: &mut Vec<Value>,
 ) -> Result<Value> {
     let start = Instant::now();
     let before_sync = server.snapshot().sequence;
@@ -440,27 +465,56 @@ fn settle_steady_idle(
         &format!("{phase}_settling_not_budgeted"),
         Duration::from_secs(30),
     )?;
+    record_steady_progress(progress, &format!("{phase}_minimum_settle"), &minimum_settle)?;
     let settled_sync = server.snapshot().sequence;
     wait_observed(terminal, "twelve further unchanged sync replies complete settling", || {
         server.snapshot().sequence >= settled_sync + 12
     })?;
     let after_sync = server.snapshot().sequence;
-    Ok(json!({
+    let settled = json!({
         "elapsed_seconds":start.elapsed().as_secs_f64(),
         "successful_sync_responses":after_sync-before_sync,
         "additional_successful_sync_responses":after_sync-settled_sync,
         "minimum_settle":minimum_settle,
         "scope":"fixed thirty-second settling plus twelve additional unchanged sync replies; not proof that every SDK cleanup task has quiesced"
-    }))
+    });
+    record_steady_progress(progress, &format!("{phase}_settled"), &settled)?;
+    Ok(settled)
+}
+
+fn record_steady_progress(progress: &mut Vec<Value>, stage: &str, value: &Value) -> Result<()> {
+    // Called only after a timed interval finishes. This preserves completed measurements
+    // through a later interruption without adding file I/O inside an owned CPU window.
+    progress.push(json!({"stage":stage,"value":value}));
+    let directory = PathBuf::from(
+        std::env::var_os("ODE_TEST_ARTIFACTS")
+            .context("Missing steady idle artifacts directory")?,
+    );
+    fs::create_dir_all(&directory)?;
+    let pending = directory.join("steady-idle-progress.pending.json");
+    fs::write(
+        &pending,
+        serde_json::to_vec_pretty(&json!({"schema":1,"complete":stage=="complete",
+            "scope":"safe partial measurements; progress writes occur outside timed CPU intervals",
+            "records":progress}))?,
+    )?;
+    fs::rename(pending, directory.join("steady-idle-progress.json"))?;
+    Ok(())
 }
 
 fn steady_idle_windows(
     terminal: &mut Terminal,
     server: &MatrixFixture,
     phase: &str,
+    progress: &mut Vec<Value>,
 ) -> Result<Vec<Value>> {
     (1..=3)
-        .map(|index| idle(terminal, server, &format!("steady_{phase}_{index}")))
+        .map(|index| {
+            let stage = format!("steady_{phase}_{index}");
+            let value = idle(terminal, server, &stage)?;
+            record_steady_progress(progress, &stage, &value)?;
+            Ok(value)
+        })
         .collect()
 }
 
@@ -469,6 +523,7 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
     let identity = binary_identity()?;
     let fixture = Fixture::new()?;
     let server = server_with_room_count(images, room_count)?;
+    server.set_coherent_device_keys(true);
     fs::write(
         fixture.config(),
         fs::read_to_string(fixture.config())? +
@@ -476,6 +531,17 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
     )?;
     let credentials = account_flow::Credentials::new("@alice:example.invalid", "alice");
     let variant = if images { "with_images" } else { "text_only" };
+    let mut progress = Vec::new();
+    record_steady_progress(
+        &mut progress,
+        "profile",
+        &json!({
+            "binary":identity,"rooms":room_count,"variant":variant,
+            "initial_events_per_room":INITIAL_EVENTS,"members_per_room":MEMBERS,
+            "crypto_fixture_mode":"coherent_uploaded_public_device_keys",
+            "steady_sync_response_delay_ms":SYNC_DELAY.as_millis()
+        }),
+    )?;
     let mut terminal = launch(&fixture, &format!("steady-{room_count}-{variant}"), true)?;
     terminal.set_session_timeout(Duration::from_secs(600));
     account_flow::sign_in(&mut terminal, &server, &credentials)?;
@@ -490,8 +556,10 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
             image_count(&server) > 0
         })?;
     }
-    let before_settling = settle_steady_idle(&mut terminal, &server, "before_activity")?;
-    let before_activity = steady_idle_windows(&mut terminal, &server, "before_activity")?;
+    let before_settling =
+        settle_steady_idle(&mut terminal, &server, "before_activity", &mut progress)?;
+    let before_activity =
+        steady_idle_windows(&mut terminal, &server, "before_activity", &mut progress)?;
     let before_images = image_count(&server);
     let activity = Instant::now();
     // These ten room headings fit in the sidebar at the fixed viewport. Starting at
@@ -521,8 +589,10 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
         after_images == if images { ROOMS } else { 0 },
         "steady profile must download exactly the ten visited PNGs, or no image media for text",
     )?;
-    let after_settling = settle_steady_idle(&mut terminal, &server, "after_activity")?;
-    let after_activity = steady_idle_windows(&mut terminal, &server, "after_activity")?;
+    let after_settling =
+        settle_steady_idle(&mut terminal, &server, "after_activity", &mut progress)?;
+    let after_activity =
+        steady_idle_windows(&mut terminal, &server, "after_activity", &mut progress)?;
     let snapshot = server.snapshot();
     terminal.require(
         snapshot.logins.get(&credentials.user) == Some(&1),
@@ -532,6 +602,9 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
     let metrics = json!({
         "schema":1,"binary":identity,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "viewport":{"columns":120,"rows":44},"variant":variant,
+        "crypto_fixture":{"mode":"coherent_uploaded_public_device_keys","enabled":true,
+            "expected_settled_key_queries_per_window":0,"expected_settled_key_uploads_per_window":0,
+            "scope":"retain actual authenticated SDK public device-key uploads; query only requested users/devices, including explicit empty results for users with no known devices; crypto processing remains enabled"},
         "workload":{
             "rooms":room_count,"members_per_room":MEMBERS,"initial_events_per_room":INITIAL_EVENTS,
             "total_initial_events":room_count*INITIAL_EVENTS,"room_membership_state_entries":room_count*MEMBERS,
@@ -566,6 +639,7 @@ fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
     );
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("steady-idle.json"), serde_json::to_vec_pretty(&metrics)?)?;
+    record_steady_progress(&mut progress, "complete", &json!({"report":"steady-idle.json"}))?;
     Ok(())
 }
 fn launch(fixture: &Fixture, name: &str, login: bool) -> Result<Terminal> {
