@@ -11,9 +11,16 @@ description = "Production encrypted Matrix store boundary shared by ode and inte
 matrix-sdk = { workspace = true }
 matrix-sdk-sqlite = { workspace = true }
 tokio = { version = "1.24.1", features = ["macros"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+getrandom = { workspace = true }
+hkdf = "0.13"
+sha2 = { version = "0.11", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+tempfile = "3.27"
 
 [dev-dependencies]
+rusqlite = { version = "0.40.2", default-features = false }
 matrix-sdk-crypto = "0.19.0"
-serde_json = { workspace = true }
-tempfile = "3.27"
 tokio = { version = "1.24.1", features = ["macros", "rt-multi-thread"] }

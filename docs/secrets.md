@@ -34,16 +34,38 @@ in the SDK crypto store. The profile is bound to its Matrix user and homeserver,
 and a process lock prevents two clients from writing it concurrently. On Unix,
 secure profile files use owner-only permissions.
 
-This protection covers credentials and private crypto data. Room state, message
-history, media previews, and ordinary downloads retain their existing cache and
-storage behavior; the entire application data directory is not encrypted. The
-[source-audited cache privacy inventory and proposed policy](cache-privacy-policy.md)
-explain this boundary and the pending Wave 8B decision. No new cache encryption
-has been enabled by that audit.
+Account-scoped derived keys also protect SDK state, cached event history and
+media records, including durable outgoing queues and normalized images/avatars/
+posters. The existing account unlock covers these stores; there is no additional
+password or configuration switch. State custom-value payloads use the same record
+protection in Ode. Keys for each store are separate; session/private-crypto key
+formats are unchanged.
+
+This is record encryption, not SQLCipher or whole-directory protection. SQLite
+structure, some operational metadata and timestamps, account/config/device
+identifiers and explicitly enabled logs remain outside it. Explicit downloads
+and external-player copies remain plaintext user exports. Decoder/encoder input
+files are private plaintext workspaces retained while in use; bounded lease-based
+cleanup reclaims abandoned recognized workspaces on the same account's next
+media preparation. It does not sweep terminal-owned pasted files, old unmanaged
+temps, unknown workspaces or Downloads. Windows native ACL/directory durability
+validation remains pending.
+
+See the [cache privacy audit and policy](cache-privacy-policy.md) for the precise
+boundary and the [single-user converter retirement plan](cache-converter-retirement.md).
+Keys must be available to read protected caches. The application does not offer
+a live vault-lock command: the Accounts picker retains its active connection.
 
 Saved sessions and existing private crypto stores must already be encrypted.
-Plaintext sessions and databases are rejected without modifying their contents;
-legacy import and conversion have been retired. Encrypted profiles created by
+Plaintext credentials/private-crypto databases are rejected unchanged; their old
+import/conversion code remains retired. Existing plaintext state/event/media
+caches have a separate one-time data-preserving conversion: a fresh encrypted
+generation is validated before one authenticated manifest publishes it, then
+verified legacy files are removed. Offline history and queued upload bytes are
+preserved. Interruptions resume or rebuild owned staging; wrong/missing keys,
+unknown schemas and incomplete/foreign generations fail closed without reset.
+The temporary cache converter will be removed after every retained local profile
+has been converted and verified. Finalized manifests omit its legacy metadata. Encrypted profiles created by
 the earlier build remain compatible, with the same vault and key derivation.
 The app does not discover old sessions in configuration directories.
 
@@ -97,9 +119,10 @@ a logged-out generation cannot restore its deleted session. Cancelling a drain
 wait does not detach the supervised work; a later drain still waits for it.
 
 This favors credential safety over immediate reuse of the old account. Switching
-back can temporarily report a busy profile while old requests finish. A normal
-Matrix sync long-poll can take 30 seconds, and failures use the configured request
-timeout/retry policy; multiple operations may need to settle. SDK media transfers
+back can temporarily report a busy profile while old requests finish. Ordinary waiting Matrix sync long-polls are interrupted during retirement.
+Already-entered crypto processing, history/member reads and issued writes remain
+owned; failures use the configured timeout/retry policy and multiple operations
+may need to settle. SDK media transfers
 can use longer upload timeouts than the general request timeout. Final exit can show
 "Finishing account requests before exiting…" during that wait. Failed remote
 logout keeps the account active. A successful remote logout with failed local

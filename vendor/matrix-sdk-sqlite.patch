@@ -29,6 +29,1139 @@
  testing = ["matrix-sdk-crypto?/testing"]
  
 --- /dev/null
++++ b/src/cache_conversion/events_media.rs
+@@ -0,0 +1,439 @@
++//! Pinned event/media schema and codecs for Ode's one-time plaintext conversion.
++//!
++//! These definitions describe the final 0.19.1 schemas, not a replay of upstream
++//! migrations: several historical migrations intentionally discard cache data.
++use super::{Column, StorePlan, Table};
++
++const KV: Table = Table {
++    name: "kv",
++    create_sql: "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
++    rowid: true,
++    columns: &[("key", Column::Keep), ("value", Column::Keep)],
++};
++
++const LEASE_LOCKS: Table = Table {
++    name: "lease_locks",
++    create_sql: "CREATE TABLE lease_locks (key TEXT PRIMARY KEY NOT NULL, holder TEXT NOT NULL, expiration REAL NOT NULL, generation INTEGER NOT NULL DEFAULT 1)",
++    rowid: true,
++    columns: &[
++        ("key", Column::Keep),
++        ("holder", Column::Keep),
++        ("expiration", Column::Keep),
++        ("generation", Column::Keep),
++    ],
++};
++
++pub(super) fn event_plan() -> &'static StorePlan {
++    &StorePlan {
++        version: 18,
++        allowed_kv: &["version"],
++        tables: &[
++            KV,
++            LEASE_LOCKS,
++            Table {
++                name: "linked_chunks",
++                create_sql: "CREATE TABLE linked_chunks (linked_chunk_id BLOB NOT NULL, id INTEGER NOT NULL, previous INTEGER, next INTEGER, type TEXT CHECK(type IN ('E', 'G')) NOT NULL, PRIMARY KEY (linked_chunk_id, id)) WITHOUT ROWID",
++                rowid: false,
++                columns: &[
++                    ("linked_chunk_id", Column::Hash("linked_chunks")),
++                    ("id", Column::Keep),
++                    ("previous", Column::Keep),
++                    ("next", Column::Keep),
++                    ("type", Column::Keep),
++                ],
++            },
++            Table {
++                name: "event_chunks",
++                create_sql: "CREATE TABLE event_chunks (linked_chunk_id BLOB NOT NULL, chunk_id INTEGER NOT NULL, event_id BLOB NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (linked_chunk_id, chunk_id, position), UNIQUE (linked_chunk_id, event_id), FOREIGN KEY (linked_chunk_id, chunk_id) REFERENCES linked_chunks(linked_chunk_id, id) ON DELETE CASCADE) WITHOUT ROWID",
++                rowid: false,
++                columns: &[
++                    ("linked_chunk_id", Column::Hash("linked_chunks")),
++                    ("chunk_id", Column::Keep),
++                    ("event_id", Column::Hash("events")),
++                    ("position", Column::Keep),
++                ],
++            },
++            Table {
++                name: "gap_chunks",
++                create_sql: "CREATE TABLE gap_chunks (linked_chunk_id BLOB NOT NULL, chunk_id INTEGER NOT NULL, prev_token BLOB NOT NULL, PRIMARY KEY (linked_chunk_id, chunk_id), FOREIGN KEY (chunk_id, linked_chunk_id) REFERENCES linked_chunks(id, linked_chunk_id) ON DELETE CASCADE) WITHOUT ROWID",
++                rowid: false,
++                columns: &[
++                    ("linked_chunk_id", Column::Hash("linked_chunks")),
++                    ("chunk_id", Column::Keep),
++                    ("prev_token", Column::Encrypt),
++                ],
++            },
++            Table {
++                name: "events",
++                create_sql: "CREATE TABLE events (room_id BLOB NOT NULL, event_id BLOB NOT NULL, event_type BLOB NOT NULL, session_id BLOB, content BLOB NOT NULL, relates_to BLOB, rel_type BLOB, PRIMARY KEY (event_id)) WITHOUT ROWID",
++                rowid: false,
++                columns: &[
++                    ("room_id", Column::Hash("events")),
++                    ("event_id", Column::Hash("events")),
++                    ("event_type", Column::Hash("events")),
++                    ("session_id", Column::NullableHash("events")),
++                    ("content", Column::Encrypt),
++                    ("relates_to", Column::NullableHash("events")),
++                    ("rel_type", Column::Keep),
++                ],
++            },
++            Table {
++                name: "threads",
++                create_sql: "CREATE TABLE threads (linked_chunk_id BLOB NOT NULL, room_id BLOB NOT NULL, event_id BLOB NOT NULL, info BLOB NOT NULL, PRIMARY KEY (linked_chunk_id, room_id)) WITHOUT ROWID",
++                rowid: false,
++                columns: &[
++                    ("linked_chunk_id", Column::Hash("linked_chunks")),
++                    ("room_id", Column::Hash("events")),
++                    // Unlike events.event_id, this is a recoverable value: the
++                    // SDK decodes it to reconstruct LinkedChunkId::Thread.
++                    ("event_id", Column::Encrypt),
++                    ("info", Column::Encrypt),
++                ],
++            },
++        ],
++        indices: &[
++            "CREATE INDEX relates_to_idx ON events (room_id, relates_to)",
++            "CREATE INDEX relates_to_rel_type_idx ON events (room_id, relates_to, rel_type)",
++            "CREATE INDEX event_type_index ON events (room_id, event_type, session_id)",
++            "CREATE INDEX event_chunks_event_id_idx ON event_chunks (event_id)",
++        ],
++    }
++}
++
++pub(super) fn media_plan() -> &'static StorePlan {
++    &StorePlan {
++        version: 2,
++        allowed_kv: &[
++            "version",
++            "media_retention_policy",
++            "last_media_cleanup_time",
++        ],
++        tables: &[KV, LEASE_LOCKS, Table {
++            name: "media",
++            create_sql: "CREATE TABLE media (uri BLOB NOT NULL, format BLOB NOT NULL, data BLOB NOT NULL, last_access INTEGER NOT NULL, ignore_policy BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY (uri, format))",
++            rowid: true,
++            columns: &[
++                ("uri", Column::Hash("media")),
++                ("format", Column::Hash("media")),
++                ("data", Column::Encrypt),
++                ("last_access", Column::Keep),
++                ("ignore_policy", Column::Keep),
++            ],
++        }],
++        indices: &[],
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::path::Path;
++    use std::time::{Duration, SystemTime};
++
++    use matrix_sdk_base::deserialized_responses::TimelineEvent;
++    use matrix_sdk_base::event_cache::store::EventCacheStore;
++    use matrix_sdk_base::event_cache::store::integration_tests::make_test_event_with_event_id;
++    use matrix_sdk_base::event_cache::{Event, Gap};
++    use matrix_sdk_base::linked_chunk::{
++        ChunkContent,
++        ChunkIdentifier as CId,
++        LinkedChunkId,
++        Position,
++        RawChunk,
++        Update,
++    };
++    use matrix_sdk_base::media::store::{
++        IgnoreMediaRetentionPolicy,
++        MediaRetentionPolicy,
++        MediaStore,
++        MediaStoreInner,
++    };
++    use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters};
++    use matrix_sdk_test::event_factory::EventFactory;
++    use ruma::events::room::MediaSource;
++    use ruma::{event_id, mxc_uri, room_id};
++    use rusqlite::Connection;
++    use serde_json::{Value, json};
++
++    use super::super::{CacheStoreKind, create_encrypted_cache};
++    use crate::{SqliteEventCacheStore, SqliteMediaStore};
++
++    const KEY: [u8; 32] = [81; 32];
++    const CANARY: &str = "ode-private-conversion-event-media-canary";
++
++    fn checkpoint(path: &Path) {
++        let connection = Connection::open(path).unwrap();
++        connection.busy_timeout(Duration::from_secs(2)).unwrap();
++        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
++    }
++
++    fn chunks(chunks: Vec<RawChunk<Event, Gap>>) -> Value {
++        Value::Array(
++            chunks
++                .into_iter()
++                .map(|chunk| {
++                    let content = match chunk.content {
++                        ChunkContent::Items(events) => json!({"events": events}),
++                        ChunkContent::Gap(gap) => json!({"gap": gap.token}),
++                    };
++                    json!({
++                        "id":chunk.identifier.index(),
++                        "previous":chunk.previous.map(|id|id.index()),
++                        "next":chunk.next.map(|id|id.index()),
++                        "content":content,
++                    })
++                })
++                .collect(),
++        )
++    }
++
++    fn assert_no_canary(path: &Path, needles: &[&[u8]]) {
++        for entry in std::fs::read_dir(path).unwrap() {
++            let entry = entry.unwrap();
++            if !entry.file_type().unwrap().is_file() {
++                continue;
++            }
++            let bytes = match std::fs::read(entry.path()) {
++                Ok(bytes) => bytes,
++                // SQLite may remove an already-closed sidecar between the directory listing
++                // and this read. The main database is never an optional observation.
++                Err(error)
++                    if error.kind() == std::io::ErrorKind::NotFound &&
++                        matches!(
++                            entry.path().extension().and_then(|s| s.to_str()),
++                            Some("sqlite3-wal" | "sqlite3-shm")
++                        ) =>
++                {
++                    continue;
++                },
++                Err(error) => panic!("could not inspect converted fixture: {error}"),
++            };
++            for needle in needles {
++                assert!(!bytes.windows(needle.len()).any(|part| part == *needle));
++            }
++        }
++    }
++
++    #[tokio::test]
++    async fn event_conversion_preserves_decrypted_history_relations_gaps_and_threads() {
++        let source = tempfile::tempdir().unwrap();
++        let target = tempfile::tempdir().unwrap();
++        let room = room_id!("!conversion-private-room:example.org");
++        let root = event_id!("$conversion-private-root");
++        let reaction_id = event_id!("$conversion-private-reaction");
++        let thread_id = event_id!("$conversion-private-thread");
++        let detached_id = event_id!("$conversion-private-detached");
++        let store = SqliteEventCacheStore::open(source.path(), None).await.unwrap();
++        let event = make_test_event_with_event_id(room, CANARY, Some(root));
++        let reaction = TimelineEvent::from_plaintext(
++            EventFactory::new()
++                .room(room)
++                .sender(ruma::user_id!("@alice:example.org"))
++                .reaction(root, "👍")
++                .event_id(reaction_id)
++                .into_raw(),
++        );
++        store
++            .handle_linked_chunk_updates(LinkedChunkId::Room(room), vec![
++                Update::NewItemsChunk { previous: None, new: CId::new(0), next: None },
++                Update::PushItems {
++                    at: Position::new(CId::new(0), 0),
++                    items: vec![event, reaction],
++                },
++                Update::NewGapChunk {
++                    previous: Some(CId::new(0)),
++                    new: CId::new(1),
++                    next: None,
++                    gap: Gap { token: format!("private-gap-{CANARY}") },
++                },
++            ])
++            .await
++            .unwrap();
++        store.load_thread_info(room, thread_id).await.unwrap();
++        store
++            .handle_linked_chunk_updates(LinkedChunkId::Thread(room, thread_id), vec![
++                Update::NewItemsChunk { previous: None, new: CId::new(0), next: None },
++                Update::PushItems {
++                    at: Position::new(CId::new(0), 0),
++                    items: vec![make_test_event_with_event_id(
++                        room,
++                        "private thread reply",
++                        Some(thread_id),
++                    )],
++                },
++            ])
++            .await
++            .unwrap();
++        store
++            .save_event(
++                room,
++                make_test_event_with_event_id(room, "private detached event", Some(detached_id)),
++            )
++            .await
++            .unwrap();
++        let room_before = chunks(store.load_all_chunks(LinkedChunkId::Room(room)).await.unwrap());
++        let thread_before = chunks(
++            store
++                .load_all_chunks(LinkedChunkId::Thread(room, thread_id))
++                .await
++                .unwrap(),
++        );
++        let info_before =
++            serde_json::to_value(store.load_thread_info(room, thread_id).await.unwrap()).unwrap();
++        let detached_before =
++            serde_json::to_value(store.find_event(room, detached_id).await.unwrap()).unwrap();
++        store.close().await.unwrap();
++        drop(store);
++
++        let source_db = source.path().join("matrix-sdk-event-cache.sqlite3");
++        let target_db = target.path().join("matrix-sdk-event-cache.sqlite3");
++        checkpoint(&source_db);
++        let original = std::fs::read(&source_db).unwrap();
++        create_encrypted_cache(CacheStoreKind::Events, Some(&source_db), &target_db, &KEY).unwrap();
++        assert_eq!(std::fs::read(&source_db).unwrap(), original);
++        assert_no_canary(target.path(), &[
++            CANARY.as_bytes(),
++            room.as_bytes(),
++            root.as_bytes(),
++            thread_id.as_bytes(),
++        ]);
++
++        let keyed = SqliteEventCacheStore::open_with_key(target.path(), Some(&KEY))
++            .await
++            .unwrap();
++        assert_eq!(
++            chunks(keyed.load_all_chunks(LinkedChunkId::Room(room)).await.unwrap()),
++            room_before
++        );
++        assert_eq!(
++            chunks(
++                keyed
++                    .load_all_chunks(LinkedChunkId::Thread(room, thread_id))
++                    .await
++                    .unwrap()
++            ),
++            thread_before
++        );
++        assert_eq!(
++            serde_json::to_value(keyed.load_thread_info(room, thread_id).await.unwrap()).unwrap(),
++            info_before
++        );
++        assert_eq!(
++            serde_json::to_value(keyed.find_event(room, detached_id).await.unwrap()).unwrap(),
++            detached_before
++        );
++        let relations = keyed.find_event_relations(room, root, None).await.unwrap();
++        assert_eq!(relations.len(), 1);
++        assert_eq!(relations[0].0.event_id(), Some(reaction_id));
++        assert_eq!(relations[0].1, Some(Position::new(CId::new(0), 1)));
++        // Decrypted entries retain their session lookup, while the ordinary reaction has NULL.
++        assert!(
++            !keyed
++                .get_room_events(room, None, Some("mysessionid9"))
++                .await
++                .unwrap()
++                .is_empty()
++        );
++        keyed.close().await.unwrap();
++        drop(keyed);
++    }
++
++    fn media_metadata(path: &Path) -> (Vec<(i64, i64)>, Vec<(String, Vec<u8>)>) {
++        let connection =
++            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
++        let media = connection
++            .prepare("SELECT last_access,ignore_policy FROM media ORDER BY rowid")
++            .unwrap()
++            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
++            .unwrap()
++            .collect::<Result<_, _>>()
++            .unwrap();
++        let kv = connection.prepare("SELECT key,value FROM kv WHERE key NOT IN ('cipher','ode_cache_format') ORDER BY key")
++            .unwrap().query_map([],|row|Ok((row.get(0)?,row.get(1)?))).unwrap()
++            .collect::<Result<_,_>>().unwrap();
++        (media, kv)
++    }
++
++    #[tokio::test]
++    async fn media_conversion_preserves_pending_upload_bytes_access_times_and_retention() {
++        let source = tempfile::tempdir().unwrap();
++        let target = tempfile::tempdir().unwrap();
++        let request = MediaRequestParameters {
++            source: MediaSource::Plain(
++                mxc_uri!("mxc://example.org/private-conversion-media").to_owned(),
++            ),
++            format: MediaFormat::File,
++        };
++        let protected = MediaRequestParameters {
++            source: MediaSource::Plain(
++                mxc_uri!("mxc://example.org/private-pending-upload").to_owned(),
++            ),
++            format: MediaFormat::File,
++        };
++        let policy = MediaRetentionPolicy::default()
++            .with_max_file_size(Some(1024 * 1024))
++            .with_max_cache_size(None)
++            .with_last_access_expiry(None)
++            .with_cleanup_frequency(None);
++        let access = SystemTime::UNIX_EPOCH + Duration::from_secs(1234);
++        let store = SqliteMediaStore::open(source.path(), None).await.unwrap();
++        store.set_media_retention_policy(policy).await.unwrap();
++        store
++            .add_media_content_inner(
++                &request,
++                CANARY.as_bytes().to_vec(),
++                access,
++                policy,
++                IgnoreMediaRetentionPolicy::No,
++            )
++            .await
++            .unwrap();
++        let upload = format!("pending-upload-{CANARY}").into_bytes();
++        store
++            .add_media_content_inner(
++                &protected,
++                upload.clone(),
++                access + Duration::from_secs(12),
++                policy,
++                IgnoreMediaRetentionPolicy::Yes,
++            )
++            .await
++            .unwrap();
++        store.clean_inner(policy, access + Duration::from_secs(20)).await.unwrap();
++        let cleanup_before = store.last_media_cleanup_time_inner().await.unwrap();
++        assert_eq!(cleanup_before, Some(access + Duration::from_secs(20)));
++        store.close().await.unwrap();
++        drop(store);
++        let source_db = source.path().join("matrix-sdk-media.sqlite3");
++        let target_db = target.path().join("matrix-sdk-media.sqlite3");
++        checkpoint(&source_db);
++        let original = std::fs::read(&source_db).unwrap();
++        let metadata = media_metadata(&source_db);
++        assert_eq!(metadata.0, vec![(1234, 0), (1246, 1)]);
++        create_encrypted_cache(CacheStoreKind::Media, Some(&source_db), &target_db, &KEY).unwrap();
++        assert_eq!(std::fs::read(&source_db).unwrap(), original);
++        assert_eq!(media_metadata(&target_db), metadata);
++        assert_no_canary(target.path(), &[
++            CANARY.as_bytes(),
++            b"private-conversion-media",
++            b"private-pending-upload",
++        ]);
++        let keyed = SqliteMediaStore::open_with_key(target.path(), Some(&KEY)).await.unwrap();
++        assert_eq!(keyed.media_retention_policy(), policy);
++        assert_eq!(keyed.last_media_cleanup_time_inner().await.unwrap(), cleanup_before);
++        assert_eq!(
++            keyed.get_media_content(&request).await.unwrap(),
++            Some(CANARY.as_bytes().to_vec())
++        );
++        assert_eq!(keyed.get_media_content(&protected).await.unwrap(), Some(upload.clone()));
++        // A restrictive policy must still retain the upload protection after conversion.
++        let restrictive = policy.with_max_file_size(Some(1));
++        keyed
++            .clean_inner(restrictive, access + Duration::from_secs(30))
++            .await
++            .unwrap();
++        assert_eq!(keyed.get_media_content(&request).await.unwrap(), None);
++        assert_eq!(keyed.get_media_content(&protected).await.unwrap(), Some(upload));
++        keyed.close().await.unwrap();
++        drop(keyed);
++    }
++}
+--- /dev/null
++++ b/src/cache_conversion/mod.rs
+@@ -0,0 +1,454 @@
++// Licensed under the Apache License, Version 2.0.
++//! Ode's pinned-schema, offline conversion seam. No SDK constructor touches the source.
++mod events_media;
++mod state;
++
++use std::fs::{self, OpenOptions};
++use std::path::Path;
++
++use matrix_sdk_store_encryption::StoreCipher;
++use rusqlite::types::Value;
++use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum CacheStoreKind {
++    State,
++    Events,
++    Media,
++}
++impl CacheStoreKind {
++    pub fn file_name(self) -> &'static str {
++        match self {
++            Self::State => "matrix-sdk-state.sqlite3",
++            Self::Events => "matrix-sdk-event-cache.sqlite3",
++            Self::Media => "matrix-sdk-media.sqlite3",
++        }
++    }
++    fn plan(self) -> &'static StorePlan {
++        match self {
++            Self::State => state::plan(),
++            Self::Events => events_media::event_plan(),
++            Self::Media => events_media::media_plan(),
++        }
++    }
++}
++#[derive(Clone, Copy)]
++pub(super) enum Column {
++    Keep,
++    Hash(&'static str),
++    NullableHash(&'static str),
++    Encrypt,
++    NullableEncrypt,
++}
++pub(super) struct Table {
++    pub name: &'static str,
++    pub create_sql: &'static str,
++    pub columns: &'static [(&'static str, Column)],
++    pub rowid: bool,
++}
++pub(super) struct StorePlan {
++    pub version: u8,
++    pub tables: &'static [Table],
++    pub indices: &'static [&'static str],
++    pub allowed_kv: &'static [&'static str],
++}
++type Result<T> = std::result::Result<T, String>;
++const FORMAT: &str = "ode_cache_format";
++const MAX_RECORD: usize = 512 * 1024 * 1024;
++fn failure() -> String {
++    "Could not safely convert or unlock this account's local caches; existing data was preserved."
++        .into()
++}
++fn quote(name: &str) -> String {
++    format!("\"{}\"", name.replace('"', "\"\""))
++}
++fn regular(path: &Path) -> Result<()> {
++    let m = fs::symlink_metadata(path).map_err(|_| failure())?;
++    if !m.is_file() || m.file_type().is_symlink() {
++        return Err(failure());
++    }
++    for suffix in ["-wal", "-shm", "-journal"] {
++        let side = path.with_file_name(format!(
++            "{}{}",
++            path.file_name().ok_or_else(failure)?.to_string_lossy(),
++            suffix
++        ));
++        match fs::symlink_metadata(side) {
++            Ok(m) if !m.is_file() || m.file_type().is_symlink() => return Err(failure()),
++            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failure()),
++            _ => {},
++        }
++    }
++    Ok(())
++}
++fn read(path: &Path) -> Result<Connection> {
++    regular(path)?;
++    let c = Connection::open_with_flags(
++        path,
++        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
++    )
++    .map_err(|_| failure())?;
++    c.busy_timeout(std::time::Duration::from_secs(2)).map_err(|_| failure())?;
++    Ok(c)
++}
++fn blob(c: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
++    c.query_row("SELECT value FROM kv WHERE key=?", [key], |r| r.get(0))
++        .optional()
++        .map_err(|_| failure())
++}
++fn table_signature(
++    c: &Connection,
++    name: &str,
++) -> Result<Vec<(String, String, bool, Option<String>, i64, i64)>> {
++    c.prepare(&format!("PRAGMA table_xinfo({})", quote(name)))
++        .map_err(|_| failure())?
++        .query_map([], |r| {
++            Ok((
++                r.get(1)?,
++                r.get::<_, String>(2)?.to_uppercase(),
++                r.get(3)?,
++                r.get(4)?,
++                r.get(5)?,
++                r.get(6)?,
++            ))
++        })
++        .map_err(|_| failure())?
++        .collect::<rusqlite::Result<Vec<_>>>()
++        .map_err(|_| failure())
++}
++fn index_signature(
++    c: &Connection,
++    name: &str,
++) -> Result<Vec<(String, bool, String, bool, Vec<Option<String>>)>> {
++    let list = c
++        .prepare(&format!("PRAGMA index_list({})", quote(name)))
++        .map_err(|_| failure())?
++        .query_map([], |r| {
++            Ok((
++                r.get::<_, String>(1)?,
++                r.get::<_, bool>(2)?,
++                r.get::<_, String>(3)?,
++                r.get::<_, bool>(4)?,
++            ))
++        })
++        .map_err(|_| failure())?
++        .collect::<rusqlite::Result<Vec<_>>>()
++        .map_err(|_| failure())?;
++    let mut out = Vec::new();
++    for (n, u, o, p) in list {
++        let cols = c
++            .prepare(&format!("PRAGMA index_info({})", quote(&n)))
++            .map_err(|_| failure())?
++            .query_map([], |r| r.get::<_, Option<String>>(2))
++            .map_err(|_| failure())?
++            .collect::<rusqlite::Result<Vec<_>>>()
++            .map_err(|_| failure())?;
++        out.push((n, u, o, p, cols));
++    }
++    out.sort();
++    Ok(out)
++}
++fn foreign_keys(
++    c: &Connection,
++    name: &str,
++) -> Result<Vec<(i64, i64, String, String, String, String, String, String)>> {
++    c.prepare(&format!("PRAGMA foreign_key_list({})", quote(name)))
++        .map_err(|_| failure())?
++        .query_map([], |r| {
++            Ok((
++                r.get(0)?,
++                r.get(1)?,
++                r.get(2)?,
++                r.get(3)?,
++                r.get(4)?,
++                r.get(5)?,
++                r.get(6)?,
++                r.get(7)?,
++            ))
++        })
++        .map_err(|_| failure())?
++        .collect::<rusqlite::Result<Vec<_>>>()
++        .map_err(|_| failure())
++}
++fn integrity(c: &Connection) -> Result<()> {
++    let check: String = c
++        .query_row("PRAGMA quick_check", [], |r| r.get(0))
++        .map_err(|_| failure())?;
++    if check != "ok" {
++        return Err(failure());
++    }
++    if c.prepare("PRAGMA foreign_key_check")
++        .map_err(|_| failure())?
++        .query([])
++        .map_err(|_| failure())?
++        .next()
++        .map_err(|_| failure())?
++        .is_some()
++    {
++        return Err(failure());
++    }
++    Ok(())
++}
++fn schema(c: &Connection, plan: &StorePlan) -> Result<()> {
++    let canonical = Connection::open_in_memory().map_err(|_| failure())?;
++    for t in plan.tables {
++        canonical.execute_batch(t.create_sql).map_err(|_| failure())?;
++    }
++    for sql in plan.indices {
++        canonical.execute_batch(sql).map_err(|_| failure())?;
++    }
++    for t in plan.tables {
++        if table_signature(c, t.name)? != table_signature(&canonical, t.name)? ||
++            index_signature(c, t.name)? != index_signature(&canonical, t.name)? ||
++            foreign_keys(c, t.name)? != foreign_keys(&canonical, t.name)?
++        {
++            return Err(failure());
++        }
++    }
++    let mut tables = c
++        .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")
++        .map_err(|_| failure())?
++        .query_map([], |r| r.get::<_, String>(0))
++        .map_err(|_| failure())?
++        .collect::<rusqlite::Result<Vec<_>>>()
++        .map_err(|_| failure())?;
++    tables.sort();
++    let mut expected: Vec<_> = plan.tables.iter().map(|t| t.name.to_owned()).collect();
++    expected.sort();
++    if tables != expected {
++        return Err(failure());
++    }
++    let triggers: i64 = c
++        .query_row("SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')", [], |r| {
++            r.get(0)
++        })
++        .map_err(|_| failure())?;
++    if triggers != 0 {
++        return Err(failure());
++    }
++    for table in plan.tables {
++        let mut cols = c
++            .prepare(&format!("PRAGMA table_xinfo({})", quote(table.name)))
++            .map_err(|_| failure())?
++            .query_map([], |r| r.get::<_, String>(1))
++            .map_err(|_| failure())?
++            .collect::<rusqlite::Result<Vec<_>>>()
++            .map_err(|_| failure())?;
++        cols.sort();
++        let mut expected: Vec<_> = table.columns.iter().map(|(n, _)| n.to_string()).collect();
++        expected.sort();
++        if cols != expected {
++            return Err(failure());
++        }
++        let without: bool = c
++            .query_row(
++                "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?",
++                [table.name],
++                |r| r.get(0),
++            )
++            .map_err(|_| failure())?;
++        if without == table.rowid {
++            return Err(failure());
++        }
++    }
++    if blob(c, "version")?.as_deref() != Some(&[plan.version]) {
++        return Err(failure());
++    }
++    Ok(())
++}
++fn transform(v: Value, action: Column, cipher: &StoreCipher) -> Result<Value> {
++    use Column::*;
++    if matches!(action, Keep) {
++        return Ok(v);
++    }
++    if matches!(v, Value::Null) {
++        return if matches!(action, NullableHash(_) | NullableEncrypt) {
++            Ok(v)
++        } else {
++            Err(failure())
++        };
++    }
++    let bytes = match v {
++        Value::Blob(v) => v,
++        Value::Text(v) => v.into_bytes(),
++        _ => return Err(failure()),
++    };
++    if bytes.len() > MAX_RECORD {
++        return Err(failure());
++    }
++    Ok(Value::Blob(match action {
++        Hash(scope) | NullableHash(scope) => cipher.hash_key(scope, &bytes).to_vec(),
++        Encrypt | NullableEncrypt => {
++            rmp_serde::to_vec_named(&cipher.encrypt_value_data(bytes).map_err(|_| failure())?)
++                .map_err(|_| failure())?
++        },
++        Keep => unreachable!(),
++    }))
++}
++/// Read-only validation before any SDK constructor or schema migration. Unknown formats fail closed.
++pub fn validate_encrypted_cache(kind: CacheStoreKind, path: &Path, key: &[u8; 32]) -> Result<()> {
++    let c = read(path)?;
++    schema(&c, kind.plan())?;
++    integrity(&c)?;
++    if blob(&c, FORMAT)?.as_deref() != Some(&[1]) {
++        return Err(failure());
++    }
++    let metadata = c
++        .prepare("SELECT key FROM kv")
++        .map_err(|_| failure())?
++        .query_map([], |r| r.get::<_, String>(0))
++        .map_err(|_| failure())?
++        .collect::<rusqlite::Result<Vec<_>>>()
++        .map_err(|_| failure())?;
++    if metadata
++        .iter()
++        .any(|n| n != "cipher" && n != FORMAT && !kind.plan().allowed_kv.contains(&n.as_str()))
++    {
++        return Err(failure());
++    }
++    let cipher = StoreCipher::import_with_key(key, &blob(&c, "cipher")?.ok_or_else(failure)?)
++        .map_err(|_| failure())?;
++    // Authenticate encoded records before SDK constructors can write. One row at a time; no cache-size allocation.
++    for table in kind.plan().tables {
++        for (name, action) in table.columns {
++            if matches!(action, Column::Encrypt | Column::NullableEncrypt) {
++                let mut q = c
++                    .prepare(&format!("SELECT {} FROM {}", quote(name), quote(table.name)))
++                    .map_err(|_| failure())?;
++                let mut rows = q.query([]).map_err(|_| failure())?;
++                while let Some(row) = rows.next().map_err(|_| failure())? {
++                    let v: Option<Vec<u8>> = row.get(0).map_err(|_| failure())?;
++                    if let Some(v) = v {
++                        if v.len() > MAX_RECORD + 1024 {
++                            return Err(failure());
++                        }
++                        let encoded = rmp_serde::from_slice(&v).map_err(|_| failure())?;
++                        let _plain = zeroize::Zeroizing::new(
++                            cipher.decrypt_value_data(encoded).map_err(|_| failure())?,
++                        );
++                    } else if !matches!(action, Column::NullableEncrypt) {
++                        return Err(failure());
++                    }
++                }
++            }
++        }
++    }
++    Ok(())
++}
++/// Create a fresh encrypted pinned-schema destination, optionally converting a closed plaintext store.
++/// The source is read-only, including WAL-visible records. Caller owns the profile lock/publication.
++pub fn create_encrypted_cache(
++    kind: CacheStoreKind,
++    source: Option<&Path>,
++    destination: &Path,
++    key: &[u8; 32],
++) -> Result<()> {
++    let plan = kind.plan();
++    let source = source.map(read).transpose()?;
++    if let Some(c) = &source {
++        c.execute_batch("BEGIN").map_err(|_| failure())?;
++        schema(c, plan)?;
++        if blob(c, "cipher")?.is_some() || blob(c, FORMAT)?.is_some() {
++            return Err(failure());
++        }
++        let names = c
++            .prepare("SELECT key FROM kv")
++            .map_err(|_| failure())?
++            .query_map([], |r| r.get::<_, String>(0))
++            .map_err(|_| failure())?
++            .collect::<rusqlite::Result<Vec<_>>>()
++            .map_err(|_| failure())?;
++        if names.iter().any(|s| !plan.allowed_kv.contains(&s.as_str())) {
++            return Err(failure());
++        }
++        integrity(c)?;
++    }
++    let mut opts = OpenOptions::new();
++    opts.write(true).create_new(true);
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::OpenOptionsExt;
++        opts.mode(0o600);
++    }
++    let reserved = opts.open(destination).map_err(|_| failure())?;
++    reserved.sync_all().map_err(|_| failure())?;
++    let mut dest = Connection::open_with_flags(
++        destination,
++        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
++    )
++    .map_err(|_| failure())?;
++    // The new database and its journals receive ciphertext only, never copied plaintext pages.
++    dest.execute_batch(
++        "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
++    )
++    .map_err(|_| failure())?;
++    let cipher = StoreCipher::new().map_err(|_| failure())?;
++    let tx = dest.transaction().map_err(|_| failure())?;
++    for table in plan.tables {
++        tx.execute_batch(table.create_sql).map_err(|_| failure())?;
++    }
++    if let Some(src) = &source {
++        for table in plan.tables {
++            let mut names: Vec<String> = table.columns.iter().map(|(n, _)| quote(n)).collect();
++            if table.rowid {
++                names.insert(0, "rowid".into());
++            }
++            let cols = names.join(",");
++            let marks = vec!["?"; names.len()].join(",");
++            let select = format!(
++                "SELECT {cols} FROM {}{}",
++                quote(table.name),
++                if table.rowid { " ORDER BY rowid" } else { "" }
++            );
++            let insert = format!("INSERT INTO {} ({cols}) VALUES ({marks})", quote(table.name));
++            let mut query = src.prepare(&select).map_err(|_| failure())?;
++            let mut rows = query.query([]).map_err(|_| failure())?;
++            let mut write = tx.prepare(&insert).map_err(|_| failure())?;
++            while let Some(row) = rows.next().map_err(|_| failure())? {
++                let mut values = Vec::with_capacity(names.len());
++                if table.rowid {
++                    values.push(row.get::<_, Value>(0).map_err(|_| failure())?);
++                }
++                for (i, (_, action)) in table.columns.iter().enumerate() {
++                    values.push(transform(
++                        row.get(i + usize::from(table.rowid)).map_err(|_| failure())?,
++                        *action,
++                        &cipher,
++                    )?);
++                }
++                write.execute(params_from_iter(values)).map_err(|_| failure())?;
++            }
++        }
++    } else {
++        tx.execute("INSERT INTO kv (key,value) VALUES ('version',?)", [vec![plan.version]])
++            .map_err(|_| failure())?;
++    }
++    for sql in plan.indices {
++        tx.execute_batch(sql).map_err(|_| failure())?;
++    }
++    tx.execute("INSERT INTO kv (key,value) VALUES ('cipher',?)", [cipher
++        .export_with_key(key)
++        .map_err(|_| failure())?])
++        .map_err(|_| failure())?;
++    tx.execute("INSERT INTO kv (key,value) VALUES (?,?)", (FORMAT, vec![1u8]))
++        .map_err(|_| failure())?;
++    tx.commit().map_err(|_| failure())?;
++    integrity(&dest)?;
++    dest.close().map_err(|_| failure())?;
++    OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open(destination)
++        .and_then(|f| f.sync_all())
++        .map_err(|_| failure())?;
++    validate_encrypted_cache(kind, destination, key)
++}
++
++#[cfg(test)]
++mod tests;
++
++/// Missing-key probing never initializes a cache or interprets malformed cipher bytes as absence.
++pub fn has_encrypted_cache(_kind: CacheStoreKind, path: &Path) -> Result<bool> {
++    let c = read(path)?;
++    Ok(blob(&c, "cipher")?.is_some() || blob(&c, FORMAT)?.is_some())
++}
+--- /dev/null
++++ b/src/cache_conversion/state.rs
+@@ -0,0 +1,171 @@
++// Licensed under the Apache License, Version 2.0.
++//! The exact state-store v16 schema and codecs used by the owned cache cutover.
++//!
++//! A fresh destination avoids copying plaintext freelist pages. Keep the table
++//! names used by `state_store::keys` as hash domains, including for columns
++//! whose values are also used as lookup keys in a different table.
++
++use super::{Column, StorePlan, Table};
++
++pub(super) fn plan() -> &'static StorePlan {
++    &StorePlan {
++        version: 16,
++        allowed_kv: &["version"],
++        indices: &[
++            "CREATE INDEX room_info_room_id_state ON room_info (room_id, state)",
++            "CREATE INDEX state_event_room_id_event_type_stripped_event_id ON state_event (room_id, event_type, stripped, event_id)",
++            "CREATE INDEX member_room_id_membership ON member (room_id, membership)",
++            "CREATE INDEX receipt_room_id_receipt_type_thread_id_event_id ON receipt (room_id, receipt_type, thread, event_id)",
++        ],
++        tables: &[
++            Table {
++                rowid: true,
++                name: "kv",
++                create_sql: "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
++                columns: &[("key", Column::Keep), ("value", Column::Keep)],
++            },
++            Table {
++                rowid: true,
++                name: "kv_blob",
++                create_sql: "CREATE TABLE kv_blob (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)",
++                // This includes custom values: the Ode-gated custom-value APIs
++                // below use the same record codec as every other kv_blob value.
++                columns: &[("key", Column::Hash("kv_blob")), ("value", Column::Encrypt)],
++            },
++            Table {
++                rowid: true,
++                name: "room_info",
++                create_sql: "CREATE TABLE room_info (room_id BLOB PRIMARY KEY NOT NULL, state BLOB NOT NULL, data BLOB NOT NULL)",
++                columns: &[
++                    ("room_id", Column::Hash("room_info")),
++                    ("state", Column::Hash("room_info")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "state_event",
++                create_sql: "CREATE TABLE state_event (room_id BLOB NOT NULL, event_type BLOB NOT NULL, state_key BLOB NOT NULL, stripped BOOLEAN NOT NULL, event_id BLOB, data BLOB NOT NULL, PRIMARY KEY (room_id, event_type, state_key))",
++                columns: &[
++                    ("room_id", Column::Hash("state_event")),
++                    ("event_type", Column::Hash("state_event")),
++                    ("state_key", Column::Hash("state_event")),
++                    ("stripped", Column::Keep),
++                    ("event_id", Column::NullableHash("state_event")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "global_account_data",
++                create_sql: "CREATE TABLE global_account_data (event_type BLOB PRIMARY KEY NOT NULL, data BLOB NOT NULL)",
++                columns: &[
++                    ("event_type", Column::Hash("global_account_data")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "room_account_data",
++                create_sql: "CREATE TABLE room_account_data (room_id BLOB NOT NULL, event_type BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, event_type))",
++                columns: &[
++                    ("room_id", Column::Hash("room_account_data")),
++                    ("event_type", Column::Hash("room_account_data")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "member",
++                create_sql: "CREATE TABLE member (room_id BLOB NOT NULL, user_id BLOB NOT NULL, membership BLOB NOT NULL, stripped BOOLEAN NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id))",
++                columns: &[
++                    ("room_id", Column::Hash("member")),
++                    ("user_id", Column::Hash("member")),
++                    ("membership", Column::Hash("member")),
++                    ("stripped", Column::Keep),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "profile",
++                create_sql: "CREATE TABLE profile (room_id BLOB NOT NULL, user_id BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id))",
++                columns: &[
++                    ("room_id", Column::Hash("profile")),
++                    ("user_id", Column::Hash("profile")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "receipt",
++                create_sql: "CREATE TABLE receipt (room_id BLOB NOT NULL, user_id BLOB NOT NULL, receipt_type BLOB NOT NULL, thread BLOB NOT NULL, event_id BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, user_id, receipt_type, thread))",
++                columns: &[
++                    ("room_id", Column::Hash("receipt")),
++                    ("user_id", Column::Hash("receipt")),
++                    ("receipt_type", Column::Hash("receipt")),
++                    ("thread", Column::Hash("receipt")),
++                    ("event_id", Column::Hash("receipt")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "display_name",
++                create_sql: "CREATE TABLE display_name (room_id BLOB NOT NULL, name BLOB NOT NULL, data BLOB NOT NULL, PRIMARY KEY (room_id, name))",
++                columns: &[
++                    ("room_id", Column::Hash("display_name")),
++                    ("name", Column::Hash("display_name")),
++                    ("data", Column::Encrypt),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "send_queue_events",
++                create_sql: "CREATE TABLE send_queue_events (room_id BLOB NOT NULL, room_id_val BLOB NOT NULL, transaction_id BLOB NOT NULL, content BLOB NOT NULL, wedge_reason BLOB, priority INTEGER NOT NULL DEFAULT 0, created_at INTEGER DEFAULT NULL, PRIMARY KEY (room_id, transaction_id))",
++                columns: &[
++                    ("room_id", Column::Hash("send_queue_events")),
++                    ("room_id_val", Column::Encrypt),
++                    ("transaction_id", Column::Keep),
++                    ("content", Column::Encrypt),
++                    ("wedge_reason", Column::NullableEncrypt),
++                    ("priority", Column::Keep),
++                    ("created_at", Column::Keep),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "dependent_send_queue_events",
++                create_sql: "CREATE TABLE dependent_send_queue_events (room_id BLOB NOT NULL, parent_transaction_id BLOB NOT NULL, own_transaction_id BLOB NOT NULL, parent_key BLOB NULL, content BLOB NOT NULL, created_at INTEGER DEFAULT NULL)",
++                columns: &[
++                    ("room_id", Column::Hash("dependent_send_queue_events")),
++                    ("parent_transaction_id", Column::Keep),
++                    ("own_transaction_id", Column::Keep),
++                    ("parent_key", Column::NullableEncrypt),
++                    ("content", Column::Encrypt),
++                    ("created_at", Column::Keep),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "thread_subscriptions",
++                create_sql: "CREATE TABLE thread_subscriptions (room_id BLOB NOT NULL, event_id BLOB NOT NULL, status TEXT NOT NULL, bump_stamp INTEGER, PRIMARY KEY (room_id, event_id))",
++                columns: &[
++                    ("room_id", Column::Hash("thread_subscriptions")),
++                    ("event_id", Column::Hash("thread_subscriptions")),
++                    ("status", Column::Keep),
++                    ("bump_stamp", Column::Keep),
++                ],
++            },
++            Table {
++                rowid: true,
++                name: "global_profiles",
++                create_sql: "CREATE TABLE global_profiles (user_id BLOB PRIMARY KEY NOT NULL, profile_data BLOB NOT NULL)",
++                columns: &[
++                    ("user_id", Column::Hash("global_profiles")),
++                    ("profile_data", Column::Encrypt),
++                ],
++            },
++        ],
++    }
++}
+--- /dev/null
++++ b/src/cache_conversion/tests.rs
+@@ -0,0 +1,57 @@
++use super::*;
++#[test]
++fn unknown_hidden_columns_versions_and_keyed_sources_are_rejected_unchanged() {
++    let dir = tempfile::tempdir().unwrap();
++    let src = dir.path().join("plain");
++    let db = Connection::open(&src).unwrap();
++    let plan = CacheStoreKind::Media.plan();
++    for t in plan.tables {
++        db.execute_batch(t.create_sql).unwrap();
++    }
++    db.execute("INSERT INTO kv(key,value)VALUES('version',?)", [vec![2u8]])
++        .unwrap();
++    db.execute_batch("ALTER TABLE media ADD COLUMN surprise AS (length(data)) VIRTUAL")
++        .unwrap();
++    drop(db);
++    let bytes = fs::read(&src).unwrap();
++    assert!(
++        create_encrypted_cache(
++            CacheStoreKind::Media,
++            Some(&src),
++            &dir.path().join("encrypted"),
++            &[4; 32]
++        )
++        .is_err()
++    );
++    assert_eq!(fs::read(&src).unwrap(), bytes);
++    let encrypted = dir.path().join("fresh");
++    create_encrypted_cache(CacheStoreKind::Media, None, &encrypted, &[4; 32]).unwrap();
++    let bytes = fs::read(&encrypted).unwrap();
++    assert!(validate_encrypted_cache(CacheStoreKind::Media, &encrypted, &[5; 32]).is_err());
++    assert_eq!(fs::read(&encrypted).unwrap(), bytes);
++    assert!(
++        create_encrypted_cache(
++            CacheStoreKind::Media,
++            Some(&encrypted),
++            &dir.path().join("other"),
++            &[4; 32]
++        )
++        .is_err()
++    );
++}
++#[test]
++fn tampered_media_payload_authentication_precedes_sdk_open() {
++    let dir = tempfile::tempdir().unwrap();
++    let dest = dir.path().join("fresh");
++    create_encrypted_cache(CacheStoreKind::Media, None, &dest, &[4; 32]).unwrap();
++    let db = Connection::open(&dest).unwrap();
++    db.execute(
++        "INSERT INTO media(uri,format,data,last_access,ignore_policy)VALUES(?1,?2,?3,0,0)",
++        (vec![1u8; 32], vec![2u8; 32], b"not-authenticated".as_slice()),
++    )
++    .unwrap();
++    drop(db);
++    let bytes = fs::read(&dest).unwrap();
++    assert!(validate_encrypted_cache(CacheStoreKind::Media, &dest, &[4; 32]).is_err());
++    assert_eq!(fs::read(&dest).unwrap(), bytes);
++}
+--- /dev/null
 +++ b/src/crypto_guard.rs
 @@ -0,0 +1,226 @@
 +// Licensed under the Apache License, Version 2.0.
@@ -264,12 +1397,362 @@
  // Copyright 2022 The Matrix.org Foundation C.I.C.
  //
  // Licensed under the Apache License, Version 2.0 (the "License");
-@@ -22,6 +23,8 @@
+@@ -22,6 +23,12 @@
      allow(dead_code, unused_imports)
  )]
  
 +#[cfg(all(feature = "crypto-store", feature = "ode-encrypted-store"))]
 +mod crypto_guard;
++#[cfg(all(feature = "ode-encrypted-store", feature = "state-store", feature = "event-cache-store", feature = "media-store"))]
++mod cache_conversion;
++#[cfg(all(feature = "ode-encrypted-store", feature = "state-store", feature = "event-cache-store", feature = "media-store"))]
++pub use cache_conversion::{CacheStoreKind, create_encrypted_cache, has_encrypted_cache, validate_encrypted_cache};
  mod connection;
  #[cfg(feature = "crypto-store")]
  mod crypto_store;
+--- /dev/null
++++ b/src/state_cache_tests.rs
+@@ -0,0 +1,254 @@
++// Licensed under the Apache License, Version 2.0.
++//! SDK-oracle checks for the Ode-only custom-value codec and state cutover.
++
++use matrix_sdk_base::store::SerializableEventContent;
++use ruma::events::room::message::RoomMessageEventContent;
++use ruma::{event_id, room_id};
++
++use super::*;
++
++const CANARY: &[u8] = b"ode-custom-value-sensitive-fixture-canary";
++
++fn assert_no_plaintext(directory: &Path, canaries: &[&[u8]]) {
++    assert!(directory.join(DATABASE_NAME).is_file());
++    for entry in std::fs::read_dir(directory).unwrap() {
++        let entry = entry.unwrap();
++        if !entry.file_type().unwrap().is_file() {
++            continue;
++        }
++        let name = entry.file_name().to_string_lossy().into_owned();
++        let bytes = match std::fs::read(entry.path()) {
++            Ok(bytes) => bytes,
++            Err(error)
++                if error.kind() == std::io::ErrorKind::NotFound &&
++                    matches!(
++                        name.as_str(),
++                        "matrix-sdk-state.sqlite3-wal" | "matrix-sdk-state.sqlite3-shm"
++                    ) =>
++            {
++                continue;
++            },
++            Err(error) => panic!("could not inspect synthetic state-store file: {error}"),
++        };
++        for canary in canaries {
++            assert!(!bytes.windows(canary.len()).any(|value| value == *canary));
++        }
++    }
++}
++
++#[tokio::test]
++async fn ode_cache_custom_values_preserve_return_bytes_in_plain_and_keyed_stores() {
++    let key = [39; 32];
++    for key in [None, Some(key.as_slice())] {
++        let directory = tempfile::tempdir().unwrap();
++        let store = SqliteStateStore::open_with_key(directory.path(), key).await.unwrap();
++        assert_eq!(store.get_custom_value(b"fixture").await.unwrap(), None);
++        assert_eq!(store.set_custom_value(b"fixture", CANARY.to_vec()).await.unwrap(), None);
++        assert_eq!(store.get_custom_value(b"fixture").await.unwrap().as_deref(), Some(CANARY));
++        let raw = store
++            .read()
++            .await
++            .unwrap()
++            .get_kv_blob(store.encode_custom_key(b"fixture"))
++            .await
++            .unwrap()
++            .unwrap();
++        if key.is_some() {
++            assert_ne!(raw.as_slice(), CANARY);
++            assert_no_plaintext(directory.path(), &[CANARY]);
++        } else {
++            assert_eq!(raw, CANARY);
++        }
++        assert_eq!(
++            store
++                .set_custom_value(b"fixture", b"second".to_vec())
++                .await
++                .unwrap()
++                .as_deref(),
++            Some(CANARY)
++        );
++        store
++            .set_custom_value_no_read(b"fixture", b"third".to_vec())
++            .await
++            .unwrap();
++        store.close().await.unwrap();
++        let restored = SqliteStateStore::open_with_key(directory.path(), key).await.unwrap();
++        assert_eq!(restored.get_custom_value(b"fixture").await.unwrap(), Some(b"third".to_vec()));
++        assert_eq!(
++            restored.remove_custom_value(b"fixture").await.unwrap(),
++            Some(b"third".to_vec())
++        );
++        assert_eq!(restored.remove_custom_value(b"fixture").await.unwrap(), None);
++        restored.close().await.unwrap();
++    }
++}
++
++#[tokio::test]
++async fn ode_cache_corrupt_custom_values_are_not_overwritten_or_deleted() {
++    let directory = tempfile::tempdir().unwrap();
++    let store = SqliteStateStore::open_with_key(directory.path(), Some(&[41; 32]))
++        .await
++        .unwrap();
++    let raw = b"not-an-encrypted-record".to_vec();
++    store
++        .write()
++        .await
++        .unwrap()
++        .set_kv_blob(store.encode_custom_key(b"fixture"), raw.clone())
++        .await
++        .unwrap();
++    assert!(store.get_custom_value(b"fixture").await.is_err());
++    assert!(store.set_custom_value(b"fixture", b"replacement".to_vec()).await.is_err());
++    assert!(store.remove_custom_value(b"fixture").await.is_err());
++    assert_eq!(
++        store
++            .read()
++            .await
++            .unwrap()
++            .get_kv_blob(store.encode_custom_key(b"fixture"))
++            .await
++            .unwrap(),
++        Some(raw)
++    );
++    store.close().await.unwrap();
++}
++
++fn message(body: &str) -> QueuedRequestKind {
++    SerializableEventContent::new(&RoomMessageEventContent::text_plain(body).into())
++        .unwrap()
++        .into()
++}
++
++fn request_snapshot(requests: Vec<QueuedRequest>) -> Vec<serde_json::Value> {
++    requests
++        .into_iter()
++        .map(|request| {
++            serde_json::json!({
++                "id": request.transaction_id,
++                "content": request.kind,
++                "error": request.error,
++                "priority": request.priority,
++                "created_at": request.created_at,
++            })
++        })
++        .collect()
++}
++
++fn dependent_snapshot(requests: Vec<DependentQueuedRequest>) -> Vec<serde_json::Value> {
++    requests
++        .into_iter()
++        .map(|request| {
++            serde_json::json!({
++                "id": request.own_transaction_id,
++                "parent": request.parent_transaction_id,
++                "parent_key": request.parent_key,
++                "content": request.kind,
++                "created_at": request.created_at,
++            })
++        })
++        .collect()
++}
++
++#[tokio::test]
++async fn ode_cache_state_conversion_preserves_sync_custom_values_and_durable_queue_order() {
++    let source = tempfile::tempdir().unwrap();
++    let target = tempfile::tempdir().unwrap();
++    let store = SqliteStateStore::open(source.path(), None).await.unwrap();
++    let room = room_id!("!queued:example.invalid");
++    store.set_custom_value(b"private-fixture", CANARY.to_vec()).await.unwrap();
++    store
++        .set_kv_data(
++            StateStoreDataKey::SyncToken,
++            StateStoreDataValue::SyncToken("preserved-sync-token".into()),
++        )
++        .await
++        .unwrap();
++    for (id, priority, time) in [
++        ("second-name", 3, 7u32),
++        ("first-name", 3, 5),
++        ("urgent", 8, 11),
++    ] {
++        store
++            .save_send_queue_request(
++                room,
++                id.into(),
++                MilliSecondsSinceUnixEpoch(time.into()),
++                message(&format!("sensitive queued message {id}")),
++                priority,
++            )
++            .await
++            .unwrap();
++    }
++    store
++        .update_send_queue_request_status(
++            room,
++            &OwnedTransactionId::from("first-name"),
++            Some(QueueWedgeError::GenericApiError { msg: "preserve this private error".into() }),
++        )
++        .await
++        .unwrap();
++    for (id, time) in [("dependent-second", 13u32), ("dependent-first", 12)] {
++        store
++            .save_dependent_queued_request(
++                room,
++                &OwnedTransactionId::from("second-name"),
++                ChildTransactionId::from(id.to_owned()),
++                MilliSecondsSinceUnixEpoch(time.into()),
++                DependentQueuedRequestKind::ReactEvent { key: "private-reaction".into() },
++            )
++            .await
++            .unwrap();
++    }
++    store
++        .mark_dependent_queued_requests_as_ready(
++            room,
++            &OwnedTransactionId::from("second-name"),
++            SentRequestKey::Event {
++                event_id: event_id!("$already-sent").to_owned(),
++                event: Raw::new(&RoomMessageEventContent::text_plain("sent parent").into())
++                    .unwrap(),
++                event_type: "m.room.message".into(),
++            },
++        )
++        .await
++        .unwrap();
++    let queue = request_snapshot(store.load_send_queue_requests(room).await.unwrap());
++    let dependents = dependent_snapshot(store.load_dependent_queued_requests(room).await.unwrap());
++    store.close().await.unwrap();
++
++    let database = source.path().join(DATABASE_NAME);
++    let original = std::fs::read(&database).unwrap();
++    crate::create_encrypted_cache(
++        crate::CacheStoreKind::State,
++        Some(&database),
++        &target.path().join(DATABASE_NAME),
++        &[43; 32],
++    )
++    .unwrap();
++    assert_eq!(std::fs::read(database).unwrap(), original, "source database must remain unchanged");
++
++    let restored = SqliteStateStore::open_with_key(target.path(), Some(&[43; 32]))
++        .await
++        .unwrap();
++    assert_eq!(
++        restored.get_custom_value(b"private-fixture").await.unwrap().as_deref(),
++        Some(CANARY)
++    );
++    assert!(matches!(
++        restored.get_kv_data(StateStoreDataKey::SyncToken).await.unwrap(),
++        Some(StateStoreDataValue::SyncToken(value)) if value == "preserved-sync-token"
++    ));
++    assert_eq!(request_snapshot(restored.load_send_queue_requests(room).await.unwrap()), queue);
++    assert_eq!(
++        dependent_snapshot(restored.load_dependent_queued_requests(room).await.unwrap()),
++        dependents
++    );
++    assert_eq!(restored.load_rooms_with_unsent_requests().await.unwrap(), vec![room.to_owned()]);
++    restored.close().await.unwrap();
++    assert_no_plaintext(target.path(), &[
++        CANARY,
++        b"sensitive queued message",
++        b"preserved-sync-token",
++        b"private-reaction",
++    ]);
++}
+--- a/src/state_store.rs
++++ b/src/state_store.rs
+@@ -71,6 +71,10 @@
+     pub const THREAD_SUBSCRIPTIONS: &str = "thread_subscriptions";
+     pub const GLOBAL_PROFILES: &str = "global_profiles";
+ }
++
++#[cfg(all(test, feature = "ode-encrypted-store"))]
++#[path = "state_cache_tests.rs"]
++mod ode_cache_tests;
+ 
+ /// The filename used for the SQLITE database file used by the state store.
+ pub const DATABASE_NAME: &str = "matrix-sdk-state.sqlite3";
+@@ -563,6 +567,28 @@
+         let mut full_key = b"custom:".to_vec();
+         full_key.extend(key);
+         self.encode_key(keys::KV_BLOB, full_key)
++    }
++
++    fn encode_custom_value(&self, value: Vec<u8>) -> Result<Vec<u8>> {
++        #[cfg(feature = "ode-encrypted-store")]
++        {
++            self.encode_value(value)
++        }
++        #[cfg(not(feature = "ode-encrypted-store"))]
++        {
++            Ok(value)
++        }
++    }
++
++    fn decode_custom_value(&self, value: Vec<u8>) -> Result<Vec<u8>> {
++        #[cfg(feature = "ode-encrypted-store")]
++        {
++            self.decode_value(&value).map(Cow::into_owned)
++        }
++        #[cfg(not(feature = "ode-encrypted-store"))]
++        {
++            Ok(value)
++        }
+     }
+ 
+     /// Acquire a connection for executing read operations.
+@@ -1970,12 +1996,18 @@
+     }
+ 
+     async fn get_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+-        self.read().await?.get_kv_blob(self.encode_custom_key(key)).await
++        self.read()
++            .await?
++            .get_kv_blob(self.encode_custom_key(key))
++            .await?
++            .map(|value| self.decode_custom_value(value))
++            .transpose()
+     }
+ 
+     async fn set_custom_value_no_read(&self, key: &[u8], value: Vec<u8>) -> Result<()> {
+         let conn = self.write().await?;
+         let key = self.encode_custom_key(key);
++        let value = self.encode_custom_value(value)?;
+         conn.set_kv_blob(key, value).await?;
+         Ok(())
+     }
+@@ -1983,7 +2015,12 @@
+     async fn set_custom_value(&self, key: &[u8], value: Vec<u8>) -> Result<Option<Vec<u8>>> {
+         let conn = self.write().await?;
+         let key = self.encode_custom_key(key);
+-        let previous = conn.get_kv_blob(key.clone()).await?;
++        let previous = conn
++            .get_kv_blob(key.clone())
++            .await?
++            .map(|value| self.decode_custom_value(value))
++            .transpose()?;
++        let value = self.encode_custom_value(value)?;
+         conn.set_kv_blob(key, value).await?;
+         Ok(previous)
+     }
+@@ -1991,7 +2028,11 @@
+     async fn remove_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+         let conn = self.write().await?;
+         let key = self.encode_custom_key(key);
+-        let previous = conn.get_kv_blob(key.clone()).await?;
++        let previous = conn
++            .get_kv_blob(key.clone())
++            .await?
++            .map(|value| self.decode_custom_value(value))
++            .transpose()?;
+         if previous.is_some() {
+             conn.delete_kv_blob(key).await?;
+         }

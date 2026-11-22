@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–7 complete; Wave 8A audit complete; 8B awaits policy selection.** This sequence addresses the
+Status: **Waves 5–7 and Wave 8A complete; 8B selected and undergoing validation.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -1220,10 +1220,52 @@ explicit crash-safe staged conversion, and keep metadata, user exports and activ
 playback plaintext limitations explicit. SDK record encryption is not full-file
 or whole-directory encryption. No performance gain is promised.
 
-8A is complete. **8B has not begun:** choose the protection boundary (current,
-media-only, or all three supported stores) and old-data disposition before any
-implementation. The recommended disposition preserves data; a reset must be an
-explicit separate choice with offline-history/queued-send loss stated in advance.
+8A is complete. The user selected **all three stores with data preservation**
+and later confirmed they are the sole user. Wave 8B implements that boundary;
+there is no reset or credential/crypto import. After every retained profile is
+converted and verified, immediately retire the one-time converter under the
+[explicit removal plan](cache-converter-retirement.md).
+
+#### Wave 8B implementation and validation in progress
+
+The selected implementation derives separate raw state/event/media keys from
+the existing account SDK key. A pinned-schema converter writes fresh encrypted
+DBs, preserving all records, queue ROWIDs/dependencies/failed-send state, protected
+upload data and retention metadata. Strict read-only schema/key/record checks
+precede SDK constructors. The Ode feature also encrypts state custom-value
+payloads; generic feature-disabled SDK behavior remains unchanged.
+
+Both canonical roots are locked. An authenticated manifest is the single
+publication point across filesystems. Durable source fingerprints before/after
+copy must match; SQLite SHM reader marks are distinguished from durable DB/WAL
+bytes. Staging SDK opens validate typed metadata before publication. Verified
+legacy cleanup is restartable, deletes sidecars first and omits temporary legacy
+metadata from the finalized manifest. Account/version binding permits intact
+relocation; missing/foreign generations never trigger an empty reset.
+
+One owned blocking job holds the actual account guard through crypto opening,
+conversion and SDK initialization even if its waiter is abandoned. Temp media
+uses private account-scoped workspaces and cross-process leases; bounded same-
+account cleanup only reclaims recognized abandoned files, preserving exports,
+user-selected sources and live players. No in-session lock or new config switch
+is introduced.
+
+Independent state/event/media, temporary-file and root integration reviews
+identified and corrected late source fingerprinting, partial-WAL cleanup,
+cache-root alias locking, missing-vault evidence in the separate cache root,
+early crypto/copy cancellation ownership, generated-column/FK checks, typed
+media metadata validation and absolute-path-bound manifests. Targeted regressions
+and re-review cover these; final platform/runtime/performance evidence follows.
+
+Current local evidence: 866 workspace tests pass (67 opt-in ignores), strict
+Clippy, bundled headless/debug builds and SDK patch reproduction pass. The full
+pinned SDK suite passes 291 tests, with two preexisting ignores and exactly two
+explicit exclusions for test-vector databases absent from the published crate.
+Real Tuwunel, full terminal workflows, release and quiet startup/media/idle
+measurements remain required before personal cutover or declaring 8B complete.
+Windows native ACL and directory-durability validation remain unverified;
+Unix directory fsync and writable file sync are implemented. Record encryption
+still leaves the documented metadata/export/temp/memory boundaries.
 
 ### Parallel platform and maintenance lanes
 

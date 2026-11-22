@@ -65,8 +65,8 @@ impl UnlockUi {
         self.clear_fields();
         self.enabled.set(true);
         self.description.set_text(match prompt.kind {
-            UnlockPromptKind::CreatePassphrase => "Choose a local passphrase of at least 12 characters to protect your saved session and encryption store. This is separate from your Matrix password. Keep it safe; it cannot be reset here.",
-            UnlockPromptKind::UnlockPassphrase => "Unlock this device’s saved session and encryption store. Enter your local storage passphrase, not your Matrix password.",
+            UnlockPromptKind::CreatePassphrase => "Choose a local passphrase of at least 12 characters to protect this account’s saved data. This is separate from your Matrix password. Keep it safe; it cannot be reset here.",
+            UnlockPromptKind::UnlockPassphrase => "Unlock this device’s saved account data. Enter your local storage passphrase, not your Matrix password.",
             UnlockPromptKind::KeyringUnavailable { .. } => "The system keychain could not be opened. Unlock your keychain and try again.",
         });
         let keyring = matches!(prompt.kind, UnlockPromptKind::KeyringUnavailable { .. });

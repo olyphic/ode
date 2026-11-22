@@ -25,6 +25,10 @@
 
 #[cfg(all(feature = "crypto-store", feature = "ode-encrypted-store"))]
 mod crypto_guard;
+#[cfg(all(feature = "ode-encrypted-store", feature = "state-store", feature = "event-cache-store", feature = "media-store"))]
+mod cache_conversion;
+#[cfg(all(feature = "ode-encrypted-store", feature = "state-store", feature = "event-cache-store", feature = "media-store"))]
+pub use cache_conversion::{CacheStoreKind, create_encrypted_cache, has_encrypted_cache, validate_encrypted_cache};
 mod connection;
 #[cfg(feature = "crypto-store")]
 mod crypto_store;

@@ -56,8 +56,14 @@
       "patched_files": [
         "Cargo.toml",
         "Cargo.toml.orig",
+        "src/cache_conversion/events_media.rs",
+        "src/cache_conversion/mod.rs",
+        "src/cache_conversion/state.rs",
+        "src/cache_conversion/tests.rs",
         "src/crypto_guard.rs",
-        "src/lib.rs"
+        "src/lib.rs",
+        "src/state_cache_tests.rs",
+        "src/state_store.rs"
       ],
       "excluded_files": {
         "LICENSE": "Upstream Apache-2.0 license copied into the published crate directory.",

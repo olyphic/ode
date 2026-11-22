@@ -35,6 +35,7 @@ impl provider::Provider for MemoryProvider {
 }
 fn context(root: &Path) -> SecretContext {
     SecretContext {
+        cache_directory: None,
         directory: root.join("profile"),
         user_id: "@alice:example.org".into(),
         homeserver: "https://matrix.example.org/".into(),
@@ -122,7 +123,13 @@ async fn missing_vault_with_logged_out_encrypted_crypto_never_creates_a_new_key(
     use matrix_sdk_crypto::store::CryptoStore;
     store.close().await.unwrap();
     drop(store);
-    assert!(crate::secure_store::has_encrypted_crypto(&ctx.directory).unwrap());
+    assert!(
+        crate::secure_store::has_encrypted_account_data(
+            &ctx.directory,
+            ctx.cache_directory.as_deref()
+        )
+        .unwrap()
+    );
     assert!(!ctx.directory.join("session.json").exists());
     let provider = MemoryProvider::default();
     assert_eq!(inspect(&ctx).unwrap_err(), SecretError::MissingKey);
@@ -336,6 +343,7 @@ fn profile_lock_child() {
         return;
     };
     let ctx = SecretContext {
+        cache_directory: None,
         directory: PathBuf::from(directory),
         user_id: "@alice:example.org".into(),
         homeserver: "https://matrix.example.org".into(),
@@ -379,4 +387,24 @@ fn unlock_inputs_and_errors_are_redacted() {
         format!("{}", SecretError::UnlockFailed),
         "The account could not be unlocked. Check the passphrase and try again."
     );
+}
+
+#[test]
+fn cache_only_encrypted_survivors_never_authorize_a_replacement_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = context(root.path());
+    let cache = root.path().join("separate-cache");
+    std::fs::create_dir_all(cache.join("ode-cache-v1-0123456789abcdef0123456789abcdef")).unwrap();
+    ctx.cache_directory = Some(cache);
+    assert_eq!(
+        unlock_with_provider(
+            ctx.clone(),
+            passphrase("replacement-must-not-be-created"),
+            &MemoryProvider::default()
+        )
+        .unwrap_err(),
+        SecretError::MissingKey
+    );
+    assert!(!ctx.directory.join(VAULT_FILE).exists());
+    assert!(!ctx.directory.join("sqlite/matrix-sdk-crypto.sqlite3").exists());
 }

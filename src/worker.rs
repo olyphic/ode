@@ -2401,13 +2401,14 @@ pub async fn try_create_auth_client(settings: &ApplicationSettings) -> Result<Cl
 
 async fn try_client(settings: &ApplicationSettings, persistent: bool) -> Result<Client, String> {
     let stores = if persistent {
-        let key = settings.unlocked_account().map_err(|error| error.to_string())?.sdk_key();
+        let owner = settings.unlocked_account().map_err(|error| error.to_string())?.clone();
+        let key = owner.sdk_key();
         let paths = crate::secure_store::StorePaths {
             user_id: settings.user_id.clone(),
             sqlite_dir: settings.sqlite_dir.clone(),
             sqlite_cache_dir: settings.sqlite_cache_dir.clone(),
         };
-        Some(crate::secure_store::open(&paths, &key).await?)
+        Some(crate::secure_store::open_with_owner(&paths, &key, owner).await?)
     } else {
         None
     };

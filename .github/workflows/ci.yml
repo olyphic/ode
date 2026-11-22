@@ -88,10 +88,15 @@ jobs:
       run: cargo test --workspace --locked
     - name: Check build without desktop integrations
       run: cargo check --locked --no-default-features --features bundled
-    - name: Test encrypted-store guards
+    - name: Test encrypted stores and preserving cache conversion
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      run: cargo test --manifest-path vendor/matrix-sdk-sqlite/Cargo.toml --lib --features crypto-store,ode-encrypted-store,bundled crypto_guard::tests
+      # Published crate archives omit the two upstream test-vector database directories.
+      run: >-
+        cargo test --manifest-path vendor/matrix-sdk-sqlite/Cargo.toml --lib
+        --features crypto-store,ode-encrypted-store,bundled --locked --
+        --skip crypto_store::tests::test_open_test_vector_store
+        --skip crypto_store::tests::test_open_test_vector_encrypted_store
 
   nix-flake-test:
     name: Flake checks ❄️

@@ -33,6 +33,7 @@ const ARGON_LANES: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretContext {
     pub directory: PathBuf,
+    pub cache_directory: Option<PathBuf>,
     pub user_id: String,
     pub homeserver: String,
 }
@@ -331,8 +332,11 @@ fn check_missing_vault(context: &SecretContext) -> Result<(), SecretError> {
     if regular_file(&session)?.is_some() {
         return Err(SecretError::MissingKey);
     }
-    if crate::secure_store::has_encrypted_crypto(&context.directory)
-        .map_err(|_| SecretError::Storage)?
+    if crate::secure_store::has_encrypted_account_data(
+        &context.directory,
+        context.cache_directory.as_deref(),
+    )
+    .map_err(|_| SecretError::Storage)?
     {
         return Err(SecretError::MissingKey);
     }

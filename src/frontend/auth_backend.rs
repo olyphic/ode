@@ -802,6 +802,7 @@ mod tests {
         settings.unlocked = Some(
             secrets::unlock(
                 SecretContext {
+                    cache_directory: Some(settings.sqlite_cache_dir.clone()),
                     directory: settings.session_json.parent().unwrap().to_owned(),
                     user_id: settings.user_id.to_string(),
                     homeserver: Url::parse(&server.url).unwrap().to_string(),

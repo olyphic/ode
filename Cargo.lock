@@ -3423,12 +3423,19 @@ dependencies = [
 name = "ode-matrix-store"
 version = "0.1.0"
 dependencies = [
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "hkdf 0.13.0",
  "matrix-sdk",
  "matrix-sdk-crypto",
  "matrix-sdk-sqlite",
+ "rusqlite",
+ "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

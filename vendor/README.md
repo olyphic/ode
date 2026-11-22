@@ -174,7 +174,7 @@ of the current timeline hardening work.
 | `ode-skip-failed-uploads` | `tests/terminal-harness/tests/upload_queue.rs`: permanent rejection, retry/cancel, multiple failed heads, and later upload/text ordering across restart. |
 | `ode-upload-progress` | The same terminal target checks real preparing/queued/waiting/sending/completion/failure transitions; `video_uploads.rs` checks thumbnail-plus-original upload behavior. |
 | `ode-memory-retention` | `src/retention_sdk_tests.rs`, controller/terminal history regressions, and `tests/tuwunel/tests/real_server.rs`: held requests, live focused redactions, safe release/compaction and durable reload, explicit-root thread history. |
-| `ode-encrypted-store` | `vendor/matrix-sdk-sqlite/src/crypto_guard.rs` and `src/secure_store.rs`: encrypted reopen, wrong account/key, plaintext rejection, and cryptographic material roundtrips. |
+| `ode-encrypted-store` | `vendor/matrix-sdk-sqlite/src/{crypto_guard.rs,cache_conversion,state_cache_tests.rs}`, `crates/matrix-store` and account/terminal tests: crypto identity, cache conversion/record encryption, wrong account/key, source/WAL preservation, crash recovery, lost-vault protection, relocation, and queued media restoration. |
 
 Patch reproduction is a source-integrity check; it does not replace these runtime
 regressions or prove behavior for every feature combination. In particular, the
@@ -188,7 +188,7 @@ cargo test -p ode-test-driver --locked --bin verify-sdk-patches
 ```
 
 `matrix-sdk-sqlite/` is the published 0.19.1 SQLite backend, with a small
-encrypted-only opening guard. See its [patch notes](matrix-sdk-sqlite/ODE_PATCH.md).
+encrypted-store guards and preserving cache conversion. See its [patch notes](matrix-sdk-sqlite/ODE_PATCH.md).
 Both vendored components retain their upstream licenses and copyright notices.
 
 ## Pinned OpenTUI Rust bindings

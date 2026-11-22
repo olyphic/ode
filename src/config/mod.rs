@@ -889,7 +889,8 @@ impl ApplicationSettings {
         })?;
         let expected = self.secret_context().map_err(OdeError::Custom)?;
         let actual = unlocked.context();
-        if actual.directory != expected.directory ||
+        if actual.cache_directory != expected.cache_directory ||
+            actual.directory != expected.directory ||
             actual.user_id != expected.user_id ||
             actual.homeserver.trim_end_matches('/') != expected.homeserver.trim_end_matches('/')
         {
@@ -902,6 +903,7 @@ impl ApplicationSettings {
 
     pub fn secret_context(&self) -> Result<crate::secrets::SecretContext, String> {
         Ok(crate::secrets::SecretContext {
+            cache_directory: Some(self.sqlite_cache_dir.clone()),
             directory: self
                 .session_json
                 .parent()

@@ -1,8 +1,10 @@
 # Cache privacy: Wave 8A decision record
 
-Status: source audit and proposed contract; **policy selection pending**. No
-storage format, cache contents, account behavior, or installed binary changes in
-8A. Reviewed starting source: `0551116305c302bd803880b5240f3d34a27dbfe9`.
+Status: **8A complete; all three stores selected, 8B implementation under validation.**
+The audit itself changed no storage formats, cache contents, account behavior or
+installed binary. The user authorized the recommended data-preserving policy and
+requested removal of the temporary converter immediately after their retained
+profiles are verified; see [the retirement plan](cache-converter-retirement.md). Reviewed starting source: `0551116305c302bd803880b5240f3d34a27dbfe9`.
 This record uses the pinned local Matrix SDK 0.19.1 sources. It does not inspect
 personal accounts, credentials, caches, or Downloads and makes no new runtime or
 performance-validation claim.
@@ -13,7 +15,7 @@ Prefer **SDK-supported record encryption for state, event and media stores**,
 using account-scoped keys derived from the existing vault. Preserve cached
 history and queued outgoing work during an explicit one-time conversion. Keep
 user exports separate, document exposed metadata, and constrain playback temp
-files to their actual lifetime. This is a proposal, not an enabled setting.
+files to their actual lifetime. This is the selected policy; validation results are recorded in the hardening plan.
 
 | Policy | Benefit | Remaining exposure | Relative implementation work |
 | --- | --- | --- | --- |
@@ -24,9 +26,9 @@ files to their actual lifetime. This is a proposal, not an enabled setting.
 This is not a proposal for full SQLite-page encryption or a claim that the whole
 application data directory becomes encrypted. SQLCipher, a new master-password
 system, live locking, and protection against a compromised running user account
-would be separate scopes. Choose the policy and old-data disposition before 8B.
+would be separate scopes. The chosen old-data disposition preserves existing data; no reset was authorized.
 
-## Current locations and readable surfaces
+## Inventory before Wave 8B
 
 Let `DATA` and `CACHE` mean the effective per-profile `dirs.data` and `dirs.cache`
 roots. They default to the platform `dirs::data_dir()/ode` and
@@ -197,7 +199,7 @@ The additional locked registry sources are `matrix-sdk-store-encryption` 0.19.1
 490) and `matrix-sdk-common` 0.19.1 (`src/deserialized_responses.rs`, decrypted
 variant at 920). These are source observations, not runtime coverage claims.
 
-## Proposed 8B contract and split
+## Wave 8B contract and split
 
 1. **Keys and storage opening.** Add versioned, purpose-separated state/event/media
    keys derived from the same account master using distinct HKDF labels. Keep
@@ -286,5 +288,15 @@ Contract review found no blocking architectural issue; its required corrections
 limits and complete queue/media preservation) are incorporated above. Remaining
 uncertainty is runtime behavior and conversion feasibility, which 8B must prove;
 source review is not a completed encryption implementation.
-8B remains unstarted until the chosen protection boundary and old-data policy
-are confirmed. There is no performance improvement promised by this wave.
+The user selected all three stores with preservation. Implementation now uses
+purpose-separated account keys, strict preflight and a staged generation with
+one authenticated publication point. The manifest is bound to account/version,
+not absolute paths, so intact relocated stores remain usable with the original
+keys. Completed cleanup removes temporary legacy metadata from the manifest.
+The custom-state-value exception in the pinned upstream source is closed by the
+Ode feature's record codec. No private-crypto or credential conversion is added.
+Startup record authentication scans protected payloads one record at a time;
+measure its cost with realistic media rather than assuming encryption is free.
+There is no performance improvement promised by this wave. Final validation and
+platform limitations belong to the Wave 8B results; personal cutover follows
+synthetic validation.

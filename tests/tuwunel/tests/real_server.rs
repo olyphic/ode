@@ -517,7 +517,7 @@ async fn scenario() -> Result<()> {
         .context("historical decrypt after keyed-store reopen before any new sync")?;
     sync(&reopened).await?;
     ensure!(
-        secure_store::has_encrypted_crypto(&profiles.path().join("bob"))
+        secure_store::has_encrypted_account_data(&profiles.path().join("bob"), None)
             .map_err(anyhow::Error::msg)?
     );
     println!(

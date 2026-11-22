@@ -1,4 +1,5 @@
-//! Encrypt only private Matrix crypto data; existing state, event and media caches retain their schema.
+//! Account-owned encrypted Matrix stores with a crash-safe, lossless cache cutover.
+mod caches;
 use std::path::PathBuf;
 
 use matrix_sdk::config::StoreConfig;
@@ -12,6 +13,7 @@ use matrix_sdk_sqlite::{
 };
 
 /// Account identity and SDK database locations, independent of application configuration.
+#[derive(Clone)]
 pub struct StorePaths {
     pub user_id: OwnedUserId,
     pub sqlite_dir: PathBuf,
@@ -19,26 +21,79 @@ pub struct StorePaths {
 }
 
 /// A lost vault must never lead to generating a replacement key over an encrypted SDK store.
-pub fn has_encrypted_crypto(profile_directory: &std::path::Path) -> Result<bool, String> {
-    SqliteCryptoStore::has_encrypted_store(profile_directory.join("sqlite"))
+pub fn has_encrypted_account_data(
+    profile_directory: &std::path::Path,
+    cache_directory: Option<&std::path::Path>,
+) -> Result<bool, String> {
+    let root = profile_directory.join("sqlite");
+    if SqliteCryptoStore::has_encrypted_store(&root)? || caches::protected_root(&root)? {
+        return Ok(true);
+    }
+    cache_directory
+        .map(caches::protected_root)
+        .transpose()
+        .map(|v| v.unwrap_or(false))
 }
 
 /// The wrapping key must already be durably saved in the account's unlocked vault before calling.
 pub async fn open(settings: &StorePaths, key: &[u8; 32]) -> Result<StoreConfig, String> {
-    // Do crypto first: a failed crypto-store guard must not initialize or change the other databases.
-    let crypto =
-        SqliteCryptoStore::open_encrypted(&settings.sqlite_dir, key, &settings.user_id).await?;
-    let (state, events, media) = tokio::try_join!(
-        SqliteStateStore::open(&settings.sqlite_dir, None),
-        SqliteEventCacheStore::open(&settings.sqlite_cache_dir, None),
-        SqliteMediaStore::open(&settings.sqlite_cache_dir, None),
-    )
-    .map_err(|_| "Could not open this account's local Matrix caches.".to_owned())?;
-    Ok(StoreConfig::new(CrossProcessLockConfig::SingleProcess)
-        .crypto_store(crypto)
-        .state_store(state)
-        .event_cache_store(events)
-        .media_store(media))
+    open_inner(settings, key, None).await
+}
+
+/// Keep the account key/profile-lock owner alive even if a caller abandons blocking preparation.
+pub async fn open_with_owner(
+    settings: &StorePaths,
+    key: &[u8; 32],
+    owner: std::sync::Arc<dyn Send + Sync>,
+) -> Result<StoreConfig, String> {
+    open_inner(settings, key, Some(owner)).await
+}
+async fn open_inner(
+    settings: &StorePaths,
+    key: &[u8; 32],
+    owner: Option<std::sync::Arc<dyn Send + Sync>>,
+) -> Result<StoreConfig, String> {
+    let settings = settings.clone();
+    let key = zeroize::Zeroizing::new(*key);
+    // One owned job spans crypto initialization, conversion and all SDK constructors.
+    // Abandoning the awaiter cannot release its profile lock while an issued writer continues.
+    tokio::task::spawn_blocking(move || {
+        let _owner = owner;
+        let runtime = tokio::runtime::Handle::current();
+        caches::opening_checkpoint(&settings, "before_crypto")?;
+        // A failed private-crypto guard must not initialize or change any cache databases.
+        let crypto = runtime.block_on(SqliteCryptoStore::open_encrypted(
+            &settings.sqlite_dir,
+            &key,
+            &settings.user_id,
+        ))?;
+        let prepared = caches::prepare(&settings, &key)?;
+        let (state, events, media) = runtime
+            .block_on(async {
+                tokio::try_join!(
+                    SqliteStateStore::open_with_key(
+                        &prepared.data,
+                        Some(prepared.state_key.as_ref())
+                    ),
+                    SqliteEventCacheStore::open_with_key(
+                        &prepared.cache,
+                        Some(prepared.event_key.as_ref())
+                    ),
+                    SqliteMediaStore::open_with_key(
+                        &prepared.cache,
+                        Some(prepared.media_key.as_ref())
+                    ),
+                )
+            })
+            .map_err(|_| "Could not open this account's encrypted Matrix caches.".to_owned())?;
+        Ok(StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+            .crypto_store(crypto)
+            .state_store(state)
+            .event_cache_store(events)
+            .media_store(media))
+    })
+    .await
+    .map_err(|_| "Could not finish opening this account's encrypted storage.".to_owned())?
 }
 
 #[cfg(test)]
@@ -144,13 +199,13 @@ mod tests {
             .set_custom_value("ode-fixture-private", CANARY.to_vec())
             .await
             .unwrap();
-        assert!(has_encrypted_crypto(profile).unwrap());
+        assert!(has_encrypted_account_data(profile, None).unwrap());
         drop(machine);
         original.close().await.unwrap();
         drop(original);
 
         let reopened = SqliteCryptoStore::open_encrypted(&database, &key, user).await.unwrap();
-        assert!(has_encrypted_crypto(profile).unwrap());
+        assert!(has_encrypted_account_data(profile, None).unwrap());
         let restored_account = reopened.load_account().await.unwrap().unwrap();
         assert_eq!(restored_account.user_id, user);
         assert_eq!(restored_account.device_id, device);
@@ -265,7 +320,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(has_encrypted_crypto(directory.path()).unwrap());
+        assert!(has_encrypted_account_data(directory.path(), None).unwrap());
         let before = std::fs::read(database.join("matrix-sdk-crypto.sqlite3")).unwrap();
         assert!(SqliteCryptoStore::open_encrypted(&database, &[8; 32], user).await.is_err());
         assert_eq!(std::fs::read(database.join("matrix-sdk-crypto.sqlite3")).unwrap(), before);
@@ -292,7 +347,7 @@ mod tests {
         drop(original);
         let before = std::fs::read(database.join("matrix-sdk-crypto.sqlite3")).unwrap();
         assert!(SqliteCryptoStore::open_encrypted(&database, &[7; 32], user).await.is_err());
-        assert!(!has_encrypted_crypto(directory.path()).unwrap());
+        assert!(!has_encrypted_account_data(directory.path(), None).unwrap());
         assert_eq!(std::fs::read(database.join("matrix-sdk-crypto.sqlite3")).unwrap(), before);
         let unchanged = SqliteCryptoStore::open(&database, None).await.unwrap();
         assert_eq!(unchanged.load_account().await.unwrap().unwrap().identity_keys(), identity);
@@ -301,7 +356,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_crypto_configuration_retains_existing_unencrypted_media_cache() {
+    async fn all_store_encryption_preserves_legacy_media_during_cutover() {
         use matrix_sdk::media::store::{IgnoreMediaRetentionPolicy, MediaStore};
         use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
         let directory = tempfile::tempdir().unwrap();
@@ -343,18 +398,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cached.as_deref(), Some(b"existing normalized cache".as_slice()));
-        assert!(has_encrypted_crypto(directory.path()).unwrap());
+        assert!(has_encrypted_account_data(directory.path(), None).unwrap());
         client.media_store().close().await.unwrap();
     }
 
     #[test]
     fn encrypted_store_probe_fails_closed_for_malformed_databases_without_writing() {
         let directory = tempfile::tempdir().unwrap();
-        assert!(!has_encrypted_crypto(directory.path()).unwrap());
+        assert!(!has_encrypted_account_data(directory.path(), None).unwrap());
         std::fs::create_dir(directory.path().join("sqlite")).unwrap();
         let database = directory.path().join("sqlite/matrix-sdk-crypto.sqlite3");
         std::fs::write(&database, b"malformed crypto database").unwrap();
-        assert!(has_encrypted_crypto(directory.path()).is_err());
+        assert!(has_encrypted_account_data(directory.path(), None).is_err());
         assert_eq!(std::fs::read(&database).unwrap(), b"malformed crypto database");
     }
 }
