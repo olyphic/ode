@@ -200,6 +200,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                 image: None,
                 full_image: None,
                 video: None,
+                gallery: Vec::new(),
                 send_queue: None,
             }
         })

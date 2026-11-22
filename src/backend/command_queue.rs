@@ -211,11 +211,11 @@ pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
         Intent::LoadVideoPoster { room, event, video, .. } => {
             BackendEvent::VideoPosterLoaded { room, event, video, result: Err(error) }
         },
-        Intent::LoadImage { room, event, image } => {
-            BackendEvent::ImageLoaded { room, event, image, result: Err(error) }
+        Intent::LoadImage { target, image } => {
+            BackendEvent::ImageLoaded { target, image, result: Err(error) }
         },
-        Intent::LoadFullImage { room, event, image } => {
-            BackendEvent::FullImageLoaded { room, event, image, result: Err(error) }
+        Intent::LoadFullImage { target, image } => {
+            BackendEvent::FullImageLoaded { target, image, result: Err(error) }
         },
         Intent::LoadAvatar { uri } => BackendEvent::AvatarLoaded { uri, result: Err(error) },
         Intent::CheckRecovery => BackendEvent::RecoveryStatus(RecoveryStatus::Unavailable(error)),

@@ -126,7 +126,7 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     if message.id.is_some() && !message.pending {
         actions.push(Action::ReadBy);
     }
-    if message.image.is_some() || message.full_image.is_some() {
+    if message.has_images() {
         actions.push(Action::ViewImage);
     }
     if !message.reactions.is_empty() || !message.reaction_details.is_empty() {

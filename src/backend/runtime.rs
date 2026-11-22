@@ -493,13 +493,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             }
                             Some(Ok(()))
                         },
-                        Intent::LoadImage { room, event, image } => {
-                            if let Err(error) =
-                                media.load(room.clone(), event.clone(), image.clone())
-                            {
+                        Intent::LoadImage { target, image } => {
+                            if let Err(error) = media.load(target.clone(), image.clone()) {
                                 deliver(&proxy, BackendEvent::ImageLoaded {
-                                    room,
-                                    event,
+                                    target,
                                     image,
                                     result: Err(error),
                                 })
@@ -517,13 +514,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             }
                             Some(Ok(()))
                         },
-                        Intent::LoadFullImage { room, event, image } => {
-                            if let Err(error) =
-                                media.load_full(room.clone(), event.clone(), image.clone())
-                            {
+                        Intent::LoadFullImage { target, image } => {
+                            if let Err(error) = media.load_full(target.clone(), image.clone()) {
                                 deliver(&proxy, BackendEvent::FullImageLoaded {
-                                    room,
-                                    event,
+                                    target,
                                     image,
                                     result: Err(error),
                                 })
@@ -1398,6 +1392,7 @@ fn message_item(
         image: super::media::attachment(&message.event),
         full_image: super::media::original_attachment(&message.event),
         video: super::video::attachment(&message.event),
+        gallery: super::media::gallery(&message.event),
         reactions: reaction_details
             .iter()
             .map(|reaction| (reaction.emoji.clone(), reaction.count))
@@ -1415,6 +1410,9 @@ fn message_body(event: &MessageEvent) -> String {
     use matrix_sdk::ruma::events::room::message::MessageType;
     // ode's body() intentionally leaves media names to its HTML renderer. Native widgets need them here.
     let attachment = match event.msgtype() {
+        Some(MessageType::Gallery(content)) if content.body.trim().is_empty() => {
+            Some(format!("[Gallery: {} items]", content.itemtypes.len()))
+        },
         Some(MessageType::Image(content)) => Some(format!("[Image: {}]", content.filename())),
         Some(MessageType::File(content)) => Some(format!("[File: {}]", content.filename())),
         Some(MessageType::Audio(content)) => Some(format!("[Audio: {}]", content.filename())),
@@ -4816,6 +4814,60 @@ mod tests {
         assert!(!item.pending);
         assert_eq!(item.reactions.iter().find(|(emoji, _)| emoji == "👍").unwrap().1, 2);
         assert_eq!(item.reactions.len(), 2);
+    }
+
+    #[test]
+    fn gallery_projection_preserves_order_caption_parent_identity_and_distinct_descriptors() {
+        for caption in ["", "Holiday photos"] {
+            let content = serde_json::from_value(serde_json::json!({
+                "msgtype":"dm.filament.gallery", "body":caption,
+                "itemtypes":[
+                    {"itemtype":"m.image","body":"first.jpg","url":"mxc://example.org/original","info":{
+                        "w":1600,"h":1200,"size":9000,"mimetype":"image/jpeg",
+                        "thumbnail_url":"mxc://example.org/thumbnail","thumbnail_info":{"w":160,"h":120,"size":900,"mimetype":"image/png"}}},
+                    {"itemtype":"m.file","body":"notes.txt","url":"mxc://example.org/notes"},
+                    {"itemtype":"m.image","body":"second.png","url":"mxc://example.org/second"},
+                    {"itemtype":"org.example.unknown","body":"unknown"}
+                ]
+            })).unwrap();
+            let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+            let item = message_item(&message, &mock_room(), &mock_settings());
+            assert_eq!(item.id.as_deref(), Some(MSG1_EVID.as_str()));
+            assert_eq!(
+                item.body,
+                if caption.is_empty() {
+                    "[Gallery: 4 items]"
+                } else {
+                    caption
+                }
+            );
+            assert!(!item.has_attachment, "a gallery is not one downloadable attachment");
+            assert_eq!(item.gallery.iter().map(|item| item.index).collect::<Vec<_>>(), [
+                0, 1, 2, 3
+            ]);
+            assert!(item.gallery[1].label.contains("notes.txt"));
+            assert!(item.gallery[1].image.is_none());
+            assert!(item.gallery[3].label.contains("org.example.unknown"));
+            assert_eq!(item.gallery[0].image.as_ref().unwrap().width, Some(160));
+            assert_eq!(item.gallery[0].full_image.as_ref().unwrap().width, Some(1600));
+            assert_ne!(item.gallery[0].image, item.gallery[2].image);
+            let mut reordered = item.clone();
+            reordered.gallery.swap(0, 2);
+            assert!(!messages_equal(std::slice::from_ref(&item), &[reordered]));
+            let mut redacted = item.clone();
+            redacted.gallery.clear();
+            assert!(!messages_equal(&[item], &[redacted]));
+        }
+    }
+
+    #[test]
+    fn empty_gallery_has_a_visible_fallback() {
+        let content = serde_json::from_value(
+            serde_json::json!({"msgtype":"dm.filament.gallery","body":"","itemtypes":[]}),
+        )
+        .unwrap();
+        let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+        assert_eq!(message_body(&message.event), "[Gallery: 0 items]");
     }
 
     #[test]

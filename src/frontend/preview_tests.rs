@@ -67,7 +67,9 @@ fn loads(
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|intent| {
             match intent {
-                Intent::LoadImage { room, event, image } => Some((room, event, image)),
+                Intent::LoadImage { target: ImageTarget { room, event, .. }, image } => {
+                    Some((room, event, image))
+                },
                 _ => None,
             }
         })
@@ -108,12 +110,15 @@ fn automatic_image_request_is_deduplicated_and_success_really_paints_in_chat() {
     ui.render_timeline(&app);
     assert!(loads(&mut rx).is_empty());
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: "!pictures:example.org".into(),
-        event: "$picture".into(),
+        target: ImageTarget {
+            room: "!pictures:example.org".into(),
+            event: "$picture".into(),
+            item: None,
+        },
         image,
         result: Ok(png()),
     });
-    let key = ("!pictures:example.org".to_owned(), "$picture".to_owned());
+    let key = ImageTarget::new("!pictures:example.org", "$picture");
     let widget = match &ui.previews.borrow().get(&key).unwrap().state {
         PreviewState::Ready(widget) => widget.clone(),
         _ => panic!("successful image did not become ready"),
@@ -144,16 +149,22 @@ fn edited_attachment_reloads_and_an_old_response_cannot_replace_the_new_preview(
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].2, edited);
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: "!pictures:example.org".into(),
-        event: "$picture".into(),
+        target: ImageTarget {
+            room: "!pictures:example.org".into(),
+            event: "$picture".into(),
+            item: None,
+        },
         image: old,
         result: Ok(png()),
     });
-    let key = ("!pictures:example.org".to_owned(), "$picture".to_owned());
+    let key = ImageTarget::new("!pictures:example.org", "$picture");
     assert!(matches!(ui.previews.borrow().get(&key).unwrap().state, PreviewState::Loading));
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: "!pictures:example.org".into(),
-        event: "$picture".into(),
+        target: ImageTarget {
+            room: "!pictures:example.org".into(),
+            event: "$picture".into(),
+            item: None,
+        },
         image: edited.clone(),
         result: Ok(png()),
     });
@@ -168,8 +179,11 @@ fn failed_image_keeps_its_caption_and_native_retry_requests_it_again() {
     show(&ui, &app, image.clone());
     assert_eq!(loads(&mut rx).len(), 1);
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: "!pictures:example.org".into(),
-        event: "$picture".into(),
+        target: ImageTarget {
+            room: "!pictures:example.org".into(),
+            event: "$picture".into(),
+            item: None,
+        },
         image: image.clone(),
         result: Err("Private server diagnostic".into()),
     });
@@ -193,8 +207,11 @@ fn image_cache_retains_loaded_picture_across_room_changes_without_painting_it_in
     assert_eq!(loads(&mut rx).len(), 1);
     ui.select_view(&app, ViewKey { room: "!another:example.org".into(), thread: None });
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: "!pictures:example.org".into(),
-        event: "$picture".into(),
+        target: ImageTarget {
+            room: "!pictures:example.org".into(),
+            event: "$picture".into(),
+            item: None,
+        },
         image: image.clone(),
         result: Ok(png()),
     });
@@ -206,7 +223,7 @@ fn image_cache_retains_loaded_picture_across_room_changes_without_painting_it_in
     assert!(matches!(
         ui.previews
             .borrow()
-            .get(&("!pictures:example.org".into(), "$picture".into()))
+            .get(&ImageTarget::new("!pictures:example.org", "$picture"))
             .unwrap()
             .state,
         PreviewState::Ready(_)

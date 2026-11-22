@@ -83,6 +83,7 @@ enum Dialog {
     Recovery,
     Logout,
     Image,
+    Gallery,
     Video,
     Reaction,
     ReactionInfo,
@@ -97,7 +98,8 @@ impl Dialog {
             Self::Reaction |
             Self::ReactionInfo |
             Self::ReadBy |
-            Self::MessageActions => 50,
+            Self::MessageActions |
+            Self::Gallery => 50,
             _ => 58,
         }
     }
@@ -111,7 +113,8 @@ impl Dialog {
             Self::Verification |
             Self::ReactionInfo |
             Self::ReadBy |
-            Self::MessageActions => (8, 3),
+            Self::MessageActions |
+            Self::Gallery => (8, 3),
             Self::Palette | Self::Reaction => (9, 4),
             Self::Help => (10, 3),
             Self::Image | Self::Video => (8, 3),
@@ -156,7 +159,8 @@ struct Model {
     recovery_owner: Option<u64>,
     logout_busy: bool,
     logout_feedback: Option<String>,
-    image_request: Option<(String, String, media::ImageAttachment)>,
+    image_request: Option<(ImageTarget, media::ImageAttachment)>,
+    gallery_choices: Vec<(ImageTarget, media::ImageAttachment, String)>,
     reaction_target: Option<(ViewKey, String)>,
     reaction_choices: Vec<reactions::Choice>,
     reaction_info: Option<(ViewKey, String, Option<String>)>,
@@ -205,8 +209,8 @@ pub(super) struct ClientUi {
     pub(super) rooms: SidebarList,
     mention_list: Select,
     favorite_button: Text,
-    previews: Rc<RefCell<HashMap<(String, String), PreviewEntry>>>,
-    preview_order: Rc<RefCell<VecDeque<(String, String)>>>,
+    previews: Rc<RefCell<HashMap<ImageTarget, PreviewEntry>>>,
+    preview_order: Rc<RefCell<VecDeque<ImageTarget>>>,
     inline_images: Rc<RefCell<Vec<ImageView>>>,
     avatars: Rc<RefCell<read_receipts_ui::Avatars>>,
     viewer: Rc<RefCell<Option<ImageViewer>>>,
@@ -453,6 +457,7 @@ impl ClientUi {
                 logout_busy: false,
                 logout_feedback: None,
                 image_request: None,
+                gallery_choices: Vec::new(),
                 reaction_target: None,
                 reaction_choices: vec![],
                 reaction_info: None,
@@ -843,7 +848,7 @@ impl ClientUi {
             }
             if matches!(
                 ui.model.borrow().dialog,
-                Some(Dialog::Palette | Dialog::Reaction | Dialog::MessageActions)
+                Some(Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery)
             ) {
                 ui.submit_dialog(cx);
             }
@@ -1039,6 +1044,7 @@ impl ClientUi {
                 m.dialog,
                 Some(
                     Dialog::Image |
+                        Dialog::Gallery |
                         Dialog::Video |
                         Dialog::Reaction |
                         Dialog::ReactionInfo |
@@ -1487,25 +1493,19 @@ impl ClientUi {
                     }
                 }
             },
-            BackendEvent::FullImageLoaded { room, event, image, result } => {
+            BackendEvent::FullImageLoaded { target, image, result } => {
                 let matches = {
                     let m = self.model.borrow();
                     m.dialog == Some(Dialog::Image) &&
-                        m.image_request.as_ref().is_some_and(
-                            |(active_room, active_event, active_image)| {
-                                active_room == &room &&
-                                    active_event == &event &&
-                                    active_image == &image
-                            },
-                        ) &&
-                        m.view.as_ref().is_some_and(|view| view.room == room) &&
+                        m.image_request.as_ref().is_some_and(|(active, descriptor)| {
+                            active == &target && descriptor == &image
+                        }) &&
+                        m.view.as_ref().is_some_and(|view| view.room == target.room) &&
                         m.snapshot
                             .messages
                             .iter()
-                            .find(|message| message.id.as_deref() == Some(&event))
-                            .and_then(|message| {
-                                message.full_image.as_ref().or(message.image.as_ref())
-                            })
+                            .find(|message| message.id.as_deref() == Some(&target.event))
+                            .and_then(|message| message.original_image(target.item))
                             .is_some_and(|current| current == &image)
                 };
                 if !matches {
@@ -1529,8 +1529,8 @@ impl ClientUi {
                     }
                 }
             },
-            BackendEvent::ImageLoaded { room, event, image, result } => {
-                let key = (room.clone(), event.clone());
+            BackendEvent::ImageLoaded { target, image, result } => {
+                let key = target.clone();
                 let current =
                     self.previews.borrow().get(&key).is_some_and(|entry| entry.image == image);
                 if !current {
@@ -1542,17 +1542,17 @@ impl ClientUi {
                             Ok(view) => {
                                 view.focusable(true).mouse_pointer(MousePointer::POINTER);
                                 let image_ui = self.clone();
-                                let image_key = (room.clone(), event.clone());
+                                let image_key = target.clone();
                                 view.on_click(move |cx, _| {
-                                    image_ui.open_message_image(cx, &image_key.0, &image_key.1);
+                                    image_ui.open_target_image(cx, &image_key);
                                     cx.prevent_default();
                                     cx.stop_propagation();
                                 });
                                 let image_ui = self.clone();
-                                let image_key = (room.clone(), event.clone());
+                                let image_key = target.clone();
                                 view.on_key(move |cx, key| {
                                     if key.matches("enter") || key.matches("space") {
-                                        image_ui.open_message_image(cx, &image_key.0, &image_key.1);
+                                        image_ui.open_target_image(cx, &image_key);
                                         cx.prevent_default();
                                         cx.stop_propagation();
                                     }
@@ -1567,7 +1567,13 @@ impl ClientUi {
                 if let Some(entry) = self.previews.borrow_mut().get_mut(&key) {
                     entry.state = state;
                 }
-                if self.model.borrow().view.as_ref().is_some_and(|view| view.room == room) {
+                if self
+                    .model
+                    .borrow()
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.room == target.room)
+                {
                     self.render_timeline(app);
                 }
             },
@@ -1659,6 +1665,7 @@ impl ClientUi {
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
                 }
+                self.reconcile_gallery_media(app);
                 self.render_rooms(app);
                 self.render_header(app);
                 self.update_mentions(app);
@@ -2007,11 +2014,30 @@ impl ClientUi {
         let automatic_images: HashSet<_> = messages
             .iter()
             .rev()
-            .filter(|message| {
-                message.image.is_some() ||
+            .flat_map(|message| {
+                let room = view.as_ref().map(|view| view.room.clone()).unwrap_or_default();
+                let Some(event) = &message.id else {
+                    return Vec::new();
+                };
+                let mut targets = Vec::new();
+                if message.image.is_some() ||
                     message.video.as_ref().is_some_and(|video| video.thumbnail.is_some())
+                {
+                    targets.push(ImageTarget::new(room.clone(), event.clone()));
+                }
+                targets.extend(
+                    message.gallery.iter().take(4).filter(|item| item.image.is_some()).map(
+                        |item| {
+                            ImageTarget {
+                                room: room.clone(),
+                                event: event.clone(),
+                                item: Some(item.index),
+                            }
+                        },
+                    ),
+                );
+                targets
             })
-            .filter_map(|message| message.id.clone())
             .take(12)
             .collect();
         let mut shown = 0;
@@ -2132,8 +2158,48 @@ impl ClientUi {
                     &view.room,
                     event,
                     image,
-                    automatic_images.contains(event),
+                    automatic_images.contains(&ImageTarget::new(view.room.clone(), event.clone())),
                 );
+            }
+            if let (Some(view), Some(event)) = (&view, &message.id) {
+                for item in message.gallery.iter().take(4) {
+                    card.add(&Text::new(app, &item.label).fg(theme.muted).wrap(WrapMode::Word));
+                    if let Some(image) = &item.image {
+                        let target = ImageTarget {
+                            room: view.room.clone(),
+                            event: event.clone(),
+                            item: Some(item.index),
+                        };
+                        self.render_target_image(
+                            app,
+                            &card,
+                            &target,
+                            image,
+                            automatic_images.contains(&target),
+                        );
+                    }
+                }
+                if message.gallery.len() > 4 {
+                    let ui = self.clone();
+                    let (room, event) = (view.room.clone(), event.clone());
+                    let count = message.gallery.iter().filter(|item| item.image.is_some()).count();
+                    if count > 0 {
+                        card.add(&button(app, &format!("View all {count} images"), move |cx| {
+                            ui.open_message_image(cx, &room, &event)
+                        }));
+                    } else {
+                        card.add(
+                            &Text::new(
+                                app,
+                                format!(
+                                    "{} more gallery items · open in another client",
+                                    message.gallery.len() - 4
+                                ),
+                            )
+                            .fg(theme.muted),
+                        );
+                    }
+                }
             }
             if let Some(error) = message.send_queue.as_ref().and_then(|queue| queue.error.as_ref())
             {
@@ -2151,7 +2217,7 @@ impl ClientUi {
                     event,
                     video,
                     automatic_videos.contains(event),
-                    automatic_images.contains(event),
+                    automatic_images.contains(&ImageTarget::new(view.room.clone(), event.clone())),
                     poster_probes.contains(event),
                 );
             }
@@ -2376,8 +2442,13 @@ impl ClientUi {
         text
     }
 
-    fn request_image(&self, app: &App, room: &str, event: &str, image: &media::ImageAttachment) {
-        let key = (room.to_owned(), event.to_owned());
+    fn request_target_image(
+        &self,
+        app: &App,
+        target: &ImageTarget,
+        image: &media::ImageAttachment,
+    ) {
+        let key = target.clone();
         self.preview_order.borrow_mut().retain(|existing| existing != &key);
         self.preview_order.borrow_mut().push_back(key.clone());
         self.previews
@@ -2389,11 +2460,7 @@ impl ClientUi {
                 self.previews.borrow_mut().remove(&oldest);
             }
         }
-        self.emit(app, Intent::LoadImage {
-            room: room.into(),
-            event: event.into(),
-            image: image.clone(),
-        });
+        self.emit(app, Intent::LoadImage { target: target.clone(), image: image.clone() });
     }
 
     fn render_image(
@@ -2405,7 +2472,18 @@ impl ClientUi {
         image: &media::ImageAttachment,
         automatic: bool,
     ) {
-        let key = (room.to_owned(), event.to_owned());
+        self.render_target_image(app, card, &ImageTarget::new(room, event), image, automatic);
+    }
+
+    fn render_target_image(
+        &self,
+        app: &App,
+        card: &View,
+        target: &ImageTarget,
+        image: &media::ImageAttachment,
+        automatic: bool,
+    ) {
+        let key = target.clone();
         let existing = self
             .previews
             .borrow()
@@ -2429,21 +2507,21 @@ impl ClientUi {
                         .fg(app.theme().muted),
                 );
                 let ui = self.clone();
-                let (room, event, image) = (room.to_owned(), event.to_owned(), image.clone());
+                let (target, image) = (target.clone(), image.clone());
                 card.add(&button(app, "Retry image", move |cx| {
-                    ui.request_image(cx, &room, &event, &image);
+                    ui.request_target_image(cx, &target, &image);
                     ui.render_timeline(cx);
                 }));
             },
             None if automatic => {
-                self.request_image(app, room, event, image);
+                self.request_target_image(app, target, image);
                 card.add(&Text::new(app, "Loading image…").fg(app.theme().muted));
             },
             None => {
                 let ui = self.clone();
-                let (room, event, image) = (room.to_owned(), event.to_owned(), image.clone());
+                let (target, image) = (target.clone(), image.clone());
                 card.add(&button(app, "Load image", move |cx| {
-                    ui.request_image(cx, &room, &event, &image);
+                    ui.request_target_image(cx, &target, &image);
                     ui.render_timeline(cx);
                 }));
             },
@@ -3041,10 +3119,9 @@ impl ClientUi {
                 }
                 self.receive_video_poster(app, room, event, video, Ok(None));
             },
-            Intent::LoadFullImage { room, event, image } => {
+            Intent::LoadFullImage { target, image } => {
                 self.receive(app, BackendEvent::FullImageLoaded {
-                    room,
-                    event,
+                    target,
                     image,
                     result: Err("Image needs a Matrix account".into()),
                 });
@@ -3063,10 +3140,9 @@ impl ClientUi {
                 self.render_rooms(app);
                 self.render_header(app);
             },
-            Intent::LoadImage { room, event, image } => {
+            Intent::LoadImage { target, image } => {
                 self.receive(app, BackendEvent::ImageLoaded {
-                    room,
-                    event,
+                    target,
                     image,
                     result: Err("Image needs a Matrix account".into()),
                 });
@@ -3119,6 +3195,7 @@ impl ClientUi {
                         image: None,
                         full_image: None,
                         video: None,
+                        gallery: Vec::new(),
                         send_queue: None,
                     });
                 }
@@ -3193,36 +3270,116 @@ impl ClientUi {
         }
     }
 
+    fn media_message(&self, target: &ImageTarget) -> Option<MessageItem> {
+        let m = self.model.borrow();
+        if m.view.as_ref().is_none_or(|view| view.room != target.room) {
+            return None;
+        }
+        m.snapshot
+            .messages
+            .iter()
+            .find(|message| message.id.as_deref() == Some(&target.event))
+            .cloned()
+    }
+
     fn open_message_image(&self, app: &App, room: &str, event: &str) {
-        let message = {
-            let m = self.model.borrow();
-            if m.view.as_ref().is_none_or(|view| view.room != room) {
-                return;
-            }
-            m.snapshot
-                .messages
-                .iter()
-                .find(|message| message.id.as_deref() == Some(event))
-                .cloned()
-        };
-        let Some(message) = message else {
+        let target = ImageTarget::new(room, event);
+        let Some(message) = self.media_message(&target) else {
             return;
         };
         if message.video.is_some() {
             self.open_message_video(app, room, event);
             return;
         }
-        let Some(image) = message.full_image.or(message.image) else {
+        let choices: Vec<_> = message
+            .gallery
+            .iter()
+            .filter_map(|item| {
+                let image = item.full_image.as_ref().or(item.image.as_ref())?;
+                Some((
+                    ImageTarget { item: Some(item.index), ..target.clone() },
+                    image.clone(),
+                    item.label.clone(),
+                ))
+            })
+            .collect();
+        if choices.len() > 1 {
+            self.model.borrow_mut().gallery_choices = choices;
+            self.open_dialog(app, Dialog::Gallery);
+        } else if let Some((target, _, _)) = choices.first() {
+            self.open_target_image(app, target);
+        } else {
+            self.open_target_image(app, &target);
+        }
+    }
+
+    fn open_target_image(&self, app: &App, target: &ImageTarget) {
+        let Some(message) = self.media_message(target) else {
             return;
         };
+        if target.item.is_none() && message.video.is_some() {
+            self.open_message_video(app, &target.room, &target.event);
+            return;
+        }
+        let Some(image) = message.original_image(target.item).cloned() else {
+            return;
+        };
+        let caption = target
+            .item
+            .and_then(|index| {
+                message
+                    .gallery
+                    .iter()
+                    .find(|item| item.index == index)
+                    .map(|item| item.label.as_str())
+            })
+            .unwrap_or_else(|| message.body.lines().next().unwrap_or("Image"));
         if let Some(viewer) = self.viewer.borrow().as_ref() {
             viewer.reset(app);
-            viewer.set_caption(message.body.lines().next().unwrap_or("Image"));
+            viewer.set_caption(caption);
             viewer.set_status("Loading original image…");
         }
-        self.model.borrow_mut().image_request = Some((room.into(), event.into(), image.clone()));
+        self.model.borrow_mut().image_request = Some((target.clone(), image.clone()));
         self.open_dialog(app, Dialog::Image);
-        self.emit(app, Intent::LoadFullImage { room: room.into(), event: event.into(), image });
+        self.emit(app, Intent::LoadFullImage { target: target.clone(), image });
+    }
+
+    fn reconcile_gallery_media(&self, app: &App) {
+        let stale = {
+            let m = self.model.borrow();
+            let current = |target: &ImageTarget, image: &media::ImageAttachment| {
+                m.view.as_ref().is_some_and(|view| view.room == target.room) &&
+                    m.snapshot
+                        .messages
+                        .iter()
+                        .find(|message| message.id.as_deref() == Some(&target.event))
+                        .and_then(|message| message.original_image(target.item))
+                        .is_some_and(|descriptor| descriptor == image)
+            };
+            m.image_request
+                .as_ref()
+                .is_some_and(|(target, image)| !current(target, image)) ||
+                (m.dialog == Some(Dialog::Gallery) &&
+                    m.gallery_choices
+                        .iter()
+                        .any(|(target, image, _)| !current(target, image)))
+        };
+        if stale {
+            self.close_dialog(app);
+        }
+        let m = self.model.borrow();
+        let room = m.view.as_ref().map(|view| view.room.as_str());
+        self.previews.borrow_mut().retain(|target, entry| {
+            if room != Some(target.room.as_str()) {
+                return true;
+            }
+            m.snapshot
+                .messages
+                .iter()
+                .find(|message| message.id.as_deref() == Some(&target.event))
+                .and_then(|message| message.preview_image(target.item))
+                .is_some_and(|image| image == &entry.image)
+        });
     }
 
     fn open_selected_media(&self, app: &App) {
@@ -3655,6 +3812,9 @@ impl ClientUi {
         if dialog != Dialog::Reaction {
             self.model.borrow_mut().reaction_target = None;
         }
+        if dialog != Dialog::Gallery {
+            self.model.borrow_mut().gallery_choices.clear();
+        }
         if dialog != Dialog::Image {
             self.model.borrow_mut().image_request = None;
             if let Some(viewer) = self.viewer.borrow().as_ref() {
@@ -3704,7 +3864,10 @@ impl ClientUi {
         self.modal_input_row.visible(self.modal_input.is_visible());
         self.upload_browse.visible(dialog == Dialog::Upload);
         self.modal_list
-            .visible(matches!(dialog, Dialog::Palette | Dialog::Reaction | Dialog::MessageActions))
+            .visible(matches!(
+                dialog,
+                Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery
+            ))
             .show_description(dialog == Dialog::Palette);
         self.modal_body.visible(matches!(
             dialog,
@@ -3721,7 +3884,10 @@ impl ClientUi {
         if self.modal_input.is_visible() {
             self.dialog_controls.borrow_mut().push(self.modal_input.as_any());
         }
-        if matches!(dialog, Dialog::Palette | Dialog::Reaction | Dialog::MessageActions) {
+        if matches!(
+            dialog,
+            Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery
+        ) {
             self.dialog_controls.borrow_mut().push(self.modal_list.as_any());
         }
         if !matches!(dialog, Dialog::Recovery | Dialog::Logout | Dialog::Upload) {
@@ -3739,6 +3905,7 @@ impl ClientUi {
             Dialog::Recovery => "Restore encrypted history",
             Dialog::Logout => "Log out?",
             Dialog::Image => "Image",
+            Dialog::Gallery => "Gallery images",
             Dialog::Video => "Video",
             Dialog::Reaction => "React to message",
             Dialog::ReactionInfo => "Who reacted",
@@ -3758,6 +3925,16 @@ impl ClientUi {
             Dialog::ReactionInfo => self.render_reaction_info(app),
             Dialog::ReadBy => self.render_read_by(app),
             Dialog::MessageActions => self.render_message_menu(app),
+            Dialog::Gallery => {
+                let choices = self
+                    .model
+                    .borrow()
+                    .gallery_choices
+                    .iter()
+                    .map(|(_, _, label)| (label.clone(), String::new()))
+                    .collect::<Vec<_>>();
+                self.modal_list.options(choices).select(0);
+            },
             Dialog::Upload => self.open_attachment(app),
             Dialog::Join => {
                 self.modal_input.placeholder("#room:server.org or !room:server.org");
@@ -3785,7 +3962,7 @@ impl ClientUi {
         self.compact_dialog_footer(app, Some(dialog), app.size().0);
         if self.modal_input.is_visible() {
             self.modal_input.focus();
-        } else if dialog == Dialog::MessageActions {
+        } else if matches!(dialog, Dialog::MessageActions | Dialog::Gallery) {
             self.modal_list.focus();
         } else {
             self.modal_body.focusable(true).focus();
@@ -3823,6 +4000,7 @@ impl ClientUi {
             m.dialog = None;
             m.dialog_epoch += 1;
             m.image_request = None;
+            m.gallery_choices.clear();
             m.reaction_target = None;
             m.reaction_info = None;
             if read_modal {
@@ -4135,6 +4313,17 @@ impl ClientUi {
                 };
                 self.close_dialog(app);
                 self.execute_action(app, action);
+            },
+            Some(Dialog::Gallery) => {
+                let selected = self
+                    .model
+                    .borrow()
+                    .gallery_choices
+                    .get(self.modal_list.selected())
+                    .cloned();
+                if let Some((target, _, _)) = selected {
+                    self.open_target_image(app, &target);
+                }
             },
             Some(Dialog::Recovery) => self.submit_recovery(app),
             Some(Dialog::Reaction) => self.submit_reaction(app),
@@ -4686,3 +4875,7 @@ mod chrome_layout_tests;
 #[cfg(test)]
 #[path = "trust_ui_tests.rs"]
 mod trust_ui_tests;
+
+#[cfg(test)]
+#[path = "gallery_tests.rs"]
+mod gallery_tests;

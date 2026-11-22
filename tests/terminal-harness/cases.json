@@ -193,5 +193,10 @@
     "target": "trust_accounts",
     "name": "expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft",
     "platform": "linux-macos"
+  },
+  {
+    "target": "galleries",
+    "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+    "platform": "all"
   }
 ]

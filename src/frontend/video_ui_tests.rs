@@ -382,12 +382,15 @@ fn supplied_video_thumbnail_reuses_the_shared_image_preview_cache_on_rerender() 
     .write_to(&mut png, image::ImageFormat::Png)
     .unwrap();
     ui.receive(&app, BackendEvent::ImageLoaded {
-        room: room.clone(),
-        event: "$video".into(),
+        target: ImageTarget {
+            room: room.clone(),
+            event: "$video".into(),
+            item: None,
+        },
         image: video.thumbnail.unwrap(),
         result: Ok(Arc::new(png.into_inner())),
     });
-    let key = (room, "$video".to_owned());
+    let key = ImageTarget::new(room, "$video");
     let cached_id = match &ui.previews.borrow().get(&key).unwrap().state {
         PreviewState::Ready(picture) => picture.id(),
         _ => panic!("video thumbnail did not enter the shared ready-image cache"),

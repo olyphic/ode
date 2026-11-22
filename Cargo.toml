@@ -28,7 +28,7 @@ serde = "1.0"
 serde_json = "1.0"
 thiserror = "2.0"
 zeroize = "1.9"
-matrix-sdk = { version = "0.19.0", default-features = false, features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs", "ode-skip-failed-uploads", "ode-upload-progress", "ode-owned-refresh", "ode-send-queue-drain", "ode-memory-retention"] }
+matrix-sdk = { version = "0.19.0", default-features = false, features = ["e2e-encryption", "socks", "sqlite", "sso-login", "qrcode", "rustls-aws-lc-rs", "ode-skip-failed-uploads", "ode-upload-progress", "ode-owned-refresh", "ode-send-queue-drain", "ode-memory-retention", "unstable-msc4274"] }
 matrix-sdk-sqlite = { version = "0.19.1", features = ["crypto-store", "state-store", "event-cache-store", "media-store", "ode-encrypted-store"] }
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 windows-native-keyring-store = "1.1"

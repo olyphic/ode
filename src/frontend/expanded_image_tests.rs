@@ -77,12 +77,11 @@ fn show(ui: &ClientUi, app: &App, original: media::ImageAttachment) {
 
 fn ready_inline(ui: &ClientUi, app: &TestApp) -> ImageView {
     ui.receive(app, BackendEvent::ImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: descriptor("thumbnail", 16, 16),
         result: Ok(png(16, 16)),
     });
-    let key = (ROOM.to_owned(), EVENT.to_owned());
+    let key = ImageTarget::new(ROOM, EVENT);
     let picture = match &ui.previews.borrow().get(&key).unwrap().state {
         PreviewState::Ready(picture) => picture.clone(),
         _ => panic!("inline image did not become ready"),
@@ -98,7 +97,9 @@ fn full_requests(
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|intent| {
             match intent {
-                Intent::LoadFullImage { room, event, image } => Some((room, event, image)),
+                Intent::LoadFullImage { target: ImageTarget { room, event, .. }, image } => {
+                    Some((room, event, image))
+                },
                 Intent::Send { .. } => panic!("image interaction must not send the chat draft"),
                 _ => None,
             }
@@ -175,8 +176,7 @@ fn original_large_image_renders_and_native_keys_zoom_pan_fit_and_resize_without_
     ui.open_message_image(&app, ROOM, EVENT);
     assert_eq!(full_requests(&mut rx).len(), 1);
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: descriptor("original", 1600, 1200),
         result: Ok(png(1600, 1200)),
     });
@@ -223,8 +223,7 @@ fn closed_or_replaced_image_requests_ignore_old_full_image_results() {
     assert_eq!(full_requests(&mut rx).len(), 1);
     app.press("escape");
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: old.clone(),
         result: Ok(png(16, 16)),
     });
@@ -237,8 +236,7 @@ fn closed_or_replaced_image_requests_ignore_old_full_image_results() {
     ui.open_message_image(&app, ROOM, EVENT);
     assert_eq!(full_requests(&mut rx), [(ROOM.into(), EVENT.into(), edited.clone())]);
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: old,
         result: Ok(png(16, 16)),
     });
@@ -246,8 +244,7 @@ fn closed_or_replaced_image_requests_ignore_old_full_image_results() {
     assert!(app.render().text().contains("Loading original image"));
     ui.select_view(&app, ViewKey { room: "!other:example.org".into(), thread: None });
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: edited,
         result: Ok(png(16, 16)),
     });
@@ -323,8 +320,7 @@ fn inline_graphics_are_suspended_through_viewer_zoom_pan_and_modal_switch_and_re
     assert_inline_is_not_painted_under_modal(&app, &ui);
     assert_eq!(inline.rect(), before, "suppressing paint must retain the chat's image space");
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: descriptor("original", 1600, 1200),
         result: Ok(png(1600, 1200)),
     });
@@ -341,7 +337,7 @@ fn inline_graphics_are_suspended_through_viewer_zoom_pan_and_modal_switch_and_re
     assert_inline_is_not_painted_under_modal(&app, &ui);
     app.press("escape");
     assert!(inline_pixels(&app.render()) > 0);
-    let key = (ROOM.into(), EVENT.into());
+    let key = ImageTarget::new(ROOM, EVENT);
     assert!(
         matches!(&ui.previews.borrow()[&key].state, PreviewState::Ready(widget) if widget.id() == cached_id)
     );
@@ -390,8 +386,7 @@ fn ready_mouse_viewer() -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedRecei
     ui.open_message_image(&app, ROOM, EVENT);
     assert_eq!(full_requests(&mut rx).len(), 1);
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: descriptor("original", 1600, 1200),
         result: Ok(png(1600, 1200)),
     });
@@ -558,8 +553,7 @@ fn closing_mid_drag_and_reopening_clears_the_old_sgr_gesture() {
     ui.open_message_image(&app, ROOM, EVENT);
     assert_eq!(full_requests(&mut rx).len(), 1);
     ui.receive(&app, BackendEvent::FullImageLoaded {
-        room: ROOM.into(),
-        event: EVENT.into(),
+        target: ImageTarget { room: ROOM.into(), event: EVENT.into(), item: None },
         image: descriptor("original", 1600, 1200),
         result: Ok(png(1600, 1200)),
     });

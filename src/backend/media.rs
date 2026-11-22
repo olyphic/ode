@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::image_cache;
-use super::model::BackendEvent;
+use super::model::{BackendEvent, GalleryItem, ImageTarget};
 use super::publish::{Publisher, deliver};
 use crate::message::MessageEvent;
 
@@ -134,6 +134,52 @@ fn thumbnail_metadata(
         // An original's size is not the thumbnail's size. Unknown thumbnail size is checked after fetch.
         size: thumbnail.and_then(|info| info.size).map(u64::from),
     }
+}
+
+/// Project ordered image items without inventing separate Matrix events.
+/// Other media stays visible as a labeled fallback until it has per-item controls.
+pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
+    use matrix_sdk::ruma::events::room::message::GalleryItemType;
+    let Some(MessageType::Gallery(gallery)) = event.msgtype() else {
+        return Vec::new();
+    };
+    gallery
+        .itemtypes
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let (label, image, full_image) = match item {
+                GalleryItemType::Image(image) => {
+                    (
+                        format!("[Image: {}]", image.filename()),
+                        Some(metadata(image.source.clone(), image.info.as_deref())),
+                        Some(original_metadata(image.source.clone(), image.info.as_deref())),
+                    )
+                },
+                GalleryItemType::Video(video) => {
+                    (format!("[Video: {} · open in another client]", video.filename()), None, None)
+                },
+                GalleryItemType::File(file) => {
+                    (format!("[File: {} · open in another client]", file.filename()), None, None)
+                },
+                GalleryItemType::Audio(audio) => {
+                    (format!("[Audio: {} · open in another client]", audio.filename()), None, None)
+                },
+                item => {
+                    (
+                        format!(
+                            "[Unsupported gallery item: {} · {}]",
+                            item.itemtype(),
+                            item.body()
+                        ),
+                        None,
+                        None,
+                    )
+                },
+            };
+            GalleryItem { index, label, image, full_image }
+        })
+        .collect()
 }
 
 /// Extract image/sticker media from the latest message content, including encrypted sources.
@@ -467,6 +513,7 @@ struct Request {
     kind: LoadKind,
     room: String,
     event: String,
+    item: Option<usize>,
     image: ImageAttachment,
 }
 impl Request {
@@ -474,6 +521,7 @@ impl Request {
         self.kind == other.kind &&
             self.room == other.room &&
             self.event == other.event &&
+            self.item == other.item &&
             self.image == other.image
     }
 }
@@ -622,42 +670,45 @@ impl Service {
             .try_send(Request {
                 room: String::new(),
                 event: uri,
+                item: None,
                 image,
                 kind: LoadKind::Avatar,
             })
             .map_err(|_| "Avatar loading is unavailable.".into())
     }
 
-    pub fn load(&self, room: String, event: String, image: ImageAttachment) -> Result<(), String> {
-        self.enqueue(room, event, image, LoadKind::Preview)
+    pub fn load(&self, target: ImageTarget, image: ImageAttachment) -> Result<(), String> {
+        self.enqueue(target, image, LoadKind::Preview)
     }
 
-    pub fn load_full(
-        &self,
-        room: String,
-        event: String,
-        image: ImageAttachment,
-    ) -> Result<(), String> {
-        self.enqueue(room, event, image, LoadKind::Full)
+    pub fn load_full(&self, target: ImageTarget, image: ImageAttachment) -> Result<(), String> {
+        self.enqueue(target, image, LoadKind::Full)
     }
 
     fn enqueue(
         &self,
-        room: String,
-        event: String,
+        target: ImageTarget,
         image: ImageAttachment,
         kind: LoadKind,
     ) -> Result<(), String> {
-        self.tx.try_send(Request { room, event, image, kind }).map_err(|error| {
-            match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    "Too many image previews are loading. Try again.".into()
-                },
-                mpsc::error::TrySendError::Closed(_) => {
-                    "Image preview loading stopped. Reconnect to try again.".into()
-                },
-            }
-        })
+        self.tx
+            .try_send(Request {
+                room: target.room,
+                event: target.event,
+                item: target.item,
+                image,
+                kind,
+            })
+            .map_err(|error| {
+                match error {
+                    mpsc::error::TrySendError::Full(_) => {
+                        "Too many image previews are loading. Try again.".into()
+                    },
+                    mpsc::error::TrySendError::Closed(_) => {
+                        "Image preview loading stopped. Reconnect to try again.".into()
+                    },
+                }
+            })
     }
 }
 
@@ -665,16 +716,22 @@ async fn publish(proxy: &Publisher, request: Request, result: Loaded) -> bool {
     let event = match request.kind {
         LoadKind::Preview => {
             BackendEvent::ImageLoaded {
-                room: request.room,
-                event: request.event,
+                target: ImageTarget {
+                    room: request.room,
+                    event: request.event,
+                    item: request.item,
+                },
                 image: request.image,
                 result,
             }
         },
         LoadKind::Full => {
             BackendEvent::FullImageLoaded {
-                room: request.room,
-                event: request.event,
+                target: ImageTarget {
+                    room: request.room,
+                    event: request.event,
+                    item: request.item,
+                },
                 image: request.image,
                 result,
             }
@@ -709,6 +766,7 @@ mod tests {
             kind: LoadKind::Preview,
             room: "!room:example.org".into(),
             event: format!("${event}"),
+            item: None,
             image: ImageAttachment {
                 source: MediaSource::Plain("mxc://example.org/image".into()),
                 width: Some(32),
@@ -816,7 +874,7 @@ mod tests {
         assert!(service.load_avatar("mxc://example.org/overflow".into()).is_err());
         assert!(
             service
-                .load("!room:example.org".into(), "$image".into(), descriptor(0).image)
+                .load(ImageTarget::new("!room:example.org", "$image"), descriptor(0).image)
                 .is_ok()
         );
         drop(service);
@@ -930,7 +988,9 @@ mod tests {
         image.width = Some(16);
         image.height = Some(8);
         image.size = None;
-        service.load("!room:example.org".into(), "$image".into(), image).unwrap();
+        service
+            .load(ImageTarget::new("!room:example.org", "$image"), image)
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 app.advance(Duration::ZERO);
@@ -988,6 +1048,40 @@ mod tests {
         assert_eq!(cached, normalized);
         assert_eq!(requests.lock().unwrap().len(), 2, "restart must not fetch the avatar again");
         reopened.media_store().close().await.unwrap();
+    }
+
+    #[test]
+    fn gallery_preserves_encrypted_item_metadata_and_routes_identical_sources_per_ordinal() {
+        use matrix_sdk::ruma::events::room::EncryptedFile;
+        use matrix_sdk_crypto::AttachmentEncryptor;
+        let mut input = Cursor::new(png(16, 16));
+        let mut encryptor = AttachmentEncryptor::new(&mut input);
+        std::io::Read::read_to_end(&mut encryptor, &mut Vec::new()).unwrap();
+        let encrypted = encryptor.finish();
+        let file = EncryptedFile::new(
+            "mxc://example.org/private".into(),
+            encrypted.encryption_info,
+            encrypted.hashes,
+        );
+        let event=MessageEvent::Original(Box::new(serde_json::from_value(serde_json::json!({
+            "type":"m.room.message","room_id":"!room:example.org","event_id":"$album",
+            "sender":"@user:example.org","origin_server_ts":1700000000000u64,
+            "content":{"msgtype":"dm.filament.gallery","body":"","itemtypes":[
+                {"itemtype":"m.image","body":"private.png","file":file,"info":{"w":16,"h":16,"size":100}},
+                {"itemtype":"m.image","body":"repeated.png","file":file,"info":{"w":16,"h":16,"size":100}}
+            ]}
+        })).unwrap()),Default::default());
+        let items = gallery(&event);
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&items[0].image.as_ref().unwrap().source, MediaSource::Encrypted(_)));
+        assert_eq!(items[0].image, items[1].image);
+        let mut first = descriptor(0);
+        first.item = Some(0);
+        first.image = items[0].image.clone().unwrap();
+        let mut second = first.clone();
+        second.item = Some(1);
+        assert!(!first.same(&second), "identical bytes still require both item callbacks");
+        assert!(first.same(&first.clone()));
     }
 
     #[test]

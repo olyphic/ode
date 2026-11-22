@@ -500,11 +500,7 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                 Action::Latest => context.view.is_some(),
                 Action::LoadNewer => context.view.is_some() && context.can_load_newer,
                 Action::Favorite => current_room.is_some(),
-                Action::Image => {
-                    context.selected.is_some_and(|message| {
-                        message.full_image.is_some() || message.image.is_some()
-                    })
-                },
+                Action::Image => context.selected.is_some_and(|message| message.has_images()),
                 Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
                 Action::React => context.selected.is_some_and(|message| message.id.is_some()),
                 Action::MessageActions => {

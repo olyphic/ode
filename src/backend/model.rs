@@ -268,6 +268,28 @@ pub struct ReactionItem {
     pub users: Vec<MemberItem>,
 }
 
+/// A media item within a real Matrix event. Ordinals never replace event identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageTarget {
+    pub room: String,
+    pub event: String,
+    pub item: Option<usize>,
+}
+
+impl ImageTarget {
+    pub fn new(room: impl Into<String>, event: impl Into<String>) -> Self {
+        Self { room: room.into(), event: event.into(), item: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GalleryItem {
+    pub index: usize,
+    pub label: String,
+    pub image: Option<super::media::ImageAttachment>,
+    pub full_image: Option<super::media::ImageAttachment>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageItem {
     pub id: Option<String>,
@@ -285,6 +307,7 @@ pub struct MessageItem {
     pub image: Option<super::media::ImageAttachment>,
     pub full_image: Option<super::media::ImageAttachment>,
     pub video: Option<super::video::VideoAttachment>,
+    pub gallery: Vec<GalleryItem>,
     pub reactions: Vec<(String, usize)>,
     pub reaction_details: Vec<ReactionItem>,
     /// Other members whose latest known public receipt is displayed at this message.
@@ -306,6 +329,29 @@ pub(crate) fn messages_equal(a: &[MessageItem], b: &[MessageItem]) -> bool {
 }
 
 impl MessageItem {
+    pub fn preview_image(&self, item: Option<usize>) -> Option<&super::media::ImageAttachment> {
+        match item {
+            None => self.image.as_ref().or_else(|| self.video.as_ref()?.thumbnail.as_ref()),
+            Some(index) => self.gallery.iter().find(|item| item.index == index)?.image.as_ref(),
+        }
+    }
+
+    pub fn original_image(&self, item: Option<usize>) -> Option<&super::media::ImageAttachment> {
+        match item {
+            None => self.full_image.as_ref().or(self.image.as_ref()),
+            Some(index) => {
+                let item = self.gallery.iter().find(|item| item.index == index)?;
+                item.full_image.as_ref().or(item.image.as_ref())
+            },
+        }
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.full_image.is_some() ||
+            self.image.is_some() ||
+            self.gallery.iter().any(|item| item.image.is_some())
+    }
+
     fn same_content(&self, other: &Self) -> bool {
         // Exhaustive destructuring keeps new message fields in the comparison contract.
         let Self {
@@ -323,6 +369,7 @@ impl MessageItem {
             image,
             full_image,
             video,
+            gallery,
             reactions,
             reaction_details,
             read_markers,
@@ -344,6 +391,7 @@ impl MessageItem {
             image: b_image,
             full_image: b_full_image,
             video: b_video,
+            gallery: b_gallery,
             reactions: b_reactions,
             reaction_details: b_reaction_details,
             read_markers: b_read_markers,
@@ -368,6 +416,7 @@ impl MessageItem {
                 image,
                 full_image,
                 video,
+                gallery,
                 reactions,
                 reaction_details,
                 read_markers,
@@ -377,6 +426,7 @@ impl MessageItem {
                 b_image,
                 b_full_image,
                 b_video,
+                b_gallery,
                 b_reactions,
                 b_reaction_details,
                 b_read_markers,
@@ -516,16 +566,14 @@ pub enum Intent {
         favorite: bool,
     },
     LoadImage {
-        room: String,
-        event: String,
+        target: ImageTarget,
         image: super::media::ImageAttachment,
     },
     LoadAvatar {
         uri: String,
     },
     LoadFullImage {
-        room: String,
-        event: String,
+        target: ImageTarget,
         image: super::media::ImageAttachment,
     },
     View(ViewKey),
@@ -628,14 +676,12 @@ pub enum BackendEvent {
         result: Result<bool, String>,
     },
     FullImageLoaded {
-        room: String,
-        event: String,
+        target: ImageTarget,
         image: super::media::ImageAttachment,
         result: Result<std::sync::Arc<Vec<u8>>, String>,
     },
     ImageLoaded {
-        room: String,
-        event: String,
+        target: ImageTarget,
         image: super::media::ImageAttachment,
         result: Result<std::sync::Arc<Vec<u8>>, String>,
     },
