@@ -188,6 +188,11 @@ pub struct MatrixSnapshot {
     pub requests: Vec<HttpRequest>,
     pub sequence: u64,
     pub history_events_served: usize,
+    /// Distinct configured historical IDs actually included in successful responses.
+    pub history_ids_served: BTreeMap<String, BTreeSet<String>>,
+    /// Raw historical-event deliveries; repeated responses may count the same ID again.
+    pub history_via_messages: usize,
+    pub history_via_context: usize,
     pub timeline_updates_served: usize,
     pub history_requests_started: usize,
     pub history_requests_completed: usize,
@@ -1008,9 +1013,13 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
                 .unwrap_or(50)
                 .clamp(1, 512);
             let end = offset.saturating_add(limit).min(history.len());
+            let served = history[offset..end].to_vec();
             result = json!({"start":start,"end":(end < history.len()).then(||format!("baseline-history-{end}")),
-                "chunk":history[offset..end]});
+                "chunk":served});
             inner.snapshot.history_events_served += end - offset;
+            if let Some(room) = room_id {
+                window::record_history_served(&mut inner, room, &served, false);
+            }
         } else {
             result = json!({"start":"t0","end":"t0","chunk":[]});
         }
@@ -1291,6 +1300,8 @@ mod tests {
         assert_eq!(last["chunk"][0]["event_id"], "$older-2");
         assert!(last["end"].is_null());
         assert_eq!(server.snapshot().history_events_served, 2);
+        assert_eq!(server.snapshot().history_via_messages, 2);
+        assert_eq!(server.snapshot().history_ids_served[room_id].len(), 2);
         assert!(
             server
                 .snapshot()

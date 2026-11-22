@@ -3,6 +3,43 @@ use super::*;
 
 const MAX_ARCHIVE_EVENTS: usize = 8192;
 
+/// Observe IDs from the configured historical corpus, independent of endpoint
+/// and duplicated/overlapping responses. Raw endpoint totals remain separate.
+pub(super) fn record_history_served(
+    inner: &mut Inner,
+    room: &str,
+    events: &[Value],
+    context: bool,
+) {
+    let history: BTreeSet<_> = inner
+        .controls
+        .room_history
+        .get(room)
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event["event_id"].as_str())
+        .collect();
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|event| event["event_id"].as_str())
+        .filter(|id| history.contains(id))
+        .map(ToOwned::to_owned)
+        .collect();
+    if context {
+        inner.snapshot.history_via_context += ids.len();
+    } else {
+        inner.snapshot.history_via_messages += ids.len();
+    }
+    if !ids.is_empty() {
+        inner
+            .snapshot
+            .history_ids_served
+            .entry(room.to_owned())
+            .or_default()
+            .extend(ids);
+    }
+}
+
 pub(super) fn record(inner: &mut Inner, room: &str, events: &[Value]) {
     let archive = inner.controls.timeline_archive.entry(room.to_owned()).or_default();
     for event in events {
@@ -99,6 +136,7 @@ pub(super) fn context(
     let before = limit(query) / 2;
     let begin = focus.saturating_sub(before);
     let end = (focus + 1 + limit(query) - before).min(events.len());
+    record_history_served(inner, room, &events[begin..end], true);
     inner.snapshot.context_events_served += end - begin;
     Some(json!({"event":events[focus],
         "events_before":events[begin..focus].iter().rev().collect::<Vec<_>>(),
@@ -121,6 +159,7 @@ pub(super) fn messages(
     } else {
         (from.saturating_sub(limit(query)), from)
     };
+    record_history_served(inner, room, &events[begin..end], false);
     let chunk: Vec<_> = if forward {
         events[begin..end].iter().collect()
     } else {
@@ -237,6 +276,31 @@ mod tests {
         assert_eq!(forward["chunk"][0]["event_id"], "$8");
         assert_eq!(forward["chunk"][1]["event_id"], "$9");
         assert!(forward["end"].is_null());
+    }
+
+    #[test]
+    fn overlapping_context_and_messages_count_each_configured_history_id_once() {
+        let mut inner = fixture();
+        let room = "!window:example.invalid";
+        let query = BTreeMap::from([("limit".into(), "4".into())]);
+        context(&mut inner, room, "$5", &query).unwrap();
+        context(&mut inner, room, "$5", &query).unwrap();
+        assert_eq!(inner.snapshot.history_via_context, 4);
+        assert_eq!(inner.snapshot.history_ids_served[room].len(), 2);
+        messages(
+            &mut inner,
+            room,
+            &BTreeMap::from([
+                ("from".into(), "window-3".into()),
+                ("dir".into(), "b".into()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(inner.snapshot.history_via_messages, 3);
+        assert_eq!(
+            inner.snapshot.history_ids_served[room],
+            (0..=4).map(|index| format!("${index}")).collect::<BTreeSet<_>>()
+        );
     }
 
     #[test]

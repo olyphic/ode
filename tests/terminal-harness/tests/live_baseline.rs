@@ -3,7 +3,7 @@
 //! The safe JSON measurement file is under the scenario's ODE_TEST_ARTIFACTS directory.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
@@ -280,6 +280,69 @@ fn image_count(server: &MatrixFixture) -> usize {
         .filter(|requests| requests.iter().any(|authorized| *authorized))
         .count()
 }
+
+fn historical_count(server: &MatrixFixture, index: usize) -> usize {
+    server
+        .snapshot()
+        .history_ids_served
+        .get(&room_id(index))
+        .map_or(0, BTreeSet::len)
+}
+
+fn hydrate_profile_history(
+    terminal: &mut Terminal,
+    server: &MatrixFixture,
+    index: usize,
+) -> Result<()> {
+    for attempt in 0..4 {
+        let previous = historical_count(server, index);
+        if attempt > 0 && previous == HISTORY_EVENTS {
+            break;
+        }
+        terminal.send(b"\x0a")?; // Composer focus leaves PageUp on the conversation scroll path.
+        scroll_until(terminal, b"\x1b[5~", "room history control becomes visible", |screen| {
+            (attempt > 0 && historical_count(server, index) == HISTORY_EVENTS) ||
+                screen.contents().contains("Load earlier messages")
+        })?;
+        if attempt > 0 && historical_count(server, index) == HISTORY_EVENTS {
+            break;
+        }
+        terminal.click("Load earlier messages")?;
+        terminal.send(b"\x0a")?;
+        if previous == HISTORY_EVENTS {
+            break;
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while historical_count(server, index) <= previous && Instant::now() < deadline {
+            terminal.pump(Duration::from_millis(50))?;
+            terminal.require(
+                !terminal.text().contains("Could not load history"),
+                "profile history request succeeds",
+            )?;
+        }
+    }
+    let expected: BTreeSet<_> = (0..HISTORY_EVENTS)
+        .map(|event| format!("$live-{index}-true-{event}"))
+        .collect();
+    terminal.require(
+        server.snapshot().history_ids_served.get(&room_id(index)) == Some(&expected),
+        "all eighty distinct older events must be served for this room",
+    )?;
+    terminal.send(b"\x0a")?;
+    scroll_until(terminal, b"\x1b[5~", "the oldest fetched event is actually painted", |screen| {
+        screen
+            .contents()
+            .contains(&format!("Historical room {index:02} event 000"))
+    })?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Jump to latest messages")?;
+    terminal.send(b"\r")?;
+    terminal.wait("the live-return command closes the palette", |screen| {
+        !screen.contents().contains("Command palette")
+    })?;
+    terminal.wait_text(&marker(index))
+}
 fn idle(terminal: &mut Terminal, server: &MatrixFixture, label: &str) -> Result<Value> {
     idle_for(terminal, server, label, IDLE_WINDOW)
 }
@@ -527,6 +590,9 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
                             .any(|authorized| *authorized)
                     })?;
                 }
+                if cycle == 1 {
+                    hydrate_profile_history(&mut terminal, &server, index)?;
+                }
             }
             let diagnostic = if [1, 3, CYCLES].contains(&cycle) {
                 native_memory(&mut terminal)?
@@ -541,7 +607,18 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
             !images || image_count(&server) == ROOMS,
             "every image must actually download",
         )?;
-        variants.push(json!({"variant":name,"cycles":CYCLES,"rooms":ROOMS,"initial_events_per_room":INITIAL_EVENTS,"members_per_room":MEMBERS,"image_sources_requested":image_count(&server),"history_events_served":snapshot.history_events_served,"decoded_fixture_image_pixel_bytes":if images {ROOMS*320*240*4} else {0},"checkpoints":checkpoints}));
+        let unique_history: BTreeMap<_, _> =
+            (0..ROOMS).map(|index| (index, historical_count(&server, index))).collect();
+        terminal.require(
+            unique_history.values().all(|count| *count == HISTORY_EVENTS),
+            "profile serves all 800 distinct historical events",
+        )?;
+        variants.push(json!({"variant":name,"cycles":CYCLES,"rooms":ROOMS,"initial_events_per_room":INITIAL_EVENTS,"members_per_room":MEMBERS,"image_sources_requested":image_count(&server),"history_events_served":snapshot.history_events_served,
+            "unique_history_events_served":unique_history.values().sum::<usize>(),"unique_history_events_by_room":unique_history,
+            "history_event_deliveries_by_endpoint":{"messages":snapshot.history_via_messages,"context":snapshot.history_via_context},
+            "history_rpc_counts":{"messages":snapshot.requests.iter().filter(|request| request.path.ends_with("/messages")&&request.status==200).count(),"context":snapshot.context_requests_started},
+            "history_hydration":"bounded explicit Older actions during each room's first-cycle visit; oldest event painted; Jump to latest resets card limit before leaving",
+            "latest_card_limit":200,"decoded_fixture_image_pixel_bytes":if images {ROOMS*320*240*4} else {0},"checkpoints":checkpoints}));
         terminal.quit_cleanly()?;
     }
     let directory =
@@ -554,7 +631,7 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
     fs::write(
         directory.join("retention-profile.json"),
         serde_json::to_vec_pretty(
-            &json!({"schema":1,"binary":identity,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
+            &json!({"schema":2,"binary":identity,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","Schema2 explicitly hydrates historical content in cycle1; earlier profiles relied on background pagination and recorded deliveries, not a distinct-ID union. Compare warmed cycle3-to6 slopes separately from first-cycle allocation changes.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
         )?,
     )?;
     Ok(())
@@ -660,7 +737,7 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
     )?;
     terminal.click("Load earlier messages")?;
     wait_observed(&mut terminal, "history pagination reaches the fixture", || {
-        server.snapshot().history_events_served > 0
+        historical_count(&server, 0) > 0
     })?;
     scroll_until(&mut terminal, b"\x1b[5~", "older history is actually painted", |screen| {
         screen.contents().contains("Historical room 00")
@@ -706,7 +783,10 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
     )?;
     let metrics = json!({"schema":1,"binary":identity,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"viewport":{"columns":120,"rows":44},
         "workload":{"rooms":ROOMS,"members_per_room":MEMBERS,"initial_events_per_room":INITIAL_EVENTS,"history_events_available_per_room":HISTORY_EVENTS,
-            "history_events_served":snapshot.history_events_served,"image_sources":ROOMS,"image_dimensions":[320,240],"visited_rooms":ROOMS,"room_visits":visits,
+            "history_events_served":snapshot.history_events_served,
+            "unique_history_events_served":snapshot.history_ids_served.values().map(BTreeSet::len).sum::<usize>(),
+            "history_event_deliveries_by_endpoint":{"messages":snapshot.history_via_messages,"context":snapshot.history_via_context},
+            "image_sources":ROOMS,"image_dimensions":[320,240],"visited_rooms":ROOMS,"room_visits":visits,
             "authenticated_image_sources_requested":image_count(&server),"warmup_unchanged_sync_responses":12,"steady_sync_response_delay_ms":SYNC_DELAY.as_millis(),"recovery_sync_response_delay_ms":recovery_delay.as_millis()},
         "scripted_first_signin_ms":cold_start_ms,"restored_startup_including_scripted_passphrase_ms":restored_start_ms,
         "idle_before":before_activity,"activity":{"elapsed_ms":activity_ms,"rss_before_bytes":before_memory.rss_bytes,"rss_after_bytes":after_memory.rss_bytes,
