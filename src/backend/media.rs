@@ -247,7 +247,7 @@ fn encoded_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
 }
 
 /// Validate, orient, resize, and normalize to a small static PNG off the UI thread.
-pub(super) fn thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     normalize(bytes, LoadKind::Preview)
 }
 

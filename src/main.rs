@@ -17,6 +17,7 @@ use tracing_subscriber::{EnvFilter, FmtSubscriber};
 use crate::cli::{Command, Ode};
 use crate::config::LoggingValues;
 
+mod backend;
 mod base;
 mod cli;
 mod config;

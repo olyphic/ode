@@ -1,4 +1,4 @@
-//! Values crossing the Matrix worker / OpenTUI thread boundary.
+//! Renderer-neutral commands, events, and projected values crossing the Matrix worker boundary.
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -3,32 +3,24 @@ mod accounts;
 mod appearance;
 mod attachment;
 mod auth_backend;
-mod backend;
-mod command_queue;
 mod commands;
 mod components;
 mod demo;
 mod dialog;
 mod emoji_completion;
-mod image_cache;
 mod image_viewer;
 mod links;
 mod login;
-mod logout_backend;
-mod media;
+pub(crate) mod media;
 mod mentions;
 mod message_interaction;
 mod message_presentation;
-mod model;
+mod publisher;
 mod reactions;
-mod recovery_backend;
 mod secret_field;
 mod sidebar;
 mod ui;
 mod unread_rooms;
-mod upload_limits;
-mod video;
-mod video_poster;
 mod video_viewer;
 
 use std::cell::Cell;
@@ -37,6 +29,14 @@ use std::rc::Rc;
 
 use opentui::prelude::*;
 
+use crate::backend::{
+    command_queue,
+    logout_backend,
+    model,
+    runtime as backend,
+    upload_limits,
+    video,
+};
 use crate::prelude::{ApplicationSettings, AsyncProgramStore, MatrixId, OwnedServerName};
 
 #[derive(Clone)]
@@ -209,7 +209,7 @@ async fn chat(
 ) -> opentui::Result<ChatOutcome> {
     let app = App::new(appearance::options())?;
     let navigation = bind_navigation(&app);
-    let mut backend = backend::start(store.clone(), settings.clone(), app.proxy());
+    let mut backend = backend::start(store.clone(), settings.clone(), app.proxy().into());
     let ui = ui::ClientUi::build(&app, settings.user_id.as_str(), Some(backend.tx.clone()), false);
     let previous_status = Rc::new(std::cell::RefCell::new(supervisor.status()));
     ui.persistence_status(&app, previous_status.borrow().as_deref(), None);

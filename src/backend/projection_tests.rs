@@ -30,7 +30,7 @@ async fn unchanged_store_has_no_periodic_projection_and_notice_drain_does_not_fe
             observed.fetch_add(1, Ordering::Relaxed);
         }
     });
-    let mut backend = start(store.clone(), crate::tests::mock_settings(), app.proxy());
+    let mut backend = start(store.clone(), crate::tests::mock_settings(), app.proxy().into());
     wait_for(&app, || backend.projection_builds.load(Ordering::Relaxed) == 1).await;
     tokio::time::sleep(Duration::from_millis(650)).await;
     app.advance(Duration::ZERO);
@@ -58,7 +58,7 @@ async fn full_ui_mailbox_retries_the_cached_snapshot_without_rebuilding() {
         }
     });
     let store = Arc::new(crate::store::StateStore::new(crate::tests::mock_store().await));
-    let mut backend = start(store, crate::tests::mock_settings(), proxy);
+    let mut backend = start(store, crate::tests::mock_settings(), proxy.into());
     tokio::time::timeout(Duration::from_secs(5), async {
         while backend.projection_builds.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
@@ -94,7 +94,7 @@ async fn typing_expires_without_another_store_write_or_a_polling_interval() {
             *observed.lock().unwrap() = Some(snapshot.clone());
         }
     });
-    let mut backend = start(store, crate::tests::mock_settings(), app.proxy());
+    let mut backend = start(store, crate::tests::mock_settings(), app.proxy().into());
     backend
         .tx
         .send(Intent::View(ViewKey {

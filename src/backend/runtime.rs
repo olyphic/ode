@@ -1,4 +1,4 @@
-//! Matrix integration for the widget UI. The existing worker remains the single sync/cache owner.
+//! Matrix command runtime and projections, publishing through a renderer-neutral sink.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,11 +17,11 @@ use matrix_sdk::ruma::events::room::message::{AddMentions, ForwardThread, ReplyW
 use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk_crypto::{SasState, format_emojis};
-use opentui::app::{AppProxy, ProxyError};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::model::*;
+use super::publish::{PublishError, Publisher, deliver};
 use crate::base::{ChatStore, VerifyAction};
 use crate::message::{Message, MessageEvent, text_to_message};
 use crate::prelude::{
@@ -183,7 +183,7 @@ impl ProjectionCache {
     }
 }
 
-pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: AppProxy) -> Backend {
+pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Publisher) -> Backend {
     let (tx, mut rx) = super::command_queue::channel();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
@@ -232,9 +232,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                         (snapshot_cached(&locked, view, limit, &mut cache), error, bell)
                     };
                     if bell {
-                        let _ = proxy.post(|cx| {
-                            let _ = cx.session().write(b"\x07");
-                        });
+                        let _ = proxy.bell();
                     }
                     if let Some(error) = error &&
                         !deliver(&proxy, BackendEvent::Notice(error)).await
@@ -250,10 +248,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                     } else {
                         match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
                             Ok(()) => previous = pending.take(),
-                            Err(ProxyError::Closed) => return,
+                            Err(PublishError::Closed) => return,
                             // Retry the already-built value, rather than reconstructing the
                             // room while the UI mailbox is full.
-                            Err(ProxyError::Full) => {
+                            Err(PublishError::Full) => {
                                 retry =
                                     Some(tokio::time::Instant::now() + Duration::from_millis(20))
                             },
@@ -618,7 +616,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
 
 async fn forward_connection(
     mut status: tokio::sync::watch::Receiver<crate::worker::SyncConnectionState>,
-    proxy: AppProxy,
+    proxy: Publisher,
 ) {
     loop {
         let current = match *status.borrow_and_update() {
@@ -642,7 +640,7 @@ async fn execute(
     client: Client,
     store: AsyncProgramStore,
     settings: ApplicationSettings,
-    proxy: AppProxy,
+    proxy: Publisher,
 ) {
     let result = match intent {
         Intent::CheckUploadLimit { owner } => {
@@ -778,17 +776,6 @@ async fn execute(
     };
     if let Err(error) = result {
         deliver(&proxy, BackendEvent::Notice(error)).await;
-    }
-}
-
-/// Command outcomes must survive temporary backpressure: losing Sent would strand a recoverable draft.
-pub(super) async fn deliver(proxy: &AppProxy, event: BackendEvent) -> bool {
-    loop {
-        match proxy.send(event.clone()) {
-            Ok(()) => return true,
-            Err(ProxyError::Closed) => return false,
-            Err(ProxyError::Full) => tokio::time::sleep(Duration::from_millis(20)).await,
-        }
     }
 }
 
@@ -2436,7 +2423,7 @@ mod tests {
             }
         });
         let (status, receiver) = tokio::sync::watch::channel(SyncConnectionState::Connecting);
-        let task = tokio::spawn(forward_connection(receiver, app.proxy()));
+        let task = tokio::spawn(forward_connection(receiver, app.proxy().into()));
         for (next, expected) in [
             (None, ConnectionStatus::Connecting),
             (Some(SyncConnectionState::Connected), ConnectionStatus::Connected),
@@ -4067,7 +4054,7 @@ mod tests {
                 seen.lock().unwrap().push(result.clone());
             }
         });
-        let backend = start(fixture.store.clone(), fixture.settings.clone(), app.proxy());
+        let backend = start(fixture.store.clone(), fixture.settings.clone(), app.proxy().into());
         let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
         for _ in 0..2 {
             backend
@@ -4236,7 +4223,7 @@ mod tests {
                 *seen.lock().unwrap() = snapshot.clone();
             }
         });
-        let mut backend = start(store, mock_settings(), app.proxy());
+        let mut backend = start(store, mock_settings(), app.proxy().into());
         backend.tasks.extend([bridge, server]);
         client
             .sync_once(SyncSettings::default().timeout(Duration::ZERO))
@@ -4673,7 +4660,7 @@ mod tests {
         for _ in 0..opentui::app::PROXY_CAPACITY {
             app.proxy().post(|_| {}).unwrap();
         }
-        let mut backend = start(store, settings, app.proxy());
+        let mut backend = start(store, settings, app.proxy().into());
         let content = serde_json::from_value(serde_json::json!({
             "msgtype":"m.video", "body":"clip.mov", "url":"mxc://example.org/video"
         }))
@@ -4755,6 +4742,7 @@ mod tests {
         for _ in 0..PROXY_CAPACITY {
             proxy.post(|_| {}).unwrap();
         }
+        let proxy = proxy.into();
         let task = tokio::spawn(async move {
             deliver(&proxy, BackendEvent::Sent { nonce: 42, result: Err("retry me".into()) }).await
         });
@@ -4771,7 +4759,7 @@ mod tests {
         let app = opentui::testing::TestApp::new(20, 3);
         let proxy = app.proxy();
         drop(app);
-        assert!(!deliver(&proxy, BackendEvent::Notice("closed".into())).await);
+        assert!(!deliver(&proxy.into(), BackendEvent::Notice("closed".into())).await);
     }
 
     #[tokio::test]

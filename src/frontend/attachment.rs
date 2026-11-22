@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use super::media::{MAX_DOWNLOAD_BYTES, thumbnail};
+use crate::backend::media::{MAX_DOWNLOAD_BYTES, thumbnail};
 
 #[derive(Clone, Debug)]
 pub(super) struct Inspection {

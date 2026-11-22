@@ -3,12 +3,12 @@ use tokio::sync::{mpsc, watch};
 
 use super::model::{BackendEvent, Intent, QueueAction, RecoveryStatus, ViewKey};
 
-pub(super) const CAPACITY: usize = 128;
-pub(super) const BUSY: &str = "Too many requests are pending. Try again in a moment.";
-pub(super) const CLOSED: &str = "The Matrix worker stopped. Restart ode to reconnect.";
+pub(crate) const CAPACITY: usize = 128;
+pub(crate) const BUSY: &str = "Too many requests are pending. Try again in a moment.";
+pub(crate) const CLOSED: &str = "The Matrix worker stopped. Restart ode to reconnect.";
 
 #[derive(Clone)]
-pub(super) struct IntentSender(Sender);
+pub(crate) struct IntentSender(Sender);
 
 #[derive(Clone)]
 enum Sender {
@@ -24,12 +24,12 @@ enum Sender {
 }
 
 #[derive(Debug)]
-pub(super) struct Rejected {
+pub(crate) struct Rejected {
     pub intent: Intent,
     pub reason: &'static str,
 }
 
-pub(super) struct IntentReceiver {
+pub(crate) struct IntentReceiver {
     commands: mpsc::Receiver<Intent>,
     view: watch::Receiver<Option<ViewKey>>,
     focus: watch::Receiver<Option<bool>>,
@@ -39,7 +39,7 @@ pub(super) struct IntentReceiver {
     prefer_read: bool,
 }
 
-pub(super) fn channel() -> (IntentSender, IntentReceiver) {
+pub(crate) fn channel() -> (IntentSender, IntentReceiver) {
     let (commands, receiver) = mpsc::channel(CAPACITY);
     let (view, view_rx) = watch::channel(None);
     let (focus, focus_rx) = watch::channel(None);
@@ -175,7 +175,7 @@ impl IntentReceiver {
 
 /// Rejections use the same completion events as executed commands so pending drafts and controls
 /// become usable again. Callers must never strand state by reducing every error to a notice.
-pub(super) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
+pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
     let error = reason.to_owned();
     match intent {
         Intent::Send { nonce, .. } => BackendEvent::Sent { nonce, result: Err(error) },

@@ -99,7 +99,7 @@ async fn dispatcher_limits_network_tasks_rejects_overload_and_recovers_after_com
     program.application.worker.client = client;
     let settings = program.application.settings.clone();
     let store = Arc::new(crate::store::StateStore::new(program));
-    let app = opentui::testing::TestApp::with_options(100, 30, super::super::appearance::options());
+    let app = opentui::testing::TestApp::new(100, 30);
     let results = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = results.clone();
     app.on_message(move |_, event: &BackendEvent| {
@@ -107,7 +107,7 @@ async fn dispatcher_limits_network_tasks_rejects_overload_and_recovers_after_com
             observed.lock().unwrap().push((*owner, result.clone()));
         }
     });
-    let mut backend = start(store.clone(), settings, app.proxy());
+    let mut backend = start(store.clone(), settings, app.proxy().into());
     for owner in 0..(MAX_COMMAND_TASKS * 2) as u64 {
         backend.tx.send(Intent::CheckUploadLimit { owner }).unwrap();
     }
