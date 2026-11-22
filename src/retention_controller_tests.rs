@@ -724,3 +724,65 @@ fn obsolete_thread_receipt_scopes_leave_the_window_but_complete_current_users_re
     assert_eq!(current.user_receipts[&kept].len(), 100);
     assert!(current.user_receipts.contains_key(&ReceiptThread::Main));
 }
+
+#[tokio::test]
+async fn same_source_reanchor_retries_a_refused_cap_after_old_receiver_drops() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "first",
+            (0..1_000)
+                .map(|index| event(&format!("$large{index}"), index, "large"))
+                .collect(),
+            vec![],
+            true,
+        )
+        .await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$large999"))
+        .await;
+    let (held_cache, _) = fixture
+        .client
+        .event_cache()
+        .room(room_id!("!a:example.org"))
+        .await
+        .unwrap();
+    let (_, held_receiver) = held_cache.subscribe().await.unwrap();
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$large999")).is_some())
+    })
+    .await;
+    store
+        .lock()
+        .await
+        .application
+        .return_to_latest_history(room_id!("!a:example.org").to_owned(), None);
+    let generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+    assert!(
+        fixture.client.event_cache().memory_stats().await.unwrap().room_events > 383,
+        "external old-view receiver should pin the oversized cache"
+    );
+    drop(held_receiver);
+    drop(held_cache);
+    // No further sync/pagination messages arrive. The admitted old receiver's
+    // departure alone must allow the active source to reach its quiescent bound.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.client.event_cache().memory_stats().await.unwrap().room_events > 383 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("raw SDK cache stayed oversized after the transition pin settled");
+    stop.stop();
+    task.await.unwrap();
+}

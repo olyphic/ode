@@ -168,7 +168,19 @@ async fn drive_thread_latest(
             .await;
             needs_projection = false;
         }
-        match stop.idle(receiver.recv()).await {
+        let received = tokio::select! {
+            _ = stop.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_millis(250)), if events.len() > limit.saturating_add(127) => {
+                if cache.compact_live_cache(limit).await? {
+                    let (snapshot, replacement) = cache.subscribe().await?;
+                    receiver = replacement; events = snapshot.into_iter().collect();
+                    needs_projection = true;
+                }
+                continue;
+            }
+            value = receiver.recv() => Some(value),
+        };
+        match received {
             Some(Ok(ThreadEventCacheUpdate::RefreshNeeded)) => {
                 if stop.stopped() {
                     return Ok(());
@@ -267,6 +279,14 @@ async fn drive(
                 }
                 let received = tokio::select! {
                     _ = stop.cancelled() => return Ok(()),
+                    _ = tokio::time::sleep(Duration::from_millis(250)), if events.len() > limit.saturating_add(127) => {
+                        if cache.compact_live_cache(limit).await? {
+                            let (snapshot, replacement) = cache.subscribe().await?;
+                            receiver = replacement; events = snapshot.into_iter().collect();
+                            needs_projection = true;
+                        }
+                        continue;
+                    }
                     value = receiver.recv() => value,
                     value = status.next() => {
                         let Some(value) = value else { return Ok(()); };
