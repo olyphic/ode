@@ -171,14 +171,18 @@ impl ClientUi {
             paint_avatar_badge(app, &marker, &prefix, &labels, false);
             let hovered = Rc::new(Cell::new(false));
             let (view, focus_prefix, focus_labels, hover) =
-                (marker.clone(), prefix.clone(), labels.clone(), hovered.clone());
+                (marker.downgrade_typed(), prefix.clone(), labels.clone(), hovered.clone());
             marker.on_focus(move |cx, _| {
-                paint_avatar_badge(cx, &view, &focus_prefix, &focus_labels, hover.get())
+                if let Some(view) = view.upgrade() {
+                    paint_avatar_badge(cx, &view, &focus_prefix, &focus_labels, hover.get());
+                }
             });
-            let view = marker.clone();
+            let view = marker.downgrade_typed();
             marker.on_hover(move |cx, over| {
                 hovered.set(over);
-                paint_avatar_badge(cx, &view, &prefix, &labels, over);
+                if let Some(view) = view.upgrade() {
+                    paint_avatar_badge(cx, &view, &prefix, &labels, over);
+                }
             });
             components::activate(&marker, {
                 let ui = self.clone();

@@ -120,13 +120,19 @@ pub(super) fn action_label(app: &App, label: &str, role: ActionRole) -> Text {
         .mouse_pointer(MousePointer::POINTER);
     let hover_state = Rc::new(Cell::new(false));
     restyle_action(app, &text, role);
-    let focused = text.clone();
+    let focused = text.downgrade_typed();
     let focused_hover = hover_state.clone();
-    text.on_focus(move |cx, _| paint_action(cx, &focused, role, focused_hover.get()));
-    let hovered = text.clone();
+    text.on_focus(move |cx, _| {
+        if let Some(focused) = focused.upgrade() {
+            paint_action(cx, &focused, role, focused_hover.get());
+        }
+    });
+    let hovered = text.downgrade_typed();
     text.on_hover(move |cx, over| {
         hover_state.set(over);
-        paint_action(cx, &hovered, role, over);
+        if let Some(hovered) = hovered.upgrade() {
+            paint_action(cx, &hovered, role, over);
+        }
     });
     text
 }
@@ -135,19 +141,21 @@ pub(super) fn action_label(app: &App, label: &str, role: ActionRole) -> Text {
 pub(super) fn activate(widget: &impl Widget, action: impl Fn(&mut Cx<'_>) + 'static) {
     let action = Rc::new(action);
     let click = action.clone();
-    let target = widget.as_any();
+    let target = widget.downgrade();
     widget.on_click(move |cx, _| {
-        if target.is_focusable() {
+        if let Some(target) = target.upgrade() &&
+            target.is_focusable()
+        {
             target.focus();
             click(cx);
         }
         cx.prevent_default();
         cx.stop_propagation();
     });
-    let target = widget.as_any();
+    let target = widget.downgrade();
     widget.on_key(move |cx, key| {
         if key.matches("enter") || key.matches("space") {
-            if target.is_focusable() {
+            if target.upgrade().is_some_and(|target| target.is_focusable()) {
                 action(cx);
             }
             cx.prevent_default();
@@ -199,6 +207,24 @@ mod tests {
     use opentui::testing::TestApp;
 
     use super::*;
+
+    #[test]
+    fn detached_action_callbacks_do_not_keep_their_own_text_alive() {
+        let app = TestApp::new(40, 10);
+        let action = action_label(&app, "Dynamic action", ActionRole::Secondary);
+        activate(&action, |_| {});
+        let weak = action.downgrade();
+        app.root().add(&action);
+        action.focus();
+        app.render();
+        action.detach();
+        drop(action);
+        app.render();
+        assert!(
+            weak.upgrade().is_none(),
+            "focus, hover and activation handlers must not own their widget"
+        );
+    }
 
     fn contrast(foreground: Color, background: Color) -> f64 {
         let luminance = |color: Color| {

@@ -55,6 +55,38 @@ fn setup() -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Intent>) 
     app.render();
     (app, ui, rx)
 }
+
+#[test]
+fn repeated_timeline_replacement_releases_detached_message_cards() {
+    let (app, ui, _rx) = setup();
+    for iteration in 0..8 {
+        let old: Vec<_> = ui.message_cards.borrow().values().cloned().collect();
+        assert!(!old.is_empty());
+        show(&ui, &app, vec![message(EVENT, &format!("Updated message {iteration}"))]);
+        app.render();
+        assert!(
+            old.iter().all(|widget| widget.upgrade().is_none()),
+            "old card callbacks retain a removed conversation subtree"
+        );
+    }
+}
+
+#[test]
+fn detached_reaction_chip_does_not_retain_itself_through_focus_styling() {
+    let (app, ui, _rx) = setup();
+    let chip = ui.reaction_chip(&app, &view(), EVENT, &ReactionItem {
+        emoji: "🎉".into(),
+        count: 2,
+        ..Default::default()
+    });
+    let weak = chip.downgrade();
+    ui.timeline.add(&chip);
+    app.render();
+    chip.detach();
+    drop(chip);
+    app.render();
+    assert!(weak.upgrade().is_none());
+}
 fn find(frame: &Capture, text: &str) -> (u16, u16) {
     for y in 0..frame.height {
         for x in 0..frame.width {

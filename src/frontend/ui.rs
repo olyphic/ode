@@ -1922,9 +1922,12 @@ impl ClientUi {
                 } else {
                     Color::TRANSPARENT
                 });
-            let hovered_card = card.clone();
+            let hovered_card = card.downgrade_typed();
             let ui = self.clone();
             card.on_hover(move |cx, hovered| {
+                let Some(hovered_card) = hovered_card.upgrade() else {
+                    return;
+                };
                 hovered_card.border_color(if ui.model.borrow().selected_message == Some(index) {
                     cx.theme().accent
                 } else if hovered_card.is_focused() {
@@ -1935,9 +1938,12 @@ impl ClientUi {
                     Color::TRANSPARENT
                 });
             });
-            let focused_card = card.clone();
+            let focused_card = card.downgrade_typed();
             let ui = self.clone();
             card.on_focus(move |cx, focused| {
+                let Some(focused_card) = focused_card.upgrade() else {
+                    return;
+                };
                 focused_card.border_color(if ui.model.borrow().selected_message == Some(index) {
                     cx.theme().accent
                 } else if focused {
@@ -2129,9 +2135,12 @@ impl ClientUi {
             .selectable(false)
             .focusable(true)
             .mouse_pointer(MousePointer::POINTER);
-        let focused_text = text.clone();
+        let focused_text = text.downgrade_typed();
         let own = reaction.own;
         text.on_focus(move |cx, focused| {
+            let Some(focused_text) = focused_text.upgrade() else {
+                return;
+            };
             focused_text
                 .set_text(if focused {
                     format!("› {label}")

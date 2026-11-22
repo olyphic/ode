@@ -508,6 +508,20 @@ fn change_readers(app: &TestApp, ui: &ClientUi, members: Vec<MemberItem>) {
     app.render();
 }
 
+#[test]
+fn repeated_reader_badge_rebuild_releases_previous_badge_callbacks() {
+    let (app, ui, _rx) = setup(120);
+    for index in 0..8 {
+        let old: Vec<_> = ui.avatars.borrow().badges.values().cloned().collect();
+        assert!(!old.is_empty());
+        change_readers(&app, &ui, vec![member(&format!("Reader {index}"), "reader")]);
+        assert!(
+            old.iter().all(|badge| badge.upgrade().is_none()),
+            "detached avatar badge owns its own hover/focus callback"
+        );
+    }
+}
+
 fn avatar_requests(rx: &mut UnboundedReceiver<Intent>) -> Vec<String> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|intent| {
