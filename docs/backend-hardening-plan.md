@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Wave 5 complete; Wave 6 started; Waves 7–8 remain proposed.** This sequence addresses the
+Status: **Waves 5–6 complete; Waves 7–8 remain proposed.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -839,7 +839,7 @@ owner by design.
 
 ### Wave 6 Responsive account retirement
 
-Status: started on 2026-11-22 from `c64bde2`.
+Status: complete on 2026-11-22; started from `c64bde2`.
 
 Depends on Wave 5 because both touch worker request ownership. First reproduce
 and measure account switching, immediate switch-back, quit, and sign-in-again
@@ -899,6 +899,97 @@ One worktree owns worker/SDK implementation, one owns independent held-request
 regressions, and one reviews the contract and final integrated code. The
 coordinator owns registration, patch reproduction, documentation, host Cargo,
 platform validation, and release. No personal profile or credentials are used.
+
+#### Wave 6 results and review
+
+Reviewed implementation/test source: **`54761216dbc4afbb523d6503d2b604ba31837603`**.
+One lifecycle owner, one independent regression owner, and one contract/integration
+reviewer worked in separate worktrees; the coordinator alone ran host Cargo.
+Production changes are limited to `worker.rs` and the pinned SDK's client module.
+No dependency version, configuration, layout, or shortcut changes were required.
+
+The typed SDK seam interrupts the sync transport rather than dropping an entire
+sync operation. Actual guard retirement also signals background stop immediately
+while an inline command is still settling. Sends, preflight reads, crypto work,
+accepted-response processing, refresh barriers, final credential checkpoints, and
+storage repair retain their previous ownership. Failed logout remains usable.
+
+The [controlled measurement](baselines/2026-11-22-retirement.json) holds the same
+sync response for 1.5 seconds. Worker drain fell from **1,582.012 ms to 10.142 ms**;
+guard drop stayed about 0.03 ms. Profile reopening, including vault unlock/key
+derivation, fell from 2,843.626 ms to 1,275.997 ms. These are individual local
+lifecycle samples, not whole-UI latency guarantees or idle-CPU measurements.
+The regression budget is one second for idle held-sync drain with no other
+issued work; credential repair, writes, member/history reads, and entered crypto
+processing deliberately have no unconditional shutdown deadline.
+
+Review took place before implementation, before slice integration, and again on
+the combined code. It rejected broad GET cancellation because encrypted sends
+share member-loading preflights. Follow-up review added a held inline-logout test
+for immediate background stop and explicit cleanup for the direct SDK fixture.
+Final re-review of `cffa869` reports no unresolved confirmed P1/P2 findings;
+`5476121` adds only the measurement record and historical documentation correction.
+
+Nine independent regressions pass: held raw sync and immediate profile reopening,
+late unauthorized response after retirement, admitted refresh ownership, cancelled
+post-refresh sync retry, actual rotated-token write failure and repair across
+cancelled drains, held authenticated media, media-triggered refresh durability,
+entered sync-response processing, and held inline logout. The original eight
+worker teardown tests also pass, retaining issued send/member/history refresh
+behavior. The first new fixture compile used a private SDK getter; it was fixed
+to assert the committed token through the existing public state store. No SDK
+test-only accessor was introduced.
+
+Validation against the frozen source:
+
+- **836 workspace tests pass**, zero failures, 59 intentionally ignored opt-in
+  cases. The nine new regressions and one ignored timing case are recorded in
+  `target/wave6-retirement-focused-final.log`; the measurement runs are
+  `target/wave6-retirement-{before,after}.log`.
+- Strict workspace Clippy, formatting, debug build, and headless builds both with
+  and without bundled SQLite pass (`target/wave6-{clippy,format,debug-build,headless,headless-bundled}.log`).
+- Both SDK patches reproduce the complete pinned upstream trees byte for byte
+  (`target/wave6-sdk-reproduction.log`). The SDK client patch was regenerated
+  from the checksum-verified 0.19.1 archive; the feature/file inventory is unchanged.
+- Real Tuwunel integration passes in **5.791 seconds**, including fixture cleanup
+  (`target/wave6-tuwunel/`). This also exercises the ordinary SDK sync API.
+- **41/41 macOS terminal scenarios pass**, with exit 0 and no leftover descendants
+  (`target/wave6-terminal/`).
+- **40/40 Linux terminal scenarios pass**, including account/trust, galleries,
+  outgoing receipts, and native playback, with the same clean-exit/descendant
+  checks. Headless/build verification and 36 driver tests pass. Actual Linux
+  version is `5476121`; SHA-256 is
+  `13a10b7ea4e998305ecd7ec1ad63e0578cb586707d69df5c1bf2fd0e72ee2d70`.
+  Evidence: `target/wave6-linux-native-warm-{run.log,host.json,proofs.json,cleanup.json}`.
+  Playback uses a private clocked PulseAudio null sink, not physical audio output.
+
+Linux's passing run used verified warm artifacts. Two earlier cold attempts
+became unresponsive to Docker control and were stopped only through their owned
+containers (bind-source exit 137; native-source exit 143). Neither is counted as
+a completed cold build. The retry's read-only Docker source volume was populated
+from an exact Git archive of `5476121`; all 773 tracked regular files were checked.
+Archive SHA-256:
+`0e96713a6309efc6452baab172ca04a1cd298884fc307e5846800b5b3909bd2a`.
+The successful run retained the two-CPU/six-GiB profile and requested
+`CARGO_BUILD_PIPELINING=false`; no causal fix is established by the warm success.
+The owned containers and temporary source volume are removed; archive/checksums,
+interrupted logs, successful proofs, and existing build caches remain. No Docker
+VM restart or unrelated-container action occurred. Cold local Docker compilation
+responsiveness remains an infrastructure follow-up. Native Windows execution
+remains unavailable while GitHub's billing/spending restriction prevents jobs
+from starting.
+
+The stripped, ThinLTO release passes five focused terminal cases: account
+switch/logout, live permissions, expired-session reauthentication, galleries,
+and outgoing receipts (`target/wave6-release-terminal/`). It reports
+`ode 0.14.0-alpha.1 (5476121)`, occupies **53,218,928 bytes**, and has SHA-256
+`a7ec0514d8393cd4bab9ff7026205ff11f0e15e57c9c3c90ea63d8ddb147757e`.
+It was installed with `install -m 0755 target/release/ode ~/.bin/ode`, and the
+installed checksum matches. Its account switch/logout terminal scenario also
+passes with a clean exit and no leftover descendants
+(`target/wave6-installed-terminal/`). The running personal client was not restarted.
+
+Wave 6 closes here. Wave 7 has not begun.
 
 ### Wave 7 Measured idle-cost tuning
 

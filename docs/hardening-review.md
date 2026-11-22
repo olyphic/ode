@@ -75,6 +75,18 @@ passes, real Tuwunel, and release smoke tests. No additional vendor patch was
 needed. This follow-up was preventative bounding of an inherited path, not proof
 that Wave 3's previously measured memory growth had returned.
 
+## Retirement responsiveness follow-up
+
+Wave 6 resolves ordinary sync long-poll waiting through a typed SDK transport
+cancellation seam, preserving crypto/response processing and refresh ownership.
+The controlled held-sync drain measurement falls from 1,582 ms to 10 ms; vault
+unlock remains a separate cost. Guard retirement stops background work even
+while an issued logout command is pending. Contract and final integration review
+are clear, with nine independent adversarial regressions, 836 workspace passes,
+41 macOS and 40 Linux terminal passes, and real Tuwunel. The
+[Wave 6 record](backend-hardening-plan.md#wave-6-results-and-review) distinguishes
+warm Linux validation from interrupted cold Docker attempts.
+
 ## Other remaining work
 
 The [Wave 5+ execution plan](backend-hardening-plan.md#waves-5-onward) sequences
@@ -85,11 +97,17 @@ these items and defines ownership, acceptance checks, and decision gates.
   Credential Manager and application checks remain unverified. The terminal
   harness also needs Windows process/descendant ownership and cleanup before
   Windows PTY smoke tests can be enabled; it currently fails closed.
-- **Retirement responsiveness:** account switching and shutdown deliberately let
-  issued authenticated requests settle so rotated credentials are not lost.
-  A sync long-poll or longer media request can delay exit or temporarily keep
-  the previous account busy. Faster cancellation must preserve refresh
-  persistence and account-lock ownership.
+- **Intentional retirement waits:** Wave 6 interrupts ordinary sync long-polls,
+  while issued writes, member/history reads, send preflights, entered crypto
+  processing, refresh exchanges, and credential repair retain their ownership.
+  These can still keep an account busy. Any further cancellation seam requires evidence
+  that it preserves durable results and account-lock ownership.
+- **Local Linux build infrastructure:** two cold Docker builds became
+  unresponsive to container control despite bounded resources and serialized
+  compilation. Verified warm-source/binary execution passes all 40 terminal
+  cases. Neither CPU affinity, a native source volume, nor the requested pipeline
+  setting is established as a root-cause fix. Hosted cold/native Windows checks
+  remain blocked separately by billing.
 - **Residual idle CPU:** the last quiet Wave 3 measurement was 0.865% of one core
   after activity, above the 0.75% target. The former 109% feedback loop was fixed.
   This is a tuning follow-up; those measurements have not been repeated after
