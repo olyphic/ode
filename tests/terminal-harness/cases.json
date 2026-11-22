@@ -178,5 +178,10 @@
     "target": "timeline",
     "name": "timeline_reconciles_local_echo_once_in_server_order",
     "platform": "all"
+  },
+  {
+    "target": "history_windows",
+    "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
+    "platform": "all"
   }
 ]
