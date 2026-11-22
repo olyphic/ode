@@ -659,7 +659,8 @@ actually exercised.
 ## Waves 5 onward
 
 Status: **Waves 5–8 implemented; personal cache cutover and converter-free macOS
-rollout verified. Post-removal Docker validation is in progress.** This sequence addresses the
+rollout verified. Post-removal native Tuwunel passes; Linux app/headless pass,
+with runtime still unverified after the bounded compile cap.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -1323,12 +1324,33 @@ recovery/retry/skip/no-reset checks. All five account cases then pass on the sam
 load-related timing explanation remains a hypothesis. Production inputs stayed
 frozen; the harness hash/finalization delta is recorded separately.
 
-Post-removal Linux compilation is still running and has not produced a result.
-A separate Tuwunel recheck failed before the Matrix scenario/server readiness;
-its owned fixture is now confirmed removed. One rerun is deferred until the owned
-Docker workload ends. Do not replace either pending result with the earlier
-pre-retirement Linux40/Tuwunel pass. The macOS implementation and rollout are
-complete; these Docker checks remain explicit follow-up validation.
+Post-removal Linux ARM64 finished as a **partial, capped validation**, not a
+full pass. The same normal attempt built the app/SDK in 38 minutes 05 seconds,
+verified actual `ode 0.14.0-alpha.1 (303be28)` (SHA-256
+`b0772c7a758d7d320340b7a3d62223d9a7145e181f217f2f7fb15cf302efd4e7`),
+and passed the bundled headless check in 29.37 seconds. Its fixed 40-minute cap
+then exited 124 during the separate store-test SDK feature/profile rebuild.
+**Zero store, driver or terminal cases executed**, so post-removal Linux40
+remains unverified. Production inputs stayed at `303be28`; the separately
+reviewed recovery-wait harness and documentation finalization are `bcc432c`,
+with the exact helper hash and path whitelist recorded. All owned Linux and
+prior Tuwunel containers/clients were confirmed absent at 22:28:19 UTC. No Linux
+repeat of that capped build, VM restart, cache clean or unrelated-resource action
+was performed. A separately authorized single 15-minute runtime-only lane is now
+in progress, reusing the built303 app and prebuilt driver with harness-only
+compilation; it does not rebuild the SDK/app/store tests. The Linux16+1 store
+tests remain unverified regardless of its terminal result.
+
+The first post-removal Tuwunel attempt remains recorded as failing before
+readiness/the Matrix scenario, with its owned fixture removed. After Linux's
+bounded run and cleanup finished, **one prebuilt native macOS SDK retry passed
+in 6.632 seconds** against disposable Tuwunel, including driver exit zero,
+private-profile cleanup and zero leftover descendants. Exact retry-fixture
+absence was confirmed at 22:29:25 UTC. No Cargo or rebuild ran for that retry.
+This validates the native SDK scenario; it does not stand in for the unexecuted
+Linux client runtime tests or relabel the earlier pre-retirement Linux40 pass.
+Artifacts and identities are retained under `target/wave8-retirement-linux-*`
+and `target/wave8-retirement-tuwunel-retry*` and in the linked baseline record.
 
 Windows native ACL and directory-durability validation remain unverified;
 Unix directory fsync and writable file sync are implemented. Record encryption

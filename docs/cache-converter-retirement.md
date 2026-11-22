@@ -105,6 +105,18 @@ verification tab was closed; the user's other terminal was preserved.
 
 The initial macOS retirement run's recovery timing failure remains recorded
 alongside the reviewed bounded-paint wait, five passing account reruns and 16
-release checks. Post-removal Linux and a Tuwunel rerun remain pending Docker
-validation, distinct from the earlier 40-case Linux/Tuwunel success. Native
-Windows ACL/directory durability and hosted-CI billing remain limitations.
+release checks. The post-removal native macOS SDK Tuwunel retry passes in
+6.632 seconds after the bounded Linux job ended and its owned cleanup was
+confirmed. Driver exit, private-profile cleanup and exact fixture absence also
+pass; the earlier failed-before-readiness attempt remains recorded.
+
+The Linux `303be28` app/SDK build and headless check pass, but the normal run hit its
+fixed 40-minute cap during the store-test SDK feature/profile rebuild. No store,
+driver or terminal cases executed. Post-removal Linux40 therefore remains
+unverified, distinct from the earlier `92c346f` 40-case success. Actual app version/hash,
+303 production inputs, bcc432c harness finalization, timeout/cleanup and native
+Tuwunel proofs are recorded in the cache-encryption baseline. A separately
+authorized single 15-minute runtime-only follow-up is in progress using the
+built303 binary and prebuilt driver, without an app/SDK/store rebuild. Linux16+1
+store tests remain unverified. No production or installed-binary change was made. Native Windows ACL/directory
+durability and hosted-CI billing remain limitations.

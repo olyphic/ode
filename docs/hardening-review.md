@@ -133,7 +133,14 @@ these items and defines ownership, acceptance checks, and decision gates.
   retained profile was converted and verified after restart with build
   `92c346f`. The temporary converter is removed; replacement `303be28` is installed,
   passes macOS release checks and reopened the existing encrypted profile.
-  Post-removal Docker checks remain in progress. Record encryption leaves documented metadata,
+  The native macOS SDK Tuwunel retry passes with owned cleanup verified.
+  Linux `303be28` app/SDK compilation and headless checking pass, but the normal run
+  hits its fixed 40-minute cap during the separate store-test SDK rebuild before
+  any store, driver or terminal tests execute; post-removal Linux40 remains
+  unverified. A separately authorized single runtime-only follow-up is now in
+  progress without an app/SDK/store rebuild; Linux16+1 store tests remain
+  unverified regardless of its terminal result. The earlier `92c346f` Linux40
+  result is historical. Record encryption leaves documented metadata,
   exports/playback temp files and active memory outside its boundary. The
   [measurements](cache-privacy-policy.md#measured-8b-result-and-operational-cutover)
   expose a modest idle CPU increase and a measured miss of the old 0.75% target;

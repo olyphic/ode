@@ -834,8 +834,7 @@
     }
   ],
   "remaining": [
-    "Post-removalLinux303 pipeline is stillcompiling; notyetpassed",
-    "Post-removalTuwunel rerun afterownedDockerworkloadends; firstattemptdidnotreachMatrixscenario"
+    "Post-removal Linux303 terminal40 runtime-only follow-up is in progress; Linux store16unit+1integration tests remain unverified because the capped normal attempt never executed them."
   ],
   "linux": {
     "revision": "92c346f",
@@ -7415,7 +7414,145 @@
         "exit_code": 0
       }
     },
-    "linux": "Frozen production303pipeline stillcompiling; no post-removalLinux result claimed",
+    "linux": {
+      "status": "partial_timeout_runtime_unverified",
+      "prior_status_at_macos_rollout": "Frozen production303pipeline stillcompiling; no post-removalLinux result claimed",
+      "production_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+      "harness_finalization_revision": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+      "host_and_actual_results": {
+        "source_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "source_dirty_before": false,
+        "started_utc": "2026-11-22T21:47:22.160856+00:00",
+        "image_id": "sha256:ce04a463f5b019568851321f0a70ae389bb8e623af9cf4d97f5d6c7e49e1f829",
+        "expected_version": "ode 0.14.0-alpha.1 (303be28)",
+        "profile": {
+          "build_jobs": 1,
+          "dev_debug_symbols": 0,
+          "test_debug_symbols": 0,
+          "debug_assertions": true,
+          "requested_build_pipelining": false
+        },
+        "audio": "private clocked PulseAudio null sink; no physical output",
+        "limits": {
+          "cpus": 2,
+          "cpuset_cpus": "0,1",
+          "memory": "6g",
+          "memory_swap": "6g"
+        },
+        "expected_linux_cases": 40,
+        "expected_store_tests": "16 unit +1 integration; no legacy converter tests/ignored benchmarks",
+        "source_mount": "read-only root bind /src; source mtimes untouched",
+        "metadata_override": {
+          "VERGEN_GIT_SHA": "303be28",
+          "VERGEN_IDEMPOTENT": "303be28"
+        },
+        "coordination": "Root explicitly authorized host debug/release2-job overlap; no quiet/performance measurements",
+        "personal_profiles_accessed": false,
+        "cache_policy": "No cache clean or mtime changes; one normal run, no uncoordinated repeats",
+        "exit_code": 124,
+        "finished_utc": "2026-11-22T22:27:24.123622+00:00",
+        "source_revision_after": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+        "source_dirty_after": false,
+        "outcome": "partial: 40-minute cap during store-test feature/profile SDK rebuild; exit124, no failure/test pass inferred",
+        "actual_binary_version": "ode 0.14.0-alpha.1 (303be28)",
+        "actual_binary_sha256": "b0772c7a758d7d320340b7a3d62223d9a7145e181f217f2f7fb15cf302efd4e7",
+        "production_source_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "harness_finalization_head": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+        "recovery_helper_sha256": "4b7f7a90548d78b3a5e6c8f8c602ec4b72dfc38cf0cf2b3658a9b2a7041f8e4d",
+        "head_advance_whitelist_verified": true,
+        "head_advance_paths": [
+          "docs/backend-hardening-plan.md",
+          "docs/baselines/2026-11-22-cache-encryption.json",
+          "docs/cache-converter-retirement.md",
+          "docs/cache-privacy-policy.md",
+          "docs/hardening-review.md",
+          "tests/terminal-harness/tests/accounts_storage.rs"
+        ],
+        "production_sdk_dependency_build_inputs_unchanged": true,
+        "app_sdk_build_passed": true,
+        "app_sdk_build_seconds": 2285,
+        "headless_passed": true,
+        "headless_seconds": 29.37,
+        "store_unit_tests_executed": 0,
+        "store_integration_tests_executed": 0,
+        "driver_tests_executed": 0,
+        "terminal_cases_executed": 0,
+        "terminal40_status": "not executed; unverified for303",
+        "all_owned_linux_and_prior_tuwunel_containers_absent": true,
+        "cleanup_completed_utc": "2026-11-22T22:28:19.404462+00:00",
+        "all_owned_administrative_clients_finished": true,
+        "new_attempts_started": 0
+      },
+      "head_policy": {
+        "recorded_utc": "2026-11-22T22:12:16.254757+00:00",
+        "production_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "strict_executable_version": "ode 0.14.0-alpha.1 (303be28)",
+        "authorized_head_advance_paths": [
+          "tests/terminal-harness/tests/accounts_storage.rs",
+          "docs/backend-hardening-plan.md",
+          "docs/cache-converter-retirement.md",
+          "docs/cache-privacy-policy.md",
+          "docs/hardening-review.md",
+          "docs/baselines/2026-11-22-cache-encryption.json"
+        ],
+        "reason": "Root-authorized finalization-only HEAD advance; no app/SDK/manifest/dependency/build changes; executable remains production303.",
+        "enforcement": "Validate complete git diff303 through final HEAD and working tree against whitelist in final proof checker before accepting results.",
+        "recovery_helper_sha256_at_policy": "4b7f7a90548d78b3a5e6c8f8c602ec4b72dfc38cf0cf2b3658a9b2a7041f8e4d",
+        "observed_paths_at_policy": [
+          "tests/terminal-harness/tests/accounts_storage.rs"
+        ],
+        "finalization_verified_utc": "2026-11-22T22:14:59.460721+00:00",
+        "finalization_head": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+        "committed_whitelisted_paths": [
+          "docs/backend-hardening-plan.md",
+          "docs/baselines/2026-11-22-cache-encryption.json",
+          "docs/cache-converter-retirement.md",
+          "docs/cache-privacy-policy.md",
+          "docs/hardening-review.md",
+          "tests/terminal-harness/tests/accounts_storage.rs"
+        ],
+        "working_tree_clean_at_finalization": true,
+        "recovery_helper_sha256_at_finalization": "4b7f7a90548d78b3a5e6c8f8c602ec4b72dfc38cf0cf2b3658a9b2a7041f8e4d",
+        "production_sdk_dependency_build_inputs_unchanged": true
+      },
+      "harness_delta": {
+        "utc": "2026-11-22T21:55:18.953773+00:00",
+        "production_source_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "head_at_observation": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "explicit_root_authorized_changed_paths": [
+          "tests/terminal-harness/tests/accounts_storage.rs"
+        ],
+        "test_file_sha256": "4b7f7a90548d78b3a5e6c8f8c602ec4b72dfc38cf0cf2b3658a9b2a7041f8e4d",
+        "production_sdk_dependency_build_inputs_unchanged": true,
+        "reason": "Replace fixed50ms/immediate recovery masking assertion with bounded wait for actual masking; all masking/transcript/retry/skip guards retained; no test observed at discovery yet."
+      },
+      "cleanup": [
+        {
+          "utc": "2026-11-22T22:28:19.380720+00:00",
+          "operation": "confirm-owned-absence",
+          "filter": "name=^/ode-wave8-retirement-linux-20261122$",
+          "exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "utc": "2026-11-22T22:28:19.404462+00:00",
+          "operation": "confirm-owned-absence",
+          "filter": "id=e1212b7d74c7e3a39e026b4e4b07d83bbb1d9a8dccafa681413b48535b76b2ec",
+          "exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "artifacts_prefix": "target/wave8-retirement-linux-",
+      "disposition": "App/SDK compilation and bundled headless check passed on303. The fixed40-minute cap interrupted a separate store-test SDK feature/profile rebuild before any store, driver or terminal tests executed. Prior92 terminal40 results remain historical; they are not a post-removal pass. No repeat of the capped app/SDK/store build or global Docker action. A separately authorized bounded runtime-only lane is recorded below.",
+      "runtime_only_followup": {
+        "status": "in_progress",
+        "authorization": "Root authorized one runtime-only15-minute Linux lane after the capped normal attempt.",
+        "scope": "Reuse already-built303 app/hashb077 and prebuilt driver; harness-only compilation is allowed because it has no SDK dependency. No app/SDK/store/real-server builds and no retries.",
+        "store_unit_integration": "unverified regardless of terminal outcome"
+      }
+    },
     "tuwunel": {
       "first_attempt": "failedbeforeMatrixscenario/readiness; precisecauseunconfirmed",
       "failed_fixture_cleanup": "confirmedabsent2026-11-22T22:09:48UTC",
@@ -7455,15 +7592,69 @@
           "confirmed_absent": true
         }
       ],
-      "rerun": "deferreduntilownedLinuxDockerworkloadends"
+      "rerun": {
+        "status": "pass",
+        "host": "native macOS SDK client against disposable Tuwunel; not Linux Rust-client runtime coverage",
+        "production_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+        "harness_finalization_revision": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+        "prebuilt_provenance": {
+          "recorded_utc": "2026-11-22T22:23:03.927208+00:00",
+          "production_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
+          "harness_finalization_revision": "bcc432c717b59c5325b6ed71bbff8542171e59aa",
+          "scope": "Prebuilt native driver and SDK scenario supplied by root; no Cargo or rebuild for retry. This is executable identity, not a new compilation claim.",
+          "binaries": [
+            {
+              "path": "target/debug/ode-test-driver",
+              "bytes": 9037744,
+              "sha256": "24856811e918abb523d1be2a22b8cdc8ff38e98c8a736b94381fb0ea8c627b5e"
+            },
+            {
+              "path": "target/debug/deps/real_server-5894d83992b01d24",
+              "bytes": 136450352,
+              "sha256": "eeabdb44bbdfdc9017555ba45f59a9ece9cdfcc7d5223480acce03ee4116430c"
+            }
+          ]
+        },
+        "case": {
+          "target": "real_server",
+          "name": "real_accounts_sync_messages_media_spaces_and_encrypted_store_restart",
+          "passed": true,
+          "failure": null,
+          "process": {
+            "exit_code": 0,
+            "stop": null,
+            "elapsed_ms": 6632,
+            "owned_descendants_cleaned": 0
+          },
+          "artifact_directory": "captures/real_server--real_accounts_sync_messages_media_spaces_and_encrypted_store_restart"
+        },
+        "driver_exit_code": 0,
+        "cleanup": {
+          "recorded_utc": "2026-11-22T22:29:25.168010+00:00",
+          "operation": "confirm-exact-owned-retry-fixture-absence",
+          "fixture_id": "acc0b227b199d9e3a9aeba95ae1912ac543a4730e2a21dcef9788a29ef4f46b3",
+          "exit_code": 0,
+          "stdout": "",
+          "stderr": "",
+          "confirmed_absent": true,
+          "driver_exit_code": 0,
+          "private_profiles_cleanup": "driver successful finish verifies private fixture directory removal"
+        },
+        "server_image": "ghcr.io/matrix-construct/tuwunel:v2.0.0@sha256:3dde1e9b3503c68218f95415ec3ebff522bd945065ba76019d408543540d1730",
+        "artifacts": "target/wave8-retirement-tuwunel-retry",
+        "log": "target/wave8-retirement-tuwunel-retry.log",
+        "scope": "Exactly one retry after Linux timeout and confirmed owned-container/client cleanup; no Cargo/build or personal profile access."
+      }
     },
     "source_revision": "303be2840faadb30350c6617d0df66fb6e6e650c",
-    "macos_rollout": "complete"
+    "macos_rollout": "complete",
+    "background_validation_recorded_utc": "2026-11-22T22:30:58.018664+00:00"
   },
   "platform_limits": [
     "NativeWindowsACL/directorydurabilityunverified",
     "HostedGitHubActionslimitedbyaccountbilling",
-    "Pre-retirement92 idleCPUobservedaboveold0.75percentbudgetin5of6windows; no performancepassclaim"
+    "Pre-retirement92 idleCPUobservedaboveold0.75percentbudgetin5of6windows; no performancepassclaim",
+    "Post-removalLinux303store/driver/terminalruntimeunverifiedafter40minutecompilecap; no old92resultrelabel"
   ],
-  "status": "Personalconversion and converter-freeMacrolloutcomplete; post-removalDockerchecks inprogress"
+  "status": "Cache implementation, personal cutover and converter-free macOS rollout complete; native Tuwunel passes; Linux303 app/headless pass with one bounded runtime-only follow-up pending and store tests unverified."
 }

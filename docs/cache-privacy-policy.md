@@ -335,3 +335,19 @@ windows and centisecond CPU counters limit attribution; ordinary user apps were
 open, including the newly installed personal client. No builds/platform jobs
 overlapped these windows. Keep the observed privacy cost visible rather than
 claiming Wave 7's budget survived unchanged or selecting a more favorable repeat.
+
+
+After converter retirement, `303be28` passed 873 workspace and 295 available SDK
+tests, the macOS release checks and the installed-profile reopen. The initial
+macOS recovery-case failure remains recorded alongside the reviewed bounded
+masking wait and passing reruns. The subsequent native macOS SDK Tuwunel retry
+passes in 6.632 seconds with fixture/private-profile cleanup verified. The
+Linux `303be28` app/SDK build and headless check pass; its single normal run then hits
+the fixed 40-minute cap during the store-test SDK rebuild, before any store,
+driver or terminal cases execute. Post-removal Linux40 remains unverified.
+These results and separate production/harness identities are in the same
+baseline record; earlier `92c346f` Linux success is not a substitute for that missing
+runtime validation. A separately authorized 15-minute runtime-only lane is now
+in progress using the built303 app/prebuilt driver without an app/SDK/store
+rebuild; Linux16+1 store tests remain unverified. No additional privacy-format,
+production or installed-binary change is part of this evidence finalization.
