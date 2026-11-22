@@ -1364,6 +1364,34 @@ Windows native ACL and directory-durability validation remain unverified;
 Unix directory fsync and writable file sync are implemented. Record encryption
 still leaves the documented metadata/export/temp/memory boundaries.
 
+### Remaining validation and maintenance
+
+The converter removal and macOS rollout are complete. Current Linux terminal
+coverage is **40/40 passed**, and the native Tuwunel retry passed; neither is an
+outstanding item. Remaining work is:
+
+- [ ] Run the standalone post-removal Linux store profile: 16 unit tests and
+  one integration test. The previous attempt stopped during SDK compilation,
+  before these tests ran. Optionally rerun the unchanged 36 driver-unit tests
+  on Linux; current macOS results and prior Linux results remain separate.
+- [ ] Run native Windows Credential Manager, workspace/build, headless, ACL and
+  directory-durability validation when a suitable runner is available. Hosted
+  Actions were last limited by account billing; do not treat configured jobs as
+  completed execution.
+- [ ] Implement and validate native Windows process/descendant ownership before
+  enabling Windows PTY tests, as scoped in Windows P2 below.
+- [ ] Optional performance follow-up: investigate the measured idle CPU increase
+  on encrypted-cache build `92c346f` (mean 0.773% of one core; five of six windows
+  above the earlier 0.75% target). Preserve the original measurements and privacy
+  boundary; this is not remaining conversion code or a failed functional test.
+- [ ] Resolve test/build infrastructure follow-ups: Docker-control transience,
+  the missing Vergen watch for `VERGEN_GIT_SHA`, and better bounded sanitized
+  diagnostics for future transient harness failures. See the
+  [debt review](hardening-review.md#other-remaining-work) for the recorded evidence.
+
+Dependency patch maintenance remains ongoing; product feature gaps are listed
+in the separate track below. No one-time conversion cleanup remains.
+
 ### Parallel platform and maintenance lanes
 
 - **Windows P1:** once billing permits hosted execution or a native host is

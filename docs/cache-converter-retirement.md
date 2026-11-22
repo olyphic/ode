@@ -1,7 +1,8 @@
 # Retire the one-time cache converter
 
 Status: **converter removed; replacement release installed and the converted
-profile reopened on macOS. Post-removal Docker checks remain in progress.** The user installed
+profile reopened on macOS. Post-removal Tuwunel and all 40 Linux terminal checks
+passed; standalone Linux unit profiles and native Windows coverage remain open.** The user installed
 `92c346f` with release SHA-256
 `e81a045ef916d11b3b30462cc9a21701fd4b135242b46b3daf09c1bc2857a3fc`.
 Metadata-only inspection found the commit manifest, encrypted generations in

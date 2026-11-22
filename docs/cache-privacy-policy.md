@@ -1,7 +1,8 @@
 # Cache privacy: Wave 8A decision record
 
 Status: **8A/8B implemented, personal cutover verified and converter-free macOS
-release installed/reopened. Post-removal Docker validation remains in progress.**
+release installed/reopened. Post-removal Tuwunel and Linux40 runtime pass;
+standalone Linux unit profiles and native Windows coverage remain open.**
 The audit itself changed no storage formats, cache contents, account behavior or
 installed binary. The user authorized the recommended data-preserving policy and
 requested removal of the temporary converter immediately after their retained
