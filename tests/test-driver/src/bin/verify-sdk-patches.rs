@@ -1,20 +1,14 @@
 //! Reproduce vendored SDK changes from checksum-pinned published crate archives.
 //! This tool never downloads, compiles, or executes crate contents.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use ode_test_driver::vendor::{apply_patch, archive_files, read_bounded, relative, tree};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
-const MAX_TREE: u64 = 128 * 1024 * 1024;
-const MAX_FILE: u64 = 8 * 1024 * 1024;
-const MAX_FILES: usize = 4096;
-type Files = BTreeMap<PathBuf, Vec<u8>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,123 +81,6 @@ fn entry() -> Result<()> {
         names == BTreeSet::from(["matrix-sdk", "matrix-sdk-sqlite"]),
         "Inventory must cover both vendored SDK crates"
     );
-    Ok(())
-}
-
-fn relative(path: &Path) -> Result<()> {
-    ensure!(
-        !path.as_os_str().is_empty() &&
-            path.components().all(|part| matches!(part, Component::Normal(_))) &&
-            !path.as_os_str().to_string_lossy().contains('\\'),
-        "Unsafe relative path"
-    );
-    Ok(())
-}
-
-fn read_bounded(path: &Path) -> Result<Vec<u8>> {
-    ensure!(std::fs::symlink_metadata(path)?.file_type().is_file(), "Expected regular file");
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_FILE, "File exceeds bound");
-    Ok(bytes)
-}
-
-fn archive_files(bytes: &[u8], prefix: &str) -> Result<Files> {
-    let gzip = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(gzip.take(MAX_TREE + 1));
-    let mut files = BTreeMap::new();
-    let mut total = 0u64;
-    for (index, entry) in archive.entries()?.enumerate() {
-        ensure!(index < MAX_FILES, "Too many archive entries");
-        let mut entry = entry?;
-        let full = entry.path()?.into_owned();
-        relative(&full)?;
-        let path = full.strip_prefix(prefix).context("Unexpected crate archive root")?;
-        if entry.header().entry_type().is_dir() {
-            continue;
-        }
-        ensure!(entry.header().entry_type().is_file(), "Unsupported crate archive entry");
-        relative(path)?;
-        ensure!(entry.size() <= MAX_FILE, "Archive member exceeds bound");
-        total = total.checked_add(entry.size()).context("Archive size overflow")?;
-        ensure!(total <= MAX_TREE, "Expanded archive exceeds bound");
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data)?;
-        ensure!(files.insert(path.to_path_buf(), data).is_none(), "Duplicate archive member");
-    }
-    ensure!(!files.is_empty(), "Empty crate archive");
-    Ok(files)
-}
-
-fn tree(root: &Path, exclusions: &BTreeMap<PathBuf, String>) -> Result<Files> {
-    fn visit(root: &Path, path: &Path, files: &mut Files, total: &mut u64) -> Result<()> {
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                visit(root, &entry.path(), files, total)?;
-            } else {
-                ensure!(kind.is_file(), "Unsupported vendored tree entry");
-                let path = entry.path();
-                let data = read_bounded(&path)?;
-                *total += data.len() as u64;
-                ensure!(
-                    files.len() < MAX_FILES && *total <= MAX_TREE,
-                    "Vendored tree exceeds bound"
-                );
-                files.insert(path.strip_prefix(root)?.to_path_buf(), data);
-            }
-        }
-        Ok(())
-    }
-    let mut files = BTreeMap::new();
-    visit(root, root, &mut files, &mut 0)?;
-    for path in exclusions.keys() {
-        files.remove(path);
-    }
-    Ok(files)
-}
-
-fn apply_patch(root: &Path, patch: &Path, check: bool) -> Result<()> {
-    // `git apply` is a builtin and never executes archive code. Empty environment/config and
-    // a fresh non-repository directory avoid user Git settings and repository discovery.
-    let config = root.join(".ode-empty-gitconfig");
-    std::fs::write(&config, b"")?;
-    let mut command = Command::new("git");
-    command.env_clear();
-    for key in ["PATH", "SystemRoot", "WINDIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &config)
-        .env("GIT_CEILING_DIRECTORIES", root)
-        .current_dir(root)
-        .args(["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if check {
-        command.arg("--check");
-    }
-    command.arg(patch);
-    let mut child = command.spawn().context("Could not launch git apply")?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let result = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.success();
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("git apply exceeded deadline");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    std::fs::remove_file(config)?;
-    ensure!(result, "Patch does not apply exactly to published source");
     Ok(())
 }
 

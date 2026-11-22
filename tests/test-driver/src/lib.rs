@@ -6,3 +6,4 @@ pub mod package;
 pub mod process;
 pub mod terminal;
 pub mod tuwunel;
+pub mod vendor;
