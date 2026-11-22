@@ -19,5 +19,15 @@
     "packages/rust/crates/opentui/src/widget/mod.rs",
     "packages/rust/crates/opentui/src/widget/text.rs",
     "packages/rust/crates/opentui/src/widget/view.rs"
-  ]
+  ],
+  "omitted_files": {
+    "packages/rust/crates/opentui/tests/fixtures/markdown/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/crates/opentui/tests/fixtures/split/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/run.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/check-targets.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/core-bench.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/post-reference.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/pty-smoke.py": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/test.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures."
+  }
 }
