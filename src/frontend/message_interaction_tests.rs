@@ -236,6 +236,7 @@ fn a_history_notice_keeps_the_viewport_and_draft_and_allows_an_immediate_retry()
         .map(|index| message(&format!("$retry-{index}"), &format!("Retained message {index}")))
         .collect();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render(); // Measure the new scroll extent before issuing an absolute scroll.
     ui.timeline.scroll_to(0.0, 0.0);
     let (x, y) = find(&app.render(), "Load earlier messages");
     app.click(x, y);

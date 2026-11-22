@@ -62,6 +62,7 @@ fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
 }
 
 fn top(terminal: &mut Terminal, label: &str) -> Result<()> {
+    terminal.send(b"\x0a")?; // PageUp belongs to the conversation, not a rescued room-list focus.
     // Drive actual conversation page actions; Home belongs to text/list editors.
     for _ in 0..64 {
         if terminal.text().contains(label) {
@@ -121,6 +122,7 @@ fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result
             continue;
         }
         terminal.click("Load earlier messages")?;
+        terminal.send(b"\x0a")?; // Keep focus on a stable pane while its history control is replaced.
         let until = Instant::now() + Duration::from_millis(900);
         while Instant::now() < until {
             terminal.pump(Duration::from_millis(50))?;
