@@ -136,19 +136,19 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     // anchor at the durable cache boundary even if startup paginates an extra batch.
     let server = MatrixFixture::start(MatrixOptions {
         rooms: BTreeMap::from([
-            (A.into(), room('A', 899..900)),
-            (B.into(), room('B', 0..8)),
-            (C.into(), room('C', 0..8)),
+            (A.into(), room('A', 499..500)),
+            (B.into(), room('B', 0..208)),
+            (C.into(), room('C', 0..208)),
         ]),
         ..Default::default()
     })?;
     server.set_incremental_sync(true);
-    server.set_room_history(A, (0..899).rev().map(|index| event('A', index)).collect())?;
+    server.set_room_history(A, (0..499).rev().map(|index| event('A', index)).collect())?;
     let mut terminal = Terminal::spawn(&fixture, "bounded-history", &["--login"], 120, 44)?;
     terminal.set_session_timeout(Duration::from_secs(58));
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, &server, &credentials)?;
-    account_flow::wait_text(&mut terminal, &server, &credentials, "Window A 0899")?;
+    account_flow::wait_text(&mut terminal, &server, &credentials, "Window A 0499")?;
     terminal.send(b"\x0a")?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
@@ -161,8 +161,8 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     observed(&mut terminal, "an actual history HTTP request starts before navigation", || {
         server.snapshot().history_requests_started > before_held.history_requests_started
     })?;
-    open_room(&mut terminal, 'B', "Window B 0007")?;
-    let mut live = event('B', 8);
+    open_room(&mut terminal, 'B', "Window B 0207")?;
+    let mut live = event('B', 208);
     live["content"]["body"] = "Other room updates while history loading is held".into();
     server.queue_room_timeline(B, vec![live], false)?;
     terminal.wait_text_for(WAIT, "Other room updates while history loading is held")?;
@@ -170,7 +170,7 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
         server.snapshot().history_requests_completed == before_held.history_requests_completed,
         "another room must receive its update before the held history response is released",
     )?;
-    open_room(&mut terminal, 'C', "Window C 0007")?;
+    open_room(&mut terminal, 'C', "Window C 0207")?;
     gate.release();
     server.set_history_gate(None);
     observed(&mut terminal, "the admitted history response eventually settles", || {
@@ -178,11 +178,11 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     })?;
     terminal.pump(Duration::from_millis(200))?;
     terminal.require(
-        terminal.text().contains("Window C 0007") && !terminal.text().contains("Window A "),
+        terminal.text().contains("Window C 0207") && !terminal.text().contains("Window A "),
         "a stale historical response must not replace the newly selected room",
     )?;
 
-    open_room(&mut terminal, 'A', "Window A 0899")?;
+    open_room(&mut terminal, 'A', "Window A 0499")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     let mut older = BTreeSet::new();
     for _ in 0..3 {
@@ -190,12 +190,12 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
         terminal.click("Load earlier messages")?;
         terminal.wait_text_for(WAIT, "Jump to latest")?;
         older = scan_window(&mut terminal)?;
-        if older.len() > 100 && older.last().is_some_and(|last| *last < 899) {
+        if older.len() > 100 && older.last().is_some_and(|last| *last < 499) {
             break;
         }
     }
     terminal.require(
-        older.len() > 100 && older.last().is_some_and(|last| *last < 899),
+        older.len() > 100 && older.last().is_some_and(|last| *last < 499),
         "Older must reveal a substantial bounded historical window rather than the latest tail",
     )?;
     command(&mut terminal, "Show newer messages")?;
@@ -209,7 +209,7 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
             .require(Instant::now() < until, "Newer must advance the window toward live history")?;
     }
     command(&mut terminal, "Jump to latest messages")?;
-    terminal.wait_text_for(WAIT, "Window A 0899")?;
+    terminal.wait_text_for(WAIT, "Window A 0499")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.require(
         server.snapshot().message_sends.is_empty(),
