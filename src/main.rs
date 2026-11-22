@@ -29,7 +29,7 @@ mod prelude;
 #[cfg(test)]
 mod refresh_ownership_tests;
 mod secrets;
-mod secure_store;
+use ode_matrix_store as secure_store;
 mod session_persistence;
 mod store;
 #[cfg(test)]

@@ -37,11 +37,12 @@ The real-server assertions cover:
   that historical message again **before any new sync**, proving saved room keys suffice without
   server redelivery of to-device keys.
 
-The small library adapter path-includes **the actual `src/secure_store.rs`** and supplies only the
-three configuration fields it reads. Its SDK dependencies inherit the application's workspace
-versions/features and local patches. This tests the production store opener and SDK interaction;
+The scenario depends on **the production `ode-matrix-store` library** and passes its
+`StorePaths` value directly, without source inclusion or shadow application settings.
+Its SDK dependencies inherit the application's workspace versions/features and local
+patches. This tests the production store opener and SDK interaction;
 it does not test the native TUI, account-vault wrapping, OS credentials, OAuth, or federation.
-The application's own store unit tests remain in the application target.
+Store unit tests live alongside the implementation in the library target.
 
 The scenario is ignored by ordinary `cargo test`. For compile-only checks:
 

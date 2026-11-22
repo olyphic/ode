@@ -1,0 +1,19 @@
+[package]
+name = "ode-matrix-store"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+publish = false
+description = "Production encrypted Matrix store boundary shared by ode and integration tests"
+
+[dependencies]
+matrix-sdk = { workspace = true }
+matrix-sdk-sqlite = { workspace = true }
+tokio = { version = "1.24.1", features = ["macros"] }
+
+[dev-dependencies]
+matrix-sdk-crypto = "0.19.0"
+serde_json = { workspace = true }
+tempfile = "3.27"
+tokio = { version = "1.24.1", features = ["macros", "rt-multi-thread"] }

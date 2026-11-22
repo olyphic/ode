@@ -1,19 +1,22 @@
 [package]
-name = "ode-native-credentials"
+name = "ode-credential-store"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
+license = "Apache-2.0"
 publish = false
-description = "Opt-in native tests for ode's production credential-store provider"
+description = "Target-native account key storage shared by ode and native provider tests"
 
 [dependencies]
-getrandom = { workspace = true }
 keyring-core = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+getrandom = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
-zeroize = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { workspace = true }

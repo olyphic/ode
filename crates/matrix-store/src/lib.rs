@@ -1,6 +1,9 @@
 //! Encrypt only private Matrix crypto data; existing state, event and media caches retain their schema.
+use std::path::PathBuf;
+
 use matrix_sdk::config::StoreConfig;
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+use matrix_sdk::ruma::OwnedUserId;
 use matrix_sdk_sqlite::{
     SqliteCryptoStore,
     SqliteEventCacheStore,
@@ -8,7 +11,12 @@ use matrix_sdk_sqlite::{
     SqliteStateStore,
 };
 
-use crate::config::ApplicationSettings;
+/// Account identity and SDK database locations, independent of application configuration.
+pub struct StorePaths {
+    pub user_id: OwnedUserId,
+    pub sqlite_dir: PathBuf,
+    pub sqlite_cache_dir: PathBuf,
+}
 
 /// A lost vault must never lead to generating a replacement key over an encrypted SDK store.
 pub fn has_encrypted_crypto(profile_directory: &std::path::Path) -> Result<bool, String> {
@@ -16,7 +24,7 @@ pub fn has_encrypted_crypto(profile_directory: &std::path::Path) -> Result<bool,
 }
 
 /// The wrapping key must already be durably saved in the account's unlocked vault before calling.
-pub async fn open(settings: &ApplicationSettings, key: &[u8; 32]) -> Result<StoreConfig, String> {
+pub async fn open(settings: &StorePaths, key: &[u8; 32]) -> Result<StoreConfig, String> {
     // Do crypto first: a failed crypto-store guard must not initialize or change the other databases.
     let crypto =
         SqliteCryptoStore::open_encrypted(&settings.sqlite_dir, key, &settings.user_id).await?;
@@ -297,9 +305,11 @@ mod tests {
         use matrix_sdk::media::store::{IgnoreMediaRetentionPolicy, MediaStore};
         use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
         let directory = tempfile::tempdir().unwrap();
-        let mut settings = crate::tests::mock_settings();
-        settings.sqlite_dir = directory.path().join("sqlite");
-        settings.sqlite_cache_dir = directory.path().join("cache");
+        let settings = StorePaths {
+            user_id: user_id!("@cache:example.org").to_owned(),
+            sqlite_dir: directory.path().join("sqlite"),
+            sqlite_cache_dir: directory.path().join("cache"),
+        };
         let request = MediaRequestParameters {
             source: matrix_sdk::ruma::events::room::MediaSource::Plain(
                 "mxc://example.org/existing-avatar".into(),

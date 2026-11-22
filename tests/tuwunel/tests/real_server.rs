@@ -21,8 +21,8 @@ use matrix_sdk::ruma::events::{InitialStateEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, RoomId, RoomVersionId};
 use matrix_sdk::{Client, Room};
-use ode_tuwunel_tests::config::ApplicationSettings;
 use ode_tuwunel_tests::secure_store;
+use ode_tuwunel_tests::secure_store::StorePaths;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -95,11 +95,7 @@ async fn register(url: &str, username: &str, registration_token: &str) -> Result
     bail!("registration did not finish within four UIAA steps")
 }
 
-async fn persistent_client(
-    url: &str,
-    settings: &ApplicationSettings,
-    key: &[u8; 32],
-) -> Result<Client> {
+async fn persistent_client(url: &str, settings: &StorePaths, key: &[u8; 32]) -> Result<Client> {
     let store = secure_store::open(settings, key).await.map_err(anyhow::Error::msg)?;
     Ok(Client::builder()
         .homeserver_url(url)
@@ -116,8 +112,8 @@ async fn sync(client: &Client) -> Result<()> {
     Ok(())
 }
 
-fn settings(root: &Path, name: &str, server: &str) -> Result<ApplicationSettings> {
-    Ok(ApplicationSettings {
+fn settings(root: &Path, name: &str, server: &str) -> Result<StorePaths> {
+    Ok(StorePaths {
         user_id: OwnedUserId::try_from(format!("@{name}:{server}"))?,
         sqlite_dir: root.join(name).join("sqlite"),
         sqlite_cache_dir: root.join(name).join("cache"),
