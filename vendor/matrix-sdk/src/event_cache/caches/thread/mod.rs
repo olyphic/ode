@@ -105,7 +105,8 @@ impl ThreadEventCache {
             return Ok(false);
         }
         let mut state = self.inner.state.write().await?;
-        if state.retention_subscriber_count() != 1
+        if Arc::strong_count(&self.inner) > 2
+            || state.retention_subscriber_count() != 1
             || state.thread_linked_chunk().events().count() <= max_events.saturating_add(127)
         {
             return Ok(false);
