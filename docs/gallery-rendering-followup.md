@@ -1,6 +1,6 @@
 # Receiving Element X galleries
 
-Implemented and validated in the isolated gallery worktree, 2026-11-22.
+Implemented and validated in isolation and after integration, 2026-11-22.
 Sending a gallery remains outside this change.
 
 ## Format and original report
@@ -74,6 +74,11 @@ An unknown item type with a body gets a visible fallback; a malformed known item
 gallery. This change does not introduce a second permissive protocol parser.
 
 ## Validation
+
+The final integrated source `77c8004` passes 800 workspace tests, strict Clippy,
+the no-desktop build, real Tuwunel integration, all 40 macOS terminal cases, and
+all 39 applicable Linux cases. See [the comprehensive review](hardening-review.md) for related
+edit-validation fixes and the final native validation record.
 
 The workspace run passed 786 tests (zero failures, 57 ignored). Six added focused
 regressions cover ordered

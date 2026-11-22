@@ -21,11 +21,32 @@ results do not automatically validate subsequent review fixes or gallery work.
 | Poll closure accepts unauthorized or later end events, changing the effective results cutoff. | Inherited poll aggregation. | Validate creator/moderator authority and select the earliest valid closure, retaining evidence needed for redaction fallback (`674304f`). |
 | Effective history limits and their origins are omitted by configuration inspection. | New Wave 3 settings added after the Wave 1.5 inspection schema. | Include global/profile effective history values and inheritance regression coverage (`42d17f9`). |
 | Reauthentication waits silently when credential repair is still pending. | New Wave 4 transition. | Share observable draining between exit and reauthentication; preserve leases and durability ordering (`5be4c88`). |
-| New relations appended after a full historical corridor can be truncated before projection. | Wave 3 bounded focused history. | Keep navigation anchors bounded while applying a separately bounded relation overlay. In progress. |
-| Generic editing converts media/gallery content into text and discards its attachment metadata. | Inherited media editing, also applicable to newly supported galleries. | Guard unsupported editing in both projected UI capabilities and backend admission. In progress. |
+| New relations appended after a full historical corridor can be truncated before projection. | Wave 3 bounded focused history. | Apply a bounded relation overlay; an atomic SDK snapshot keeps live relations separate from navigation anchors (`f57e79a`, `2c77942`, `3551b64`). |
+| Generic editing converts media/gallery content into text and discards its attachment metadata. | Inherited media editing, also applicable to newly supported galleries. | Guard unsupported editing in both projected UI capabilities and backend admission, including effective content changed under a stale edit draft (`a79e2f9`, `b20c468`). |
 
-Focused and integrated validation for these changes will be recorded after
-integration. Review has not found additional actionable defects in notification
+All listed corrective changes are implemented. The integrated workspace run
+passed **800 tests**, with zero failures and 57 intentionally ignored opt-in
+scenarios. Strict workspace Clippy, the no-desktop build, fresh debug build,
+both complete SDK patch reproductions, and the pinned OpenTUI sparse-tree
+reproduction pass. Real Tuwunel integration passed in 5.844 seconds with cleanup.
+Final Linux source `77c8004` passed all **39** applicable terminal scenarios,
+including gallery pixels/cache, live permission grants, reauthentication, and
+native video controls; all cases exited successfully without leftover descendants.
+The same source passed all **40** macOS terminal scenarios with the same clean
+exit/descendant checks, including the additional native configuration-layer case.
+The [platform record](wave4-platform-validation.md) retains source/build identity,
+the earlier 38-case checkpoint, and interrupted attempts separately.
+
+The first integrated run exposed two useful follow-ups. The history regression
+initially revealed that splitting a flattened cache still treated live relations
+as navigation anchors; the atomic SDK snapshot fixed that without relaxing the
+anchor assertion. The delayed-decryption fixture previously expected a plaintext
+edit of an encrypted message to succeed; it now rejects that forgery, then
+exercises a genuine encrypted edit and redaction. One old media action-order
+expectation was updated to reflect intentionally unsupported editing. Strict
+Clippy also caught a projection wrapper used only by tests; it is now test-only.
+
+Review has not found additional actionable defects in notification
 filtering, session persistence/generation gates, active-worker retirement,
 command admission, configuration loading/selection, the backend extraction, or
 the private Linux audio fixture. Static review is not proof that every runtime

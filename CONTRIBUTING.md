@@ -92,7 +92,8 @@ cargo run -p ode-test-driver --locked -- terminal \
   --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/terminal-smoke-results"
 ```
 
-Video checks require `ffmpeg` in PATH; CI installs it explicitly. The driver
+Video checks require `ffmpeg` in PATH; Linux also needs `pulseaudio` for a private,
+clocked silent fixture sink. CI installs both explicitly. The driver
 compiles the harness once, verifies every applicable case in
 `tests/terminal-harness/cases.json`, then runs each by exact name with a four-minute
 deadline and fresh HOME/XDG tree. Zero-test successes, missing expected tests,
