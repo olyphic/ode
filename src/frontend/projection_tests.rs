@@ -184,7 +184,7 @@ async fn historical_snapshots_use_retained_window_and_pending_older_keeps_latest
         older_history_view(&store, &selection, &view).await.unwrap();
     }
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
-    assert_eq!(snapshot(&store.lock().await, Some(view.clone()), PAGE_SIZE), before);
+    assert_eq!(snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE), before);
     move_history_view(&store, &selection, &view, true).await.unwrap();
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
 }
