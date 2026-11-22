@@ -1,7 +1,7 @@
 # Cache privacy: Wave 8A decision record
 
-Status: **8A/8B implemented and personal cutover verified; converter retirement
-is undergoing final replacement-build validation.**
+Status: **8A/8B implemented, personal cutover verified and converter-free macOS
+release installed/reopened. Post-removal Docker validation remains in progress.**
 The audit itself changed no storage formats, cache contents, account behavior or
 installed binary. The user authorized the recommended data-preserving policy and
 requested removal of the temporary converter immediately after their retained
@@ -318,7 +318,7 @@ The user installed the exact release, completed the sole retained profile's
 cutover and confirmed its content after a second restart. The one-time converter
 is now removed from source; the following build preserves its finalized format.
 
-The optimized 128 MiB media fixture took 2.15 seconds for its one-time conversion
+Measured on `92c346f` before converter retirement, the optimized 128 MiB media fixture took 2.15 seconds for its one-time conversion
 and about twice the logical disk space before publication. Final logical size
 was 134,619,576 bytes versus 134,549,504 before. Authenticating/reopening the
 encrypted generation plus media store took 245–247 ms; reading all 128 MiB took

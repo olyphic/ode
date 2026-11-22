@@ -131,8 +131,9 @@ these items and defines ownership, acceptance checks, and decision gates.
   regressions now make that work explicit; they do not eliminate it.
 - **Cache privacy:** state/event/media encryption is implemented and the sole
   retained profile was converted and verified after restart with build
-  `92c346f`. The temporary converter is removed from source and its replacement
-  build is undergoing validation. Record encryption leaves documented metadata,
+  `92c346f`. The temporary converter is removed; replacement `303be28` is installed,
+  passes macOS release checks and reopened the existing encrypted profile.
+  Post-removal Docker checks remain in progress. Record encryption leaves documented metadata,
   exports/playback temp files and active memory outside its boundary. The
   [measurements](cache-privacy-policy.md#measured-8b-result-and-operational-cutover)
   expose a modest idle CPU increase and a measured miss of the old 0.75% target;

@@ -1,7 +1,7 @@
 # Retire the one-time cache converter
 
-Status: **sole retained profile converted and restart verified; converter removed
-from source, replacement-build validation in progress.** The user installed
+Status: **converter removed; replacement release installed and the converted
+profile reopened on macOS. Post-removal Docker checks remain in progress.** The user installed
 `92c346f` with release SHA-256
 `e81a045ef916d11b3b30462cc9a21701fd4b135242b46b3daf09c1bc2857a3fc`.
 Metadata-only inspection found the commit manifest, encrypted generations in
@@ -85,3 +85,26 @@ key, or discard existing encrypted data. Run the workspace, focused SDK/store an
 app scenarios, then build/install release and reopen the same converted profile.
 No compatibility switch or deprecated CLI/config option is needed. Record the
 cutover and removal commits, their validation, and remaining platform limits.
+
+
+## macOS retirement result
+
+Production revision `303be2840faadb30350c6617d0df66fb6e6e650c` preserves the
+converted profile's finalized manifest, account/key domains, schemas and record
+format. The installed release is `303be28`, SHA-256
+`b160fe6c3131b6ef58dc324fd8de9f18b4dc01646ec0ca93b741fa2851afd38b`.
+It passed all 16 selected release scenarios after 873 workspace/295 available
+SDK tests, focused store tests, strict lint/format, headless and patch checks.
+The two absent upstream SDK-vector exclusions remain explicit.
+
+After the user's current app exited, an owned Rex launch of the installed
+converter-free binary reopened the same profile's encrypted state/media stores
+and exited zero. There was no new generation/conversion, no flat cache or
+preparation marker, and no credential or message-content inspection. The owned
+verification tab was closed; the user's other terminal was preserved.
+
+The initial macOS retirement run's recovery timing failure remains recorded
+alongside the reviewed bounded-paint wait, five passing account reruns and 16
+release checks. Post-removal Linux and a Tuwunel rerun remain pending Docker
+validation, distinct from the earlier 40-case Linux/Tuwunel success. Native
+Windows ACL/directory durability and hosted-CI billing remain limitations.

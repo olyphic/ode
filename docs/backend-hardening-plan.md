@@ -658,8 +658,8 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–8 implemented; personal cache cutover verified, converter retirement
-undergoing final replacement-build validation.** This sequence addresses the
+Status: **Waves 5–8 implemented; personal cache cutover and converter-free macOS
+rollout verified. Post-removal Docker validation is in progress.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -1306,8 +1306,29 @@ The root and SDK removals passed independent review; the focused production
 store suite passes 16 unit tests plus one integration test. After removal, 873
 workspace tests pass (65 opt-in ignores), strict Clippy/format and vendor patch
 reproduction pass, and 295 available SDK tests pass with the same two explicit
-missing-fixture exclusions. Platform/runtime and replacement-release verification
-are in progress.
+missing-fixture exclusions. The replacement `303be28` release (SHA-256
+`b160fe6c3131b6ef58dc324fd8de9f18b4dc01646ec0ca93b741fa2851afd38b`,
+54,427,616 bytes) passes all 16 focused release cases and is installed at
+`~/.bin/ode` through atomic replacement. After the user's app had exited, an
+owned Rex launch opened the same encrypted profile's state/media stores and
+exited zero; only process/filesystem metadata were inspected, not credentials or
+message contents.
+
+The first macOS retirement terminal run passed 40 of 41 cases. Recovery failed
+while its captured field was still empty; the old test demanded a masked repaint
+after 50 ms. A reviewed test-only change waits boundedly for the identical
+masked-field condition, preserving transcript leak detection and both invalid
+recovery/retry/skip/no-reset checks. All five account cases then pass on the same
+`303be28` app, and all 16 release cases pass. The initial failure is retained; a
+load-related timing explanation remains a hypothesis. Production inputs stayed
+frozen; the harness hash/finalization delta is recorded separately.
+
+Post-removal Linux compilation is still running and has not produced a result.
+A separate Tuwunel recheck failed before the Matrix scenario/server readiness;
+its owned fixture is now confirmed removed. One rerun is deferred until the owned
+Docker workload ends. Do not replace either pending result with the earlier
+pre-retirement Linux40/Tuwunel pass. The macOS implementation and rollout are
+complete; these Docker checks remain explicit follow-up validation.
 
 Windows native ACL and directory-durability validation remain unverified;
 Unix directory fsync and writable file sync are implemented. Record encryption

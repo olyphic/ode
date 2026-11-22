@@ -405,12 +405,10 @@ fn recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage(
     for _ in 0..2 {
         terminal.focus_field("Recovery key")?;
         terminal.paste(&recovery)?;
-        terminal.pump(Duration::from_millis(50))?;
+        terminal.wait("the recovery key is painted as a masked field", |screen| {
+            screen.contents().contains("•••")
+        })?;
         terminal.assert_masked()?;
-        terminal.require(
-            terminal.text().contains("•••"),
-            "the recovery key was not painted as a masked field",
-        )?;
         let before = server.snapshot().recovery_fetches;
         terminal.click("Restore")?;
         wait_counter(
