@@ -1,4 +1,4 @@
-//! Real-app bounded history windows, clock skew, and navigation during an admitted context request.
+//! Real-app bounded history windows, clock skew, and navigation during an admitted history request.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -124,7 +124,7 @@ fn observed(
 }
 
 #[test]
-#[ignore = "prebuilt ode; bounded history and held real SDK context requests across room navigation"]
+#[ignore = "prebuilt ode; bounded history and held real SDK history requests across room navigation"]
 fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Result<()> {
     let started = Instant::now();
     let fixture = Fixture::new()?;
@@ -154,26 +154,27 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     account_flow::wait_draft(&mut terminal, DRAFT)?;
 
     let gate = Gate::closed();
-    server.set_context_gate(Some(gate.clone()));
+    let before_held = server.snapshot();
+    server.set_history_gate(Some(gate.clone()));
     top(&mut terminal, "Load earlier messages")?;
     terminal.click("Load earlier messages")?;
-    observed(&mut terminal, "an actual context HTTP request starts before navigation", || {
-        server.snapshot().context_requests_started > 0
+    observed(&mut terminal, "an actual history HTTP request starts before navigation", || {
+        server.snapshot().history_requests_started > before_held.history_requests_started
     })?;
     open_room(&mut terminal, 'B', "Window B 0007")?;
     let mut live = event('B', 8);
-    live["content"]["body"] = "Other room updates while history context is held".into();
+    live["content"]["body"] = "Other room updates while history loading is held".into();
     server.queue_room_timeline(B, vec![live], false)?;
-    terminal.wait_text_for(WAIT, "Other room updates while history context is held")?;
+    terminal.wait_text_for(WAIT, "Other room updates while history loading is held")?;
     terminal.require(
-        server.snapshot().context_events_served == 0,
-        "another room must receive its update before the held context response is released",
+        server.snapshot().history_requests_completed == before_held.history_requests_completed,
+        "another room must receive its update before the held history response is released",
     )?;
     open_room(&mut terminal, 'C', "Window C 0007")?;
     gate.release();
-    server.set_context_gate(None);
-    observed(&mut terminal, "the admitted context response eventually settles", || {
-        server.snapshot().context_events_served > 0
+    server.set_history_gate(None);
+    observed(&mut terminal, "the admitted history response eventually settles", || {
+        server.snapshot().history_requests_completed > before_held.history_requests_completed
     })?;
     terminal.pump(Duration::from_millis(200))?;
     terminal.require(
