@@ -102,7 +102,9 @@ fn historical_navigation_has_keyboard_actions_and_palette_return_without_sending
         let _ = app.render();
         focused = app.focused().is_some_and(|widget| {
             let rect = widget.rect();
-            f64::from(x) >= rect.screen_x &&
+            rect.height == 1.0 &&
+                rect.width <= 25.0 &&
+                f64::from(x) >= rect.screen_x &&
                 f64::from(x) < rect.screen_x + f64::from(rect.width) &&
                 f64::from(y) >= rect.screen_y &&
                 f64::from(y) < rect.screen_y + f64::from(rect.height)

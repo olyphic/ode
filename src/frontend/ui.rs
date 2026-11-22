@@ -1845,6 +1845,9 @@ impl ClientUi {
         } else {
             None
         };
+        if history_anchor.is_some() {
+            self.message_paging.set(true);
+        }
         let marker_target = self.focused_read_marker(app);
         self.reconcile_video_viewer(app);
         let keyboard_target = self.focused_message_target(app);
@@ -2125,11 +2128,19 @@ impl ClientUi {
             let Some(card) =
                 self.message_cards.borrow().get(&target).and_then(WeakWidget::upgrade)
         {
-            let delta = card.rect().screen_y - old_y;
-            if delta.abs() >= 0.5 {
-                self.message_paging.set(true);
-                self.timeline.scroll_by(0.0, delta);
-            }
+            // New cards have no measured geometry until their first native layout.
+            // Restore after the scroll box has applied its new content bounds.
+            let ui = self.clone();
+            let pending = Cell::new(true);
+            card.on_resize(move |_, rect| {
+                if pending.replace(false) {
+                    let delta = rect.screen_y - old_y;
+                    if delta.abs() >= 0.5 {
+                        ui.message_paging.set(true);
+                        ui.timeline.scroll_by(0.0, delta);
+                    }
+                }
+            });
         }
     }
 
