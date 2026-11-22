@@ -248,6 +248,10 @@ impl<'a> StateLockWriteGuard<'a, PinnedEventsCacheState> {
             // - either the event was an `AnyTimelineEvent` cast to `AnySyncTimelineEvent`
             //   when calling .raw(), so it's still one under the hood.
             // - or it wasn't, and it's a plain `AnySyncTimelineEvent` in this case.
+            #[cfg(feature = "ode-memory-retention")]
+            let redacted_event = crate::event_cache::retention_hints::preserve_relation(
+                target_event_raw, redacted_event,
+            );
             target_event.replace_raw(redacted_event.cast_unchecked());
 
             self.replace_event_at(location, target_event.clone()).await?;

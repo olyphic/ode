@@ -333,6 +333,12 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         prev_token: Option<String>,
         mut new_token: Option<String>,
     ) -> Result<Option<BackPaginationOutcome>> {
+        #[cfg(feature = "ode-memory-retention")]
+        let events = {
+            let mut events = events;
+            crate::event_cache::retention_hints::sanitize_network_events(&mut events);
+            events
+        };
         let mut state = self.state.write().await?;
 
         // Check that the previous token still exists; otherwise it's a sign that the
@@ -354,6 +360,13 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             gap_chunk_id
         } else {
             None
+        };
+
+        #[cfg(feature = "ode-memory-retention")]
+        let events = {
+            let mut events = events;
+            state.retain_known_redacted_relations(&mut events).await?;
+            events
         };
 
         let DeduplicationOutcome {

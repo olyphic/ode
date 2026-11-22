@@ -539,6 +539,26 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         .await
     }
 
+    /// Preserve only locally known relation identity when a canonical-redacted event replaces it.
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn retain_known_redacted_relations(&self, events: &mut [Event]) -> Result<(), EventCacheError> {
+        for event in events {
+            if event.raw().get_field::<serde_json::Value>("unsigned").ok().flatten()
+                .is_some_and(|unsigned| unsigned.get("redacted_because").is_some())
+            {
+                if let Some(id) = event.event_id() {
+                    if let Some((_, original)) = self.find_event(&id).await? {
+                        let raw = crate::event_cache::retention_hints::preserve_relation(
+                            original.raw(), event.raw().clone(),
+                        );
+                        event.replace_raw(raw.cast_unchecked());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Handle the result of a sync.
     ///
     /// It may send room event cache updates to the given sender, if it
@@ -552,6 +572,11 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         mut timeline: Timeline,
         read_receipt_event: &MaybeReceiptEventContent,
     ) -> Result<(bool, Vec<VectorDiff<Event>>), EventCacheError> {
+        #[cfg(feature = "ode-memory-retention")]
+        {
+            crate::event_cache::retention_hints::sanitize_network_events(&mut timeline.events);
+            self.retain_known_redacted_relations(&mut timeline.events).await?;
+        }
         let mut prev_batch_token = timeline.prev_batch.take();
 
         let DeduplicationOutcome {
@@ -796,6 +821,10 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // - either the event was an `AnyTimelineEvent` cast to `AnySyncTimelineEvent`
             //   when calling .raw(), so it's still one under the hood.
             // - or it wasn't, and it's a plain `AnySyncTimelineEvent` in this case.
+            #[cfg(feature = "ode-memory-retention")]
+            let redacted_event = crate::event_cache::retention_hints::preserve_relation(
+                target_event_raw, redacted_event,
+            );
             target_event.replace_raw(redacted_event.cast_unchecked());
 
             self.replace_event_at(location, target_event.clone()).await?;

@@ -60,6 +60,10 @@ pub(crate) mod back_pagination_queue;
 mod caches;
 mod deduplicator;
 mod persistence;
+#[cfg(feature = "ode-memory-retention")]
+pub(crate) mod retention_hints;
+#[cfg(feature = "ode-memory-retention")]
+pub use retention_hints::{RetainedRelation, retained_relation};
 #[cfg(feature = "e2e-encryption")]
 mod redecryptor;
 mod states;
@@ -761,6 +765,12 @@ impl EventCacheInner {
 
         // Left rooms.
         for (room_id, left_room_update) in updates.left {
+            #[cfg(feature = "ode-memory-retention")]
+            let left_room_update = {
+                let mut update = left_room_update;
+                retention_hints::sanitize_network_events(&mut update.timeline.events);
+                update
+            };
             let Ok(caches) = self.all_caches_for_room(&room_id).await else {
                 error!(?room_id, "Room must exist");
                 continue;
@@ -774,6 +784,12 @@ impl EventCacheInner {
 
         // Joined rooms.
         for (room_id, joined_room_update) in updates.joined {
+            #[cfg(feature = "ode-memory-retention")]
+            let joined_room_update = {
+                let mut update = joined_room_update;
+                retention_hints::sanitize_network_events(&mut update.timeline.events);
+                update
+            };
             trace!(?room_id, "Handling a `JoinedRoomUpdate`");
 
             let Ok(caches) = self.all_caches_for_room(&room_id).await else {

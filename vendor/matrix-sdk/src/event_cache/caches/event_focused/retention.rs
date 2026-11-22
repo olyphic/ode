@@ -195,6 +195,7 @@ impl EventFocusedCacheState {
                         event.raw().cast_ref_unchecked::<SyncRoomRedactionEvent>(),
                         &rules.redaction,
                     ) {
+                        let raw = crate::event_cache::retention_hints::preserve_relation(previous.raw(), raw);
                         previous.replace_raw(raw.cast_unchecked());
                         self.chunk
                             .replace_event_at(position, previous)
@@ -209,7 +210,8 @@ impl EventFocusedCacheState {
                             event.raw().cast_ref_unchecked::<SyncRoomRedactionEvent>(),
                             &rules.redaction,
                         ) {
-                            previous.replace_raw(raw.cast_unchecked());
+                            let raw = crate::event_cache::retention_hints::preserve_relation(previous.raw(), raw);
+                        previous.replace_raw(raw.cast_unchecked());
                             changed = true;
                         }
                     }

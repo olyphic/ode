@@ -620,6 +620,13 @@ impl Room {
         )
         .await;
 
+        #[cfg(feature = "ode-memory-retention")]
+        let chunk = {
+            let mut chunk = chunk;
+            event_cache::retention_hints::sanitize_network_events(&mut chunk);
+            chunk
+        };
+
         Ok(Messages {
             start: http_response.start,
             end: http_response.end,
@@ -813,6 +820,12 @@ impl Room {
         let raw_event = self.client.send(request).with_request_config(request_config).await?.event;
         let push_ctx = self.push_context().await?;
         let event = self.try_decrypt_event(raw_event, push_ctx.as_ref()).await;
+        #[cfg(feature = "ode-memory-retention")]
+        let event = {
+            let mut event = event;
+            event_cache::retention_hints::sanitize_network_events(std::slice::from_mut(&mut event));
+            event
+        };
 
         Ok(event)
     }
@@ -1024,6 +1037,19 @@ impl Room {
                 response.events_after.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx)),
             ),
         );
+
+        #[cfg(feature = "ode-memory-retention")]
+        let (target_event, events_before, events_after) = {
+            let mut target_event = target_event;
+            let mut events_before = events_before;
+            let mut events_after = events_after;
+            if let Some(event) = &mut target_event {
+                event_cache::retention_hints::sanitize_network_events(std::slice::from_mut(event));
+            }
+            event_cache::retention_hints::sanitize_network_events(&mut events_before);
+            event_cache::retention_hints::sanitize_network_events(&mut events_after);
+            (target_event, events_before, events_after)
+        };
 
         Ok(EventWithContextResponse {
             event: target_event,
@@ -4442,7 +4468,14 @@ impl Room {
         event_id: OwnedEventId,
         opts: RelationsOptions,
     ) -> Result<Relations> {
-        opts.send(self, event_id).await
+        let result = opts.send(self, event_id).await?;
+        #[cfg(feature = "ode-memory-retention")]
+        let result = {
+            let mut result = result;
+            event_cache::retention_hints::sanitize_network_events(&mut result.chunk);
+            result
+        };
+        Ok(result)
     }
 
     /// Subscribe to a given thread in this room.

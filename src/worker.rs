@@ -871,6 +871,14 @@ fn raw_thread_scopes(events: &[TimelineEvent]) -> HashMap<OwnedEventId, ReceiptT
     events
         .iter()
         .filter_map(|event| {
+            if let Some(relation) = matrix_sdk::event_cache::retained_relation(event) &&
+                relation.relation_type == "m.thread"
+            {
+                return Some((
+                    event.event_id()?.to_owned(),
+                    ReceiptThread::Thread(relation.target),
+                ));
+            }
             let content = event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
             let relation = content.get("m.relates_to")?;
             if relation.get("rel_type")?.as_str()? != "m.thread" {
@@ -886,6 +894,11 @@ fn raw_hidden_relations(events: &[TimelineEvent]) -> HashSet<OwnedEventId> {
     events
         .iter()
         .filter_map(|event| {
+            if let Some(relation) = matrix_sdk::event_cache::retained_relation(event) &&
+                matches!(relation.relation_type.as_str(), "m.replace" | "m.annotation")
+            {
+                return event.event_id().map(ToOwned::to_owned);
+            }
             let content = event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
             let relation = content.get("m.relates_to")?;
             matches!(relation.get("rel_type")?.as_str()?, "m.replace" | "m.annotation")
