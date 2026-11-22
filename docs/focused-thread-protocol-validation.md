@@ -32,6 +32,12 @@ focused-thread pagination and pagination with a redacted root returned the exact
 expected ordered set. The entire registered scenario passed in about six
 seconds, and the bounded driver removed its container and temporary profiles.
 
+The complete scenario also passed against the opt-in retention SDK stage
+`b897ebe`, including the known-redacted-anchor phase, in about six seconds. That
+implementation continues the focused room corridor through `/messages` and
+filters thread membership locally. Direct diagnostic `/relations` requests
+remain observations of Tuwunel compatibility, independent of that safe path.
+
 Direct diagnostic requests also showed that this server accepted `/context`
 `start` and `end` tokens as `/relations` continuation tokens in both directions.
 The test records only static accepted/rejected observations, never token values

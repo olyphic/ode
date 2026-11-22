@@ -56,6 +56,8 @@ use super::{
 };
 #[cfg(feature = "ode-memory-retention")]
 mod retention;
+#[cfg(feature = "ode-memory-retention")]
+mod local;
 
 use crate::{
     Room,
@@ -130,6 +132,8 @@ pub struct EventFocusedCacheState {
     pending_sync: Vec<Event>,
     #[cfg(feature = "ode-memory-retention")]
     known_thread_root: Option<OwnedEventId>,
+    #[cfg(feature = "ode-memory-retention")]
+    local: local::Cursors,
 
     /// A sender for globally observable linked chunk updates.
     linked_chunk_update_sender: Sender<RoomEventCacheLinkedChunkUpdate>,
@@ -643,6 +647,8 @@ impl EventFocusedCache {
                         pending_sync: Vec::new(),
                         #[cfg(feature = "ode-memory-retention")]
                         known_thread_root: None,
+                        #[cfg(feature = "ode-memory-retention")]
+                        local: local::Cursors::default(),
                         linked_chunk_update_sender,
                     })
                 },
@@ -688,13 +694,23 @@ impl EventFocusedCache {
     /// Check if we've hit the start of the timeline (no more backward
     /// pagination possible).
     pub async fn hit_timeline_start(&self) -> Result<bool> {
-        Ok(self.inner.read().await?.first_chunk_as_gap().is_none())
+        let state = self.inner.read().await?;
+        #[cfg(feature = "ode-memory-retention")]
+        if state.local.before.is_some() {
+            return Ok(false);
+        }
+        Ok(state.first_chunk_as_gap().is_none())
     }
 
     /// Check if we've hit the end of the timeline (no more forward pagination
     /// possible).
     pub async fn hit_timeline_end(&self) -> Result<bool> {
-        Ok(self.inner.read().await?.last_chunk_as_gap().is_none())
+        let state = self.inner.read().await?;
+        #[cfg(feature = "ode-memory-retention")]
+        if state.local.after.is_some() {
+            return Ok(false);
+        }
+        Ok(state.last_chunk_as_gap().is_none())
     }
 
     /// Start the event-focused timeline from the focused event, fetching

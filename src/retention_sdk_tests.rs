@@ -18,6 +18,7 @@ struct Gates {
     context_release: Semaphore,
     page_seen: Semaphore,
     page_release: Semaphore,
+    page_requests: std::sync::Mutex<Vec<String>>,
     context_body: std::sync::Mutex<Value>,
 }
 
@@ -64,6 +65,7 @@ impl Fixture {
             context_release: Semaphore::new(0),
             page_seen: Semaphore::new(0),
             page_release: Semaphore::new(0),
+            page_requests: std::sync::Mutex::new(Vec::new()),
             context_body: std::sync::Mutex::new(
                 json!({"event":event("$a",10,"anchor"),"events_before":[],"events_after":[],"start":"back","end":"forward","state":[]}),
             ),
@@ -94,6 +96,10 @@ impl Fixture {
                                     }
                                     gates.context_body.lock().unwrap().clone()
                                 } else if line.contains("/messages?") {
+                                    {
+                                        let mut seen = gates.page_requests.lock().unwrap();
+                                        if seen.len() < 32 { seen.push(line.lines().next().unwrap_or("").to_owned()); }
+                                    }
                                     if gates.page.load(Ordering::SeqCst) {
                                         gates.page_seen.add_permits(1);
                                         gates.page_release.acquire().await.unwrap().forget();
@@ -246,9 +252,14 @@ async fn compaction_refuses_a_pagination_pin_and_memory_release_keeps_durable_hi
 async fn held_context_does_not_block_another_rooms_sync_and_cannot_be_evicted() {
     let fixture = Fixture::new().await;
     fixture
-        .sync("first", vec![event("$a", 10, "anchor")], vec![event("$b", 10, "other")], true)
+        .sync(
+            "first",
+            vec![event("$cached", 10, "other cached event")],
+            vec![event("$b", 10, "other")],
+            true,
+        )
         .await;
-    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$cached")).await;
     fixture.gates.context.store(true, Ordering::SeqCst);
     let task = tokio::spawn({
         let client = fixture.client.clone();
@@ -331,8 +342,10 @@ async fn held_context_does_not_block_another_rooms_sync_and_cannot_be_evicted() 
 #[tokio::test]
 async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_commit() {
     let fixture = Fixture::new().await;
-    fixture.sync("first", vec![event("$a", 10, "anchor")], vec![], true).await;
-    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    fixture
+        .sync("first", vec![event("$cached", 10, "other cached event")], vec![], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$cached")).await;
     let (focus, _) = fixture
         .client
         .event_cache()
@@ -440,8 +453,10 @@ async fn a_focused_edit_can_advance_while_held_pagination_rejects_its_stale_comm
 #[tokio::test]
 async fn known_thread_root_survives_a_redacted_focus_anchor() {
     let fixture = Fixture::new().await;
-    fixture.sync("first", vec![event("$a", 10, "anchor")], vec![], true).await;
-    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    fixture
+        .sync("first", vec![event("$cached", 10, "other cached event")], vec![], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$cached")).await;
     let mut erased = event("$a", 10, "erased");
     erased["content"] = json!({});
     erased["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$r","sender":"@remote:example.org","origin_server_ts":11,"content":{}}});
@@ -472,8 +487,10 @@ async fn known_thread_root_survives_a_redacted_focus_anchor() {
 #[tokio::test]
 async fn sync_redaction_during_initial_context_is_applied_before_first_snapshot() {
     let fixture = Fixture::new().await;
-    fixture.sync("first", vec![event("$a", 10, "anchor")], vec![], true).await;
-    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    fixture
+        .sync("first", vec![event("$cached", 10, "other cached event")], vec![], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$cached")).await;
     fixture.gates.context.store(true, Ordering::SeqCst);
     let task = tokio::spawn({
         let client = fixture.client.clone();
@@ -514,4 +531,8 @@ async fn sync_redaction_during_initial_context_is_applied_before_first_snapshot(
             .get("redacted_because")
             .is_some()
     );
+}
+
+mod local_tests {
+    include!("retention_local_tests.rs");
 }

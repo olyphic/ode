@@ -23,6 +23,14 @@ use ruma::events::room::redaction::SyncRoomRedactionEvent;
 use super::*;
 use crate::paginators::PaginationTokens;
 
+fn retained_thread_root(event: &Event) -> Option<OwnedEventId> {
+    extract_thread_root(event.raw()).or_else(|| {
+        crate::event_cache::retention_hints::retained_relation(event)
+            .filter(|relation| relation.relation_type == "m.thread")
+            .map(|relation| relation.target)
+    })
+}
+
 /// Duplicate sync deliveries must never restore erased payloads or discard decryption.
 fn retention_accept_replacement(previous: &Event, incoming: &Event) -> bool {
     let redacted = |event: &Event| {
@@ -45,6 +53,23 @@ fn retention_accept_replacement(previous: &Event, incoming: &Event) -> bool {
 }
 
 impl EventFocusedCacheState {
+    pub(super) fn retention_filter_page(&self, events: &mut Vec<Event>) {
+        match &self.pagination_mode {
+            EventFocusedPaginationMode::Room { hide_thread_events: true } => {
+                events.retain(|event| retained_thread_root(event).is_none());
+            },
+            EventFocusedPaginationMode::Thread { thread_root } => {
+                events.retain(|event| {
+                    event.event_id() == Some(thread_root) ||
+                        retained_thread_root(event).as_ref() == Some(thread_root) ||
+                        (self.known_thread_root.is_some() &&
+                            event.event_id() == Some(&self.focused_event_id))
+                });
+            },
+            _ => {},
+        }
+    }
+
     pub(super) fn retention_events(&self) -> Vec<Event> {
         self.chunk
             .events()
@@ -62,6 +87,7 @@ impl EventFocusedCacheState {
     ) -> Result<StartFromResult> {
         self.initial_num_context_events = num_context_events;
         self.thread_mode = thread_mode;
+        self.local = local::Cursors::default();
         // Detect if the focused event is part of a thread.
         let thread_root = match thread_mode {
             EventFocusThreadMode::ForceThread => {
@@ -75,7 +101,7 @@ impl EventFocusedCacheState {
                 let mut thread_root = self
                     .known_thread_root
                     .clone()
-                    .or_else(|| focused_event.and_then(|event| extract_thread_root(event.raw())));
+                    .or_else(|| focused_event.and_then(retained_thread_root));
 
                 // If there's no thread root, consider that the focused event itself is the
                 // thread root.
@@ -95,7 +121,7 @@ impl EventFocusedCacheState {
                     .events
                     .iter()
                     .find(|event| event.event_id() == Some(&self.focused_event_id))
-                    .and_then(|event| extract_thread_root(event.raw()))
+                    .and_then(retained_thread_root)
             },
         };
 
@@ -116,7 +142,7 @@ impl EventFocusedCacheState {
                 .events
                 .iter()
                 .filter(|event| {
-                    extract_thread_root(event.raw()).as_ref() == Some(&root_id) ||
+                    retained_thread_root(event).as_ref() == Some(&root_id) ||
                         event.event_id() == Some(&root_id) ||
                         (self.known_thread_root.is_some() &&
                             event.event_id() == Some(&self.focused_event_id))
@@ -151,7 +177,7 @@ impl EventFocusedCacheState {
                 result
                     .events
                     .iter()
-                    .filter(|event| extract_thread_root(event.raw()).is_none())
+                    .filter(|event| retained_thread_root(event).is_none())
                     .cloned()
                     .collect()
             } else {
@@ -195,7 +221,10 @@ impl EventFocusedCacheState {
                         event.raw().cast_ref_unchecked::<SyncRoomRedactionEvent>(),
                         &rules.redaction,
                     ) {
-                        let raw = crate::event_cache::retention_hints::preserve_relation(previous.raw(), raw);
+                        let raw = crate::event_cache::retention_hints::preserve_relation(
+                            previous.raw(),
+                            raw,
+                        );
                         previous.replace_raw(raw.cast_unchecked());
                         self.chunk
                             .replace_event_at(position, previous)
@@ -210,8 +239,11 @@ impl EventFocusedCacheState {
                             event.raw().cast_ref_unchecked::<SyncRoomRedactionEvent>(),
                             &rules.redaction,
                         ) {
-                            let raw = crate::event_cache::retention_hints::preserve_relation(previous.raw(), raw);
-                        previous.replace_raw(raw.cast_unchecked());
+                            let raw = crate::event_cache::retention_hints::preserve_relation(
+                                previous.raw(),
+                                raw,
+                            );
+                            previous.replace_raw(raw.cast_unchecked());
                             changed = true;
                         }
                     }
@@ -275,6 +307,14 @@ impl EventFocusedCacheState {
 }
 
 impl EventFocusedCache {
+    /// Reanchor an existing focused view to a bounded window, retaining known thread scope.
+    /// The replacement is committed only after local or HTTP preparation succeeds.
+    pub async fn reset_window(&self, count: u16) -> Result<StartFromResult> {
+        let _operation = self.operation.lock().await;
+        let mode = self.inner.read().await?.thread_mode;
+        self.retention_context(count, mode).await
+    }
+
     pub(in crate::event_cache) async fn retention_initialize_known(
         &self,
         count: u16,
@@ -288,8 +328,8 @@ impl EventFocusedCache {
             {
                 return Ok(StartFromResult {
                     events: state.retention_events(),
-                    has_prev: state.first_chunk_as_gap().is_some(),
-                    has_next: state.last_chunk_as_gap().is_some(),
+                    has_prev: state.local.before.is_some() || state.first_chunk_as_gap().is_some(),
+                    has_next: state.local.after.is_some() || state.last_chunk_as_gap().is_some(),
                 });
             }
             state.known_thread_root = Some(root);
@@ -307,8 +347,8 @@ impl EventFocusedCache {
             let state = self.inner.read().await?;
             return Ok(StartFromResult {
                 events: state.retention_events(),
-                has_prev: state.first_chunk_as_gap().is_some(),
-                has_next: state.last_chunk_as_gap().is_some(),
+                has_prev: state.local.before.is_some() || state.first_chunk_as_gap().is_some(),
+                has_next: state.local.after.is_some() || state.last_chunk_as_gap().is_some(),
             });
         }
         self.retention_context(count, mode).await
@@ -319,24 +359,41 @@ impl EventFocusedCache {
         count: u16,
         mode: EventFocusThreadMode,
     ) -> Result<StartFromResult> {
-        let (room, event, revision) = {
+        let (room, event, revision, store) = {
             let mut state = self.inner.write().await?;
             state.initial_num_context_events = count;
             (
                 state.room.get().ok_or(EventCacheError::ClientDropped)?,
                 state.focused_event_id.clone(),
                 state.revision,
+                state.store.clone(),
             )
         };
-        let paginator = Paginator::new(room);
-        // No registry, global state, or store guard is held over this admitted HTTP request.
-        let result = paginator.start_from(&event, UInt::from(count)).await?;
-        let tokens = paginator.tokens();
+        // Clone only the scoped store lease; never hold global cache state over
+        // bounded disk reads, and release the lease before state updates or HTTP.
+        let stored = local::initialize(&*store, room.room_id(), &event, count).await;
+        drop(store);
+        let (result, tokens, cursors) = if let Some(window) = stored? {
+            (window.result, window.tokens, window.cursors)
+        } else {
+            let paginator = Paginator::new(room);
+            let mut result = paginator.start_from(&event, UInt::from(count)).await?;
+            crate::event_cache::retention_hints::sanitize_network_events(&mut result.events);
+            (result, paginator.tokens(), local::Cursors::default())
+        };
         let mut state = self.inner.write().await?;
         if state.revision != revision {
             return Err(EventCacheError::FocusChangedDuringRequest);
         }
-        let result = state.retention_apply_context(result, tokens, count, mode)?;
+        let mut result = state.retention_apply_context(result, tokens, count, mode)?;
+        state.local = cursors;
+        if let EventFocusedPaginationMode::Thread { thread_root } = &state.pagination_mode {
+            if state.chunk.find_event(thread_root).is_some() {
+                state.local.before = None;
+            }
+        }
+        result.has_prev = state.local.before.is_some() || state.first_chunk_as_gap().is_some();
+        result.has_next = state.local.after.is_some() || state.last_chunk_as_gap().is_some();
         let pending = std::mem::take(&mut state.pending_sync);
         state.retention_merge_sync(&pending)?;
         // A reset is authoritative for existing receivers. New receivers get an atomic snapshot.
@@ -373,7 +430,10 @@ impl EventFocusedCache {
     ) -> Result<PaginationResult> {
         self.retention_refresh_if_needed().await?;
         let _operation = self.operation.lock().await;
-        let (room, gap_id, token, mode, revision) = {
+        if let Some(result) = self.retention_local_page(count, backwards).await? {
+            return Ok(result);
+        }
+        let (room, gap_id, token, revision) = {
             let state = self.inner.read().await?;
             let gap = if backwards {
                 state.first_chunk_as_gap()
@@ -383,13 +443,7 @@ impl EventFocusedCache {
             let Some((id, gap)) = gap else {
                 return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
             };
-            (
-                state.room.get().ok_or(EventCacheError::ClientDropped)?,
-                id,
-                gap.token,
-                state.pagination_mode.clone(),
-                state.revision,
-            )
+            (state.room.get().ok_or(EventCacheError::ClientDropped)?, id, gap.token, state.revision)
         };
         // /context cursors are /messages cursors, not /relations cursors.
         // A filtered page can be empty while its real room cursor still advances.
@@ -398,16 +452,9 @@ impl EventFocusedCache {
         } else {
             EventFocusedCacheState::fetch_room_forwards(&room, count, &token).await?
         };
-        if backwards { events.reverse(); }
-        match &mode {
-            EventFocusedPaginationMode::Room { hide_thread_events: true } => {
-                events.retain(|event| extract_thread_root(event.raw()).is_none());
-            }
-            EventFocusedPaginationMode::Thread { thread_root } => {
-                events.retain(|event| event.event_id() == Some(thread_root)
-                    || extract_thread_root(event.raw()).as_ref() == Some(thread_root));
-            }
-            _ => {}
+        crate::event_cache::retention_hints::sanitize_network_events(&mut events);
+        if backwards {
+            events.reverse();
         }
         let hit_end = next.is_none();
         let mut state = self.inner.write().await?;
@@ -422,6 +469,7 @@ impl EventFocusedCache {
         if !current.is_some_and(|(id, gap)| id == gap_id && gap.token == token) {
             return Err(EventCacheError::FocusChangedDuringRequest);
         }
+        state.retention_filter_page(&mut events);
         if backwards {
             state.chunk.push_backwards_pagination_events(
                 Some(gap_id),
