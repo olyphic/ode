@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Wave 5 complete; Waves 6–8 remain proposed.** This sequence addresses the
+Status: **Wave 5 complete; Wave 6 started; Waves 7–8 remain proposed.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -838,6 +838,8 @@ requests still settle under their credential/profile lease owner by design.
 
 ### Wave 6 Responsive account retirement
 
+Status: started on 2026-11-22 from `c64bde2`.
+
 Depends on Wave 5 because both touch worker request ownership. First reproduce
 and measure account switching, immediate switch-back, quit, and sign-in-again
 with held sync, media, and refresh responses.
@@ -860,6 +862,42 @@ Exit: recorded before/after retirement latency and a justified normal-case
 budget, with successful rotated-token persistence, no premature lease release,
 no orphaned tasks, and retryable dirty-storage recovery. Adverse storage/network
 cases retain truthful status rather than an unconditional shutdown deadline.
+
+#### Wave 6 execution contract
+
+Entry review rejected cancelling all GET requests: SDK member and configuration
+reads are prerequisites of admitted encrypted sends/uploads. Cancelling an entire
+`sync_once` is also unsafe because it includes crypto sends and sync-response
+store processing. The approved first slice is a typed sync cancellation API,
+feature-gated with ode's SDK ownership support, selecting cancellation only
+against the sync HTTP request. It returns a distinct cancelled outcome, rather
+than manufacturing an expired-session or network error. The existing SDK API
+retains its behavior.
+
+- Actual `WorkerGuard` retirement seals receipts and signals both command and
+  background stop synchronously. A currently issued command remains supervised.
+- The cancellable sync HTTP await can be dropped during a long poll or its
+  refreshed retry. Pre/post crypto work and entered response processing still
+  settle; the whole worker/load/sync task is never aborted.
+- Matrix/OAuth refresh exchanges already admitted by the SDK remain owned by
+  its existing detached-refresh barrier. Final retirement disables producers,
+  awaits owned sends/crypto, seals refresh admission, checkpoints credentials,
+  and retains the account lease through any storage repair.
+- Failed remote logout keeps the active account usable. Successful logout stops
+  background work only after revocation succeeds or the session is already gone.
+- Media read tasks already have cancellation at frontend/backend shutdown; test
+  refresh-capable media against the account lease as well. Member/history loads
+  and send preflights remain awaited unless separately proven safe to interrupt.
+- A disposable held-sync baseline releases its response after 1.5 seconds; rerun
+  the same measurement after integration. The normal held-sync retirement test
+  must drain within one second while its HTTP gate stays closed. This is a CI
+  regression budget, not a universal deadline for issued writes or credential
+  repair. Guard drop itself must not wait on network.
+
+One worktree owns worker/SDK implementation, one owns independent held-request
+regressions, and one reviews the contract and final integrated code. The
+coordinator owns registration, patch reproduction, documentation, host Cargo,
+platform validation, and release. No personal profile or credentials are used.
 
 ### Wave 7 Measured idle-cost tuning
 
