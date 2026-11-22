@@ -4,8 +4,9 @@
 
 The initial Wave 0 run on 2026-11-21 measures the production `snapshot` function
 before Wave 1 changes. The source baseline is `d1bcbd3`; plan commit `77d5acf`
-changes documentation only. The opt-in fixture lives in
-[`backend_baseline.rs`](../src/frontend/backend_baseline.rs).
+changes documentation only. The opt-in fixture originally lived under
+`src/frontend`; its current location is
+[`backend_baseline.rs`](../src/backend/backend_baseline.rs).
 
 Host: ARM64 macOS 27.0. Measurements below use the unoptimized Cargo test profile.
 Each case discards one warm-up and records ten snapshot construction samples.
@@ -37,9 +38,14 @@ Reproduce serially with:
 
 ```sh
 cargo test --locked --bin ode \
-  frontend::backend::baseline::snapshot_scaling_baseline -- \
+  backend::runtime::baseline::snapshot_scaling_baseline -- \
   --ignored --exact --nocapture --test-threads=1
 ```
+
+These commands use the current Wave 4 module layout. Historical revisions through
+Wave 3 use `frontend::backend::baseline::` instead of
+`backend::runtime::baseline::`; retain that filter when reproducing a recorded
+historical checkout. The measurements above keep their original source identity.
 
 The benchmark is ignored during routine tests because it deliberately exercises
 large projections. It has no timing assertions. Run before/after comparisons
@@ -275,10 +281,10 @@ Build all executables before comparing profiles; do not collect while another
 build or stress fixture runs. The opt-in tests remain outside routine CI.
 
 ```sh
-cargo test --locked --bin ode frontend::backend::baseline:: --no-run
-cargo test --release --locked --bin ode frontend::backend::baseline:: --no-run
+cargo test --locked --bin ode backend::runtime::baseline:: --no-run
+cargo test --release --locked --bin ode backend::runtime::baseline:: --no-run
 # Run the resulting test executable from each profile, serially:
-# target/{debug,release}/deps/ode-HASH frontend::backend::baseline:: \
+# target/{debug,release}/deps/ode-HASH backend::runtime::baseline:: \
 #   --ignored --nocapture --test-threads=1
 cargo build --locked --bin ode
 cargo build --release --locked --bin ode

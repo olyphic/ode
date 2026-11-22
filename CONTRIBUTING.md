@@ -73,6 +73,11 @@ reconciliation. Production SDK/model tests additionally cover delayed-key thread
 routing, cache clearing, subscription lag, and receipt projection. These tests
 exercise the ownership boundaries in [the timeline contract](docs/timeline-contract.md).
 
+Commands, events, projections, and media/recovery services live in `src/backend`.
+The direct OpenTUI publisher adapter is `src/frontend/publisher.rs`, and native
+picture construction remains in `src/frontend/media.rs`. Keep native UI types
+out of backend production code; see [the library boundary record](docs/backend-library-boundaries.md).
+
 CI also reproduces both vendored Matrix SDK trees from checksum-pinned published
 archives. See [the patch inventory and rebase workflow](vendor/README.md#reproducing-and-reviewing-the-patches)
 for local verification and the separate behavior regressions required when changing

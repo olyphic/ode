@@ -211,10 +211,14 @@ full bounded sanitized probe artifacts remain local under `target`.
 ## Reproduction
 
 Build application, application unit executable, and harness before collecting.
-Run the optimized unit executable with filter `frontend::backend::baseline::`,
+Run the current optimized unit executable with filter `backend::runtime::baseline::`,
 `--ignored --nocapture --test-threads=1`. Run the Rust terminal driver with
 `tests/terminal-harness/baseline-cases.json`, the prebuilt release application,
 a fresh artifact directory, and `--timeout 600`.
+The historical Wave 3 revisions recorded above use
+`frontend::backend::baseline::`; use that original filter when checking out those
+revisions. Wave 4's module move changes the current command, not the recorded
+source revisions, executable hashes, or sample identities.
 For the diagnostics-free control, use a one-case inventory naming
 `live_process_repeated_navigation_without_native_diagnostics` on target
 `live_baseline`, platform `linux-macos`.

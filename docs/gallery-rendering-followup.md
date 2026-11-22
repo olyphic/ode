@@ -52,6 +52,12 @@ Ruma provides `GalleryMessageEventContent` and `GalleryItemType` behind
 
 Audited ode revision: `e70b50f`, before the Wave 4 extraction.
 
+The paths below identify that audited revision. In the current layout the media
+extractors live in [`src/backend/media.rs`](../src/backend/media.rs), and message
+projection lives in [`src/backend/runtime.rs`](../src/backend/runtime.rs).
+`src/frontend/media.rs` now contains native picture construction only. The
+architecture extraction does not add gallery receiving/rendering support.
+
 - The vendored SDK already exposes optional `unstable-msc4274` support, but ode's
   workspace manifests do not enable it. Ruma 0.35.1 therefore treats that msgtype
   as custom content and retains its body/data instead of typed gallery items.
