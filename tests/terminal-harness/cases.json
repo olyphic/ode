@@ -198,5 +198,10 @@
     "target": "galleries",
     "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
     "platform": "all"
+  },
+  {
+    "target": "outgoing_receipts",
+    "name": "outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates",
+    "platform": "all"
   }
 ]

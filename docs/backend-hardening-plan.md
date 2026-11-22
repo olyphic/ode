@@ -731,6 +731,12 @@ implementation therefore freezes both observation and delivery semantics:
   duplicates do not force another HTTP operation; known older successful or
   in-flight duplicates cannot roll back a newer pending target. Opaque event IDs
   and sender timestamps are never sorted to infer read order.
+- Eviction of successful-key ordering metadata advances a bounded scalar sequence
+  floor. An unknown-key observation older than that floor is explicitly
+  `Obsolete`/`Stale`, not accepted or reported as delivered. Retained pending work
+  is not discarded by that floor. Retries retain their sequence; only a genuine
+  new observation can establish a newer one. This prevents delayed old work from
+  bypassing ordering merely because its deduplication key was evicted.
 - Failed keys retain their two-second backoff when superseded. Ready unrelated
   keys bypass that delay; the scheduler rotates fairly. Shared admission can
   coalesce while the single issued SDK future is awaited. Wake registration and
