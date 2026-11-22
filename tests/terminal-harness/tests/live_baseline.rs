@@ -21,7 +21,9 @@ const ROOMS: usize = 10;
 const INITIAL_EVENTS: usize = 200;
 const HISTORY_EVENTS: usize = 80;
 const MEMBERS: usize = 10;
-const IDLE_WINDOW: Duration = Duration::from_secs(12);
+// Longer steady samples reduce process-CPU tick rounding; four-second navigation
+// checkpoints remain unchanged. The original scenario has a 300-second session budget.
+const IDLE_WINDOW: Duration = Duration::from_secs(30);
 const SYNC_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
