@@ -976,6 +976,7 @@ pub(crate) async fn project_cached_timeline(
     project_cached_timeline_generation(room, store, events, None, None, None).await;
 }
 
+#[cfg(test)]
 async fn project_cached_timeline_generation(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
