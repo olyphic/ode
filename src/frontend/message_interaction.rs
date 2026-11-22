@@ -265,7 +265,6 @@ mod tests {
             Action::Reply,
             Action::React,
             Action::Thread,
-            Action::Edit,
             Action::Copy,
             Action::ReadBy,
             Action::Download,
