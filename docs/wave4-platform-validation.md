@@ -135,12 +135,12 @@ Local component logs and sanitized credential proof are under
 [the library record](backend-library-boundaries.md); they are not silently
 relabeled as final results for later trust/UI changes. Final integrated app,
 terminal, media, and headless outcomes are recorded above for Linux; macOS
-results and remaining platform boundaries are coordinated separately.
+results are recorded below; remaining platform boundaries stay explicit.
 
 | Surface | Local capability | CI configuration and remaining boundary |
 | --- | --- | --- |
-| macOS application, PTY, and media | Enhanced termios scenario and 27 harness unit tests pass; final integrated suite to run. | Main unit/build checks and new native terminal job. |
-| Linux application, PTY, and media | Final clean-source app/headless/runner checks and all 38 applicable terminal/media cases pass in the Docker VM. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
+| macOS application, PTY, and media | Final integrated native suite passes 40/40 at clean `77c8004`; every case exited 0 with no leftover descendants requiring driver cleanup. | Main unit/build checks and new native terminal job. |
+| Linux application, PTY, and media | Final review/gallery app/headless/runner checks and all 39 applicable terminal/media cases pass in the Docker VM at `77c8004`; earlier 38-case Wave 4 checkpoint is retained above. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
 | Linux Secret Service | All nine real GNOME Keyring/private D-Bus checks pass, including locked-existing-key and cleanup guards. | Dedicated native credential job. |
 | Windows Credential Manager | No Windows host or VM available locally. | Existing native Windows credential job runs on the next push; native outcome remains unverified until execution. |
 | Windows application | No local native run claimed. | Existing native unit/build/package jobs plus the new no-desktop check. Cross-compilation does not establish native behavior. |
@@ -150,3 +150,56 @@ The terminal driver uses creation-identified owned processes on Linux/macOS and
 does not treat Windows compilation as proof of Windows process cleanup. No claim
 is made that this slice adds Windows terminal execution or replaces the required
 native Credential Manager result with a Linux/container result.
+
+
+## Final integrated review and gallery validation
+
+The 38-case `7d8763f` run above is the historical Wave 4 checkpoint. The subsequent
+integrated gallery and review fixes were validated separately against clean,
+frozen source `77c80041a4f0ff3477dc6d88e5eb2f78a71a63d9` on the same Linux ARM64
+Docker fixture. Verified OpenTUI bootstrap, the actual application build (53.63
+seconds), no-desktop check (47.23 seconds), and 36 driver unit/safety tests (seven
+intentionally ignored) passed. The full **39/39 applicable terminal scenarios**
+passed, including distinct gallery pixels, item keyboard viewers, parent-event
+actions, offline cache restoration, all native video controls, and both live trust
+transitions. The application includes the focused atomic SDK projection snapshot
+patch and gallery event feature; the relevant SDK dependencies were rebuilt.
+
+Actual executable identity was `ode 0.14.0-alpha.1 (77c8004)`, SHA-256
+`3baa509876eaa67045c6b2b19f82a0084bbdf29b8d03526d2c41bb75c46714af`.
+The Git-worktree warnings from the container build are retained in the raw log;
+provenance uses the recorded executable output and hash, rather than assuming an
+environment override succeeded. The full command took 6m29.9s, with one Cargo
+job, no dev/test DWARF symbols, debug assertions enabled, two CPUs, 6GiB RAM and a
+6GiB combined memory/swap cap. Native audio used the private clocked silent sink;
+this is not a physical audio hardware result.
+
+All 39 per-case JSON proofs report success, exit 0, no deadline/process stop, and
+zero leftover descendants requiring driver cleanup. The owned container was
+removed; source remained clean and unchanged before/after execution. Proofs,
+metadata, and log are in `target/final-review-gallery-linux-retry-proofs.json`,
+`target/final-review-gallery-linux-retry-host.json`, and
+`target/final-review-gallery-linux-retry-run.log`; original per-case results and
+sanitized captures remain in the dedicated target volume under
+`final-review-gallery-linux-retry-results`.
+
+An earlier final-review attempt at `b20c468` was deliberately stopped before
+terminal execution so a test-only `#[cfg(test)]` annotation could resolve a strict
+Clippy finding. Docker control requests temporarily timed out during that build;
+the daemon recovered without restarting the VM or unrelated containers. Bounded
+confirmation verified the owned container absent and its client exited 143.
+The interrupted source stayed clean and frozen throughout. Its original log,
+metadata, and control-call evidence remain under
+`target/final-review-gallery-linux-*`; that attempt is not counted as a passed
+39-case run.
+
+
+The coordinator also completed the final native macOS suite against clean
+`77c8004` in the separate `ode-final-validation` worktree: **40/40 scenarios
+passed**, with driver exit 0. All 40 case JSON proofs report `passed: true`,
+`exit_code: 0`, `stop: null`, and `owned_descendants_cleaned: 0`. The macOS-only
+native configuration case accounts for its one-case difference from Linux.
+Artifacts are in the root checkout's `target/hardening-gallery-terminal-final`.
+The coordinator additionally reports the final Tuwunel integration passed in
+5.844 seconds. These are native macOS results; neither substitutes for Windows
+Credential Manager execution on its configured runner.
