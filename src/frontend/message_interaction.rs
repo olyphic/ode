@@ -118,7 +118,7 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     }
     if message.id.is_some() && !message.pending {
         actions.extend([Action::Reply, Action::React, Action::Thread]);
-        if message.own {
+        if message.own && message.can_edit {
             actions.push(Action::Edit);
         }
     }
@@ -220,6 +220,11 @@ mod tests {
         assert!(actions(&message).contains(&Action::Reply));
         assert!(!actions(&message).contains(&Action::Edit));
         message.own = true;
+        assert!(
+            !actions(&message).contains(&Action::Edit),
+            "ownership alone must not authorize type conversion"
+        );
+        message.can_edit = true;
         assert!(actions(&message).contains(&Action::Edit));
         message.pending = true;
         assert!(!actions(&message).contains(&Action::Edit));

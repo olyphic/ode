@@ -98,6 +98,7 @@ fn narrow_reply_and_edit_keep_context_actions_and_messages_visible() {
         time: "12:30".into(),
         body: "The original message\nwith a second line".into(),
         own: true,
+        can_edit: true,
         ..Default::default()
     };
     ui.reply(&app, &message, false);

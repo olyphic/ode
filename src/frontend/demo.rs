@@ -166,6 +166,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                 groupable: true,
                 body: body.into(),
                 own,
+                can_edit: true,
                 pending: false,
                 reactions: if index == 2 {
                     vec![("👍".into(), 2)]

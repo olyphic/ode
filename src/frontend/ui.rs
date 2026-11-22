@@ -3012,6 +3012,12 @@ impl ClientUi {
     }
 
     fn reply(&self, _app: &App, message: &MessageItem, edit: bool) {
+        if edit && (!message.can_edit || !message.own || message.pending) {
+            self.set_status(
+                "This message cannot be edited here. Its contents were kept unchanged.",
+            );
+            return;
+        }
         let mut m = self.model.borrow_mut();
         if edit {
             if m.draft.edit.is_none() {
@@ -3185,6 +3191,7 @@ impl ClientUi {
                         groupable: true,
                         body: text,
                         own: true,
+                        can_edit: true,
                         pending: false,
                         reactions: vec![],
                         read_markers: vec![],

@@ -20,6 +20,7 @@ fn message(id: &str, body: &str) -> MessageItem {
         sender: "Alice".into(),
         sender_id: "@alice:example.org".into(),
         own: true,
+        can_edit: true,
         has_attachment: true,
         ..Default::default()
     }
@@ -815,5 +816,57 @@ fn message_keys_do_not_intercept_editor_typing_text_selection_or_reaction_chip_f
     assert!(ui.model.borrow().dialog.is_none());
     assert_eq!(app.focused().unwrap().id(), focused);
     assert_eq!(ui.composer.text(), format!("{DRAFT}reykj"));
+    no_sends(&mut rx);
+}
+
+#[test]
+fn unsupported_media_edit_controls_and_stale_actions_preserve_the_unsent_draft() {
+    let (app, ui, mut rx) = setup();
+    for label in [
+        "[Image: photo.png]",
+        "[Video: clip.mov]",
+        "[Gallery: 2 items]",
+        "[Poll]",
+        "[Sticker]",
+    ] {
+        let mut unsupported = message(EVENT, label);
+        unsupported.can_edit = false;
+        show(&ui, &app, vec![unsupported.clone()]);
+        assert!(
+            !message_interaction::actions(&unsupported)
+                .contains(&message_interaction::Action::Edit)
+        );
+        assert!(
+            message_interaction::actions(&unsupported)
+                .contains(&message_interaction::Action::Reply)
+        );
+        assert!(
+            message_interaction::actions(&unsupported)
+                .contains(&message_interaction::Action::React)
+        );
+        let target = message_interaction::Target::new(&view(), &unsupported).unwrap();
+        ui.execute_message_action(&app, &target, message_interaction::Action::Edit);
+        ui.reply(&app, &unsupported, true); // Defensive check for programmatic/stale invocation too.
+        assert_eq!(ui.composer.text(), DRAFT);
+        assert!(ui.model.borrow().draft.edit.is_none());
+        assert!(ui.status.text().contains("kept unchanged"));
+        no_sends(&mut rx);
+    }
+    // A once-open text action cannot edit a target whose authoritative type changed.
+    show(&ui, &app, vec![message(EVENT, BODY)]);
+    right_menu(&app, &ui);
+    let edit = ui
+        .model
+        .borrow()
+        .message_action_choices
+        .iter()
+        .position(|action| *action == message_interaction::Action::Edit)
+        .unwrap();
+    ui.modal_list.select(edit);
+    let mut changed = message(EVENT, "[Gallery: 2 items]");
+    changed.can_edit = false;
+    show(&ui, &app, vec![changed]);
+    assert!(ui.model.borrow().dialog.is_none());
+    assert_eq!(ui.composer.text(), DRAFT);
     no_sends(&mut rx);
 }

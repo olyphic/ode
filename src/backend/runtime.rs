@@ -1376,6 +1376,7 @@ fn message_item(
         groupable: matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
         body: message_body(&message.event),
         own: message.sender == settings.user_id,
+        can_edit: message.event.msgtype().is_some_and(text_edit_supported),
         pending: matches!(message.event, MessageEvent::Local(..)),
         send_queue: if let Some(transaction) = message.event.local_transaction_id() {
             let state = info.local_send.get(transaction);
@@ -1684,6 +1685,11 @@ fn verification_item(
     item
 }
 
+/// The composer produces m.text. Other event types need a typed editor before replacement is safe.
+fn text_edit_supported(msgtype: &matrix_sdk::ruma::events::room::message::MessageType) -> bool {
+    matches!(msgtype, matrix_sdk::ruma::events::room::message::MessageType::Text(_))
+}
+
 async fn send(
     client: &Client,
     store: &AsyncProgramStore,
@@ -1757,6 +1763,12 @@ async fn send(
         let original = related.ok_or("The message to edit is no longer available")?;
         if original.sender != settings.user_id {
             return Err("You can only edit your own messages".into());
+        }
+        if !text_edit_supported(&original.content.msgtype) {
+            return Err(
+                "Only text messages can be edited here. The original message was kept unchanged."
+                    .into(),
+            );
         }
         content = content.make_replacement(original.as_ref());
     } else if view.thread.is_some() {
@@ -2833,6 +2845,108 @@ mod tests {
             requests,
             server,
         }
+    }
+
+    #[tokio::test]
+    async fn media_edits_are_rejected_before_queueing_without_changing_the_original() {
+        use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
+        use matrix_sdk::ruma::events::room::message::RoomMessageEvent;
+        use matrix_sdk::send_queue::LocalEchoContent;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(false);
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        let contents = [
+            serde_json::json!({"msgtype":"m.image","body":"photo.png","url":"mxc://example.org/photo"}),
+            serde_json::json!({"msgtype":"m.video","body":"clip.mov","url":"mxc://example.org/clip"}),
+            serde_json::json!({"msgtype":"dm.filament.gallery","body":"Photos","itemtypes":[
+                {"itemtype":"m.image","body":"first.png","url":"mxc://example.org/first"},
+                {"itemtype":"m.image","body":"second.png","url":"mxc://example.org/second"}
+            ]}),
+            serde_json::json!({"msgtype":"m.file","body":"notes.txt","url":"mxc://example.org/notes"}),
+            serde_json::json!({"msgtype":"m.audio","body":"sound.ogg","url":"mxc://example.org/sound"}),
+            serde_json::json!({"msgtype":"org.example.custom","body":"Unsupported event"}),
+        ];
+        for (index, content) in contents.into_iter().enumerate() {
+            let id: OwnedEventId = format!("$edit-media-{index}").try_into().unwrap();
+            let event: RoomMessageEvent = serde_json::from_value(serde_json::json!({
+                "type":"m.room.message","room_id":TEST_ROOM1_ID.as_str(),"event_id":id,
+                "sender":TEST_USER1.as_str(),"origin_server_ts":1700000000000u64+index as u64,"content":content
+            })).unwrap();
+            let before = {
+                let mut store = fixture.store.lock().await;
+                let info = store.application.rooms.entry(TEST_ROOM1_ID.clone()).or_default();
+                info.insert_message(event, &fixture.settings);
+                let projected = message_item(info.get_event(&id).unwrap(), info, &fixture.settings);
+                assert!(projected.own);
+                assert!(!projected.can_edit);
+                projected
+            };
+            let error = send(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                "A replacement caption".into(),
+                None,
+                Some(id.to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("Only text messages can be edited"), "{error}");
+            let store = fixture.store.lock().await;
+            let info = &store.application.rooms[&*TEST_ROOM1_ID];
+            assert_eq!(
+                message_item(info.get_event(&id).unwrap(), info, &fixture.settings),
+                before,
+                "failed edit must preserve the complete media source, gallery children and caption"
+            );
+        }
+        assert!(
+            fixture
+                .client
+                .send_queue()
+                .local_echoes()
+                .await
+                .unwrap()
+                .values()
+                .all(Vec::is_empty),
+            "unsupported edits must not enter the queue"
+        );
+        assert!(
+            !fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(request, _)| request.contains("/send/"))
+        );
+        // The same guard must still admit an ordinary text edit.
+        send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            "Safe text edit".into(),
+            None,
+            Some("$evicted-own".into()),
+        )
+        .await
+        .unwrap();
+        let echoes = fixture.client.send_queue().local_echoes().await.unwrap();
+        assert_eq!(echoes[&*TEST_ROOM1_ID].len(), 1);
+        let LocalEchoContent::Event { serialized_event, .. } = &echoes[&*TEST_ROOM1_ID][0].content
+        else {
+            panic!("expected text edit");
+        };
+        let AnyMessageLikeEventContent::RoomMessage(content) =
+            serialized_event.deserialize().unwrap()
+        else {
+            panic!("expected room message");
+        };
+        let content = serde_json::to_value(content).unwrap();
+        assert_eq!(content["m.new_content"]["msgtype"], "m.text");
+        assert_eq!(content["m.relates_to"]["event_id"], "$evicted-own");
     }
 
     #[tokio::test]
