@@ -549,6 +549,24 @@ fn native_memory(terminal: &mut Terminal) -> Result<Value> {
 #[test]
 #[ignore = "opt-in repeated navigation/media retention profile; run on a quiet host"]
 fn live_process_repeated_navigation_retention_profile() -> Result<()> {
+    repeated_navigation_retention_profile(true)
+}
+
+#[test]
+#[ignore = "opt-in repeated navigation CPU profile without native diagnostics; run on a quiet host"]
+fn live_process_repeated_navigation_without_native_diagnostics() -> Result<()> {
+    repeated_navigation_retention_profile(false)
+}
+
+fn profile_native_memory(terminal: &mut Terminal, enabled: bool) -> Result<Value> {
+    if enabled {
+        native_memory(terminal)
+    } else {
+        Ok(json!({"disabled":true,"reason":"diagnostics-free control; no heap/vmmap/smaps subprocess or file access"}))
+    }
+}
+
+fn repeated_navigation_retention_profile(native_diagnostics: bool) -> Result<()> {
     const CYCLES: usize = 6;
     let identity = binary_identity()?;
     let mut variants = Vec::new();
@@ -571,7 +589,7 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
             server.snapshot().sequence >= warm + 12
         })?;
         let mut checkpoints = Vec::new();
-        checkpoints.push(json!({"cycle":0,"idle":idle(&mut terminal,&server,"before_navigation")?,"native":native_memory(&mut terminal)?}));
+        checkpoints.push(json!({"cycle":0,"idle":idle(&mut terminal,&server,"before_navigation")?,"native":profile_native_memory(&mut terminal,native_diagnostics)?}));
         for cycle in 1..=CYCLES {
             for index in 0..ROOMS {
                 terminal.click(&room_name(index))?;
@@ -595,7 +613,7 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
                 }
             }
             let diagnostic = if [1, 3, CYCLES].contains(&cycle) {
-                native_memory(&mut terminal)?
+                profile_native_memory(&mut terminal, native_diagnostics)?
             } else {
                 Value::Null
             };
@@ -631,7 +649,7 @@ fn live_process_repeated_navigation_retention_profile() -> Result<()> {
     fs::write(
         directory.join("retention-profile.json"),
         serde_json::to_vec_pretty(
-            &json!({"schema":2,"binary":identity,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","Schema2 explicitly hydrates historical content in cycle1; earlier profiles relied on background pagination and recorded deliveries, not a distinct-ID union. Compare warmed cycle3-to6 slopes separately from first-cycle allocation changes.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
+            &json!({"schema":2,"binary":identity,"native_diagnostics":native_diagnostics,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","Schema2 explicitly hydrates historical content in cycle1; earlier profiles relied on background pagination and recorded deliveries, not a distinct-ID union. Compare warmed cycle3-to6 slopes separately from first-cycle allocation changes.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
         )?,
     )?;
     Ok(())
