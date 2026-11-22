@@ -1,0 +1,22 @@
+[
+  {
+    "target": "live_baseline",
+    "name": "live_process_steady_idle_small_text",
+    "platform": "linux-macos"
+  },
+  {
+    "target": "live_baseline",
+    "name": "live_process_steady_idle_small_images",
+    "platform": "linux-macos"
+  },
+  {
+    "target": "live_baseline",
+    "name": "live_process_steady_idle_large_text",
+    "platform": "linux-macos"
+  },
+  {
+    "target": "live_baseline",
+    "name": "live_process_steady_idle_large_images",
+    "platform": "linux-macos"
+  }
+]

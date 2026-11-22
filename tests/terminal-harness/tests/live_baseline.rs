@@ -1,5 +1,7 @@
 //! Opt-in measurements of a real signed-in ode process. No timing thresholds or personal accounts.
 //! Run the terminal driver with `--cases tests/terminal-harness/baseline-cases.json` on a quiet host.
+//! Longer steady cases use `--cases tests/terminal-harness/steady-idle-cases.json --timeout 600`.
+//! The driver runs cases serially; prebuild before collecting and avoid concurrent workloads.
 //! The safe JSON measurement file is under the scenario's ODE_TEST_ARTIFACTS directory.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -153,9 +155,13 @@ fn server() -> Result<MatrixFixture> {
 }
 
 fn server_with_images(images: bool) -> Result<MatrixFixture> {
+    server_with_room_count(images, ROOMS)
+}
+
+fn server_with_room_count(images: bool, room_count: usize) -> Result<MatrixFixture> {
     let mut rooms = BTreeMap::new();
     let mut media = BTreeMap::new();
-    for index in 0..ROOMS {
+    for index in 0..room_count {
         let id = room_id(index);
         let state_event = |kind: &str, key: &str, content: Value| {
             json!({
@@ -209,7 +215,7 @@ fn server_with_images(images: bool) -> Result<MatrixFixture> {
     let server = MatrixFixture::start(MatrixOptions { rooms, media, ..Default::default() })?;
     server.set_sync_delay(SYNC_DELAY)?;
     server.set_incremental_sync(true);
-    for index in 0..ROOMS {
+    for index in 0..room_count {
         let history = (0..HISTORY_EVENTS)
             .rev()
             .map(|event| {
@@ -359,14 +365,29 @@ fn idle_for(
     let before_output = terminal.output_bytes();
     let start = Instant::now();
     let mut samples = Vec::new();
+    let mut previous_cpu = before.cpu_seconds;
     while start.elapsed() < window {
         terminal.pump(Duration::from_millis(250))?;
         ensure!(!terminal.process_exited()?, "Measured child exited during idle window");
         let current = process_metrics(pid)?;
+        ensure!(
+            current.cpu_seconds.is_finite() && current.cpu_seconds >= previous_cpu,
+            "Owned process CPU accounting moved backwards or became invalid"
+        );
+        previous_cpu = current.cpu_seconds;
         samples.push(json!({"elapsed_ms":start.elapsed().as_millis(),"rss_bytes":current.rss_bytes,"process_cpu_seconds":current.cpu_seconds}));
     }
     let after = process_metrics(pid)?;
     let elapsed = start.elapsed().as_secs_f64();
+    ensure!(
+        after.cpu_seconds.is_finite() &&
+            after.cpu_seconds >= previous_cpu &&
+            before.cpu_seconds.is_finite() &&
+            before.cpu_seconds >= 0.0 &&
+            elapsed.is_finite() &&
+            elapsed > 0.0,
+        "Invalid owned process CPU sample boundaries"
+    );
     let after_sync = server.snapshot().sequence;
     terminal.require(
         after_sync > before_sync,
@@ -378,6 +399,174 @@ fn idle_for(
         "rss_start_bytes":before.rss_bytes,"rss_end_bytes":after.rss_bytes,
         "successful_sync_responses":after_sync-before_sync,"terminal_output_bytes":terminal.output_bytes()-before_output,"samples":samples}),
     )
+}
+
+// Each case is a fresh synthetic process. Its three windows per phase are sequential
+// observations of that same process, not independent process-level replications.
+#[test]
+#[ignore = "opt-in quiet-host steady idle: 10 rooms, text, six thirty-second windows"]
+fn live_process_steady_idle_small_text() -> Result<()> {
+    steady_idle_profile(ROOMS, false)
+}
+
+#[test]
+#[ignore = "opt-in quiet-host steady idle: 10 rooms, PNGs, six thirty-second windows"]
+fn live_process_steady_idle_small_images() -> Result<()> {
+    steady_idle_profile(ROOMS, true)
+}
+
+#[test]
+#[ignore = "opt-in quiet-host steady idle: 100 rooms, text, six thirty-second windows"]
+fn live_process_steady_idle_large_text() -> Result<()> {
+    steady_idle_profile(100, false)
+}
+
+#[test]
+#[ignore = "opt-in quiet-host steady idle: 100 rooms, PNGs, six thirty-second windows"]
+fn live_process_steady_idle_large_images() -> Result<()> {
+    steady_idle_profile(100, true)
+}
+
+fn settle_steady_idle(
+    terminal: &mut Terminal,
+    server: &MatrixFixture,
+    phase: &str,
+) -> Result<Value> {
+    let start = Instant::now();
+    let before_sync = server.snapshot().sequence;
+    let minimum_settle = idle_for(
+        terminal,
+        server,
+        &format!("{phase}_settling_not_budgeted"),
+        Duration::from_secs(30),
+    )?;
+    let settled_sync = server.snapshot().sequence;
+    wait_observed(terminal, "twelve further unchanged sync replies complete settling", || {
+        server.snapshot().sequence >= settled_sync + 12
+    })?;
+    let after_sync = server.snapshot().sequence;
+    Ok(json!({
+        "elapsed_seconds":start.elapsed().as_secs_f64(),
+        "successful_sync_responses":after_sync-before_sync,
+        "additional_successful_sync_responses":after_sync-settled_sync,
+        "minimum_settle":minimum_settle,
+        "scope":"fixed thirty-second settling plus twelve additional unchanged sync replies; not proof that every SDK cleanup task has quiesced"
+    }))
+}
+
+fn steady_idle_windows(
+    terminal: &mut Terminal,
+    server: &MatrixFixture,
+    phase: &str,
+) -> Result<Vec<Value>> {
+    (1..=3)
+        .map(|index| idle(terminal, server, &format!("steady_{phase}_{index}")))
+        .collect()
+}
+
+fn steady_idle_profile(room_count: usize, images: bool) -> Result<()> {
+    ensure!(matches!(room_count, ROOMS | 100), "Unexpected steady idle account shape");
+    let identity = binary_identity()?;
+    let fixture = Fixture::new()?;
+    let server = server_with_room_count(images, room_count)?;
+    fs::write(
+        fixture.config(),
+        fs::read_to_string(fixture.config())? +
+            &format!("\n[settings]\ndefault_room = '{}'\nrequest_timeout = 5\n", room_id(0)),
+    )?;
+    let credentials = account_flow::Credentials::new("@alice:example.invalid", "alice");
+    let variant = if images { "with_images" } else { "text_only" };
+    let mut terminal = launch(&fixture, &format!("steady-{room_count}-{variant}"), true)?;
+    terminal.set_session_timeout(Duration::from_secs(600));
+    account_flow::sign_in(&mut terminal, &server, &credentials)?;
+    terminal.wait_text("Connected")?;
+    if images {
+        terminal.wait_for(
+            Duration::from_secs(20),
+            "the initial PNG paints before settling",
+            |screen| !screen.contents().contains("Loading image") && painted_image(screen),
+        )?;
+        wait_observed(&mut terminal, "the initial image download completes", || {
+            image_count(&server) > 0
+        })?;
+    }
+    let before_settling = settle_steady_idle(&mut terminal, &server, "before_activity")?;
+    let before_activity = steady_idle_windows(&mut terminal, &server, "before_activity")?;
+    let before_images = image_count(&server);
+    let activity = Instant::now();
+    // These ten room headings fit in the sidebar at the fixed viewport. Starting at
+    // room one and returning to zero makes all ten actions actual room changes.
+    let visited: Vec<_> = (1..ROOMS).chain(std::iter::once(0)).collect();
+    for &index in &visited {
+        terminal.click(&room_name(index))?;
+        terminal.wait_text(&marker(index))?;
+        if images {
+            wait_observed(&mut terminal, "the selected image download completes", || {
+                server
+                    .snapshot()
+                    .media_requests
+                    .get(&format!("live-image-{index}"))
+                    .is_some_and(|requests| requests.iter().any(|authorized| *authorized))
+            })?;
+            terminal.wait_for(
+                Duration::from_secs(20),
+                "the visited PNG actually paints",
+                |screen| !screen.contents().contains("Loading image") && painted_image(screen),
+            )?;
+        }
+    }
+    let activity_ms = activity.elapsed().as_millis();
+    let after_images = image_count(&server);
+    terminal.require(
+        after_images == if images { ROOMS } else { 0 },
+        "steady profile must download exactly the ten visited PNGs, or no image media for text",
+    )?;
+    let after_settling = settle_steady_idle(&mut terminal, &server, "after_activity")?;
+    let after_activity = steady_idle_windows(&mut terminal, &server, "after_activity")?;
+    let snapshot = server.snapshot();
+    terminal.require(
+        snapshot.logins.get(&credentials.user) == Some(&1),
+        "steady profile unexpectedly performed another password login",
+    )?;
+    terminal.require(snapshot.message_sends.is_empty(), "steady profile must not send messages")?;
+    let metrics = json!({
+        "schema":1,"binary":identity,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "viewport":{"columns":120,"rows":44},"variant":variant,
+        "workload":{
+            "rooms":room_count,"members_per_room":MEMBERS,"initial_events_per_room":INITIAL_EVENTS,
+            "total_initial_events":room_count*INITIAL_EVENTS,"room_membership_state_entries":room_count*MEMBERS,
+            "distinct_member_users":MEMBERS,"image_sources_available":if images {room_count} else {0},
+            "image_dimensions":if images {json!([320,240])} else {Value::Null},
+            "visited_rooms":ROOMS,"visited_room_indices":visited,"room_visits":ROOMS,
+            "authenticated_image_sources_before_activity":before_images,
+            "authenticated_image_sources_after_activity":after_images,
+            "history_events_available_per_room":HISTORY_EVENTS,"history_events_served":snapshot.history_events_served,
+            "unique_history_events_served":snapshot.history_ids_served.values().map(BTreeSet::len).sum::<usize>(),
+            "history_hydration":"no explicit history navigation in this steady-idle scenario; actual endpoint deliveries recorded",
+            "steady_sync_response_delay_ms":SYNC_DELAY.as_millis(),"request_timeout_seconds":5
+        },
+        "windows_per_phase":3,"window_seconds":IDLE_WINDOW.as_secs(),
+        "window_relationship":"sequential windows in the same owned process, not independent process replications",
+        "before_settling":before_settling,"idle_before":before_activity,
+        "activity_elapsed_ms":activity_ms,
+        "after_settling":after_settling,"idle_after":after_activity,
+        "limitations":[
+            "Owned-process CPU is normalized to one core; fixture server and terminal-driver CPU are excluded.",
+            "No timing threshold is asserted here; budget interpretation and any fresh-process confirmation belong to the reviewed measurement record.",
+            "Zero terminal output does not prove zero backend projection work.",
+            "The 100-room live shape is distinct from the separate 500-room synthetic model/projection baseline.",
+            "RSS includes resident mappings and allocator retention and does not establish retained live-object ownership.",
+            "The fixed settling period and successful sync progress do not prove complete SDK cleanup quiescence."
+        ]
+    });
+    terminal.quit_cleanly()?;
+    let directory = PathBuf::from(
+        std::env::var_os("ODE_TEST_ARTIFACTS")
+            .context("Missing steady idle artifacts directory")?,
+    );
+    fs::create_dir_all(&directory)?;
+    fs::write(directory.join("steady-idle.json"), serde_json::to_vec_pretty(&metrics)?)?;
+    Ok(())
 }
 fn launch(fixture: &Fixture, name: &str, login: bool) -> Result<Terminal> {
     let mut terminal =
