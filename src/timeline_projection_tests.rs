@@ -27,7 +27,7 @@ fn projection(events: Vec<Value>) -> RoomInfo {
     );
     let messages = events
         .into_iter()
-        .map(|event| (serde_json::from_value(event).unwrap(), vec![]))
+        .map(|event| (serde_json::from_value(event).unwrap(), vec![], false))
         .collect();
     let mut settings = crate::tests::mock_settings();
     settings.tunables.state_event_display = false;
@@ -305,8 +305,8 @@ fn redacted_reply_replacement_retains_known_thread_scope() {
     prepared.timeline_scopes = current.timeline_scopes.clone();
     insert_msgs_and_receipts(
         vec![
-            (serde_json::from_value(event("$root", 9, "root")).unwrap(), vec![]),
-            (serde_json::from_value(redacted).unwrap(), vec![]),
+            (serde_json::from_value(event("$root", 9, "root")).unwrap(), vec![], false),
+            (serde_json::from_value(redacted).unwrap(), vec![], false),
         ],
         &mut prepared,
         &mut BTreeMap::new(),
@@ -348,8 +348,8 @@ fn redacted_edit_remains_a_hidden_relation_after_projection_replacement() {
     prepared.hidden_relations = current.hidden_relations.clone();
     insert_msgs_and_receipts(
         vec![
-            (serde_json::from_value(root).unwrap(), vec![]),
-            (serde_json::from_value(edit).unwrap(), vec![]),
+            (serde_json::from_value(root).unwrap(), vec![], false),
+            (serde_json::from_value(edit).unwrap(), vec![], false),
         ],
         &mut prepared,
         &mut BTreeMap::new(),

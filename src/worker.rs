@@ -238,7 +238,7 @@ fn is_expired_session_error(error: &matrix_sdk::Error) -> bool {
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
 type ReceiptUpdate = (OwnedRoomId, ReceiptThread, ReceiptType, OwnedEventId);
 
-type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>);
+type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>, bool);
 type MessageFetchResult = OdeResult<bool>;
 
 fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
@@ -463,12 +463,16 @@ async fn pinned_load_one(
     Some(msg)
 }
 
-fn decode_timeline_events(room: &MatrixRoom, events: Vec<TimelineEvent>) -> Vec<AnyTimelineEvent> {
+fn decode_timeline_events(
+    room: &MatrixRoom,
+    events: Vec<TimelineEvent>,
+) -> Vec<(AnyTimelineEvent, bool)> {
     let mut msgs = vec![];
     let mut redecryption_requests = BTreeSet::new();
 
     for ev in events.into_iter() {
         let event_id = ev.event_id().map(ToOwned::to_owned);
+        let was_encrypted = matches!(&ev.kind, TimelineEventKind::Decrypted(_));
         let msg = match ev.kind {
             TimelineEventKind::Decrypted(event) => {
                 match event.event.deserialize() {
@@ -529,7 +533,7 @@ fn decode_timeline_events(room: &MatrixRoom, events: Vec<TimelineEvent>) -> Vec<
             },
         };
 
-        msgs.push(msg);
+        msgs.push((msg, was_encrypted));
     }
 
     if !redecryption_requests.is_empty() {
@@ -568,8 +572,8 @@ fn timeline_relation_target(event: &AnyTimelineEvent) -> Option<&EventId> {
 
 /// Resolve relation chains before receipt lookups. Targets may occur later in a cache snapshot;
 /// a bounded iterative walk with memoization avoids recursion and repeated history traversal.
-fn resolve_timeline_scopes(
-    events: &[AnyTimelineEvent],
+fn resolve_timeline_scopes<'a>(
+    events: impl IntoIterator<Item = &'a AnyTimelineEvent>,
     scopes: &mut HashMap<OwnedEventId, ReceiptThread>,
 ) {
     let mut targets = HashMap::new();
@@ -611,16 +615,16 @@ fn resolve_timeline_scopes(
 
 async fn hydrate_timeline_receipts(
     room: &MatrixRoom,
-    events: Vec<AnyTimelineEvent>,
+    events: Vec<(AnyTimelineEvent, bool)>,
     scopes: &mut HashMap<OwnedEventId, ReceiptThread>,
 ) -> Vec<MessageAndReceipts> {
-    resolve_timeline_scopes(&events, scopes);
+    resolve_timeline_scopes(events.iter().map(|(event, _)| event), scopes);
     let mut messages = Vec::with_capacity(events.len());
-    for event in events {
+    for (event, was_encrypted) in events {
         let id = event.event_id();
         let scope = scopes.get(id).cloned().unwrap_or(ReceiptThread::Main);
         let receipts = load_public_event_receipts(room, id, scope).await;
-        messages.push((event, receipts));
+        messages.push((event, receipts, was_encrypted));
     }
     messages
 }
@@ -679,7 +683,7 @@ fn insert_msgs_and_receipts(
     presences: &mut BTreeMap<OwnedUserId, PresenceState>,
     settings: &ApplicationSettings,
 ) {
-    for (msg, receipts) in msgs {
+    for (msg, receipts, was_encrypted) in msgs {
         let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
         let _ = presences.get_or_default(sender);
@@ -705,7 +709,7 @@ fn insert_msgs_and_receipts(
                     info.insert_encrypted(msg);
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
-                    info.insert_message(msg, settings);
+                    info.insert_message_with_encryption(msg, settings, was_encrypted);
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
                     info.insert_reaction(ev);
@@ -1039,7 +1043,7 @@ async fn append_cached_timeline_generation(
     {
         let locked = store.lock().await;
         if let Some(info) = locked.application.rooms.get(room.room_id()) {
-            for event in &decoded {
+            for (event, _) in &decoded {
                 for id in [Some(event.event_id()), timeline_relation_target(event)]
                     .into_iter()
                     .flatten()

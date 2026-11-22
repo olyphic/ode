@@ -101,6 +101,23 @@ pub type MessageReactions = HashMap<OwnedEventId, (String, OwnedUserId, Option<M
 pub type MessageEdits = BTreeMap<MessageKey, RoomMessageEventContentWithoutRelation>;
 pub type UserReceipts = HashMap<ReceiptThread, HashMap<OwnedUserId, OwnedEventId>>;
 
+/// Keep the author until the original arrives; a replacement's target ID alone
+/// never authorizes it to change a message.
+struct PendingMessageEdit {
+    sender: OwnedUserId,
+    room: OwnedRoomId,
+    content: RoomMessageEventContentWithoutRelation,
+    was_encrypted: bool,
+}
+
+impl PendingMessageEdit {
+    fn applies_to(&self, message: &Message) -> bool {
+        matches!(&message.event, MessageEvent::Original(original, _)
+            if original.sender == self.sender && original.room_id == self.room
+                && (!message.was_encrypted || self.was_encrypted))
+    }
+}
+
 /// Errors encountered during application use.
 #[derive(thiserror::Error, Debug)]
 pub enum OdeError {
@@ -447,7 +464,7 @@ pub struct RoomInfo {
     /// A map of message identifiers to a map of reaction events.
     pub reactions: HashMap<OwnedEventId, MessageReactions>,
     /// A map of message identifiers to a list of edit events for message that are not yet cached.
-    pub unloaded_edits: HashMap<OwnedEventId, MessageEdits>,
+    unloaded_edits: HashMap<OwnedEventId, BTreeMap<MessageKey, PendingMessageEdit>>,
     /// A map of message identifiers to the aggregated data for a poll that hasn't been loaded.
     pub unloaded_polls: HashMap<OwnedEventId, UnloadedPoll>,
     pub unloaded_unstable_polls: HashMap<OwnedEventId, UnloadedUnstablePoll>,
@@ -1103,6 +1120,7 @@ impl RoomInfo {
         &mut self,
         edit_msg: RoomMessageEvent,
         replacement: Replacement<RoomMessageEventContentWithoutRelation>,
+        was_encrypted: bool,
     ) {
         let RoomMessageEvent::Original(edit_msg) = edit_msg else {
             return;
@@ -1113,17 +1131,25 @@ impl RoomInfo {
             id: edit_msg.event_id.clone().into(),
         };
         let msg_loc = self.keys.get(&replacement.event_id).cloned();
+        let edit = PendingMessageEdit {
+            sender: edit_msg.sender,
+            room: edit_msg.room_id,
+            content: replacement.new_content,
+            was_encrypted,
+        };
 
         if let Some(EventLocation::Message(thread, key)) = msg_loc {
             // The edited message is already loaded in cache
             let Some(msg) = self.get_thread_mut(thread).get_mut(&key) else {
                 return;
             };
-            msg.insert_edit(edit_key.clone(), replacement.new_content);
+            if edit.applies_to(msg) {
+                msg.insert_edit(edit_key.clone(), edit.content);
+            }
         } else {
             // The edited message is not yet loaded
             let entry = self.unloaded_edits.entry(replacement.event_id.clone());
-            entry.or_default().insert(edit_key.clone(), replacement.new_content);
+            entry.or_default().insert(edit_key.clone(), edit);
         }
 
         let loc = EventLocation::Edit(replacement.event_id.clone(), edit_key.clone());
@@ -1152,7 +1178,18 @@ impl RoomInfo {
     }
 
     /// Insert a message event and reconcile an acknowledged local transaction.
+    #[cfg(test)]
     pub fn insert_message(&mut self, ev: RoomMessageEvent, settings: &ApplicationSettings) {
+        self.insert_message_with_encryption(ev, settings, false);
+    }
+
+    /// Preserve SDK-proven encryption when validating incoming replacements.
+    pub fn insert_message_with_encryption(
+        &mut self,
+        ev: RoomMessageEvent,
+        settings: &ApplicationSettings,
+        was_encrypted: bool,
+    ) {
         let event_id = ev.event_id().to_owned();
         let acknowledged: Vec<_> = self
             .acknowledged_echoes
@@ -1176,15 +1213,21 @@ impl RoomInfo {
         let thread_root = match ev.as_original().and_then(|ev| ev.content.relates_to.as_ref()) {
             Some(Relation::Replacement(repl)) => {
                 let repl = repl.to_owned();
-                self.insert_edit(ev, repl);
+                self.insert_edit(ev, repl, was_encrypted);
                 return;
             },
             Some(Relation::Thread(Thread { event_id, .. })) => Some(event_id.to_owned()),
             _ => None,
         };
         let mut message: Message = ev.into();
+        message.was_encrypted = was_encrypted;
         if let Some(edits) = self.unloaded_edits.remove(&event_id) {
-            message.set_edits(edits);
+            let valid = edits
+                .into_iter()
+                .filter(|(_, edit)| edit.applies_to(&message))
+                .map(|(key, edit)| (key, edit.content))
+                .collect();
+            message.set_edits(valid);
         }
         self.insert_msglike(event_id, thread_root, message);
     }
@@ -1633,6 +1676,161 @@ pub mod tests {
             ("room_id".to_owned(), Value::String("!foo:example.org".into())),
         ])))
         .unwrap()
+    }
+
+    fn replacement_event(id: &str, sender: &str, room: &RoomId, body: &str) -> RoomMessageEvent {
+        serde_json::from_value(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "sender": sender,
+            "room_id": room,
+            "origin_server_ts": 2,
+            "content": {
+                "msgtype": "m.text", "body": format!("* {body}"),
+                "m.new_content": { "msgtype": "m.text", "body": body },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": *MSG1_EVID }
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cross_sender_edits_never_replace_loaded_or_backfilled_messages() {
+        for edit_first in [false, true] {
+            let mut info = RoomInfo::default();
+            let settings = mock_settings();
+            let original = mock_room_message_event(
+                RoomMessageEventContent::text_plain("original"),
+                TEST_USER1.clone(),
+                MSG1_KEY.clone(),
+            );
+            let forged =
+                replacement_event("$forged-edit", TEST_USER2.as_str(), &TEST_ROOM1_ID, "forged");
+            if edit_first {
+                info.insert_message(forged, &settings);
+                info.insert_message(original, &settings);
+            } else {
+                info.insert_message(original, &settings);
+                info.insert_message(forged, &settings);
+            }
+            let message = info.get_event(&MSG1_EVID).unwrap();
+            assert_eq!(message.sender, *TEST_USER1);
+            assert_eq!(message.event.body(), "original", "edit first: {edit_first}");
+        }
+    }
+
+    #[test]
+    fn cross_room_edits_never_replace_loaded_or_backfilled_messages() {
+        let other_room = matrix_sdk::ruma::room_id!("!other:example.org");
+        for edit_first in [false, true] {
+            let mut info = RoomInfo::default();
+            let settings = mock_settings();
+            let original = mock_room_message_event(
+                RoomMessageEventContent::text_plain("original"),
+                TEST_USER1.clone(),
+                MSG1_KEY.clone(),
+            );
+            let forged = replacement_event(
+                "$wrong-room-edit",
+                TEST_USER1.as_str(),
+                other_room,
+                "wrong room",
+            );
+            if edit_first {
+                info.insert_message(forged, &settings);
+                info.insert_message(original, &settings);
+            } else {
+                info.insert_message(original, &settings);
+                info.insert_message(forged, &settings);
+            }
+            assert_eq!(info.get_event(&MSG1_EVID).unwrap().event.body(), "original");
+        }
+    }
+
+    #[test]
+    fn plaintext_edits_cannot_replace_encrypted_messages_in_either_arrival_order() {
+        for edit_first in [false, true] {
+            for encrypted_original in [false, true] {
+                for encrypted_edit in [false, true] {
+                    let mut info = RoomInfo::default();
+                    let settings = mock_settings();
+                    let original = mock_room_message_event(
+                        RoomMessageEventContent::text_plain("original"),
+                        TEST_USER1.clone(),
+                        MSG1_KEY.clone(),
+                    );
+                    let edit = replacement_event(
+                        "$same-author-edit",
+                        TEST_USER1.as_str(),
+                        &TEST_ROOM1_ID,
+                        "edited",
+                    );
+                    if edit_first {
+                        info.insert_message_with_encryption(edit, &settings, encrypted_edit);
+                        info.insert_message_with_encryption(
+                            original,
+                            &settings,
+                            encrypted_original,
+                        );
+                    } else {
+                        info.insert_message_with_encryption(
+                            original,
+                            &settings,
+                            encrypted_original,
+                        );
+                        info.insert_message_with_encryption(edit, &settings, encrypted_edit);
+                    }
+                    let expected = if encrypted_original && !encrypted_edit {
+                        "original"
+                    } else {
+                        "edited"
+                    };
+                    assert_eq!(info.get_event(&MSG1_EVID).unwrap().event.body(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn valid_edits_still_apply_and_redact_when_mixed_with_forged_edits() {
+        for edit_first in [false, true] {
+            let mut info = RoomInfo::default();
+            let settings = mock_settings();
+            let original = mock_room_message_event(
+                RoomMessageEventContent::text_plain("original"),
+                TEST_USER1.clone(),
+                MSG1_KEY.clone(),
+            );
+            if !edit_first {
+                info.insert_message(original.clone(), &settings);
+            }
+            info.insert_message(
+                replacement_event("$valid-edit", TEST_USER1.as_str(), &TEST_ROOM1_ID, "valid edit"),
+                &settings,
+            );
+            info.insert_message(
+                replacement_event(
+                    "$z-forged-edit",
+                    TEST_USER2.as_str(),
+                    &TEST_ROOM1_ID,
+                    "forged edit",
+                ),
+                &settings,
+            );
+            if edit_first {
+                info.insert_message(original, &settings);
+            }
+            assert_eq!(info.get_event(&MSG1_EVID).unwrap().event.body(), "valid edit");
+            info.redact(
+                serde_json::from_value(serde_json::json!({
+                    "type": "m.room.redaction", "event_id": "$redact-valid-edit",
+                    "sender": *TEST_USER1, "origin_server_ts": 3,
+                    "redacts": "$valid-edit", "content": {}
+                }))
+                .unwrap(),
+            );
+            assert_eq!(info.get_event(&MSG1_EVID).unwrap().event.body(), "original");
+        }
     }
 
     #[test]

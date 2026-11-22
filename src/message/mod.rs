@@ -348,10 +348,12 @@ pub struct Message {
     pub event: MessageEvent,
     pub sender: OwnedUserId,
     pub timestamp: MessageTimeStamp,
+    /// SDK decryption provenance, never inferred from server-controlled JSON.
+    pub was_encrypted: bool,
 }
 impl Message {
     pub fn new(event: MessageEvent, sender: OwnedUserId, timestamp: MessageTimeStamp) -> Self {
-        Self { event, sender, timestamp }
+        Self { event, sender, timestamp, was_encrypted: false }
     }
     pub fn redact(&mut self, redaction: SyncRoomRedactionEvent) {
         self.event.redact(redaction);
