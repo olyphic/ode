@@ -27,6 +27,7 @@ struct Fixture {
     client: Client,
     responses: UnboundedSender<Value>,
     encryption_requests: Arc<AtomicUsize>,
+    sync_sequence: AtomicUsize,
     _server: TestTask,
 }
 
@@ -149,6 +150,7 @@ impl Fixture {
             client,
             responses,
             encryption_requests,
+            sync_sequence: AtomicUsize::new(1),
             _server: server,
         }
     }
@@ -158,8 +160,9 @@ impl Fixture {
     }
 
     async fn sync_rules(&self, rules: Value) {
+        let sequence = self.sync_sequence.fetch_add(1, Ordering::SeqCst);
         self.responses
-            .send(json!({"next_batch":"changed-rules","rooms":{},
+            .send(json!({"next_batch":format!("changed-rules-{sequence}"),"rooms":{},
             "account_data":{"events":[{"type":"m.push_rules","content":{"global":rules}}]}}))
             .unwrap();
         self.client.sync_once(SyncSettings::default()).await.unwrap();
