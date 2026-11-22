@@ -64,17 +64,39 @@ see [the native fixture](../tests/native-credentials/linux-driver.md).
 
 ## Native results and limitations
 
-At this implementation checkpoint, runtime validation of the new probe and Linux
-application fixture is pending. The coordinator records final-source results
-after integration. Earlier 4A macOS application/terminal and Linux credential
-results are documented in [the library record](backend-library-boundaries.md);
-they are not silently relabeled as results for later trust/UI changes.
+The new independent-stdio/termios scenario passed on the native macOS host,
+covering both demo and sign-in exit; the 27 harness unit tests also passed. The
+Linux credential fixture was rerun against the unchanged production provider:
+all nine native checks passed in 2.090 seconds. Its summaries confirm the locked
+existing-key check, removal of the persisted disposable item, and fixture cleanup.
+
+Linux cache priming used committed source `541d8af` in a read-only worktree on
+`aarch64`, Linux kernel `7.0.14-linuxkit`, with the memory-bounded profile described
+above. Verified OpenTUI bootstrap, the real application build (5m43s), no-desktop
+check (1m46s), and all 36 driver unit/safety tests passed (seven ignored). The
+owned priming container was then deliberately stopped at terminal discovery so
+the coordinator can run the final integrated trust/UI revision and inventory
+using the warmed volumes. The interrupted terminal command is not counted as a
+passed suite. The final-source Linux terminal result remains pending here.
+
+The first full-symbol priming attempt made the local Docker VM/control calls
+unresponsive during compilation/linking. Only the owned fixture container was
+stopped; no VM or unrelated service was restarted. The single-job, symbol-free
+retry completed those component checks without the stall. This is a fixture
+resource profile change, not a production optimization or a claimed root cause
+of the VM behavior.
+
+Local component logs and sanitized credential proof are under
+`target/wave4-platform-*`. Earlier 4A results remain in
+[the library record](backend-library-boundaries.md); they are not silently
+relabeled as final results for later trust/UI changes. Final integrated app,
+terminal, media, and headless outcomes are recorded by the coordinator.
 
 | Surface | Local capability | CI configuration and remaining boundary |
 | --- | --- | --- |
-| macOS application, PTY, and media | Native host available; final integrated suite to run. | Main unit/build checks and new native terminal job. |
-| Linux application, PTY, and media | Native Linux kernel in an isolated Docker VM; frozen-source fixture to run. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
-| Linux Secret Service | Real GNOME Keyring/private D-Bus fixture available. | Dedicated native credential job; locked-existing-key and cleanup guards are required. |
+| macOS application, PTY, and media | Enhanced termios scenario and 27 harness unit tests pass; final integrated suite to run. | Main unit/build checks and new native terminal job. |
+| Linux application, PTY, and media | Frozen-source application/headless/runner checks pass in the Docker VM; final integrated terminal/media run pending. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
+| Linux Secret Service | All nine real GNOME Keyring/private D-Bus checks pass, including locked-existing-key and cleanup guards. | Dedicated native credential job. |
 | Windows Credential Manager | No Windows host or VM available locally. | Existing native Windows credential job runs on the next push; native outcome remains unverified until execution. |
 | Windows application | No local native run claimed. | Existing native unit/build/package jobs plus the new no-desktop check. Cross-compilation does not establish native behavior. |
 | Windows terminal driver | Execution deliberately fails closed before spawning. | Native process ownership/descendant cleanup is not implemented for Windows. A Windows PTY smoke job must wait for that support. |
