@@ -3152,6 +3152,10 @@ mod startup_tests;
 mod teardown_tests;
 
 #[cfg(test)]
+#[path = "retirement_responsiveness_tests.rs"]
+mod retirement_responsiveness_tests;
+
+#[cfg(test)]
 mod native_lifetime_tests {
     use matrix_sdk::ruma::serde::Raw;
 
