@@ -82,6 +82,25 @@ struct StateLockInner {
 
 impl StateLock {
     #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn release_unused_threads(
+        &self,
+        room_id: &RoomId,
+        candidates: Vec<OwnedEventId>,
+    ) -> Result<Vec<OwnedEventId>> {
+        let mut guard = self.write().await?;
+        let mut removed = Vec::new();
+        if let Some(room) = guard.state.by_room.get_mut(room_id) {
+            for key in candidates {
+                if room.threads.get(&key).is_some_and(|thread| !thread.retention_has_observers()) {
+                    room.threads.remove(&key);
+                    removed.push(key);
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    #[cfg(feature = "ode-memory-retention")]
     pub(super) async fn memory_stats(&self) -> Result<super::EventCacheMemoryStats> {
         let state = self.read().await?;
         let mut counts = super::EventCacheMemoryStats::default();

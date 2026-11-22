@@ -83,6 +83,17 @@ struct CachesInternals {
 
 impl Caches {
     #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn release_unused_threads(&self) -> Result<usize> {
+        let mut threads = self.threads.write().await;
+        let candidates = threads.iter()
+            .filter(|(_, cache)| cache.retention_is_unshared())
+            .map(|(key, _)| key.clone()).collect::<Vec<_>>();
+        let removed = self.internals.state.release_unused_threads(self.room.room_id(), candidates).await?;
+        for key in &removed { threads.remove(key); }
+        Ok(removed.len())
+    }
+
+    #[cfg(feature = "ode-memory-retention")]
     pub(super) async fn retention_is_unshared(&self) -> bool {
         // A pinned cache owns a background listener that may have issued work. Its
         // lifecycle is deliberately not shortened by this application-only API.

@@ -54,6 +54,10 @@ fn joined(events: Vec<Value>, first: bool) -> Value {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_threading(false).await
+    }
+
+    async fn with_threading(threaded: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sync, responses) = tokio::sync::mpsc::channel::<Value>(8);
@@ -95,7 +99,7 @@ impl Fixture {
                                         gates.context_release.acquire().await.unwrap().forget();
                                     }
                                     gates.context_body.lock().unwrap().clone()
-                                } else if line.contains("/messages?") {
+                                } else if line.contains("/messages?") || line.contains("/relations/") {
                                     {
                                         let mut seen = gates.page_requests.lock().unwrap();
                                         if seen.len() < 32 { seen.push(line.lines().next().unwrap_or("").to_owned()); }
@@ -120,6 +124,11 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let client = Client::builder()
             .homeserver_url(url)
+            .with_threading_support(if threaded {
+                matrix_sdk::ThreadingSupport::Enabled { with_subscriptions: false }
+            } else {
+                matrix_sdk::ThreadingSupport::Disabled
+            })
             .server_versions([MatrixVersion::V1_11])
             .request_config(RequestConfig::new().retry_limit(0).timeout(Duration::from_secs(5)))
             .sqlite_store_with_cache_path(

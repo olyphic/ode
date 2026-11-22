@@ -551,6 +551,17 @@ impl EventCache {
         }
     }
 
+    /// Release unused thread registries and loaded events, preserving durable history.
+    /// Live cache handles, timeline receivers, and thread-info observers are retained.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn release_unused_threads(&self, room_id: &RoomId) -> Result<usize> {
+        let registry = self.inner.by_room.write().await;
+        match registry.get(room_id) {
+            Some(caches) => caches.release_unused_threads().await,
+            None => Ok(0),
+        }
+    }
+
     /// Forget all caches related to a single room.
     ///
     /// This will notify any live observers that the room has been cleared.

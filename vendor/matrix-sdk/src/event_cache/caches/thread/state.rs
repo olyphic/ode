@@ -117,6 +117,11 @@ impl ThreadEventCacheState {
         self.subscribers_handle.count() > 0 || self.thread_info.subscriber_count() > 0
     }
 
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_subscriber_count(&self) -> usize {
+        self.subscribers_handle.count()
+    }
+
     /// Create a new state, or reload it from storage if it's been enabled.
     ///
     /// Not all events are going to be loaded. Only a portion of them. The
@@ -412,6 +417,37 @@ impl<'a> StateLockReadGuard<'a, ThreadEventCacheState> {
 }
 
 impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) async fn retention_compact(
+        &mut self, max_events: usize,
+    ) -> Result<Vec<VectorDiff<Event>>> {
+        let id = LinkedChunkId::Thread(&self.state.room_id, &self.state.thread_id);
+        let metadata = load_linked_chunk_metadata(&self.store, id).await?;
+        let (last, generator) = self.store.load_last_chunk(id).await?;
+        if last.is_none() {
+            return Ok(Vec::new());
+        }
+        // Prepare the replacement first. Failures preserve both the loaded view
+        // and durable chunks; loading existing data emits no persistence writes.
+        let mut fresh = EventLinkedChunk::new();
+        fresh.shrink_to_last_reloaded_chunk(last, generator, metadata)?;
+        while fresh.events().count() < max_events {
+            let first = fresh.first_chunk();
+            if matches!(first.content(), matrix_sdk_base::linked_chunk::ChunkContent::Gap(_)) {
+                break;
+            }
+            let Some(previous) = self.store.load_previous_chunk(id, first.identifier()).await? else {
+                break;
+            };
+            fresh.insert_new_chunk_as_first(previous)?;
+        }
+        let _ = fresh.store_updates().take();
+        let _ = fresh.updates_as_vector_diffs();
+        let events = fresh.events().map(|(_, event)| event.clone()).collect();
+        self.state.thread_linked_chunk = fresh;
+        Ok(vec![VectorDiff::Reset { values: events }])
+    }
+
     /// Return a read-only reference to the underlying thread linked chunk.
     pub fn thread_linked_chunk(&self) -> &EventLinkedChunk {
         &self.state.thread_linked_chunk

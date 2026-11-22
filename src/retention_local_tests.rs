@@ -125,3 +125,115 @@ async fn local_exhaustion_continues_with_the_actual_durable_gap_token() {
     assert!(query.query_pairs().any(|(key, value)| key == "from" && value == "old"));
     assert!(query.query_pairs().any(|(key, value)| key == "dir" && value == "b"));
 }
+
+#[tokio::test]
+async fn live_thread_compaction_preserves_new_replies_and_unused_registry_release_preserves_disk() {
+    let fixture = Fixture::with_threading(true).await;
+    let reply = |index| {
+        let mut value = event(&format!("$reply{index}"), index, "thread reply");
+        value["content"]["m.relates_to"] = json!({"rel_type":"m.thread","event_id":"$root"});
+        value
+    };
+    let initial = std::iter::once(event("$root", 0, "thread root"))
+        .chain((1..=1_000).map(reply))
+        .collect();
+    fixture.sync("first", initial, vec![], true).await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$root")).await;
+    let (cache, _handles) = fixture
+        .client
+        .event_cache()
+        .thread(room_id!("!a:example.org"), event_id!("$root"))
+        .await
+        .unwrap();
+    let (_, receiver) = cache.subscribe().await.unwrap();
+    let (_, pin) = cache.subscribe().await.unwrap();
+    assert!(!cache.compact_live_cache(256).await.unwrap());
+    drop(pin);
+    fixture.gates.page.store(true, Ordering::SeqCst);
+    let pagination = cache.pagination();
+    let pending = tokio::spawn(async move { pagination.run_backwards_once(3).await });
+    tokio::time::timeout(Duration::from_secs(5), fixture.gates.page_seen.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    assert!(
+        !cache.compact_live_cache(256).await.unwrap(),
+        "an admitted real SDK relations request must pin compaction until settlement"
+    );
+    fixture.gates.page_release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    fixture.gates.page.store(false, Ordering::SeqCst);
+    assert!(cache.compact_live_cache(256).await.unwrap());
+    let (snapshot, mut replacement) = cache.subscribe().await.unwrap();
+    drop(receiver);
+    assert!((256..=383).contains(&snapshot.len()));
+    assert_eq!(snapshot.last().unwrap().event_id(), Some(event_id!("$reply1000")));
+    assert!(!cache.hit_timeline_start().await.unwrap(), "unloaded root must not imply EOF");
+    let mut events: eyeball_im::Vector<_> = snapshot.into_iter().collect();
+    fixture.sync("second", vec![reply(1_001)], vec![], false).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let matrix_sdk::event_cache::ThreadEventCacheUpdate::UpdateTimelineEvents(update) =
+                replacement.recv().await.unwrap()
+            {
+                apply_timeline_diffs(&mut events, update.diffs);
+                if events.back().and_then(|event| event.event_id()) == Some(event_id!("$reply1001"))
+                {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("a compacted live thread must keep appending new sync replies");
+    let numbers: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.event_id())
+        .map(|id| id.as_str().strip_prefix("$reply").unwrap().parse::<u32>().unwrap())
+        .collect();
+    assert!(numbers.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+    assert_eq!(numbers.last(), Some(&1_001));
+    drop(cache);
+    assert_eq!(
+        fixture
+            .client
+            .event_cache()
+            .release_unused_threads(room_id!("!a:example.org"))
+            .await
+            .unwrap(),
+        0,
+        "a receiver alone still owns the thread view"
+    );
+    drop(replacement);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture
+            .client
+            .event_cache()
+            .release_unused_threads(room_id!("!a:example.org"))
+            .await
+            .unwrap() ==
+            0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (reopened, _handles) = fixture
+        .client
+        .event_cache()
+        .thread(room_id!("!a:example.org"), event_id!("$root"))
+        .await
+        .unwrap();
+    let (snapshot, _receiver) = reopened.subscribe().await.unwrap();
+    assert_eq!(
+        snapshot.last().unwrap().event_id(),
+        Some(event_id!("$reply1001")),
+        "releasing only the registry must retain encrypted durable thread history"
+    );
+}

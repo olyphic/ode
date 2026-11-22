@@ -92,6 +92,50 @@ impl fmt::Debug for ThreadEventCache {
 }
 
 impl ThreadEventCache {
+    /// Bound a live thread's loaded events without removing durable history.
+    ///
+    /// The caller must own the sole timeline subscriber. Pagination callers must
+    /// hold an additional subscriber until their admitted operation settles. The
+    /// retained window rounds up to chunk boundaries, at most `max_events + 127`.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn compact_live_cache(&self, max_events: usize) -> Result<bool> {
+        // The registry and this caller are the two baseline handles. An admitted
+        // ThreadPagination owns another handle, even before its first await.
+        if max_events < 128 || Arc::strong_count(&self.inner) > 2 {
+            return Ok(false);
+        }
+        let mut state = self.inner.state.write().await?;
+        if state.retention_subscriber_count() != 1
+            || state.thread_linked_chunk().events().count() <= max_events.saturating_add(127)
+        {
+            return Ok(false);
+        }
+        let diffs = state.retention_compact(max_events).await?;
+        drop(state);
+        if !diffs.is_empty() {
+            self.inner.update_sender.send(
+                ThreadEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                    diffs,
+                    origin: EventsOrigin::Cache,
+                }),
+                Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+            );
+        }
+        Ok(true)
+    }
+
+    /// Whether the loaded thread corridor already includes its definitive root.
+    /// Unloaded durable chunks and gaps must not be mistaken for the thread start.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn hit_timeline_start(&self) -> Result<bool> {
+        let state = self.inner.state.read().await?;
+        let chunk = state.thread_linked_chunk();
+        Ok(chunk.rgap().is_none()
+            && chunk.events().next().is_some_and(|(_, event)| {
+                event.event_id() == Some(self.inner.thread_id.as_ref())
+            }))
+    }
+
     // Registry removal is safe only when no external cache handle can start work.
     #[cfg(feature = "ode-memory-retention")]
     pub(super) fn retention_is_unshared(&self) -> bool {
