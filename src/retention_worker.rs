@@ -48,6 +48,7 @@ async fn project(
         events,
         Some(request.generation),
         Some((historical, has_newer, reached_start)),
+        request.view.thread.clone(),
     )
     .await;
 }
@@ -73,6 +74,92 @@ async fn focused(
     }
 }
 
+async fn drive_thread_latest(
+    client: &Client,
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    request: &HistoryRequest,
+    stop: &WorkerStop,
+    limit: usize,
+) -> OdeResult<()> {
+    use matrix_sdk::event_cache::ThreadEventCacheUpdate;
+    let root = request.view.thread.as_ref().expect("thread latest request");
+    let (cache, _keep_alive) = client.event_cache().thread(room.room_id(), root).await?;
+    let (initial, mut receiver) = cache.subscribe().await?;
+    let mut events: eyeball_im::Vector<_> = initial.into_iter().collect();
+    for _ in 0..16 {
+        if stop.stopped() {
+            return Ok(());
+        }
+        if events.len() >= limit.min(200) || cache.hit_timeline_start().await? {
+            break;
+        }
+        // SDK ThreadPagination's own status is not shared. An extra subscriber
+        // protects every admitted page from application compaction until settlement.
+        let (_, pagination_pin) = cache.subscribe().await?;
+        let outcome = cache.pagination().run_backwards_once(MIN_MSG_LOAD).await?;
+        drop(pagination_pin);
+        let (snapshot, replacement) = cache.subscribe().await?;
+        receiver = replacement;
+        events = snapshot.into_iter().collect();
+        if outcome.reached_start {
+            break;
+        }
+    }
+    let mut needs_projection = true;
+    loop {
+        if stop.stopped() {
+            return Ok(());
+        }
+        if needs_projection {
+            if cache.compact_live_cache(limit).await? {
+                let (snapshot, replacement) = cache.subscribe().await?;
+                receiver = replacement;
+                events = snapshot.into_iter().collect();
+            }
+            let visible = events
+                .iter()
+                .rev()
+                .take(limit)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            project(room, store, request, visible, false, false, cache.hit_timeline_start().await?)
+                .await;
+            needs_projection = false;
+        }
+        match stop.idle(receiver.recv()).await {
+            Some(Ok(ThreadEventCacheUpdate::UpdateTimelineEvents(update))) => {
+                let appended = apply_timeline_diffs(&mut events, update.diffs);
+                let handled = match appended {
+                    Some(appended) if events.len() <= limit => {
+                        append_cached_timeline_generation(
+                            room,
+                            store,
+                            appended,
+                            Some(request.generation),
+                            Some(root),
+                        )
+                        .await
+                    },
+                    _ => false,
+                };
+                needs_projection = !handled;
+            },
+            Some(Ok(_)) => {},
+            Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                let (snapshot, replacement) = cache.subscribe().await?;
+                receiver = replacement;
+                events = snapshot.into_iter().collect();
+                needs_projection = true;
+            },
+            _ => return Ok(()),
+        }
+    }
+}
+
 async fn drive(
     client: Client,
     store: AsyncProgramStore,
@@ -85,6 +172,9 @@ async fn drive(
     let limit = store.lock().await.application.history_window_limit();
     match &request.action {
         HistoryAction::Latest => {
+            if request.view.thread.is_some() {
+                return drive_thread_latest(&client, &room, &store, &request, &stop, limit).await;
+            }
             let (cache, _keep_alive) = room.event_cache().await?;
             let (initial, mut receiver) = cache.subscribe().await?;
             let mut events: eyeball_im::Vector<_> = initial.into_iter().collect();
@@ -145,6 +235,7 @@ async fn drive(
                                     &store,
                                     appended,
                                     Some(request.generation),
+                                    None,
                                 )
                                 .await
                             },
@@ -250,6 +341,29 @@ async fn drive(
     }
 }
 
+/// Rotate bounded cleanup batches so long-lived pins never starve later rooms.
+fn cleanup_batch(
+    rooms: &BTreeSet<OwnedRoomId>,
+    after: &mut Option<OwnedRoomId>,
+) -> Vec<OwnedRoomId> {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let mut batch = match after.as_ref() {
+        Some(previous) => {
+            rooms
+                .range((Excluded(previous.clone()), Unbounded))
+                .take(32)
+                .cloned()
+                .collect::<Vec<_>>()
+        },
+        None => rooms.iter().take(32).cloned().collect(),
+    };
+    if batch.is_empty() {
+        batch = rooms.iter().take(32).cloned().collect();
+    }
+    *after = batch.last().cloned();
+    batch
+}
+
 pub(super) async fn run(
     client: &Client,
     store: &AsyncProgramStore,
@@ -261,6 +375,7 @@ pub(super) async fn run(
     let mut stops: BTreeMap<u64, WorkerStop> = BTreeMap::new();
     let mut started = None;
     let mut revisions = store.subscribe();
+    let mut cleanup_after = None;
     let mut cleanup: BTreeSet<OwnedRoomId> = client
         .joined_rooms()
         .into_iter()
@@ -315,6 +430,7 @@ pub(super) async fn run(
                         }
                     }
                     let _ = client.event_cache().release_unused_focused(&request.view.room).await;
+                    let _ = client.event_cache().release_unused_threads(&request.view.room).await;
                     (request.generation, request.view.room)
                 });
             }
@@ -329,12 +445,18 @@ pub(super) async fn run(
             .request
             .as_ref()
             .map(|r| r.view.room.clone());
-        let candidates = cleanup.iter().take(32).cloned().collect::<Vec<_>>();
+        let candidates = cleanup_batch(&cleanup, &mut cleanup_after);
         for room in candidates {
             cleanup.remove(&room);
-            if desired.as_ref() != Some(&room) &&
-                !client.event_cache().release_room_memory(&room).await.unwrap_or(false)
-            {
+            if desired.as_ref() == Some(&room) {
+                let _ = client.event_cache().release_unused_threads(&room).await;
+                let _ = client.event_cache().release_unused_focused(&room).await;
+                if !client.event_cache().compact_unobserved_room(&room).await.unwrap_or(false) {
+                    // Transient latest-event readers can refuse a shrink; retry after
+                    // they settle. A live subscriber likewise deliberately pins it.
+                    cleanup.insert(room);
+                }
+            } else if !client.event_cache().release_room_memory(&room).await.unwrap_or(false) {
                 cleanup.insert(room);
             }
         }
@@ -356,8 +478,32 @@ pub(super) async fn run(
             event = updates.recv() => match event {
                 Ok(update) => { cleanup.insert(update.room_id); },
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { cleanup.extend(client.joined_rooms().into_iter().map(|room|room.room_id().to_owned())); },
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    for previous in stops.values() { previous.stop(); }
+                    while tasks.join_next().await.is_some() {}
+                    return;
+                },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn permanently_pinned_early_rooms_do_not_starve_later_cleanup() {
+        let rooms = (0..80)
+            .map(|index| format!("!room{index:03}:example.org").try_into().unwrap())
+            .collect::<BTreeSet<OwnedRoomId>>();
+        let mut after = None;
+        let first = cleanup_batch(&rooms, &mut after);
+        let second = cleanup_batch(&rooms, &mut after);
+        let third = cleanup_batch(&rooms, &mut after);
+        assert_eq!(first.len(), 32);
+        assert_eq!(second.len(), 32);
+        assert_eq!(third.len(), 16);
+        assert_eq!(first.iter().chain(&second).chain(&third).collect::<BTreeSet<_>>().len(), 80);
     }
 }

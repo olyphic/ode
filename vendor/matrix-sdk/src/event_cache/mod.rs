@@ -538,6 +538,19 @@ impl EventCache {
         Ok(true)
     }
 
+    /// Shrink an unobserved live room buffer while preserving focused and thread views.
+    ///
+    /// Only the registry may own a live-room handle. Observers and admitted SDK
+    /// pagination retain a handle and make this return false until they settle.
+    /// No backing-store chunk, token, or context cursor is removed.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn compact_unobserved_room(&self, room_id: &RoomId) -> Result<bool> {
+        let registry = self.inner.by_room.write().await;
+        let Some(caches) = registry.get(room_id) else { return Ok(false); };
+        if !caches.room().retention_is_unshared() { return Ok(false); }
+        caches.room().retention_compact_unobserved().await
+    }
+
     /// Remove only unused event-focused views from their registry and in-memory state.
     ///
     /// Drop the cache handle and its receiver after issued context/pagination work has

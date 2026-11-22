@@ -887,7 +887,7 @@ pub(crate) async fn project_cached_timeline(
     store: &AsyncProgramStore,
     events: Vec<TimelineEvent>,
 ) {
-    project_cached_timeline_generation(room, store, events, None, None).await;
+    project_cached_timeline_generation(room, store, events, None, None, None).await;
 }
 
 async fn project_cached_timeline_generation(
@@ -896,6 +896,7 @@ async fn project_cached_timeline_generation(
     events: Vec<TimelineEvent>,
     generation: Option<u64>,
     window: Option<(bool, bool, bool)>,
+    thread_scope: Option<OwnedEventId>,
 ) {
     let order = events
         .iter()
@@ -912,6 +913,15 @@ async fn project_cached_timeline_generation(
         )
     };
     scopes.extend(raw_thread_scopes(&events));
+    if let Some(root) = thread_scope {
+        for event in &events {
+            if let Some(id) = event.event_id() &&
+                id != &root
+            {
+                scopes.insert(id.to_owned(), ReceiptThread::Thread(root.clone()));
+            }
+        }
+    }
     hidden.extend(raw_hidden_relations(&events));
     let messages =
         hydrate_timeline_receipts(room, decode_timeline_events(room, events), &mut scopes).await;
@@ -965,7 +975,7 @@ async fn append_cached_timeline(
     store: &AsyncProgramStore,
     events: Vec<TimelineEvent>,
 ) -> bool {
-    append_cached_timeline_generation(room, store, events, None).await
+    append_cached_timeline_generation(room, store, events, None, None).await
 }
 
 async fn append_cached_timeline_generation(
@@ -973,6 +983,7 @@ async fn append_cached_timeline_generation(
     store: &AsyncProgramStore,
     events: Vec<TimelineEvent>,
     generation: Option<u64>,
+    thread_scope: Option<&EventId>,
 ) -> bool {
     if events.is_empty() {
         return true;
@@ -982,6 +993,15 @@ async fn append_cached_timeline_generation(
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
     let mut scopes = raw_thread_scopes(&events);
+    if let Some(root) = thread_scope {
+        for event in &events {
+            if let Some(id) = event.event_id() &&
+                id != root
+            {
+                scopes.insert(id.to_owned(), ReceiptThread::Thread(root.to_owned()));
+            }
+        }
+    }
     let hidden = raw_hidden_relations(&events);
     let decoded = decode_timeline_events(room, events);
     {

@@ -70,8 +70,19 @@ impl fmt::Debug for RoomEventCache {
 impl RoomEventCache {
     // Registry removal is safe only when no external cache handle can start work.
     #[cfg(feature = "ode-memory-retention")]
-    pub(super) fn retention_is_unshared(&self) -> bool {
+    pub(in crate::event_cache) fn retention_is_unshared(&self) -> bool {
         Arc::strong_count(&self.inner) == 1 && self.inner.shared_pagination_status.subscriber_count() == 0
+    }
+
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) async fn retention_compact_unobserved(&self) -> Result<bool> {
+        let mut state = self.inner.state.write().await?;
+        if state.retention_subscriber_count() != 0 || state.retention_event_count() <= 128
+            || !matches!(self.inner.shared_pagination_status.get(), SharedPaginationStatus::Idle { .. }) {
+            return Ok(false);
+        }
+        let _ = state.auto_shrink_if_no_subscribers().await?;
+        Ok(true)
     }
 
     /// Remember SDK-fetched context anchors without changing timeline ordering.

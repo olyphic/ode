@@ -257,7 +257,7 @@ async fn pending_only_room_survives_eviction_and_acknowledgement_lag() {
 
 #[tokio::test]
 async fn thread_root_is_preserved_outside_the_bounded_conversation_window() {
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::with_threading(true).await;
     let mut events = vec![event("$root", 1, "explicit root context")];
     for index in 0..400 {
         let mut reply = event(&format!("$reply{index}"), index + 2, "reply");
@@ -296,4 +296,194 @@ async fn thread_root_is_preserved_outside_the_bounded_conversation_window() {
     }
     stop.stop();
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn latest_thread_uses_its_own_history_after_room_tail_has_moved_on() {
+    let fixture = Fixture::with_threading(true).await;
+    let mut events = vec![event("$old-root", 1, "old thread root")];
+    for index in 0..400 {
+        let mut reply = event(&format!("$old-reply{index}"), index + 2, "old thread reply");
+        reply["content"]["m.relates_to"] =
+            json!({"rel_type":"m.thread","event_id":"$old-root","is_falling_back":true});
+        events.push(reply);
+    }
+    events.extend((0..700).map(|index| {
+        event(&format!("$noise{index}"), index + 1_000, "unrelated main room message")
+    }));
+    fixture.sync("first", events, vec![], true).await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$noise699"))
+        .await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store.lock().await.application.select_history_view(
+        room_id!("!a:example.org").to_owned(),
+        Some(event_id!("$old-root").to_owned()),
+    );
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$old-reply399")).is_some())
+    })
+    .await;
+    {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(info.get_event(event_id!("$old-root")).is_some());
+        assert!(info.timeline_positions.len() <= 257);
+        assert!(info.get_thread(Some(event_id!("$old-root"))).unwrap().len() >= 200);
+        assert!(!info.timeline_positions.contains_key(event_id!("$noise699")));
+        assert!(!info.history_is_historical);
+    }
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_local_echo_does_not_block_newer_history_anchor() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "first",
+            (0..400).map(|index| event(&format!("$a{index}"), index, "a")).collect(),
+            vec![],
+            true,
+        )
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a399")).await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$a399")).is_some())
+    })
+    .await;
+    store.lock().await.application.request_older_history(
+        room_id!("!a:example.org").to_owned(),
+        None,
+        Some(event_id!("$a150").to_owned()),
+    );
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| info.history_is_historical)
+    })
+    .await;
+    fixture.client.send_queue().set_enabled(false).await;
+    fixture
+        .client
+        .get_room(room_id!("!a:example.org"))
+        .unwrap()
+        .send_queue()
+        .send(RoomMessageEventContent::text_plain("pending during history").into())
+        .await
+        .unwrap();
+    restore_sendqueue_echoes(&fixture.client, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .request_newer_history(room_id!("!a:example.org").to_owned(), None);
+    let generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+    let locked = store.lock().await;
+    let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+    assert!(
+        info.get_thread(None)
+            .unwrap()
+            .keys()
+            .any(|key| matches!(key.id, MessageId::Local(_)))
+    );
+    assert!(
+        info.get_event(event_id!("$a350")).is_some(),
+        "newer request did not move past prior remote edge"
+    );
+    drop(locked);
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn focused_room_live_buffer_compacts_without_releasing_the_focus() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "first",
+            (0..1_000)
+                .map(|index| event(&format!("$main{index}"), index, "main"))
+                .collect(),
+            vec![],
+            true,
+        )
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$main999")).await;
+    *fixture.gates.context_body.lock().unwrap() = json!({"event":event("$focus",10,"focus"),"events_before":[],"events_after":[],"start":"back","end":"forward","state":[]});
+    let (focus, _) = fixture
+        .client
+        .event_cache()
+        .event_focused(
+            room_id!("!a:example.org"),
+            event_id!("$focus"),
+            matrix_sdk::event_cache::EventFocusThreadMode::Automatic,
+            128,
+        )
+        .await
+        .unwrap();
+    let (_, receiver) = focus.subscribe().await.unwrap();
+    let (pin, _) = fixture
+        .client
+        .event_cache()
+        .room(room_id!("!a:example.org"))
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .client
+            .event_cache()
+            .compact_unobserved_room(room_id!("!a:example.org"))
+            .await
+            .unwrap()
+    );
+    drop(pin);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fixture
+            .client
+            .event_cache()
+            .compact_unobserved_room(room_id!("!a:example.org"))
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stats = fixture.client.event_cache().memory_stats().await.unwrap();
+    assert!(stats.room_events <= 128);
+    assert_eq!(stats.focused_caches, 1);
+    let mut edit = event("$focus-edit", 1_001, "* edited");
+    edit["content"]["m.new_content"] = json!({"msgtype":"m.text","body":"edited"});
+    edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$focus"});
+    fixture.sync("edit", vec![edit], vec![], false).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !focus
+            .events()
+            .await
+            .unwrap()
+            .iter()
+            .any(|event| event.event_id().as_deref() == Some(event_id!("$focus-edit")))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(receiver);
 }

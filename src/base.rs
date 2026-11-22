@@ -562,8 +562,22 @@ impl RoomInfo {
                 }
             }
         }
+        // Receipt users remain complete for represented scopes. Historical thread
+        // scopes outside this window reload from the SDK rather than accumulating forever.
+        let mut retained_roots = remote.timeline_positions.keys().cloned().collect::<HashSet<_>>();
+        retained_roots.extend(remote.threads.keys().cloned());
+        retained_roots.extend(remote.timeline_scopes.values().filter_map(|scope| {
+            if let ReceiptThread::Thread(root) = scope {
+                Some(root.clone())
+            } else {
+                None
+            }
+        }));
         // Current store receipts can be newer than the SDK reads used to prepare this projection.
         for (scope, users) in std::mem::take(&mut self.user_receipts) {
+            if matches!(&scope, ReceiptThread::Thread(root) if !retained_roots.contains(root)) {
+                continue;
+            }
             for (user, event) in users {
                 let changed_during_preparation =
                     baseline_receipts.get(&scope).and_then(|users| users.get(&user)) !=
