@@ -42,6 +42,145 @@ async fn start_controller(
 }
 
 #[tokio::test]
+async fn historical_live_relations_past_the_raw_cap_update_the_projection_without_moving_anchors() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("first", vec![event("$live-tail", 900, "live")], vec![], true)
+        .await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$live-tail"))
+        .await;
+    *fixture.gates.context_body.lock().unwrap() = json!({
+        "event": event("$history127", 127, "original historical message"),
+        "events_before": (0..127).rev().map(|i| event(&format!("$history{i}"), i, "history")).collect::<Vec<_>>(),
+        "events_after": [], "start": "back", "end": "forward", "state": []
+    });
+    let store = controller_store(&fixture).await;
+    store.lock().await.application.request_older_history(
+        room_id!("!a:example.org").to_owned(),
+        None,
+        Some(event_id!("$history127").to_owned()),
+    );
+    let (stop, task) = start_controller(&fixture, &store).await;
+    wait_model(&store, |app| {
+        app.rooms.get(room_id!("!a:example.org")).is_some_and(|info| {
+            info.history_is_historical && info.get_event(event_id!("$history127")).is_some()
+        })
+    })
+    .await;
+    let anchors = store.lock().await.application.rooms[room_id!("!a:example.org")]
+        .timeline_positions
+        .clone();
+    assert_eq!(anchors.len(), 129, "128 context originals plus one real older page");
+    let mut updates = (0..127).map(|i| json!({
+        "type": "m.reaction", "event_id": format!("$history-reaction{i}"),
+        "sender": "@remote:example.org", "origin_server_ts": 1_000 + i,
+        "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$history127", "key": "👍"}}
+    })).collect::<Vec<_>>();
+    let mut edit = event("$late-history-edit", 2_000, "* edited after cap");
+    edit["content"]["m.new_content"] = json!({"msgtype": "m.text", "body": "edited after cap"});
+    edit["content"]["m.relates_to"] = json!({"rel_type": "m.replace", "event_id": "$history127"});
+    updates.push(edit);
+    fixture.sync("historical-relations", updates, vec![], false).await;
+    wait_model(&store, |app| {
+        app.rooms.get(room_id!("!a:example.org")).is_some_and(|info| {
+            info.get_event(event_id!("$history127"))
+                .is_some_and(|message| message.event.body() == "edited after cap") &&
+                info.reactions
+                    .get(event_id!("$history127"))
+                    .is_some_and(|reactions| reactions.len() == 127)
+        })
+    })
+    .await;
+    {
+        let locked = store.lock().await;
+        let info = &locked.application.rooms[room_id!("!a:example.org")];
+        assert_eq!(
+            info.timeline_positions, anchors,
+            "live overlays must not become Older/Newer positions"
+        );
+        assert_eq!(info.get_thread(None).unwrap().len(), 129);
+    }
+    fixture.sync("redacted-historical-relations", vec![
+        json!({"type": "m.room.redaction", "event_id": "$redact-history-edit", "sender": "@remote:example.org",
+            "origin_server_ts": 3_000, "redacts": "$late-history-edit", "content": {}}),
+        json!({"type": "m.room.redaction", "event_id": "$redact-history-reaction", "sender": "@remote:example.org",
+            "origin_server_ts": 3_001, "redacts": "$history-reaction126", "content": {}}),
+    ], vec![], false).await;
+    wait_model(&store, |app| {
+        app.rooms.get(room_id!("!a:example.org")).is_some_and(|info| {
+            info.get_event(event_id!("$history127"))
+                .is_some_and(|message| message.event.body() == "original historical message") &&
+                info.reactions
+                    .get(event_id!("$history127"))
+                    .is_some_and(|reactions| reactions.len() == 126)
+        })
+    })
+    .await;
+    {
+        let locked = store.lock().await;
+        let info = &locked.application.rooms[room_id!("!a:example.org")];
+        assert_eq!(info.timeline_positions, anchors);
+        assert_eq!(info.get_thread(None).unwrap().len(), 129, "redacted overlays stay hidden");
+    }
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn historical_overlay_filters_unrelated_originals_cycles_and_child_targets() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("first", vec![event("$anchor", 1, "anchor")], vec![], true)
+        .await;
+    let room = fixture.client.get_room(room_id!("!a:example.org")).unwrap();
+    let timeline = |value: Value| {
+        TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(
+            serde_json::value::to_raw_value(&value).unwrap(),
+        ))
+    };
+    let relation = |id: &str, target: &str| {
+        timeline(json!({
+            "type": "m.reaction", "event_id": id, "sender": "@remote:example.org", "origin_server_ts": 2,
+            "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": target, "key": "👍"}}
+        }))
+    };
+    let values = vec![
+        timeline(event("$anchor", 1, "anchor")),
+        timeline(event("$outside", 2, "not in the corridor")),
+        timeline(
+            json!({"type": "m.room.redaction", "event_id": "$redact-child", "sender": "@remote:example.org",
+            "origin_server_ts": 3, "redacts": "$child", "content": {}}),
+        ),
+        relation("$child", "$parent"),
+        relation("$parent", "$anchor"),
+        relation("$unrelated", "$outside"),
+        relation("$cycle-a", "$cycle-b"),
+        relation("$cycle-b", "$cycle-a"),
+    ];
+    let (corridor, overlay) =
+        retention_worker::historical_projection_events(&room, values, 1, None);
+    assert_eq!(corridor.len(), 1);
+    assert_eq!(
+        overlay
+            .iter()
+            .map(|event| event.event_id().unwrap().as_str())
+            .collect::<Vec<_>>(),
+        ["$redact-child", "$child", "$parent"]
+    );
+
+    let values = std::iter::once(timeline(event("$anchor", 1, "anchor")))
+        .chain((0..600).map(|i| relation(&format!("$overlay{i}"), "$anchor")))
+        .collect();
+    let (corridor, overlay) =
+        retention_worker::historical_projection_events(&room, values, 1, None);
+    assert_eq!(corridor.len(), 1);
+    assert_eq!(overlay.len(), 512);
+    assert_eq!(overlay.first().unwrap().event_id().unwrap(), "$overlay88");
+    assert_eq!(overlay.last().unwrap().event_id().unwrap(), "$overlay599");
+}
+
+#[tokio::test]
 async fn repeated_navigation_bounds_models_and_sdk_registries() {
     let fixture = Fixture::new().await;
     fixture
@@ -673,9 +812,8 @@ async fn sent_before_delayed_sync_keeps_card_or_sdk_remote_then_settles_offscree
     let pending_card = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
-        info.acknowledged_echoes.contains_key(&transaction)
-            && info
-                .get_thread(None)
+        info.acknowledged_echoes.contains_key(&transaction) &&
+            info.get_thread(None)
                 .unwrap()
                 .keys()
                 .any(|key| key.id == MessageId::Local(transaction.clone()))
@@ -1011,8 +1149,8 @@ async fn inactive_latest_event_listeners_settle_after_repeated_cache_eviction() 
         .unwrap()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while a.get().await.event_id().as_deref() != Some(event_id!("$latest-a"))
-            || b.get().await.event_id().as_deref() != Some(event_id!("$latest-b"))
+        while a.get().await.event_id().as_deref() != Some(event_id!("$latest-a")) ||
+            b.get().await.event_id().as_deref() != Some(event_id!("$latest-b"))
         {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

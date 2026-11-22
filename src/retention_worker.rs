@@ -7,6 +7,100 @@ use crate::base::{HistoryAction, HistoryRequest};
 
 const MAX_TRANSITIONS: usize = 4;
 
+/// Keep historical navigation positions separate from live relations affecting
+/// those positions. Focused SDK snapshots append their bounded relation cache
+/// after the context corridor, so truncating the combined list loses new edits.
+pub(super) fn historical_projection_events(
+    room: &MatrixRoom,
+    mut events: Vec<TimelineEvent>,
+    limit: usize,
+    root: Option<&EventId>,
+) -> (Vec<TimelineEvent>, Vec<TimelineEvent>) {
+    let remainder = events.split_off(events.len().min(limit));
+    let mut anchors = events
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect::<HashSet<_>>();
+    anchors.extend(root.map(ToOwned::to_owned));
+    let rules = room.clone_info().room_version_rules_or_default();
+    let candidates = remainder
+        .into_iter()
+        .filter_map(|event| {
+            let id = event.event_id()?;
+            let target = matrix_sdk_base::serde_helpers::extract_redaction_target(
+                event.raw(),
+                &rules.redaction,
+            )
+            .or_else(|| {
+                matrix_sdk::event_cache::retained_relation(&event)
+                    .filter(|relation| {
+                        matches!(relation.relation_type.as_str(), "m.replace" | "m.annotation")
+                    })
+                    .map(|relation| relation.target)
+            })
+            .or_else(|| {
+                let content =
+                    event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
+                let relation = content.get("m.relates_to")?;
+                matches!(
+                    relation.get("rel_type")?.as_str()?,
+                    "m.replace" | "m.annotation" | "m.reference"
+                )
+                .then(|| relation.get("event_id")?.as_str()?.try_into().ok())
+                .flatten()
+            })?;
+            Some((id.to_owned(), target, event))
+        })
+        .collect::<Vec<_>>();
+    let targets = candidates
+        .iter()
+        .map(|(id, target, _)| (id, target))
+        .collect::<HashMap<_, _>>();
+    let mut resolved = HashMap::<&OwnedEventId, bool>::new();
+    for (id, _, _) in &candidates {
+        let mut cursor = id;
+        let mut path = Vec::new();
+        let mut visiting = HashSet::new();
+        let belongs = loop {
+            if anchors.contains(cursor) {
+                break true;
+            }
+            if let Some(belongs) = resolved.get(cursor) {
+                break *belongs;
+            }
+            if !visiting.insert(cursor) {
+                break false;
+            }
+            path.push(cursor);
+            let Some(target) = targets.get(cursor) else {
+                break false;
+            };
+            cursor = target;
+        };
+        for id in path {
+            resolved.insert(id, belongs);
+        }
+    }
+    // The SDK's related-event cache has a separate bound. Enforce an explicit
+    // projection bound too, keeping newest eligible relations in SDK order.
+    let overlay_limit = limit.max(256).saturating_mul(2);
+    let eligible = candidates
+        .iter()
+        .map(|(id, _, _)| resolved.get(id).copied().unwrap_or(false))
+        .collect::<Vec<_>>();
+    drop(targets);
+    drop(resolved);
+    let mut overlay = candidates
+        .into_iter()
+        .zip(eligible)
+        .rev()
+        .filter_map(|((_, _, event), belongs)| belongs.then_some(event))
+        .take(overlay_limit)
+        .collect::<Vec<_>>();
+    overlay.reverse();
+    (events, overlay)
+}
+
 fn request_matches(app: &ChatStore, request: &HistoryRequest) -> bool {
     app.history
         .request
@@ -27,9 +121,20 @@ async fn project(
     has_newer: bool,
     reached_start: bool,
 ) {
-    if !projection_matches(&store.lock().await.application, request) {
+    let locked = store.lock().await;
+    if !projection_matches(&locked.application, request) {
         return;
     }
+    let limit = locked.application.history_window_limit();
+    drop(locked);
+    let overlay = if historical {
+        let selected =
+            historical_projection_events(room, events, limit, request.view.thread.as_deref());
+        events = selected.0;
+        selected.1
+    } else {
+        Vec::new()
+    };
     if let Some(root) = &request.view.thread &&
         !events.iter().any(|event| event.event_id() == Some(root))
     {
@@ -42,13 +147,14 @@ async fn project(
             events.insert(0, anchor);
         }
     }
-    project_cached_timeline_generation(
+    project_cached_timeline_generation_with_overlay(
         room,
         store,
         events,
         Some(request.generation),
         Some((historical, has_newer, reached_start)),
         request.view.thread.clone(),
+        overlay,
     )
     .await;
 }
@@ -427,7 +533,7 @@ async fn drive(
                 if stop.stopped() {
                     return Ok(());
                 }
-                let visible = events.iter().take(limit).cloned().collect();
+                let visible = events.iter().cloned().collect();
                 project(
                     &room,
                     &store,

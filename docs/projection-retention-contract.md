@@ -126,3 +126,10 @@ relation kind and target event ID. All network ingress strips this reserved fiel
 only a locally known original can generate it during redaction. Erased content
 and reaction emoji are not retained. A cold canonical-redacted event with no
 previously known identity remains unknown.
+
+Historical projection keeps its bounded raw corridor separate from live
+relations that affect its selected events. The relation overlay keeps at most
+`2 * max(window_events, 256)` newest eligible events in SDK order, including
+targeted relation/redaction chains. It does not add navigation positions or
+bring unrelated originals into the displayed window. Canonical-redacted edits
+and reactions retain their hidden classification when an overlay is rebuilt.

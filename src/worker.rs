@@ -934,10 +934,38 @@ async fn project_cached_timeline_generation(
     window: Option<(bool, bool, bool)>,
     thread_scope: Option<OwnedEventId>,
 ) {
+    project_cached_timeline_generation_with_overlay(
+        room,
+        store,
+        events,
+        generation,
+        window,
+        thread_scope,
+        Vec::new(),
+    )
+    .await;
+}
+
+async fn project_cached_timeline_generation_with_overlay(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    mut events: Vec<TimelineEvent>,
+    generation: Option<u64>,
+    window: Option<(bool, bool, bool)>,
+    thread_scope: Option<OwnedEventId>,
+    overlay: Vec<TimelineEvent>,
+) {
     let order = events
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
         .collect();
+    // Live relations affect the selected originals but are not corridor
+    // positions for Older/Newer navigation or automatically read historical tails.
+    events.extend(overlay);
+    let represented = events
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect::<HashSet<_>>();
     let (settings, baseline_receipts, mut scopes, mut hidden) = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room.room_id());
@@ -966,12 +994,10 @@ async fn project_cached_timeline_generation(
     remote.reset_remote_timeline(order);
     remote.timeline_scopes = scopes
         .into_iter()
-        .filter(|(event, _)| remote.timeline_positions.contains_key(event))
+        .filter(|(event, _)| represented.contains(event))
         .collect();
-    remote.hidden_relations = hidden
-        .into_iter()
-        .filter(|event| remote.timeline_positions.contains_key(event))
-        .collect();
+    remote.hidden_relations =
+        hidden.into_iter().filter(|event| represented.contains(event)).collect();
     insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
     if generation.is_some_and(|generation| {
