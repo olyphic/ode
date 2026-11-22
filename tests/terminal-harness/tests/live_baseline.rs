@@ -828,6 +828,128 @@ fn live_process_repeated_navigation_cpu_investigation() -> Result<()> {
     repeated_navigation_retention_profile(false, true)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "debug-only intrusive 100-room CPU investigation; not a release timing baseline"]
+fn live_process_large_text_debug_cpu_probe() -> Result<()> {
+    let identity = binary_identity()?;
+    ensure!(identity["profile"] == "debug", "CPU probe requires the coordinator's debug binary");
+    let fixture = Fixture::new()?;
+    let server = server_with_room_count(false, 100)?;
+    server.set_coherent_device_keys(true);
+    fs::write(
+        fixture.config(),
+        fs::read_to_string(fixture.config())? +
+            &format!("\n[settings]\ndefault_room = '{}'\nrequest_timeout = 5\n", room_id(0)),
+    )?;
+    let credentials = account_flow::Credentials::new("@alice:example.invalid", "alice");
+    let mut terminal = launch(&fixture, "large-text-debug-cpu-probe", true)?;
+    account_flow::sign_in(&mut terminal, &server, &credentials)?;
+    terminal.wait_text("Connected")?;
+    let mut progress = Vec::new();
+    record_steady_progress(
+        &mut progress,
+        "profile",
+        &json!({
+            "mode":"debug_intervention","binary":identity,"rooms":100,"variant":"text_only",
+            "initial_events_per_room":INITIAL_EVENTS,"members_per_room":MEMBERS,
+            "crypto_fixture_mode":"coherent_uploaded_public_device_keys",
+            "steady_sync_response_delay_ms":SYNC_DELAY.as_millis()
+        }),
+    )?;
+    let settling = settle_steady_idle(&mut terminal, &server, "before_debug_probe", &mut progress)?;
+    let pid = terminal.process_id()?;
+    let before_snapshot = server.snapshot();
+    let (before_queries, before_uploads) = crypto_key_requests(&before_snapshot);
+    let before = process_metrics(pid)?;
+    let started = Instant::now();
+    let pid = pid.to_string();
+    let output = diagnostic_output(&mut terminal, "/usr/bin/sample", &[
+        &pid,
+        "10",
+        "1",
+        "-mayDie",
+        "-file",
+        "/dev/stdout",
+    ])?;
+    let elapsed = started.elapsed().as_secs_f64();
+    let after = process_metrics(terminal.process_id()?)?;
+    let after_snapshot = server.snapshot();
+    let (after_queries, after_uploads) = crypto_key_requests(&after_snapshot);
+    ensure!(
+        after.cpu_seconds.is_finite() &&
+            before.cpu_seconds.is_finite() &&
+            before.cpu_seconds >= 0.0 &&
+            after.cpu_seconds >= before.cpu_seconds &&
+            after_queries >= before_queries &&
+            after_uploads >= before_uploads,
+        "Invalid owned-process or fixture probe accounting"
+    );
+    terminal.require(
+        after_snapshot.sequence > before_snapshot.sequence,
+        "debug probe must observe live sync progress",
+    )?;
+    terminal
+        .require(after_snapshot.message_sends.is_empty(), "debug probe must not send messages")?;
+    let symbols = output.as_deref().map(|output| sample_symbols_bounded(output, 4096));
+    let available = symbols.as_ref().is_some_and(|value| value["available"] == true);
+    let metrics = json!({
+        "schema":1,"mode":"debug_intervention","binary":identity,
+        "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "viewport":{"columns":120,"rows":44},
+        "crypto_fixture":{"mode":"coherent_uploaded_public_device_keys","enabled":true},
+        "workload":{"rooms":100,"members_per_room":MEMBERS,"initial_events_per_room":INITIAL_EVENTS,
+            "total_initial_events":100*INITIAL_EVENTS,"room_membership_state_entries":100*MEMBERS,
+            "distinct_member_users":MEMBERS,"active_room_index":0,"room_visits":0,
+            "image_sources_available":0,"authenticated_image_sources_requested":image_count(&server),
+            "history_events_available_per_room":HISTORY_EVENTS,
+            "history_events_served":after_snapshot.history_events_served,
+            "unique_history_events_served":after_snapshot.history_ids_served.values().map(BTreeSet::len).sum::<usize>(),
+            "steady_sync_response_delay_ms":SYNC_DELAY.as_millis(),"request_timeout_seconds":5},
+        "settling":settling,
+        "intervention":{"requested_sample_seconds":10,"sample_interval_ms":1,
+            "subprocess_timeout_seconds":20,"raw_capture_limit_bytes":2*1024*1024,
+            "elapsed_seconds":elapsed,"process_cpu_seconds":after.cpu_seconds-before.cpu_seconds,
+            "rss_start_bytes":before.rss_bytes,"rss_end_bytes":after.rss_bytes,
+            "successful_sync_responses":after_snapshot.sequence-before_snapshot.sequence,
+            "crypto_key_requests":{"queries":after_queries-before_queries,"uploads":after_uploads-before_uploads}},
+        "raw_capture_available":output.is_some(),"symbols":symbols,
+        "limitations":[
+            "Intrusive debug sampler evidence only; CPU and elapsed time during this intervention are not release timing baselines or budget evidence.",
+            "The coordinator must record the actual debug executable hash and build provenance; a path-based profile label alone is not proof of compiler settings.",
+            "A missing raw capture means the sampler failed, timed out, or exceeded its bounded output; raw diagnostic text is discarded.",
+            "The sanitized call graph is capped at 4096 rows and 320 characters per frame; reaching the row limit may truncate evidence and does not establish whole-process CPU shares.",
+            "Ten seconds can cover two five-second timer periods but does not guarantee observation of a fifteen-second phase; an absent path is not proof of zero cost.",
+            "Only the initial room is active; there is no image or explicit history navigation in this probe."
+        ]
+    });
+    terminal.quit_cleanly()?;
+    let directory = PathBuf::from(
+        std::env::var_os("ODE_TEST_ARTIFACTS").context("Missing debug CPU probe artifacts")?,
+    );
+    fs::create_dir_all(&directory)?;
+    fs::write(
+        directory.join("large-text-debug-cpu-probe.json"),
+        serde_json::to_vec_pretty(&metrics)?,
+    )?;
+    record_steady_progress(
+        &mut progress,
+        if available {
+            "complete"
+        } else {
+            "sampler_unavailable"
+        },
+        &json!({
+            "mode":"debug_intervention","report":"large-text-debug-cpu-probe.json","symbols_available":available
+        }),
+    )?;
+    ensure!(
+        available,
+        "Bounded debug sampler did not supply a usable call graph; numeric context retained"
+    );
+    Ok(())
+}
+
 fn probe_screen(
     terminal: &Terminal,
     credentials: &account_flow::Credentials,
@@ -848,6 +970,14 @@ fn probe_screen(
 
 #[cfg(target_os = "macos")]
 fn sample_symbols(output: &str) -> Value {
+    let mut value = sample_symbols_bounded(output, 1024);
+    value["scope"] = "one-second sample of owned synthetic child; counts/symbols only; addresses and paths removed".into();
+    value
+}
+
+#[cfg(target_os = "macos")]
+fn sample_symbols_bounded(output: &str, row_limit: usize) -> Value {
+    assert!((1..=4096).contains(&row_limit), "Invalid bounded sample row limit");
     let mut graph = false;
     let mut rows = Vec::new();
     for line in output.lines() {
@@ -858,7 +988,7 @@ fn sample_symbols(output: &str) -> Value {
         if !graph {
             continue;
         }
-        if line.trim_start().starts_with("Total number in stack") || rows.len() == 1024 {
+        if line.trim_start().starts_with("Total number in stack") || rows.len() == row_limit {
             break;
         }
         let Some(number) = line.find(|ch: char| ch.is_ascii_digit()) else {
@@ -891,7 +1021,7 @@ fn sample_symbols(output: &str) -> Value {
             .join(" ");
         rows.push(format!("{prefix}{count} {}", frame.chars().take(320).collect::<String>()));
     }
-    json!({"available":!rows.is_empty(),"row_limit_reached":rows.len()==1024,"row_limit":1024,"frame_character_limit":320,"call_graph":rows,"scope":"one-second sample of owned synthetic child; counts/symbols only; addresses and paths removed"})
+    json!({"available":!rows.is_empty(),"row_limit_reached":rows.len()==row_limit,"row_limit":row_limit,"frame_character_limit":320,"call_graph":rows,"scope":"bounded sample of owned synthetic child; counts/symbols only; addresses and paths removed"})
 }
 
 fn profile_cpu_probe(
@@ -1252,4 +1382,34 @@ fn symbolic_probe_retains_call_tree_without_addresses_paths_or_headers() {
     assert!(!text.contains("private"));
     assert!(!text.contains("abcdef"));
     assert!(!text.contains("Thread_123"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn expanded_symbolic_probe_keeps_explicit_bounds_and_legacy_limit() {
+    let mut output = String::from("Process: private-header\nPath: /private/app\nCall graph:\n");
+    for index in 0..4200 {
+        output.push_str(&format!(
+            "    + 1 ode::metadata_refresh_{index} (in ode) + 12 [0xabcdef] /private/source.rs:8\n"
+        ));
+    }
+    output.push_str("Total number in stack (recursive counted multiple):\n    1 private-tail\n");
+    let expanded = sample_symbols_bounded(&output, 4096);
+    assert_eq!(expanded["call_graph"].as_array().unwrap().len(), 4096);
+    assert_eq!(expanded["row_limit"], 4096);
+    assert_eq!(expanded["row_limit_reached"], true);
+    let legacy = sample_symbols(&output);
+    assert_eq!(legacy["call_graph"].as_array().unwrap().len(), 1024);
+    assert_eq!(legacy["row_limit"], 1024);
+    assert_eq!(legacy["row_limit_reached"], true);
+    for value in [&expanded, &legacy] {
+        let text = value.to_string();
+        assert!(!text.contains("private"));
+        assert!(!text.contains("abcdef"));
+        assert!(!text.contains("0x"));
+    }
+    let long = sample_symbols_bounded(&format!("Call graph:\n    1 {}\n", "x".repeat(400)), 4096);
+    let frame = long["call_graph"][0].as_str().unwrap().strip_prefix("    1 ").unwrap();
+    assert_eq!(frame.chars().count(), 320);
+    assert_eq!(long["row_limit_reached"], false);
 }
