@@ -51,6 +51,16 @@ credential/profile owner through the barrier and final checkpoint; the SDK does
 not own application credential storage. A sealed Client must not be reused for
 refreshing a new session.
 
+Under the same feature, `Client::sync_once_with_cancelled()` adds a narrow sync
+transport cancellation seam. It returns `Ok(None)` when the caller's stop future
+wins the sync HTTP await, including an authenticated retry after refresh. Both
+outgoing crypto phases and entered sync-response processing remain owned. The
+ordinary `sync_once()` API retains its behavior. Cancellation is not applied to
+all GET requests: member/configuration reads can be prerequisites of admitted
+encrypted sends and uploads. Callers still retain credential ownership through
+refresh sealing, final checkpoint, and any storage repair. This permits prompt
+idle long-poll retirement without promising a deadline for writes or crypto work.
+
 The opt-in `ode-send-queue-drain` feature adds
 `SendQueue::disable_and_wait()`. It disables global admission, then waits for
 already admitted room operations and their durable results. Each room checks the
@@ -159,7 +169,7 @@ of the current timeline hardening work.
 
 | Opt-in behavior | Production regression coverage |
 | --- | --- |
-| `ode-owned-refresh` | `src/refresh_ownership_tests.rs`: cancelled successful/failed refreshes, encrypted persistence, and Matrix/OAuth callers queued behind retirement; `src/worker_teardown_tests.rs`: profile ownership through issued sync/member/send/pagination work. |
+| `ode-owned-refresh` | `src/refresh_ownership_tests.rs`: cancelled successful/failed refreshes, encrypted persistence, and Matrix/OAuth callers queued behind retirement; `src/worker_teardown_tests.rs`: profile ownership through issued sync/member/send/pagination work; `src/retirement_responsiveness_tests.rs`: held sync cancellation, late responses, refresh retries, storage repair, and before/after latency. |
 | `ode-send-queue-drain` | `src/worker_teardown_tests.rs`: queued-send refresh settles before profile release; `tests/terminal-harness/tests/upload_queue.rs`: graceful shutdown preserves later queued events across restart. |
 | `ode-skip-failed-uploads` | `tests/terminal-harness/tests/upload_queue.rs`: permanent rejection, retry/cancel, multiple failed heads, and later upload/text ordering across restart. |
 | `ode-upload-progress` | The same terminal target checks real preparing/queued/waiting/sending/completion/failure transitions; `video_uploads.rs` checks thumbnail-plus-original upload behavior. |
