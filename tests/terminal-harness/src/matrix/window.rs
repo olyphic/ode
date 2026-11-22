@@ -226,6 +226,7 @@ mod tests {
             controls: Controls::default(),
             snapshot: MatrixSnapshot::default(),
             tokens: BTreeMap::new(),
+            device_keys: BTreeMap::new(),
         };
         inner
             .controls
