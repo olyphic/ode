@@ -189,6 +189,8 @@ pub struct MatrixSnapshot {
     pub sequence: u64,
     pub history_events_served: usize,
     pub timeline_updates_served: usize,
+    pub history_requests_started: usize,
+    pub history_requests_completed: usize,
     pub context_requests_started: usize,
     pub context_events_served: usize,
     pub forward_events_served: usize,
@@ -209,6 +211,7 @@ struct Controls {
     timeline_updates: VecDeque<(String, Vec<Value>, bool)>,
     timeline_archive: BTreeMap<String, Vec<Value>>,
     context_gate: Option<Gate>,
+    history_gate: Option<Gate>,
 }
 
 impl Default for Controls {
@@ -228,6 +231,7 @@ impl Default for Controls {
             timeline_updates: VecDeque::new(),
             timeline_archive: BTreeMap::new(),
             context_gate: None,
+            history_gate: None,
         }
     }
 }
@@ -477,6 +481,11 @@ impl MatrixFixture {
     /// Hold context responses while unrelated sync requests continue normally.
     pub fn set_context_gate(&self, gate: Option<Gate>) {
         locked(&self.state).controls.context_gate = gate;
+    }
+
+    /// Hold authorized history requests independently of the SDK's chosen endpoint.
+    pub fn set_history_gate(&self, gate: Option<Gate>) {
+        locked(&self.state).controls.history_gate = gate;
     }
 
     pub fn set_upload_read_delay(&self, delay: Duration) {
@@ -732,6 +741,17 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             inner.tokens.contains_key(&token),
         )
     };
+    let is_history = decoded_path.contains("/context/") || path.ends_with("/messages");
+    if is_history {
+        let gate = {
+            let mut inner = locked(&shared);
+            inner.snapshot.history_requests_started += 1;
+            inner.controls.history_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+    }
     if decoded_path.contains("/context/") {
         let gate = {
             let mut inner = locked(&shared);
@@ -1047,6 +1067,9 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             });
         }
     }
+    if is_history {
+        locked(&shared).snapshot.history_requests_completed += 1;
+    }
     if let Some(media) = media_reply {
         let mut headers = HeaderMap::new();
         if let Ok(content_type) = media.content_type.parse() {
@@ -1066,6 +1089,37 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn held_history_does_not_block_sync_and_completion_follows_release() {
+        let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
+        server.set_sync_delay(Duration::ZERO).unwrap();
+        let gate = Gate::closed();
+        server.set_history_gate(Some(gate.clone()));
+        let url = server.url().to_owned();
+        let pending = std::thread::spawn(move || {
+            request(
+                &url,
+                "GET",
+                "/_matrix/client/v3/rooms/!fixture:example.invalid/messages?dir=b",
+                "",
+                b"",
+            )
+            .unwrap()
+        });
+        let until = Instant::now() + Duration::from_secs(3);
+        while server.snapshot().history_requests_started == 0 && Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert_eq!(server.snapshot().history_requests_started, 1);
+        assert_eq!(server.snapshot().history_requests_completed, 0);
+        let sync = request(server.url(), "GET", "/_matrix/client/v3/sync", "", b"").unwrap();
+        assert_eq!(sync.status, 200);
+        assert_eq!(server.snapshot().history_requests_completed, 0);
+        gate.release();
+        assert_eq!(pending.join().unwrap().status, 200);
+        assert_eq!(server.snapshot().history_requests_completed, 1);
+    }
 
     #[test]
     fn scripted_timeline_batches_survive_outage_and_are_consumed_once() {
