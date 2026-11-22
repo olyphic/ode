@@ -1522,12 +1522,12 @@ async fn send_single_receipt(
         tracing::warn!(?room_id, "trying to send receipt to unknown room");
         return ReceiptOutcome::Retry;
     };
-    if ReceiptThread::Main == thread || ReceiptThread::Unthreaded == thread {
-        if let Err(error) = room.set_unread_flag(false).await {
-            tracing::warn!(?room_id, "Failed to clear unread flag: {error}");
-            if is_expired_session_error(&error) {
-                return ReceiptOutcome::SessionExpired;
-            }
+    if (ReceiptThread::Main == thread || ReceiptThread::Unthreaded == thread) &&
+        let Err(error) = room.set_unread_flag(false).await
+    {
+        tracing::warn!(?room_id, "Failed to clear unread flag: {error}");
+        if is_expired_session_error(&error) {
+            return ReceiptOutcome::SessionExpired;
         }
     }
     // The first finite operation may have refreshed credentials. It has settled; stop

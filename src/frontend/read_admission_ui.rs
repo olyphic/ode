@@ -95,10 +95,11 @@ impl ClientUi {
     }
 
     pub(super) fn send_read_observation(&self, app: &App, observation: ReadObservation) {
-        if {
+        let unavailable = {
             let state = self.read_admission.borrow();
             state.closed || (state.retry && state.timer.is_some())
-        } {
+        };
+        if unavailable {
             return;
         }
         #[cfg(test)]
