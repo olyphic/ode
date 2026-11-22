@@ -66,14 +66,17 @@ fn input_path(value: &str) -> Option<PathBuf> {
 }
 
 impl ClientUi {
-    pub(super) fn attachment_target_problem(&self) -> Option<&'static str> {
+    pub(super) fn attachment_target_problem(&self) -> Option<String> {
+        if let Some(problem) = self.compose_problem() {
+            return Some(problem);
+        }
         let model = self.model.borrow();
         let Some(view) = model.view.as_ref() else {
-            return Some("Choose a room before attaching a file.");
+            return Some("Choose a room before attaching a file.".into());
         };
         if view.thread.is_some() {
             return Some(
-                "Attachments in threads are not supported yet. Open the main room to attach a file.",
+                "Attachments in threads are not supported yet. Open the main room to attach a file.".into(),
             );
         }
         model
@@ -83,7 +86,7 @@ impl ClientUi {
             .any(|room| {
                 room.id == view.room && matches!(room.kind, RoomKind::Invite | RoomKind::Space)
             })
-            .then_some("Open a joined conversation to attach a file.")
+            .then(|| "Open a joined conversation to attach a file.".to_owned())
     }
 
     pub(super) fn bind_attachment(&self, app: &App) {
@@ -348,6 +351,12 @@ impl ClientUi {
             None => {},
         }
         let preparing = self.attachment.borrow().preparing;
+        let blocked = self.attachment_target_problem();
+        if let Some(problem) = &blocked {
+            self.modal_body
+                .add(&Text::new(app, problem).fg(theme.error).wrap(WrapMode::Word));
+            rows += 3;
+        }
         if let Some(feedback) = feedback {
             self.modal_body.add(
                 &Text::new(app, feedback)
@@ -358,11 +367,21 @@ impl ClientUi {
             rows += 3;
         }
         self.attachment.borrow_mut().rows = rows;
-        self.modal_input.focusable(!preparing);
-        components::set_action_enabled(app, &self.upload_browse, ActionRole::Secondary, !preparing);
+        self.modal_input.focusable(!preparing && blocked.is_none());
+        components::set_action_enabled(
+            app,
+            &self.upload_browse,
+            ActionRole::Secondary,
+            !preparing && blocked.is_none(),
+        );
         for (control, role, _) in self.dialog_actions.borrow().iter() {
             if *role == ActionRole::Primary {
-                components::set_action_enabled(app, control, *role, !oversized && !preparing);
+                components::set_action_enabled(
+                    app,
+                    control,
+                    *role,
+                    !oversized && !preparing && blocked.is_none(),
+                );
             }
         }
         self.modal_body.visible(rows > 0);
@@ -384,6 +403,12 @@ impl ClientUi {
             return;
         }
         if self.model.borrow().dialog != Some(Dialog::Upload) {
+            return;
+        }
+        if let Some(problem) = self.attachment_target_problem() {
+            self.attachment.borrow_mut().feedback = Some(problem);
+            self.attachment.borrow_mut().confirm_when_ready = false;
+            self.render_attachment(app);
             return;
         }
         let Some(path) = input_path(&self.modal_input.value()) else {

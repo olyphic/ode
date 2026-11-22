@@ -863,6 +863,22 @@ impl LoginUi {
         self.update_method(app);
     }
 
+    fn prepare_sign_in_again(&self, app: &App, profile: &str) {
+        let saved = self.accounts.borrow().entries.iter().any(|entry| entry.name == profile);
+        if !saved {
+            self.show_accounts(app);
+            self.show_error(app, "This account is no longer saved. Choose an account to sign in.");
+            return;
+        }
+        self.fill(profile);
+        self.browser_mode.set(false);
+        self.show_credentials(app);
+        self.status
+            .fg(app.theme().error)
+            .set_text("Your session expired. Sign in again to continue.");
+        self.password.focus();
+    }
+
     fn show_accounts(&self, app: &App) {
         self.unlock.clear();
         self.removal_group.visible(false);
@@ -1460,6 +1476,7 @@ pub async fn authenticate(
     cli: &Ode,
     active: Option<Connection>,
     supervisor: &SessionSupervisor,
+    sign_in_again: Option<&str>,
 ) -> std::result::Result<LoginOutcome, String> {
     let accounts = accounts::load(cli)?;
     let selected = accounts.selected.clone();
@@ -1483,7 +1500,9 @@ pub async fn authenticate(
     }
     let _persistence_status = super::observe_persistence(supervisor, app.proxy());
     let result = ui.result.clone();
-    if !cli.login &&
+    if let Some(profile) = sign_in_again {
+        ui.prepare_sign_in_again(&app, profile);
+    } else if !cli.login &&
         let Some(selected) = selected
     {
         let has_session = ui

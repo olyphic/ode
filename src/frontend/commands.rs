@@ -8,6 +8,7 @@ use super::model::{MessageItem, RoomItem, ViewKey};
 pub enum Action {
     Palette,
     Accounts,
+    SignIn,
     Rooms,
     FocusToggle,
     ToggleSidebar,
@@ -78,6 +79,7 @@ pub struct Context<'a> {
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
     pub can_load_newer: bool,
+    pub session_expired: bool,
 }
 
 struct Shortcut {
@@ -163,6 +165,13 @@ const DEFINITIONS: &[Definition] = &[
         "account.switch",
         "Accounts / Sign in",
         "Switch saved accounts or add another",
+        "Account",
+    ),
+    Definition::new(
+        Action::SignIn,
+        "account.sign_in_again",
+        "Sign in again",
+        "Reconnect this account with a fresh sign-in; keep its drafts and keys",
         "Account",
     ),
     Definition::new(
@@ -487,6 +496,7 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
         .filter_map(|definition| {
             let action = definition.action.as_ref()?;
             let available = match action {
+                Action::SignIn => context.session_expired,
                 Action::Latest => context.view.is_some(),
                 Action::LoadNewer => context.view.is_some() && context.can_load_newer,
                 Action::Favorite => current_room.is_some(),
@@ -740,6 +750,7 @@ mod tests {
             view: Some(&view),
             selected: Some(&selected),
             can_load_newer: false,
+            session_expired: false,
         });
         assert!(before.iter().any(|command| command.action == Action::React));
         assert!(before.iter().any(|command| command.action == Action::ReactionInfo));
@@ -753,6 +764,7 @@ mod tests {
             view: Some(&view),
             selected: Some(&selected),
             can_load_newer: false,
+            session_expired: false,
         });
         let changed = after.iter().find(|command| command.action == Action::Favorite).unwrap();
         assert_eq!(changed.id, favorite.id);

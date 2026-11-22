@@ -844,3 +844,22 @@ fn cancelling_inactive_account_unlock_returns_to_safe_removal_confirmation() {
     assert!(app.render().text().contains("Remove saved account?"));
     assert_eq!(ui.accounts.borrow().entries.len(), 2);
 }
+
+#[test]
+fn expired_account_sign_in_uses_credentials_without_restore_or_metadata_changes() {
+    let fixture = Fixture::new(true);
+    let before = std::fs::read(fixture.base.join("ode/config.toml")).unwrap();
+    let (app, ui) = fixture.ui();
+    ui.prepare_sign_in_again(&app, "first");
+    let frame = app.render().text();
+    assert!(ui.step.get() == Step::Password);
+    assert_eq!(ui.profile.value(), "first");
+    assert_eq!(ui.user.value(), "@alice:example.org");
+    assert!(ui.password.is_focused());
+    assert!(frame.contains("Your session expired"));
+    assert!(frame.contains("Password"));
+    assert!(ui.task.borrow().is_none(), "fresh credentials require explicit user submission");
+    assert!(ui.result.borrow().is_none());
+    assert!(!ui.back.get());
+    assert_eq!(std::fs::read(fixture.base.join("ode/config.toml")).unwrap(), before);
+}

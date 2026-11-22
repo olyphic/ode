@@ -38,6 +38,9 @@ mod read_receipts_ui;
 #[path = "send_queue_ui.rs"]
 mod send_queue_ui;
 
+#[path = "trust_ui.rs"]
+mod trust_ui;
+
 #[derive(Clone, Default)]
 struct Draft {
     text: String,
@@ -60,6 +63,7 @@ impl Draft {
 #[derive(Clone, Copy)]
 pub(super) enum Navigation {
     Accounts,
+    SignIn,
     LoggedOut,
 }
 
@@ -135,6 +139,8 @@ struct Model {
     dialog: Option<Dialog>,
     appearance: Appearance,
     connection_status: ConnectionStatus,
+    compose_permission: ComposePermission,
+    trust_warnings: Vec<TrustWarning>,
     sidebar_open: bool,
     details_open: bool,
     focused: bool,
@@ -214,6 +220,9 @@ pub(super) struct ClientUi {
     message_paging: Rc<Cell<bool>>,
     search: Input,
     typing: Text,
+    safety_notice: Text,
+    compose_attach: Text,
+    compose_send: Text,
     status: Text,
     details: View,
     details_body: ScrollBox,
@@ -347,6 +356,12 @@ impl ClientUi {
             .child(&context)
             .child(&composer);
         let typing = Text::new(app, "").fg(theme.muted).height(1).visible(false);
+        let safety_notice = components::action_label(app, "", ActionRole::Destructive)
+            .min_width(0)
+            .visible(false)
+            .focusable(false);
+        let compose_attach = components::action_label(app, "+ Attach", ActionRole::Secondary);
+        let compose_send = components::action_label(app, "Send ↵", ActionRole::Secondary);
         let status = Text::new(app, "").fg(theme.muted).height(1).min_width(0).grow(1.0);
         let details_body = ScrollBox::new(app).grow(1.0).min_height(0).content_gap(1);
         let read_by_filter = Input::new(app)
@@ -420,6 +435,8 @@ impl ClientUi {
                 dialog: None,
                 appearance: Appearance::Auto,
                 connection_status: ConnectionStatus::Connecting,
+                compose_permission: ComposePermission::Allowed,
+                trust_warnings: vec![],
                 sidebar_open: true,
                 details_open: false,
                 focused: true,
@@ -483,6 +500,9 @@ impl ClientUi {
             message_paging: Rc::new(Cell::new(false)),
             search,
             typing,
+            safety_notice,
+            compose_attach,
+            compose_send,
             status,
             details,
             details_body,
@@ -548,16 +568,24 @@ impl ClientUi {
             move |cx| ui.execute_action(cx, Action::Palette)
         }));
         let compose_buttons = ui.compose_footer.clone();
-        compose_buttons.add(&ui.chrome_button(app, "+ Attach", {
+        components::activate(&ui.compose_attach, {
             let ui = ui.clone();
             move |cx| ui.execute_action(cx, Action::Upload)
-        }));
+        });
+        ui.chrome_buttons.borrow_mut().push(ui.compose_attach.clone());
+        compose_buttons.add(&ui.compose_attach);
         compose_buttons.add(&ui.compose_hint);
         ui.chrome_labels.borrow_mut().push((ui.compose_hint.clone(), false));
-        compose_buttons.add(&ui.chrome_button(app, "Send ↵", {
+        components::activate(&ui.compose_send, {
             let ui = ui.clone();
             move |cx| ui.send(cx)
-        }));
+        });
+        ui.chrome_buttons.borrow_mut().push(ui.compose_send.clone());
+        compose_buttons.add(&ui.compose_send);
+        components::activate(&ui.safety_notice, {
+            let ui = ui.clone();
+            move |cx| ui.activate_safety(cx)
+        });
         ui.composer_frame.add(&compose_buttons);
         let chat = View::new(app)
             .grow(1.0)
@@ -568,6 +596,7 @@ impl ClientUi {
             .child(&ui.search)
             .child(&ui.timeline)
             .child(&ui.typing)
+            .child(&ui.safety_notice)
             .child(&ui.mention_list)
             .child(&ui.composer_frame);
         ui.sidebar.add(&ui.chrome_button(app, "+ Join a room", {
@@ -633,6 +662,7 @@ impl ClientUi {
         ui.bind(app);
         ui.apply_sidebar_theme(app);
         ui.render_connection(app);
+        ui.render_safety(app);
         ui.responsive(app);
         ui.composer.focus();
         ui
@@ -734,6 +764,7 @@ impl ClientUi {
                 m.view.clone()
             };
             if !text.is_empty() &&
+                ui.compose_problem().is_none() &&
                 let Some(view) = view
             {
                 ui.emit(cx, Intent::Typing(view));
@@ -1036,6 +1067,8 @@ impl ClientUi {
             m.view = Some(view.clone());
             m.selected_message = None;
             m.snapshot.messages.clear();
+            m.compose_permission = ComposePermission::Allowed;
+            m.trust_warnings.retain(|warning| warning.own);
             m.snapshot.view = Some(view.clone());
             m.snapshot.typing.clear();
             m.snapshot.history_is_historical = false;
@@ -1050,6 +1083,7 @@ impl ClientUi {
         self.set_status("Loading conversation…");
         self.timeline.scroll_to_bottom();
         self.render_header(app);
+        self.render_safety(app);
         self.render_timeline(app);
         self.emit(app, Intent::View(view));
         if self.model.borrow().dialog.is_none() {
@@ -1259,6 +1293,10 @@ impl ClientUi {
 
     fn mention_hint(&self, open: bool) {
         let compact = self.composer_frame.rect().width < 64.0;
+        if let Some(problem) = self.compose_problem() {
+            self.compose_hint.set_text(problem);
+            return;
+        }
         self.compose_hint.set_text(match (open, compact) {
             (true, true) => "Tab insert",
             (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
@@ -1367,8 +1405,31 @@ impl ClientUi {
                 self.receive_video_poster(app, room, event, video, result);
             },
             BackendEvent::ConnectionStatus(status) => {
-                self.model.borrow_mut().connection_status = status;
+                // Fatal expiration belongs to this connection, not to an individual room.
+                // Late ordinary snapshots/watch teardown must not make it appear recovered.
+                if self.model.borrow().connection_status != ConnectionStatus::SessionExpired {
+                    self.model.borrow_mut().connection_status = status;
+                }
                 self.render_connection(app);
+                self.render_safety(app);
+                if self.model.borrow().dialog == Some(Dialog::Palette) {
+                    self.render_palette(app);
+                }
+            },
+            BackendEvent::RoomAccess { view, permission } => {
+                if self.model.borrow().view.as_ref() == Some(&view) {
+                    self.model.borrow_mut().compose_permission = permission;
+                    self.render_safety(app);
+                }
+            },
+            BackendEvent::TrustWarnings { view, warnings } => {
+                if self.model.borrow().view == view {
+                    self.model.borrow_mut().trust_warnings = warnings;
+                    self.render_safety(app);
+                    if self.model.borrow().dialog == Some(Dialog::Verification) {
+                        self.render_verifications(app);
+                    }
+                }
             },
             BackendEvent::ReactionToggled { view, event, emoji, result } => {
                 let pending = self.model.borrow_mut().pending_reactions.remove(&(
@@ -1831,15 +1892,20 @@ impl ClientUi {
                 .iter()
                 .any(|room| room.id == view.room && room.kind == RoomKind::Invite)
         });
-        self.composer_title.set_text(if invited {
-            "Message · accept invitation to write"
-        } else if m.draft.edit.is_some() {
-            "Message · editing · Esc cancels"
-        } else if m.draft.reply.is_some() {
-            "Message · reply · Esc cancels"
-        } else {
-            "Message"
-        });
+        self.composer_title
+            .set_text(if m.connection_status == ConnectionStatus::SessionExpired {
+                "Message · sign in to send"
+            } else if m.compose_permission.reason().is_some() {
+                "Message · read only"
+            } else if invited {
+                "Message · accept invitation to write"
+            } else if m.draft.edit.is_some() {
+                "Message · editing · Esc cancels"
+            } else if m.draft.reply.is_some() {
+                "Message · reply · Esc cancels"
+            } else {
+                "Message"
+            });
         self.composer_frame.title(format!(" {} ", self.composer_title.text()));
         self.composer.max_height(
             self.composer_rows
@@ -2902,6 +2968,10 @@ impl ClientUi {
     }
 
     fn send(&self, app: &App) {
+        if let Some(problem) = self.compose_problem() {
+            self.set_status(problem);
+            return;
+        }
         let text = self.composer.text();
         if text.trim().is_empty() {
             return;
@@ -3113,6 +3183,7 @@ impl ClientUi {
             Intent::Upload { .. } |
             Intent::Download { .. } |
             Intent::RequestVerification |
+            Intent::RequestUserVerification(_) |
             Intent::Verify { .. } => {
                 self.set_status(
                     "This action needs a Matrix account. Start ode without --demo to connect.",
@@ -3243,6 +3314,7 @@ impl ClientUi {
                 ConnectionStatus::Connecting => ("Connecting…", theme.muted),
                 ConnectionStatus::Connected => ("Connected", theme.success),
                 ConnectionStatus::Disconnected => ("Disconnected", theme.error),
+                ConnectionStatus::SessionExpired => ("Session expired", theme.error),
             }
         };
         self.connection_dot.fg(color);
@@ -3367,13 +3439,17 @@ impl ClientUi {
         if let Some(button) = buttons.get(2) {
             button.visible(header_width >= 60);
         }
-        self.compose_hint
-            .set_text(match (self.mention_list.is_visible(), chat_width < 64) {
-                (true, true) => "Tab insert",
-                (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
-                (false, true) => "Enter send",
-                (false, false) => "Enter send · Shift+Enter newline",
-            });
+        if let Some(problem) = self.compose_problem() {
+            self.compose_hint.set_text(problem);
+        } else {
+            self.compose_hint
+                .set_text(match (self.mention_list.is_visible(), chat_width < 64) {
+                    (true, true) => "Tab insert",
+                    (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
+                    (false, true) => "Enter send",
+                    (false, false) => "Enter send · Shift+Enter newline",
+                });
+        }
         drop(m);
         self.reconcile_read_by_layout(app);
         self.refresh_details_focus(app);
@@ -3924,6 +4000,7 @@ impl ClientUi {
                 view: m.view.as_ref(),
                 selected: m.selected_message.and_then(|index| m.snapshot.messages.get(index)),
                 can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
+                session_expired: m.connection_status == ConnectionStatus::SessionExpired,
             },
             &query,
         );
@@ -3977,6 +4054,7 @@ impl ClientUi {
                 }
             },
             Action::Accounts => self.open_accounts(app),
+            Action::SignIn => self.sign_in_again(app),
             Action::Image | Action::Video => self.open_selected_media(app),
             Action::RetryQueued | Action::CancelQueued => {
                 let selected = {
@@ -4317,6 +4395,43 @@ impl ClientUi {
             )
             .fg(app.theme().muted),
         );
+        let warnings = self.model.borrow().trust_warnings.clone();
+        if !warnings.is_empty() {
+            self.modal_body.add(&Text::new(app,
+                "A signing identity changed. Verify it manually before trusting the new identity."
+            ).fg(app.theme().error));
+            for warning in warnings {
+                let label = if warning.own {
+                    "Your account".to_owned()
+                } else if warning.display_name.trim().is_empty() {
+                    warning.user_id.clone()
+                } else {
+                    warning.display_name.clone()
+                };
+                self.modal_body.add(
+                    &Text::new(app, format!("{label} · {}", warning.user_id)).fg(app.theme().muted),
+                );
+                let ui = self.clone();
+                self.modal_body.add(&self.dialog_button(
+                    app,
+                    &format!("Verify {label}"),
+                    move |cx| {
+                        if ui.model.borrow().connection_status == ConnectionStatus::SessionExpired {
+                            ui.set_status("Sign in again before requesting verification.");
+                            return;
+                        }
+                        ui.emit(
+                            cx,
+                            if warning.own {
+                                Intent::RequestVerification
+                            } else {
+                                Intent::RequestUserVerification(warning.user_id.clone())
+                            },
+                        );
+                    },
+                ));
+            }
+        }
         let requests = self.model.borrow().snapshot.verifications.clone();
         if requests.is_empty() {
             self.modal_body.add(&Text::new(app,"No verification requests. Request verification from another signed-in device, or use the button below."));
@@ -4408,6 +4523,7 @@ impl ClientUi {
         self.modal_title.fg(theme.foreground);
         self.recovery_field.update(|field| field.theme = theme);
         self.restyle_actions(app);
+        self.render_safety(app);
         for (text, accent) in self.chrome_labels.borrow().iter() {
             text.fg(if *accent { theme.accent } else { theme.muted });
         }
@@ -4552,3 +4668,7 @@ mod details_layout_tests;
 #[cfg(test)]
 #[path = "chrome_layout_tests.rs"]
 mod chrome_layout_tests;
+
+#[cfg(test)]
+#[path = "trust_ui_tests.rs"]
+mod trust_ui_tests;

@@ -135,9 +135,11 @@ async fn launch_inner(
         .logging_values()?;
     let _logging = crate::setup_logging(&logging)?;
     let mut active: Option<auth_backend::Connection> = None;
+    let mut sign_in_again: Option<String> = None;
     loop {
         let current = active.clone();
-        match login::authenticate(&cli, current, supervisor).await? {
+        let forced_profile = sign_in_again.take();
+        match login::authenticate(&cli, current, supervisor, forced_profile.as_deref()).await? {
             login::LoginOutcome::SignedIn(connection) => active = Some(*connection),
             login::LoginOutcome::Back => {},
             login::LoginOutcome::RemovedActive => {
@@ -170,6 +172,14 @@ async fn launch_inner(
         match outcome.navigation {
             Some(ui::Navigation::Accounts) => {
                 drafts.insert(profile.clone(), outcome.drafts);
+            },
+            Some(ui::Navigation::SignIn) => {
+                drafts.insert(profile.clone(), outcome.drafts);
+                // Releasing the expired worker and finishing credential repairs must precede
+                // opening the same account's vault again. Never revoke or delete its keys here.
+                active.take();
+                supervisor.drain().await;
+                sign_in_again = Some(profile.clone());
             },
             Some(ui::Navigation::LoggedOut) => {
                 // Drop the signed-out worker before opening this profile's stores again.
