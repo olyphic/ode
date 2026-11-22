@@ -29,7 +29,12 @@ use matrix_sdk::event_cache::{
 #[cfg(test)]
 use matrix_sdk::event_cache::{RoomEventCache, Subscriber};
 use matrix_sdk::event_handler::{Ctx, EventHandlerContext, EventHandlerData};
-use matrix_sdk::notification_settings::RoomNotificationMode;
+use matrix_sdk::notification_settings::{
+    IsEncrypted,
+    IsOneToOne,
+    NotificationSettings,
+    RoomNotificationMode,
+};
 use matrix_sdk::room::RoomMember;
 use matrix_sdk::ruma::api::client::filter::{
     FilterDefinition,
@@ -1369,6 +1374,39 @@ async fn load_older_forever(client: &Client, store: &AsyncProgramStore, stop: &W
     }
 }
 
+/// One housekeeping pass shares the account's push rules instead of rebuilding their SDK
+/// reader and event handler for every room. Never retain this across passes or accounts.
+#[derive(Default)]
+struct RoomNotificationModes {
+    settings: Option<NotificationSettings>,
+}
+
+impl RoomNotificationModes {
+    async fn for_room(&mut self, room: &MatrixRoom) -> Option<RoomNotificationMode> {
+        if room.state() != MatrixRoomState::Joined {
+            return None;
+        }
+        if self.settings.is_none() {
+            self.settings = Some(room.client().notification_settings().await);
+        }
+        let settings = self.settings.as_ref()?;
+        // Keep the pinned SDK's Room::notification_mode semantics. The dedicated tests compare
+        // this path with that public API so SDK upgrades cannot silently change the contract.
+        if let Some(mode) = settings.get_user_defined_room_notification_mode(room.room_id()).await {
+            return Some(mode);
+        }
+        let encrypted = room.latest_encryption_state().await.ok()?.is_encrypted();
+        Some(
+            settings
+                .get_default_room_notification_mode(
+                    IsEncrypted::from(encrypted),
+                    IsOneToOne::from(room.active_members_count() == 2),
+                )
+                .await,
+        )
+    }
+}
+
 async fn refresh_rooms(
     client: &Client,
     store: &AsyncProgramStore,
@@ -1381,6 +1419,7 @@ async fn refresh_rooms(
     let mut spaces = vec![];
     let mut rooms = vec![];
     let mut dms = vec![];
+    let mut notification_modes = RoomNotificationModes::default();
 
     let iter = client.rooms_filtered(
         RoomStateFilter::JOINED | RoomStateFilter::INVITED | RoomStateFilter::KNOCKED,
@@ -1408,7 +1447,7 @@ async fn refresh_rooms(
 
         let mut flags = RoomInfoFlags::NONE;
 
-        match room.notification_mode().await {
+        match notification_modes.for_room(&room).await {
             Some(RoomNotificationMode::MentionsAndKeywordsOnly) => flags |= RoomInfoFlags::CALMED,
             Some(RoomNotificationMode::Mute) => flags |= RoomInfoFlags::MUTED,
             _ => (),
@@ -3170,6 +3209,10 @@ mod teardown_tests;
 #[cfg(test)]
 #[path = "retirement_responsiveness_tests.rs"]
 mod retirement_responsiveness_tests;
+
+#[cfg(test)]
+#[path = "room_notification_mode_tests.rs"]
+mod room_notification_mode_tests;
 
 #[cfg(test)]
 mod native_lifetime_tests {
