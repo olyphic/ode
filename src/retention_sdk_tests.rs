@@ -114,10 +114,12 @@ impl Fixture {
                                     }
                                     if line.contains("/relations/") { gates.relations_body.lock().unwrap().clone() }
                                     else { json!({"chunk":[event("$older",5,"older")],"start":"back","state":[]}) }
-                                } else if line.contains("/keys/upload") { json!({"one_time_key_counts":{}}) }
+                                } else if line.contains("/send/") { json!({"event_id":"$queued-sent"}) }
+                                else if line.contains("/state/m.room.encryption") { json!({"errcode":"M_NOT_FOUND","error":"synthetic unencrypted room"}) }
+                                else if line.contains("/keys/upload") { json!({"one_time_key_counts":{}}) }
                                 else if line.contains("/keys/query") { json!({"device_keys":{},"failures":{}}) }
                                 else { json!({}) }.to_string();
-                                let status = if line.contains("/context/") && gates.context_failure.load(Ordering::SeqCst) { "503 Service Unavailable" } else { "200 OK" };
+                                let status = if line.contains("/context/") && gates.context_failure.load(Ordering::SeqCst) { "503 Service Unavailable" } else if line.contains("/state/m.room.encryption") { "404 Not Found" } else { "200 OK" };
                                 let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
                                 let _ = socket.write_all(reply.as_bytes()).await;
                             });

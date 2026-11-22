@@ -607,6 +607,15 @@ impl RoomInfo {
         self.unloaded_unstable_polls = remote.unloaded_unstable_polls;
         self.user_receipts = remote.user_receipts;
         self.event_receipts = remote.event_receipts;
+        self.echo_keys.retain(|transaction, location| {
+            match location {
+                EchoLocation::Message(..) => true,
+                EchoLocation::Replaced(event) => {
+                    self.timeline_positions.contains_key(event) ||
+                        self.acknowledged_echoes.contains_key(transaction)
+                },
+            }
+        });
     }
 
     /// Removing a queue item must also remove the displayed local message, including thread echoes.

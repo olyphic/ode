@@ -1663,6 +1663,15 @@ pub(crate) fn apply_sendqueue_update(
     info: &mut RoomInfo,
     update: RoomSendQueueUpdate,
 ) -> Option<String> {
+    apply_sendqueue_update_with_remote(own_user_id, info, update, false)
+}
+
+fn apply_sendqueue_update_with_remote(
+    own_user_id: &UserId,
+    info: &mut RoomInfo,
+    update: RoomSendQueueUpdate,
+    durable_remote: bool,
+) -> Option<String> {
     match update {
         RoomSendQueueUpdate::NewLocalEvent(echo) => {
             let _ = insert_local_echo(own_user_id.to_owned(), info, echo);
@@ -1701,9 +1710,10 @@ pub(crate) fn apply_sendqueue_update(
         },
         RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
             let known = info.echo_keys.contains_key(&transaction_id);
-            if info.get_event(&event_id).is_some() {
+            let loaded = info.get_event(&event_id).is_some();
+            if loaded || durable_remote {
                 info.remove_local_echo(&transaction_id);
-                if known {
+                if known && loaded {
                     info.echo_keys.insert(transaction_id, EchoLocation::Replaced(event_id));
                 }
             } else if known {
@@ -1736,6 +1746,82 @@ pub(crate) fn apply_sendqueue_update(
     None
 }
 
+/// Read SDK memory/disk only. Missing/failed evidence keeps the local acknowledgement.
+async fn durable_remote_exists(client: &Client, room_id: &RoomId, event: &EventId) -> bool {
+    let Some(room) = client.get_room(room_id) else {
+        return false;
+    };
+    let Ok((cache, _)) = room.event_cache().await else {
+        return false;
+    };
+    cache.find_event(event).await.ok().flatten().is_some()
+}
+
+async fn process_sendqueue_update(
+    client: &Client,
+    store: &AsyncProgramStore,
+    own_user_id: &UserId,
+    room_id: OwnedRoomId,
+    update: RoomSendQueueUpdate,
+) {
+    let durable_remote = if let RoomSendQueueUpdate::SentEvent { event_id, .. } = &update {
+        durable_remote_exists(client, &room_id, event_id).await
+    } else {
+        false
+    };
+    let mut locked = store.lock().await;
+    let info = locked.application.get_room_info(room_id);
+    if let Some(message) =
+        apply_sendqueue_update_with_remote(own_user_id, info, update, durable_remote)
+    {
+        locked.application.draw_error = Some(message);
+    }
+}
+
+/// Finish acknowledged offscreen sends when their SDK echo arrives, without
+/// loading a dormant room's timeline into the application model.
+async fn reconcile_acknowledged_room(client: &Client, store: &AsyncProgramStore, room_id: &RoomId) {
+    let acknowledged = store
+        .lock()
+        .await
+        .application
+        .rooms
+        .get(room_id)
+        .map(|info| {
+            info.acknowledged_echoes
+                .iter()
+                .map(|(transaction, event)| (transaction.clone(), event.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut resolved = Vec::new();
+    for (transaction, event) in acknowledged {
+        if durable_remote_exists(client, room_id, &event).await {
+            resolved.push((transaction, event));
+        }
+    }
+    if resolved.is_empty() {
+        return;
+    }
+    let mut locked = store.lock().await;
+    for (transaction, event) in resolved {
+        if locked
+            .application
+            .rooms
+            .get(room_id)
+            .is_none_or(|info| info.acknowledged_echoes.get(&transaction) != Some(&event))
+        {
+            continue;
+        }
+        let info = locked.application.rooms.get_mut(room_id).unwrap();
+        let loaded = info.get_event(&event).is_some();
+        info.remove_local_echo(&transaction);
+        if loaded {
+            info.echo_keys.insert(transaction, EchoLocation::Replaced(event));
+        }
+    }
+}
+
 async fn subscribe_sendqueue_forever(
     client: &Client,
     store: &AsyncProgramStore,
@@ -1763,11 +1849,7 @@ async fn subscribe_sendqueue_forever(
             },
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
-        let mut locked = store.lock().await;
-        let info = locked.application.get_room_info(room_id);
-        if let Some(message) = apply_sendqueue_update(own_user_id, info, update) {
-            locked.application.draw_error = Some(message);
-        }
+        process_sendqueue_update(client, store, own_user_id, room_id, update).await;
     }
 }
 

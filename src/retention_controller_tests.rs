@@ -265,6 +265,15 @@ async fn thread_root_is_preserved_outside_the_bounded_conversation_window() {
             json!({"rel_type":"m.thread","event_id":"$root","is_falling_back":true});
         events.push(reply);
     }
+    let newest = events
+        .iter()
+        .filter(|event| event["content"]["m.relates_to"]["rel_type"] == "m.thread")
+        .rev()
+        .take(200)
+        .cloned()
+        .collect::<Vec<_>>();
+    *fixture.gates.relations_body.lock().unwrap() =
+        json!({"chunk":newest,"next_batch":"older-thread"});
     fixture.sync("first", events, vec![], true).await;
     fixture
         .wait_event(room_id!("!a:example.org"), event_id!("$reply399"))
@@ -311,6 +320,15 @@ async fn latest_thread_uses_its_own_history_after_room_tail_has_moved_on() {
     events.extend((0..700).map(|index| {
         event(&format!("$noise{index}"), index + 1_000, "unrelated main room message")
     }));
+    let newest = events
+        .iter()
+        .filter(|event| event["content"]["m.relates_to"]["rel_type"] == "m.thread")
+        .rev()
+        .take(200)
+        .cloned()
+        .collect::<Vec<_>>();
+    *fixture.gates.relations_body.lock().unwrap() =
+        json!({"chunk":newest,"next_batch":"older-thread"});
     fixture.sync("first", events, vec![], true).await;
     fixture
         .wait_event(room_id!("!a:example.org"), event_id!("$noise699"))
@@ -486,4 +504,223 @@ async fn focused_room_live_buffer_compacts_without_releasing_the_focus() {
     .await
     .unwrap();
     drop(receiver);
+}
+
+async fn actual_sent_notifications(
+    fixture: &Fixture,
+) -> Vec<matrix_sdk::send_queue::SendQueueUpdate> {
+    let mut updates = fixture.client.send_queue().subscribe();
+    fixture
+        .client
+        .get_room(room_id!("!a:example.org"))
+        .unwrap()
+        .send_queue()
+        .send(RoomMessageEventContent::text_plain("actual SDK queued send").into())
+        .await
+        .unwrap();
+    let captured = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut captured = Vec::new();
+        loop {
+            let update = updates.recv().await.unwrap();
+            let sent = matches!(update.update, RoomSendQueueUpdate::SentEvent { .. });
+            captured.push(update);
+            if sent {
+                return captured;
+            }
+        }
+    })
+    .await
+    .expect("synthetic SDK send never completed");
+    assert!(
+        fixture
+            .client
+            .send_queue()
+            .local_echoes()
+            .await
+            .unwrap()
+            .get(room_id!("!a:example.org"))
+            .is_none_or(Vec::is_empty),
+        "test did not reach the SDK row-removal race"
+    );
+    captured
+}
+
+fn sent_identity(
+    notifications: &[matrix_sdk::send_queue::SendQueueUpdate],
+) -> (matrix_sdk::ruma::OwnedTransactionId, OwnedEventId) {
+    notifications
+        .iter()
+        .find_map(|update| {
+            if let RoomSendQueueUpdate::SentEvent { transaction_id, event_id } = &update.update {
+                Some((transaction_id.clone(), event_id.clone()))
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn delayed_new_and_sent_reconcile_against_an_offscreen_durable_remote() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("first", vec![event("$a", 1, "a")], vec![event("$b", 1, "b")], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    let notifications = actual_sent_notifications(&fixture).await;
+    let (transaction, remote_id) = sent_identity(&notifications);
+    let mut remote = event(remote_id.as_str(), 2, "actual SDK queued send");
+    remote["sender"] = json!("@user:example.org");
+    remote["unsigned"] = json!({"transaction_id":transaction.as_str()});
+    let mut batch = vec![remote];
+    batch.extend((0..400).map(|index| event(&format!("$later{index}"), index + 3, "later")));
+    fixture.sync("echo-before-delivery", batch, vec![], false).await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$later399"))
+        .await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!b:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!b:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$b")).is_some())
+    })
+    .await;
+    for update in notifications {
+        process_sendqueue_update(
+            &fixture.client,
+            &store,
+            user_id!("@user:example.org"),
+            update.room_id,
+            update.update,
+        )
+        .await;
+    }
+    let locked = store.lock().await;
+    let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+    assert!(info.timeline_positions.is_empty());
+    assert!(!info.echo_keys.contains_key(&transaction));
+    assert!(!info.acknowledged_echoes.contains_key(&transaction));
+    assert!(
+        info.get_thread(None).unwrap().is_empty(),
+        "late queue notifications resurrected a sent card outside the loaded window"
+    );
+    drop(locked);
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn sent_before_delayed_sync_keeps_card_then_settles_after_room_change() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("first", vec![event("$a", 1, "a")], vec![event("$b", 1, "b")], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    let notifications = actual_sent_notifications(&fixture).await;
+    let (transaction, remote_id) = sent_identity(&notifications);
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$a")).is_some())
+    })
+    .await;
+    for update in notifications {
+        process_sendqueue_update(
+            &fixture.client,
+            &store,
+            user_id!("@user:example.org"),
+            update.room_id,
+            update.update,
+        )
+        .await;
+    }
+    {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(info.acknowledged_echoes.contains_key(&transaction));
+        assert!(
+            info.get_thread(None)
+                .unwrap()
+                .keys()
+                .any(|key| key.id == MessageId::Local(transaction.clone())),
+            "fast SDK completion discarded the still-unconfirmed card"
+        );
+    }
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!b:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!b:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$b")).is_some())
+    })
+    .await;
+    let mut remote = event(remote_id.as_str(), 3, "actual SDK queued send");
+    remote["sender"] = json!("@user:example.org");
+    remote["unsigned"] = json!({"transaction_id":transaction.as_str()});
+    fixture.sync("delayed-sync", vec![remote], vec![], false).await;
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .is_some_and(|info| !info.acknowledged_echoes.contains_key(&transaction))
+    })
+    .await;
+    let locked = store.lock().await;
+    let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+    assert!(
+        info.timeline_positions.is_empty(),
+        "acknowledgement cleanup materialized an inactive timeline"
+    );
+    assert!(info.get_thread(None).unwrap().is_empty());
+    assert!(!info.echo_keys.contains_key(&transaction));
+    assert_eq!(
+        locked.application.history.request.as_ref().unwrap().view.room.as_str(),
+        "!b:example.org"
+    );
+    drop(locked);
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[test]
+fn obsolete_thread_receipt_scopes_leave_the_window_but_complete_current_users_remain() {
+    let mut current = RoomInfo::default();
+    let old = ReceiptThread::Thread(event_id!("$old").to_owned());
+    let kept = ReceiptThread::Thread(event_id!("$kept").to_owned());
+    for index in 0..100 {
+        let user: OwnedUserId = format!("@reader{index}:example.org").try_into().unwrap();
+        current.set_receipt(old.clone(), user.clone(), event_id!("$old-anchor").to_owned());
+        current.set_receipt(kept.clone(), user, event_id!("$kept-anchor").to_owned());
+    }
+    current.set_receipt(
+        ReceiptThread::Main,
+        user_id!("@main:example.org").to_owned(),
+        event_id!("$main-unloaded").to_owned(),
+    );
+    let baseline = current.user_receipts.clone();
+    let mut prepared = RoomInfo::default();
+    prepared.reset_remote_timeline(vec![event_id!("$kept-anchor").to_owned()]);
+    prepared
+        .timeline_scopes
+        .insert(event_id!("$kept-anchor").to_owned(), kept.clone());
+    current.install_remote_timeline(prepared, &baseline);
+    assert!(!current.user_receipts.contains_key(&old));
+    assert!(!current.event_receipts.contains_key(&old));
+    assert_eq!(current.user_receipts[&kept].len(), 100);
+    assert!(current.user_receipts.contains_key(&ReceiptThread::Main));
 }

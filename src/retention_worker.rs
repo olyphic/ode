@@ -74,6 +74,18 @@ async fn focused(
     }
 }
 
+async fn publish_cached_thread_notice(
+    store: &AsyncProgramStore,
+    request: &HistoryRequest,
+    error: &matrix_sdk::event_cache::EventCacheError,
+) {
+    let mut locked = store.lock().await;
+    if projection_matches(&locked.application, request) {
+        locked.application.draw_error =
+            Some(format!("Showing cached thread history. Latest could not refresh: {error}"));
+    }
+}
+
 async fn drive_thread_latest(
     client: &Client,
     room: &MatrixRoom,
@@ -87,11 +99,29 @@ async fn drive_thread_latest(
     let (cache, _keep_alive) = client.event_cache().thread(room.room_id(), root).await?;
     let (initial, mut receiver) = cache.subscribe().await?;
     let mut events: eyeball_im::Vector<_> = initial.into_iter().collect();
+    let mut fresh = match cache.refresh_latest(limit.min(200) as u16).await {
+        Ok(()) => true,
+        Err(error) => {
+            let (snapshot, replacement) = cache.subscribe().await?;
+            receiver = replacement;
+            events = snapshot.into_iter().collect();
+            if events.is_empty() {
+                return Err(error.into());
+            }
+            publish_cached_thread_notice(store, request, &error).await;
+            false
+        },
+    };
+    if fresh {
+        let (snapshot, replacement) = cache.subscribe().await?;
+        receiver = replacement;
+        events = snapshot.into_iter().collect();
+    }
     for _ in 0..16 {
         if stop.stopped() {
             return Ok(());
         }
-        if events.len() >= limit.min(200) || cache.hit_timeline_start().await? {
+        if !fresh || events.len() >= limit.min(200) || cache.hit_timeline_start().await? {
             break;
         }
         // SDK ThreadPagination's own status is not shared. An extra subscriber
@@ -126,11 +156,35 @@ async fn drive_thread_latest(
                 .into_iter()
                 .rev()
                 .collect();
-            project(room, store, request, visible, false, false, cache.hit_timeline_start().await?)
-                .await;
+            project(
+                room,
+                store,
+                request,
+                visible,
+                !fresh,
+                !fresh,
+                fresh && cache.hit_timeline_start().await?,
+            )
+            .await;
             needs_projection = false;
         }
         match stop.idle(receiver.recv()).await {
+            Some(Ok(ThreadEventCacheUpdate::RefreshNeeded)) => {
+                if stop.stopped() {
+                    return Ok(());
+                }
+                fresh = match cache.refresh_latest(limit.min(200) as u16).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        publish_cached_thread_notice(store, request, &error).await;
+                        false
+                    },
+                };
+                let (snapshot, replacement) = cache.subscribe().await?;
+                receiver = replacement;
+                events = snapshot.into_iter().collect();
+                needs_projection = true;
+            },
             Some(Ok(ThreadEventCacheUpdate::UpdateTimelineEvents(update))) => {
                 let appended = apply_timeline_diffs(&mut events, update.diffs);
                 let handled = match appended {
@@ -448,6 +502,7 @@ pub(super) async fn run(
         let candidates = cleanup_batch(&cleanup, &mut cleanup_after);
         for room in candidates {
             cleanup.remove(&room);
+            reconcile_acknowledged_room(client, store, &room).await;
             if desired.as_ref() == Some(&room) {
                 let _ = client.event_cache().release_unused_threads(&room).await;
                 let _ = client.event_cache().release_unused_focused(&room).await;
