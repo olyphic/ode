@@ -34,15 +34,31 @@ const ODE_XDG_NAME: &str = match option_env!("ODE_XDG_NAME") {
 };
 
 /// Handle for an open notification that should be closed when the user views it.
-pub struct NotificationHandle(
+pub struct NotificationHandle {
+    event_id: Option<OwnedEventId>,
     #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
-    Option<notify_rust::NotificationHandle>,
-);
+    desktop: Option<notify_rust::NotificationHandle>,
+}
+
+impl NotificationHandle {
+    pub(crate) fn event_id(&self) -> Option<&EventId> {
+        self.event_id.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(event_id: Option<OwnedEventId>) -> Self {
+        Self {
+            event_id,
+            #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
+            desktop: None,
+        }
+    }
+}
 
 impl Drop for NotificationHandle {
     fn drop(&mut self) {
         #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
-        if let Some(handle) = self.0.take() {
+        if let Some(handle) = self.desktop.take() {
             handle.close();
         }
     }
@@ -106,8 +122,17 @@ pub async fn register_notifications(
                                     return;
                                 }
 
-                                send_notification(&notifications, &summary, &body, room_id, &store)
-                                    .await;
+                                let event_id =
+                                    e.get_field::<OwnedEventId>("event_id").ok().flatten();
+                                send_notification(
+                                    &notifications,
+                                    &summary,
+                                    &body,
+                                    room_id,
+                                    event_id,
+                                    &store,
+                                )
+                                .await;
                             },
                             Err(err) => {
                                 tracing::error!("Failed to extract notification data: {err}")
@@ -129,15 +154,16 @@ async fn send_notification(
     summary: &str,
     body: &str,
     room_id: OwnedRoomId,
+    event_id: Option<OwnedEventId>,
     store: &AsyncProgramStore,
 ) {
     #[cfg(feature = "desktop")]
     if settings.via.desktop {
-        send_notification_desktop(settings, summary, body, room_id, store).await;
+        send_notification_desktop(settings, summary, body, room_id, event_id, store).await;
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = (summary, body, room_id, ODE_XDG_NAME);
+        let _ = (summary, body, room_id, event_id, ODE_XDG_NAME);
     }
 
     if settings.via.bell {
@@ -157,6 +183,7 @@ async fn send_notification_desktop(
     summary: &str,
     body: &str,
     room_id: OwnedRoomId,
+    _event_id: Option<OwnedEventId>,
     _store: &AsyncProgramStore,
 ) {
     let desktop_notification = desktop_notification(settings, summary, body);
@@ -177,7 +204,7 @@ async fn send_notification_desktop(
                 .open_notifications
                 .entry(room_id)
                 .or_default()
-                .push(NotificationHandle(Some(handle)));
+                .push(NotificationHandle { event_id: _event_id, desktop: Some(handle) });
         },
     }
 }

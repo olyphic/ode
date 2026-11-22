@@ -19,6 +19,8 @@ pub(super) struct ReadAdmissionUi {
     pub(super) closed: bool,
     #[cfg(test)]
     pub(super) attempts: usize,
+    #[cfg(test)]
+    pub(super) callback_liveness: Option<std::rc::Weak<()>>,
 }
 
 impl ClientUi {
@@ -142,7 +144,15 @@ impl ClientUi {
                     return;
                 }
                 let ui = self.clone();
+                #[cfg(test)]
+                let callback_liveness = Rc::new(());
+                #[cfg(test)]
+                {
+                    state.callback_liveness = Some(Rc::downgrade(&callback_liveness));
+                }
                 state.timer = Some(app.set_timeout(RETRY_DELAY, move |cx| {
+                    #[cfg(test)]
+                    let _keep_callback_liveness = &callback_liveness;
                     let current = {
                         let mut state = ui.read_admission.borrow_mut();
                         if state.observation.as_ref() != Some(&observation) || state.closed {

@@ -932,6 +932,7 @@ impl ClientUi {
                     ui.search.set_value("").visible(false);
                     ui.render_timeline(cx);
                     ui.composer.focus();
+                    ui.mark_read(cx);
                 } else {
                     ui.cancel_context();
                     ui.composer.focus();
@@ -4039,7 +4040,10 @@ impl ClientUi {
             self.focus_message_target(app, &target);
         }
         let ui = self.clone();
-        app.defer(move |cx| ui.maybe_prompt_recovery(cx));
+        app.defer(move |cx| {
+            ui.maybe_prompt_recovery(cx);
+            ui.mark_read(cx);
+        });
     }
 
     fn open_reactions(&self, app: &App) {

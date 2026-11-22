@@ -1484,15 +1484,21 @@ impl RoomInfo {
                 observed.sequence,
             )?;
         }
-        let covers_room_tail = thread == ReceiptThread::Main &&
-            self.get_thread(None)
-                .into_iter()
-                .flat_map(|messages| messages.values().rev())
-                .find_map(|message| message.event.event_id()) ==
-                Some(observed.local_event.as_ref());
+        let main = thread == ReceiptThread::Main;
         self.set_receipt(thread, user_id.clone(), observed.local_event);
-        if covers_room_tail {
-            open_notifications.remove(&room_id);
+        if main && let Some(handles) = open_notifications.get_mut(&room_id) {
+            handles.retain(|notification| {
+                let Some(event) = notification.event_id() else {
+                    return true;
+                };
+                self.get_receipt_thread(event) != Some(ReceiptThread::Main) ||
+                    self.timeline_positions
+                        .get(event)
+                        .is_none_or(|position| position.order > local_order)
+            });
+            if handles.is_empty() {
+                open_notifications.remove(&room_id);
+            }
         }
         Ok(true)
     }

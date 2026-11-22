@@ -25,6 +25,7 @@ fn add(program: &mut ProgramStore, id: &str, own: bool, thread: Option<&str>) {
 
 async fn fixture() -> (ProgramStore, ReceiptReceiver) {
     let mut program = crate::tests::mock_store().await;
+    program.application.settings.user_id = TEST_USER1.clone();
     let (sender, receiver) = channel();
     program.application.worker.receipts = sender;
     program
@@ -55,10 +56,9 @@ async fn delayed_observation_keeps_its_visible_boundary_and_newer_room_notificat
     add(&mut program, "$seen", false, None);
     let seen = observation(&program, None, 1);
     add(&mut program, "$unseen", false, None);
-    program
-        .application
-        .open_notifications
-        .insert(TEST_ROOM1_ID.clone(), vec![]);
+    program.application.open_notifications.insert(TEST_ROOM1_ID.clone(), vec![
+        crate::notifications::NotificationHandle::synthetic(Some(event_id!("$unseen").to_owned())),
+    ]);
     let settings = program.application.settings.clone();
     let store = Arc::new(crate::store::StateStore::new(program));
     assert_eq!(mark_read(&store, &settings, &seen).await, ReadOutcome::Accepted);
@@ -68,6 +68,39 @@ async fn delayed_observation_keeps_its_visible_boundary_and_newer_room_notificat
     let info = &locked.application.rooms[&*TEST_ROOM1_ID];
     assert_eq!(info.user_receipts[&ReceiptThread::Main][&*TEST_USER1], event_id!("$seen"));
     assert!(locked.application.open_notifications.contains_key(&*TEST_ROOM1_ID));
+}
+
+#[tokio::test]
+async fn a_new_notification_arriving_before_projection_is_not_dismissed_by_an_older_read() {
+    use crate::notifications::NotificationHandle;
+    let (mut program, _receiver) = fixture().await;
+    add(&mut program, "$seen", false, None);
+    let seen = observation(&program, None, 1);
+    program.application.open_notifications.insert(TEST_ROOM1_ID.clone(), vec![
+        NotificationHandle::synthetic(Some(event_id!("$seen").to_owned())),
+        NotificationHandle::synthetic(Some(event_id!("$not-projected-yet").to_owned())),
+        NotificationHandle::synthetic(None),
+    ]);
+    let settings = program.application.settings.clone();
+    let store = Arc::new(crate::store::StateStore::new(program));
+    assert_eq!(mark_read(&store, &settings, &seen).await, ReadOutcome::Accepted);
+    {
+        let locked = store.lock().await;
+        let handles = &locked.application.open_notifications[&*TEST_ROOM1_ID];
+        assert_eq!(handles.len(), 2);
+        assert_eq!(handles[0].event_id(), Some(event_id!("$not-projected-yet")));
+        assert_eq!(handles[1].event_id(), None);
+    }
+    let later = {
+        let mut locked = store.lock().await;
+        add(&mut locked, "$not-projected-yet", false, None);
+        observation(&locked, None, 2)
+    };
+    assert_eq!(mark_read(&store, &settings, &later).await, ReadOutcome::Accepted);
+    let locked = store.lock().await;
+    let handles = &locked.application.open_notifications[&*TEST_ROOM1_ID];
+    assert_eq!(handles.len(), 1, "unknown identities remain until they can be safely scoped");
+    assert_eq!(handles[0].event_id(), None);
 }
 
 #[tokio::test]

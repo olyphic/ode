@@ -131,7 +131,7 @@ fn obstructed_and_closed_receipt_owners_stop_retrying_and_shutdown_cancels_the_t
     ui.read_finished(&app, current, ReadOutcome::Full);
     assert!(ui.read_admission.borrow().timer.is_none());
     ui.close_dialog(&app);
-    ui.mark_read(&app);
+    app.advance(Duration::ZERO);
     let current = ui.read_admission.borrow().observation.clone().unwrap();
     ui.read_finished(&app, current, ReadOutcome::Closed);
     let attempts = ui.read_admission.borrow().attempts;
@@ -146,12 +146,53 @@ fn obstructed_and_closed_receipt_owners_stop_retrying_and_shutdown_cancels_the_t
     let current = ui.read_admission.borrow().observation.clone().unwrap();
     ui.read_finished(&app, current, ReadOutcome::Full);
     assert!(ui.read_admission.borrow().timer.is_some());
-    let weak = Rc::downgrade(&ui.read_admission);
+    let weak = ui.read_admission.borrow().callback_liveness.clone().unwrap();
+    assert!(weak.upgrade().is_some(), "pending retry owns its callback token");
     ui.release_videos(&app);
     assert!(ui.read_admission.borrow().timer.is_none());
+    assert!(
+        weak.upgrade().is_none(),
+        "shutdown must destroy the retry callback and its UI capture"
+    );
     drop(ui);
     drop(app);
-    assert!(weak.upgrade().is_none(), "old retry callback must not retain its UI/account owner");
+}
+
+#[test]
+fn closing_search_or_a_modal_reobserves_without_waiting_for_an_unrelated_event() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (app, ui) = setup(tx.into(), target("$seen"));
+    let first = ui.read_admission.borrow().observation.clone().unwrap();
+    ui.read_finished(&app, first.clone(), ReadOutcome::Full);
+    ui.open_search(&app);
+    assert!(ui.read_admission.borrow().timer.is_none());
+    assert!(ui.read_admission.borrow().observation.is_none());
+    app.press("escape");
+    let after_search = ui.read_admission.borrow().observation.clone().unwrap();
+    assert!(after_search.sequence > first.sequence);
+    assert_eq!(after_search.target, first.target);
+    ui.open_dialog(&app, Dialog::Help);
+    ui.close_dialog(&app);
+    app.advance(Duration::ZERO);
+    let after_modal = ui.read_admission.borrow().observation.clone().unwrap();
+    assert!(after_modal.sequence > after_search.sequence);
+
+    // A pending recovery prompt becomes the next obstruction before re-observation.
+    ui.open_dialog(&app, Dialog::Help);
+    {
+        let mut model = ui.model.borrow_mut();
+        model.recovery_prompt_enabled = true;
+        model.recovery_prompted = false;
+        model.recovery_status = RecoveryStatus::Needed;
+    }
+    let attempts = ui.read_admission.borrow().attempts;
+    ui.close_dialog(&app);
+    app.advance(Duration::ZERO);
+    assert!(ui.model.borrow().dialog == Some(Dialog::Recovery));
+    assert!(ui.read_admission.borrow().observation.is_none());
+    assert_eq!(ui.read_admission.borrow().attempts, attempts);
+    assert_eq!(ui.composer.text(), "Keep my draft");
+    ui.release_videos(&app);
 }
 
 #[test]
