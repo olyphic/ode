@@ -237,3 +237,142 @@ async fn live_thread_compaction_preserves_new_replies_and_unused_registry_releas
         "releasing only the registry must retain encrypted durable thread history"
     );
 }
+
+fn threaded_event(index: u64) -> Value {
+    let mut value = event(&format!("$reply{index}"), index, "thread reply");
+    value["content"]["m.relates_to"] = json!({"rel_type":"m.thread","event_id":"$root"});
+    value
+}
+
+#[tokio::test]
+async fn limited_sync_omitted_thread_refreshes_newest_relations_without_discarding_durable_history()
+{
+    let fixture = Fixture::with_threading(true).await;
+    fixture
+        .sync(
+            "first",
+            std::iter::once(event("$root", 0, "root"))
+                .chain((1..=300).map(threaded_event))
+                .collect(),
+            vec![],
+            true,
+        )
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$root")).await;
+    let (cache, _handles) = fixture
+        .client
+        .event_cache()
+        .thread(room_id!("!a:example.org"), event_id!("$root"))
+        .await
+        .unwrap();
+    let (cached, mut updates) = cache.subscribe().await.unwrap();
+    assert!(cached.len() >= 200, "cached cardinality alone must not skip a newest refresh");
+    let mut unrelated = joined(vec![event("$unrelated", 400, "not in thread")], false);
+    unrelated["timeline"]["limited"] = json!(true);
+    fixture
+        .sync
+        .send(json!({"next_batch":"limited","rooms":{"join":{"!a:example.org":unrelated}}}))
+        .await
+        .unwrap();
+    fixture
+        .client
+        .sync_once(SyncSettings::default().token("first".to_owned()).timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(
+                updates.recv().await.unwrap(),
+                matrix_sdk::event_cache::ThreadEventCacheUpdate::RefreshNeeded
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("an omitted thread must receive limited-room invalidation");
+    assert!(cache.latest_refresh_needed().await.unwrap());
+    *fixture.gates.relations_body.lock().unwrap() = json!({
+        "chunk":[threaded_event(302),threaded_event(301),threaded_event(300),threaded_event(299)],
+        "next_batch":"relations-before-299"
+    });
+    cache.refresh_latest(4).await.unwrap();
+    assert!(!cache.latest_refresh_needed().await.unwrap());
+    let (fresh, _receiver) = cache.subscribe().await.unwrap();
+    assert_eq!(fresh.last().unwrap().event_id(), Some(event_id!("$reply302")));
+    assert!(
+        cache
+            .find_event_with_relations(event_id!("$reply1"), None)
+            .await
+            .unwrap()
+            .is_some(),
+        "newest refresh must retain the existing durable corridor"
+    );
+    let requests = fixture.gates.page_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let uri = requests[0].split_whitespace().nth(1).unwrap();
+    let query = url::Url::parse(&format!("http://fixture.invalid{uri}")).unwrap();
+    assert!(
+        !query.query_pairs().any(|(key, _)| key == "from"),
+        "newest relations starts without a borrowed cursor"
+    );
+    fixture.server.abort();
+    assert!(cache.refresh_latest(4).await.is_err());
+    let (unchanged, _receiver) = cache.subscribe().await.unwrap();
+    assert_eq!(
+        fresh.iter().filter_map(|event| event.event_id()).collect::<Vec<_>>(),
+        unchanged.iter().filter_map(|event| event.event_id()).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn held_newest_thread_response_cannot_reorder_a_concurrent_live_sync() {
+    let fixture = Fixture::with_threading(true).await;
+    fixture
+        .sync("first", vec![event("$root", 0, "root"), threaded_event(1)], vec![], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$root")).await;
+    let (cache, _handles) = fixture
+        .client
+        .event_cache()
+        .thread(room_id!("!a:example.org"), event_id!("$root"))
+        .await
+        .unwrap();
+    let (_, mut updates) = cache.subscribe().await.unwrap();
+    *fixture.gates.relations_body.lock().unwrap() =
+        json!({"chunk":[threaded_event(2)],"next_batch":"older-relations"});
+    fixture.gates.page.store(true, Ordering::SeqCst);
+    let pending = tokio::spawn({
+        let cache = cache.clone();
+        async move { cache.refresh_latest(4).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), fixture.gates.page_seen.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    fixture.sync("second", vec![threaded_event(3)], vec![], false).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let _ = updates.recv().await.unwrap();
+            let (events, _) = cache.subscribe().await.unwrap();
+            if events.last().and_then(|event| event.event_id()) == Some(event_id!("$reply3")) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    fixture.gates.page_release.add_permits(1);
+    let result = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(matrix_sdk::event_cache::EventCacheError::FocusChangedDuringRequest)
+    ));
+    let (events, _receiver) = cache.subscribe().await.unwrap();
+    assert_eq!(events.last().unwrap().event_id(), Some(event_id!("$reply3")));
+    assert!(!events.iter().any(|event| event.event_id() == Some(event_id!("$reply2"))));
+}

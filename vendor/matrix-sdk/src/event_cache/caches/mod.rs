@@ -373,6 +373,15 @@ impl Caches {
 
         // Threads.
         {
+            #[cfg(feature = "ode-memory-retention")]
+            if original_timeline.limited {
+                // Omitted threads can have missed replies too. Keep this
+                // invalidation distinct from an HTTP pagination token.
+                let existing = self.threads.read().await.values().cloned().collect::<Vec<_>>();
+                for thread in existing {
+                    thread.retention_invalidate_latest().await?;
+                }
+            }
             let timeline_and_read_receipts_for_threads = {
                 // To aggregate the timelines for threads, we need to lookup in the room cache
                 // and the thread caches. We acquire a read lock over all the caches, and select

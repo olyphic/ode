@@ -17,6 +17,8 @@
 pub mod pagination;
 mod state;
 mod updates;
+#[cfg(feature = "ode-memory-retention")]
+mod retention;
 
 use std::{fmt, sync::Arc};
 

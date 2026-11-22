@@ -21,6 +21,7 @@ struct Gates {
     page_release: Semaphore,
     page_requests: std::sync::Mutex<Vec<String>>,
     context_body: std::sync::Mutex<Value>,
+    relations_body: std::sync::Mutex<Value>,
 }
 
 struct Fixture {
@@ -75,6 +76,7 @@ impl Fixture {
             context_body: std::sync::Mutex::new(
                 json!({"event":event("$a",10,"anchor"),"events_before":[],"events_after":[],"start":"back","end":"forward","state":[]}),
             ),
+            relations_body: std::sync::Mutex::new(json!({"chunk":[event("$older",5,"older")]})),
         });
         let server = tokio::spawn({
             let gates = gates.clone();
@@ -110,7 +112,8 @@ impl Fixture {
                                         gates.page_seen.add_permits(1);
                                         gates.page_release.acquire().await.unwrap().forget();
                                     }
-                                    json!({"chunk":[event("$older",5,"older")],"start":"back","state":[]})
+                                    if line.contains("/relations/") { gates.relations_body.lock().unwrap().clone() }
+                                    else { json!({"chunk":[event("$older",5,"older")],"start":"back","state":[]}) }
                                 } else if line.contains("/keys/upload") { json!({"one_time_key_counts":{}}) }
                                 else if line.contains("/keys/query") { json!({"device_keys":{},"failures":{}}) }
                                 else { json!({}) }.to_string();

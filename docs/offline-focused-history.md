@@ -33,6 +33,15 @@ network data before replacing the current view. Store leases and global cache
 state locks are released before HTTP requests; the disk scan retains only the
 scoped store lease, not the global cache state guard.
 
+Live thread views have a separate freshness boundary. `ThreadEventCache::refresh_latest`
+requests a bounded newest `/relations` page without borrowing a room/context
+cursor, then uses the SDK's existing limited-timeline ingestion and the returned
+relations token. A per-thread revision rejects commits after concurrent sync or
+compaction. Limited room sync invalidates existing threads even when their
+replies are absent from that sync; observers receive `RefreshNeeded`. A failed
+refresh leaves cached history intact. The application can keep that cached view
+available while offline instead of claiming cache size proves freshness.
+
 The public-SDK regressions in
 [`retention_local_tests.rs`](../src/retention_local_tests.rs) use the production
 encrypted SQLite fixture. They release room memory, stop the server, verify exact

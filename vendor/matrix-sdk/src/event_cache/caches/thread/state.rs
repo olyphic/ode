@@ -64,6 +64,10 @@ use super::{
 use crate::room::WeakRoom;
 
 pub struct ThreadEventCacheState {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) retention_revision: u64,
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) needs_latest_refresh: bool,
     /// The room owning this thread.
     pub room_id: OwnedRoomId,
 
@@ -193,6 +197,10 @@ impl ThreadEventCacheState {
         };
 
         Ok(ThreadEventCacheState {
+            #[cfg(feature = "ode-memory-retention")]
+            retention_revision: 0,
+            #[cfg(feature = "ode-memory-retention")]
+            needs_latest_refresh: false,
             room_id,
             thread_id,
             weak_room,
@@ -292,6 +300,10 @@ impl ThreadEventCacheState {
         updates: Vec<Update<Event, Gap>>,
         store: &EventCacheStoreLockGuard,
     ) -> Result<()> {
+        #[cfg(feature = "ode-memory-retention")]
+        if !updates.is_empty() {
+            self.retention_revision = self.retention_revision.wrapping_add(1);
+        }
         let linked_chunk_id =
             OwnedLinkedChunkId::Thread(self.room_id.clone(), self.thread_id.clone());
 
@@ -445,6 +457,7 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
         let _ = fresh.updates_as_vector_diffs();
         let events = fresh.events().map(|(_, event)| event.clone()).collect();
         self.state.thread_linked_chunk = fresh;
+        self.state.retention_revision = self.state.retention_revision.wrapping_add(1);
         Ok(vec![VectorDiff::Reset { values: events }])
     }
 

@@ -20,6 +20,11 @@ use super::super::{super::RoomEventCacheGenericUpdate, TimelineVectorDiffs};
 /// An update related to events happened in a thread.
 #[derive(Debug, Clone)]
 pub enum ThreadEventCacheUpdate {
+    /// A limited room sync may have omitted newer replies from this thread.
+    /// Refresh through the thread's SDK newest-relations API before claiming freshness.
+    #[cfg(feature = "ode-memory-retention")]
+    RefreshNeeded,
+
     /// The thread has received updates for the timeline as _diffs_.
     UpdateTimelineEvents(TimelineVectorDiffs),
 
