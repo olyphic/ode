@@ -155,6 +155,7 @@ pub fn launch(
             graphics: Some(true),
             unknown_pixel_size: true,
             command_path,
+            virtual_audio: true,
             ..Default::default()
         },
     )?;

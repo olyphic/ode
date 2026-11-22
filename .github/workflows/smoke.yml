@@ -39,7 +39,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev ffmpeg
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev ffmpeg pulseaudio
       - name: Install macOS video fixture dependency
         if: runner.os == 'macOS'
         run: brew install ffmpeg

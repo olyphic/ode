@@ -14,6 +14,9 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "linux")]
+mod virtual_audio;
+
 pub mod kitty;
 pub mod matrix;
 
@@ -37,6 +40,8 @@ pub struct SpawnOptions {
     pub command_path: Option<PathBuf>,
     /// A test-only launcher that retains independent stdin/stdout file descriptions.
     pub stdio_probe: Option<PathBuf>,
+    /// Isolate native Linux video audio in a clocked, silent fixture sink.
+    pub virtual_audio: bool,
 }
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -231,6 +236,8 @@ pub struct Terminal {
     finished: bool,
     #[cfg(unix)]
     original_termios: String,
+    #[cfg(target_os = "linux")]
+    _virtual_audio: Option<virtual_audio::VirtualAudio>,
 }
 
 impl Terminal {
@@ -325,6 +332,15 @@ impl Terminal {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("LANG", "C.UTF-8");
+        #[cfg(target_os = "linux")]
+        let virtual_audio = options
+            .virtual_audio
+            .then(|| virtual_audio::VirtualAudio::start(fixture.root()))
+            .transpose()?;
+        #[cfg(target_os = "linux")]
+        if let Some(audio) = &virtual_audio {
+            command.env("PULSE_SERVER", audio.server());
+        }
         command.env("OPENTUI_IMAGE_PROTOCOL", match options.image_protocol {
             ImageProtocol::Blocks => "blocks",
             ImageProtocol::Kitty => "kitty",
@@ -378,6 +394,8 @@ impl Terminal {
             finished: false,
             #[cfg(unix)]
             original_termios,
+            #[cfg(target_os = "linux")]
+            _virtual_audio: virtual_audio,
         })
     }
 
