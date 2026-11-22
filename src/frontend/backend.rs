@@ -1653,7 +1653,7 @@ async fn send(
     }
     let mut content = text_to_message(text.into(), settings.tunables.default_markup);
     // Copy relation events and joined IDs, then release the cache before parsing or sending.
-    let (related, thread_last, member_ids) = {
+    let (mut related, mut thread_last, member_ids) = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room.room_id());
         let related_id = edit
@@ -1684,6 +1684,22 @@ async fn send(
             .collect();
         (related, thread_last, member_ids)
     };
+    // Draft relations can outlive a bounded room/window projection. The SDK owns
+    // durable events and decryption; never hold the UI store while loading one.
+    if related.is_none() &&
+        let Some(id) = edit.as_ref().or(reply.as_ref())
+    {
+        let id: &EventId = id.as_str().try_into().map_err(|_| "Invalid message target")?;
+        related = load_relation_message(&room, id).await?;
+    }
+    if reply.is_some() && related.is_none() {
+        return Err("The message to reply to is no longer available".into());
+    }
+    if view.thread.is_some() && related.is_none() && thread_last.is_none() {
+        let root: &EventId =
+            view.thread.as_deref().unwrap().try_into().map_err(|_| "Invalid thread")?;
+        thread_last = load_relation_message(&room, root).await?.map(|event| *event);
+    }
     let mentions = explicit_mentions(content.body(), &member_ids);
     content = content.add_mentions(Mentions::with_user_ids(mentions));
     if edit.is_some() {
@@ -1697,6 +1713,16 @@ async fn send(
             .as_deref()
             .or(thread_last.as_ref())
             .ok_or("Load the thread before replying")?;
+        let root: &EventId =
+            view.thread.as_deref().unwrap().try_into().map_err(|_| "Invalid thread")?;
+        if original.event_id != root &&
+            !matches!(
+                &original.content.relates_to,
+                Some(crate::prelude::Relation::Thread(thread)) if thread.event_id == root
+            )
+        {
+            return Err("This message does not belong to the selected thread".into());
+        }
         content = content.make_for_thread(
             original,
             if reply.is_some() {
@@ -1715,6 +1741,30 @@ async fn send(
         .await
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+async fn load_relation_message(
+    room: &matrix_sdk::room::Room,
+    id: &EventId,
+) -> Result<Option<Box<crate::prelude::OriginalRoomMessageEvent>>, String> {
+    use matrix_sdk::ruma::events::{AnyMessageLikeEvent, AnyTimelineEvent, MessageLikeEvent};
+    let event = room
+        .load_or_fetch_event(id, None)
+        .await
+        .map_err(|error| format!("Could not load the message target: {error}"))?;
+    let event = event
+        .into_raw()
+        .deserialize()
+        .map_err(|_| "This message target is not supported")?
+        .into_full_event(room.room_id().to_owned());
+    if let AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
+        MessageLikeEvent::Original(event),
+    )) = event &&
+        event.event_id == id
+    {
+        return Ok(Some(Box::new(event)));
+    }
+    Ok(None)
 }
 
 /// Only explicit complete IDs of joined members produce notifications. Markdown code and quotes
@@ -2091,7 +2141,9 @@ async fn mark_read(
         let now = Instant::now();
         *draw_curr = Some(now);
         info.draw_last = Some(now);
-        info.fully_read(room_id, thread, worker, settings, open_notifications);
+        if !info.history_is_historical {
+            info.fully_read(room_id, thread, worker, settings, open_notifications);
+        }
     }
     Ok(())
 }
@@ -2587,6 +2639,28 @@ mod tests {
                         serde_json::json!({"next_batch":"reaction-batch","rooms":{"join":joined}})
                             .to_string(),
                     )
+                } else if first.contains("/event/") && first.contains("evicted-") {
+                    let encoded =
+                        first.split("/event/").nth(1).unwrap().split_whitespace().next().unwrap();
+                    let id = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+                    let sender = if id == "$evicted-own" {
+                        own.as_str()
+                    } else {
+                        "@other:example.org"
+                    };
+                    let returned = if id == "$evicted-wrong-id" {
+                        "$different-target"
+                    } else {
+                        id.as_ref()
+                    };
+                    let mut event = serde_json::json!({"type":"m.room.message","event_id":returned,
+                        "room_id":room_id,"sender":sender,"origin_server_ts":1,
+                        "content":{"msgtype":"m.text","body":"SDK target outside the UI window"}});
+                    if id == "$evicted-redacted" {
+                        event["content"] = serde_json::json!({});
+                        event["unsigned"]["redacted_because"] = serde_json::json!({"type":"m.room.redaction","event_id":"$redact-target","sender":own,"origin_server_ts":2,"redacts":id,"content":{}});
+                    }
+                    ("200 OK", event.to_string())
                 } else if first.starts_with("PUT ") && first.contains("/send/m.reaction/") {
                     sent += 1;
                     (
@@ -2677,6 +2751,120 @@ mod tests {
             requests,
             server,
         }
+    }
+
+    #[tokio::test]
+    async fn evicted_draft_targets_load_through_the_sdk_without_weakening_relation_validation() {
+        use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
+        use matrix_sdk::send_queue::LocalEchoContent;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        room.send_queue().set_enabled(false);
+        fixture.store.lock().await.application.rooms.clear();
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            "A reply after eviction".into(),
+            Some("$evicted-other".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            "An edit after eviction".into(),
+            None,
+            Some("$evicted-own".into()),
+        )
+        .await
+        .unwrap();
+        let thread = ViewKey {
+            thread: Some("$evicted-root".into()),
+            ..view.clone()
+        };
+        send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &thread,
+            "A thread message after eviction".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        for (reply, edit, expected) in [
+            (None, Some("$evicted-other"), "only edit your own"),
+            (Some("$evicted-redacted"), None, "no longer available"),
+            (Some("$evicted-wrong-id"), None, "no longer available"),
+        ] {
+            let error = send(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                "Must not queue".into(),
+                reply.map(str::to_owned),
+                edit.map(str::to_owned),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let error = send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &thread,
+            "Wrong thread target".into(),
+            Some("$evicted-other".into()),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("does not belong"));
+        let echoes = fixture.client.send_queue().local_echoes().await.unwrap();
+        let events: Vec<_> = echoes[&*TEST_ROOM1_ID]
+            .iter()
+            .map(|echo| {
+                let LocalEchoContent::Event { serialized_event, .. } = &echo.content else {
+                    panic!("expected message echo")
+                };
+                let AnyMessageLikeEventContent::RoomMessage(content) =
+                    serialized_event.deserialize().unwrap()
+                else {
+                    panic!("expected message content")
+                };
+                serde_json::to_value(content).unwrap()
+            })
+            .collect();
+        assert_eq!(events.len(), 3, "invalid targets must never enter the send queue");
+        assert_eq!(events[0]["m.relates_to"]["m.in_reply_to"]["event_id"], "$evicted-other");
+        assert_eq!(events[1]["m.relates_to"]["rel_type"], "m.replace");
+        assert_eq!(events[1]["m.relates_to"]["event_id"], "$evicted-own");
+        assert_eq!(events[2]["m.relates_to"]["rel_type"], "m.thread");
+        assert_eq!(events[2]["m.relates_to"]["event_id"], "$evicted-root");
+        assert!(
+            fixture.store.lock().await.application.rooms.is_empty(),
+            "relation fallback must not rehydrate an unbounded domain room"
+        );
+        assert!(
+            fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(request, _)| request.contains("/event/"))
+                .count() >=
+                3,
+            "explicit targets must use the actual SDK event loading route"
+        );
     }
 
     fn redacted_ids(requests: &[(String, serde_json::Value)]) -> Vec<String> {

@@ -188,3 +188,48 @@ async fn historical_snapshots_use_retained_window_and_pending_older_keeps_latest
     move_history_view(&store, &selection, &view, true).await.unwrap();
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
 }
+
+#[tokio::test]
+async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_resumes_receipts() {
+    let mut program = crate::tests::mock_store().await;
+    let room = crate::tests::TEST_ROOM1_ID.clone();
+    let view = ViewKey { room: room.to_string(), thread: None };
+    let settings = program.application.settings.clone();
+    let (receipts, mut rx) = mpsc::unbounded_channel();
+    program.application.worker.receipts = receipts;
+    program.application.focused = true;
+    let info = program.application.rooms.get_mut(&room).unwrap();
+    info.history_is_historical = true;
+    info.user_receipts.clear();
+    info.event_receipts.clear();
+    let store = Arc::new(crate::store::StateStore::new(program));
+    mark_read(&store, &settings, &view).await.unwrap();
+    {
+        let locked = store.lock().await;
+        assert!(locked.application.draw_curr.is_some());
+        let info = &locked.application.rooms[&room];
+        assert!(info.draw_last.is_some());
+        assert!(
+            info.user_receipts.is_empty(),
+            "historical data cannot advance a local live-tail receipt"
+        );
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "historical focus cannot enqueue an automatic server read receipt"
+    );
+    store
+        .lock()
+        .await
+        .application
+        .rooms
+        .get_mut(&room)
+        .unwrap()
+        .history_is_historical = false;
+    mark_read(&store, &settings, &view).await.unwrap();
+    let (receipt_room, _, _, _) = rx
+        .try_recv()
+        .expect("returning to the live view resumes automatic read receipts");
+    assert_eq!(receipt_room, room);
+    assert!(!store.lock().await.application.rooms[&room].user_receipts.is_empty());
+}
