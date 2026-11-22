@@ -673,8 +673,9 @@ async fn sent_before_delayed_sync_keeps_card_or_sdk_remote_then_settles_offscree
     let pending_card = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
-        info.acknowledged_echoes.contains_key(&transaction) &&
-            info.get_thread(None)
+        info.acknowledged_echoes.contains_key(&transaction)
+            && info
+                .get_thread(None)
                 .unwrap()
                 .keys()
                 .any(|key| key.id == MessageId::Local(transaction.clone()))
@@ -979,4 +980,297 @@ async fn thread_only_raw_room_window_can_reach_earlier_main_conversation() {
     assert!(found, "thread-only raw window made the earlier main-room history unreachable");
     stop.stop();
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn inactive_latest_event_listeners_settle_after_repeated_cache_eviction() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync(
+            "latest-initial",
+            vec![event("$latest-a", 10, "a")],
+            vec![event("$latest-b", 11, "b")],
+            true,
+        )
+        .await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$latest-a"))
+        .await;
+    fixture
+        .wait_event(room_id!("!b:example.org"), event_id!("$latest-b"))
+        .await;
+    let latest = fixture.client.latest_events().await;
+    let a = latest
+        .listen_and_subscribe_to_room(room_id!("!a:example.org"))
+        .await
+        .unwrap()
+        .unwrap();
+    let b = latest
+        .listen_and_subscribe_to_room(room_id!("!b:example.org"))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while a.get().await.event_id().as_deref() != Some(event_id!("$latest-a"))
+            || b.get().await.event_id().as_deref() != Some(event_id!("$latest-b"))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("SDK latest listeners did not load the durable initial values");
+
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    for index in 0..60 {
+        let (room, last) = if index % 2 == 0 {
+            (room_id!("!a:example.org"), event_id!("$latest-a"))
+        } else {
+            (room_id!("!b:example.org"), event_id!("$latest-b"))
+        };
+        store.lock().await.application.select_history_view(room.to_owned(), None);
+        wait_model(&store, |app| {
+            app.rooms.get(room).is_some_and(|info| info.get_event(last).is_some())
+        })
+        .await;
+    }
+    // Both the retention controller and SDK latest-event worker consume this
+    // broadcast. Reopening a durable cache must not manufacture another update
+    // that makes these consumers evict and reopen one another's source forever.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut updates = fixture.client.event_cache().subscribe_to_room_generic_updates();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut idle_updates = 0;
+    while let Ok(update) = tokio::time::timeout_at(deadline, updates.recv()).await {
+        match update {
+            Ok(_) => idle_updates += 1,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => idle_updates += count,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+        if idle_updates > 20 {
+            break;
+        }
+    }
+    stop.stop();
+    task.await.unwrap();
+    assert!(
+        idle_updates <= 20,
+        "inactive latest listeners generated {idle_updates} idle cache updates"
+    );
+    assert_eq!(a.get().await.event_id().as_deref(), Some(event_id!("$latest-a")));
+    assert_eq!(b.get().await.event_id().as_deref(), Some(event_id!("$latest-b")));
+}
+
+#[tokio::test]
+async fn latest_values_and_real_edits_survive_inactive_cache_reopening_offline() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("initial", vec![event("$a", 10, "a")], vec![event("$b", 11, "b")], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    let latest = fixture.client.latest_events().await;
+    let a = latest
+        .listen_and_subscribe_to_room(room_id!("!a:example.org"))
+        .await
+        .unwrap()
+        .unwrap();
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!b:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!b:example.org"))
+            .is_some_and(|info| info.get_event(event_id!("$b")).is_some())
+    })
+    .await;
+    // A genuine sync must still notify the SDK latest-event consumer even when
+    // that consumer has no persistent room-cache handle.
+    fixture
+        .sync("append", vec![event("$appended", 20, "before edit")], vec![], false)
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while a.get().await.event_id().as_deref() != Some(event_id!("$appended")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("real inactive-room append did not update SDK latest value");
+    fixture.sync("edit", vec![json!({
+        "type":"m.room.message", "event_id":"$edit", "sender":"@remote:example.org", "origin_server_ts":21,
+        "content":{"msgtype":"m.text", "body":"* after edit",
+            "m.new_content":{"msgtype":"m.text","body":"after edit"},
+            "m.relates_to":{"rel_type":"m.replace","event_id":"$appended"}}
+    })], vec![], false).await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$edit")).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| {
+        app.rooms
+            .get(room_id!("!a:example.org"))
+            .and_then(|info| info.get_event(event_id!("$appended")))
+            .is_some_and(|message| message.event.body() == "after edit")
+    })
+    .await;
+    // The SDK intentionally exposes the replacement event as the latest value.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while a.get().await.event_id().as_deref() != Some(event_id!("$edit")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("real replacement did not update SDK latest value");
+    stop.stop();
+    task.await.unwrap();
+
+    // An offline re-registration must recover the existing latest value without
+    // requiring a manufactured materialization update or a network request.
+    latest.forget_room(room_id!("!a:example.org")).await;
+    drop(a);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !fixture
+            .client
+            .event_cache()
+            .release_room_memory(room_id!("!a:example.org"))
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("stopped controller still pinned the room cache");
+    fixture.server.abort();
+    let restored = latest
+        .listen_and_subscribe_to_room(room_id!("!a:example.org"))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while restored.get().await.event_id().as_deref() != Some(event_id!("$edit")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("offline initial latest value was lost after cache eviction");
+}
+
+#[tokio::test]
+async fn ten_registered_latest_rooms_quiesce_after_sixty_navigation_visits() {
+    let fixture = Fixture::new().await;
+    let mut rooms = serde_json::Map::new();
+    for index in 0..10 {
+        rooms.insert(
+            format!("!room{index}:example.org"),
+            joined(
+                (0..200)
+                    .map(|event_index| {
+                        event(&format!("$r{index}-{event_index}"), event_index, "fixture")
+                    })
+                    .collect(),
+                true,
+            ),
+        );
+    }
+    fixture
+        .sync
+        .send(json!({"next_batch":"ten-initial","rooms":{"join":rooms}}))
+        .await
+        .unwrap();
+    fixture
+        .client
+        .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    let latest = fixture.client.latest_events().await;
+    let mut listeners = Vec::new();
+    for index in 0..10 {
+        let room: OwnedRoomId = format!("!room{index}:example.org").try_into().unwrap();
+        let event: OwnedEventId = format!("$r{index}-199").try_into().unwrap();
+        fixture.wait_event(&room, &event).await;
+        listeners.push(latest.listen_and_subscribe_to_room(&room).await.unwrap().unwrap());
+    }
+    let store = controller_store(&fixture).await;
+    store.lock().await.application.settings.tunables.history.cached_rooms = 8;
+    store.lock().await.application.settings.tunables.history.window_events = 2_000;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    for visit in 0..60 {
+        let index = visit % 10;
+        let room: OwnedRoomId = format!("!room{index}:example.org").try_into().unwrap();
+        let event: OwnedEventId = format!("$r{index}-199").try_into().unwrap();
+        store.lock().await.application.select_history_view(room.clone(), None);
+        wait_model(&store, |app| {
+            app.rooms.get(&room).is_some_and(|info| info.get_event(&event).is_some())
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut updates = fixture.client.event_cache().subscribe_to_room_generic_updates();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut count = 0;
+    while let Ok(update) = tokio::time::timeout_at(deadline, updates.recv()).await {
+        match update {
+            Ok(_) => count += 1,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(lagged)) => count += lagged,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+        if count > 100 {
+            break;
+        }
+    }
+    stop.stop();
+    task.await.unwrap();
+    assert!(
+        count <= 100,
+        "unchanged registered room caches produced {count} idle timeline updates"
+    );
+    assert_eq!(listeners.len(), 10);
+}
+
+#[tokio::test]
+async fn reopening_unchanged_durable_room_is_not_a_generic_timeline_update() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sync("initial", vec![event("$a", 10, "durable")], vec![], true)
+        .await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$a")).await;
+    // Remove the unrelated consumer so this tests the materialization boundary
+    // deterministically rather than depending on task scheduling in the loop.
+    fixture
+        .client
+        .latest_events()
+        .await
+        .forget_room(room_id!("!a:example.org"))
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !fixture
+            .client
+            .event_cache()
+            .release_room_memory(room_id!("!a:example.org"))
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut changes = fixture.client.event_cache().subscribe_to_room_generic_updates();
+    let (cache, _) = fixture
+        .client
+        .event_cache()
+        .room(room_id!("!a:example.org"))
+        .await
+        .unwrap();
+    assert!(cache.find_event(event_id!("$a")).await.unwrap().is_some());
+    assert!(
+        matches!(changes.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)),
+        "materializing unchanged durable history emitted a fresh timeline change"
+    );
 }

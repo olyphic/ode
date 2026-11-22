@@ -167,6 +167,7 @@ impl Caches {
             )
             .await?;
 
+        #[cfg(not(feature = "ode-memory-retention"))]
         let timeline_is_not_empty =
             room_state.read().await?.room_linked_chunk().revents().next().is_some();
 
@@ -180,8 +181,12 @@ impl Caches {
             update_sender,
         );
 
-        // If at least one event has been loaded, it means there is a timeline. Let's
-        // emit a generic update.
+        // Upstream announces materialization of an existing durable timeline.
+        // Ode can evict this unobserved registry between latest-event computations:
+        // announcing its unchanged reload would make LatestEvents reopen it and
+        // retention evict it again forever. Registration already schedules initial
+        // latest-event computation; actual timeline mutations publish their own updates.
+        #[cfg(not(feature = "ode-memory-retention"))]
         if timeline_is_not_empty {
             let _ = generic_update_sender
                 .send(room::RoomEventCacheGenericUpdate { room_id: room_id.to_owned() });
