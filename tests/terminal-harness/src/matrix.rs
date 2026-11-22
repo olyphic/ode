@@ -1,6 +1,6 @@
 //! Local HTTP responses shared by account/storage and upload PTY tests.
 //!
-//! This deliberately implements only the endpoints of the previous Python MockMatrix fixture.
+//! This provides bounded deterministic endpoints for failure and UI scenarios.
 //! It is not a homeserver; real protocol integration belongs in tests/tuwunel. No HTTP passwords,
 //! authorization headers, or session response bodies are logged or exposed by Debug.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
+
+mod window;
 
 const MAX_BODY: u64 = 128 * 1024 * 1024;
 const GATE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -187,6 +189,9 @@ pub struct MatrixSnapshot {
     pub sequence: u64,
     pub history_events_served: usize,
     pub timeline_updates_served: usize,
+    pub context_requests_started: usize,
+    pub context_events_served: usize,
+    pub forward_events_served: usize,
 }
 
 struct Controls {
@@ -202,6 +207,8 @@ struct Controls {
     incremental_sync: bool,
     room_history: BTreeMap<String, Vec<Value>>,
     timeline_updates: VecDeque<(String, Vec<Value>, bool)>,
+    timeline_archive: BTreeMap<String, Vec<Value>>,
+    context_gate: Option<Gate>,
 }
 
 impl Default for Controls {
@@ -219,6 +226,8 @@ impl Default for Controls {
             incremental_sync: false,
             room_history: BTreeMap::new(),
             timeline_updates: VecDeque::new(),
+            timeline_archive: BTreeMap::new(),
+            context_gate: None,
         }
     }
 }
@@ -465,6 +474,11 @@ impl MatrixFixture {
         locked(&self.state).controls.message_gate = gate;
     }
 
+    /// Hold context responses while unrelated sync requests continue normally.
+    pub fn set_context_gate(&self, gate: Option<Gate>) {
+        locked(&self.state).controls.context_gate = gate;
+    }
+
     pub fn set_upload_read_delay(&self, delay: Duration) {
         locked(&self.state).controls.upload_read_delay = delay;
     }
@@ -638,6 +652,13 @@ fn sync_snapshot(inner: &mut Inner, user: &str) -> Value {
             .collect::<serde_json::Map<_, _>>();
         response["rooms"]["join"] = Value::Object(joined);
     }
+    if let Some(rooms) = response["rooms"]["join"].as_object() {
+        for (room, value) in rooms {
+            if let Some(events) = value["timeline"]["events"].as_array() {
+                window::record(inner, room, events);
+            }
+        }
+    }
     response
 }
 
@@ -711,6 +732,16 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
             inner.tokens.contains_key(&token),
         )
     };
+    if decoded_path.contains("/context/") {
+        let gate = {
+            let mut inner = locked(&shared);
+            inner.snapshot.context_requests_started += 1;
+            inner.controls.context_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+    }
     if method != "GET" &&
         [
             "/account_data/m.secret_storage.",
@@ -874,6 +905,7 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
                 "device_one_time_keys_count":{"signed_curve25519":50}});
             if let Some((room, events, limited)) = inner.controls.timeline_updates.pop_front() {
                 inner.snapshot.timeline_updates_served += 1;
+                window::record(&mut inner, &room, &events);
                 result["rooms"]["join"][room] = json!({
                     "timeline":{"events":events,"limited":limited,"prev_batch":"t0"}
                 });
@@ -914,6 +946,33 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     } else if path.ends_with("/members") {
         let inner = locked(&shared);
         result = json!({"chunk":room_id.and_then(|id| inner.options.rooms.get(id)).map(room_members).unwrap_or_default()});
+    } else if let Some(event) = decoded_path.split("/context/").nth(1) {
+        let mut inner = locked(&shared);
+        if let Some(context) =
+            room_id.and_then(|room| window::context(&mut inner, room, event, &query))
+        {
+            result = context;
+        } else {
+            status = StatusCode::NOT_FOUND;
+            result = json!({"errcode":"M_NOT_FOUND","error":"Unknown synthetic context event"});
+        }
+    } else if path.ends_with("/messages") &&
+        query.get("from").is_some_and(|token| token.starts_with("window-"))
+    {
+        let mut inner = locked(&shared);
+        result = room_id
+            .and_then(|room| window::messages(&mut inner, room, &query))
+            .unwrap_or_else(|| json!({"chunk":[]}));
+    } else if decoded_path.contains("/relations/") && decoded_path.ends_with("/m.thread") {
+        let mut inner = locked(&shared);
+        let root = decoded_path
+            .split("/relations/")
+            .nth(1)
+            .and_then(|value| value.split('/').next());
+        result = room_id
+            .zip(root)
+            .map(|(room, root)| window::thread(&mut inner, room, root, &query))
+            .unwrap_or_else(|| json!({"chunk":[]}));
     } else if path.ends_with("/messages") {
         let mut inner = locked(&shared);
         if let Some(history) = room_id.and_then(|id| inner.controls.room_history.get(id)) {
