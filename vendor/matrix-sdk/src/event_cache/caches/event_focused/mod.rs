@@ -40,7 +40,9 @@ use matrix_sdk_base::{
 use matrix_sdk_common::{linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root};
 use ruma::{OwnedEventId, UInt, api::Direction};
 use tokio::sync::broadcast::{Receiver, Sender};
-use tracing::{instrument, trace};
+use tracing::trace;
+#[cfg(not(feature = "ode-memory-retention"))]
+use tracing::instrument;
 
 #[cfg(feature = "e2e-encryption")]
 use super::super::redecryptor::{MaybeResolvedEvent, TryResolveEvents};
@@ -62,8 +64,11 @@ mod local;
 use crate::{
     Room,
     paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
-    room::{IncludeRelations, MessagesOptions, RelationsOptions, WeakRoom},
+    room::{MessagesOptions, WeakRoom},
 };
+
+#[cfg(not(feature = "ode-memory-retention"))]
+use crate::room::{IncludeRelations, RelationsOptions};
 
 /// Options for controlling the behaviour of an `EventFocusedCache` when the
 /// focused event may be part of a thread, or a thread's root.
@@ -460,6 +465,7 @@ impl EventFocusedCacheState {
     ///
     /// Returns the events in the same ordering as the one received by the
     /// server, i.e., newest to oldest.
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn fetch_thread_backwards(
         room: &Room,
         num_events: u16,
@@ -563,6 +569,7 @@ impl EventFocusedCacheState {
     }
 
     /// Fetch events for forward thread pagination.
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn fetch_thread_forwards(
         room: &Room,
         num_events: u16,
