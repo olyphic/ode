@@ -5,7 +5,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use matrix_sdk::attachment::{AttachmentConfig, AttachmentInfo, BaseFileInfo};
 use matrix_sdk::config::{RequestConfig, SyncSettings};
+use matrix_sdk::event_cache::{EventFocusThreadMode, EventFocusedCache};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+use matrix_sdk::room::{IncludeRelations, RelationsOptions};
+use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::account::register;
 use matrix_sdk::ruma::api::client::room::{create_room, get_room_event};
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
@@ -16,7 +19,7 @@ use matrix_sdk::ruma::events::room::message::{
 };
 use matrix_sdk::ruma::events::{InitialStateEvent, StateEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, OwnedUserId, RoomId, RoomVersionId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, RoomId, RoomVersionId};
 use matrix_sdk::{Client, Room};
 use ode_tuwunel_tests::config::ApplicationSettings;
 use ode_tuwunel_tests::secure_store;
@@ -137,6 +140,177 @@ async fn assert_decrypts(room: &Room, event: &EventId, expected: &str) -> Result
     Ok(())
 }
 
+async fn assert_focused_thread_history(
+    cache: &EventFocusedCache,
+    root: &EventId,
+    replies: &[OwnedEventId],
+) -> Result<()> {
+    ensure!(cache.thread_root().await?.as_deref() == Some(root), "focused thread root changed");
+    for _ in 0..20 {
+        if cache.hit_timeline_start().await? {
+            break;
+        }
+        cache.paginate_backwards(3).await.context("focused thread older page")?;
+    }
+    ensure!(cache.hit_timeline_start().await?, "thread older pagination did not terminate");
+    for _ in 0..20 {
+        if cache.hit_timeline_end().await? {
+            break;
+        }
+        cache.paginate_forwards(3).await.context("focused thread newer page")?;
+    }
+    ensure!(cache.hit_timeline_end().await?, "thread newer pagination did not terminate");
+    let ids: Vec<_> = cache
+        .events()
+        .await?
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect();
+    let expected: Vec<_> =
+        std::iter::once(root.to_owned()).chain(replies.iter().cloned()).collect();
+    let labels: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            if id == root {
+                "root".to_owned()
+            } else if let Some(index) = replies.iter().position(|reply| reply == id) {
+                format!("reply{index}")
+            } else {
+                "unrelated".to_owned()
+            }
+        })
+        .collect();
+    ensure!(
+        ids == expected,
+        "focused thread must contain root and replies0..14 once in order; observed {labels:?}"
+    );
+    Ok(())
+}
+
+async fn focused_thread_history(client: &Client, room: &Room) -> Result<()> {
+    let root = room
+        .send(RoomMessageEventContent::text_plain("focused thread root"))
+        .await?
+        .response
+        .event_id;
+    let other_root = room
+        .send(RoomMessageEventContent::text_plain("unrelated thread root"))
+        .await?
+        .response
+        .event_id;
+    let mut replies = Vec::new();
+    for index in 0..15 {
+        replies.push(
+            room.send_raw(
+                "m.room.message",
+                json!({
+                    "msgtype":"m.text", "body":format!("thread reply {index}"),
+                    "m.relates_to":{"rel_type":"m.thread","event_id":root,"is_falling_back":true,
+                        "m.in_reply_to":{"event_id":root}}
+                }),
+            )
+            .await?
+            .response
+            .event_id,
+        );
+        room.send(RoomMessageEventContent::text_plain(format!("unrelated room event {index}")))
+            .await?;
+        if index == 5 {
+            room.send_raw(
+                "m.room.message",
+                json!({
+                    "msgtype":"m.text", "body":"reply in a different thread",
+                    "m.relates_to":{"rel_type":"m.thread","event_id":other_root,
+                        "is_falling_back":true,"m.in_reply_to":{"event_id":other_root}}
+                }),
+            )
+            .await?;
+        }
+    }
+    sync(client).await?;
+    client.event_cache().subscribe()?;
+
+    let anchor = &replies[7];
+    let context = room.event_with_context(anchor, false, 2u32.into(), None).await?;
+    ensure!(context.event.as_ref().and_then(|event| event.event_id()) == Some(anchor.as_ref()));
+    // Observe this server's behavior, without making its acceptance of a foreign
+    // endpoint's opaque token a portable API contract or inspecting the token.
+    for (direction, token, label) in [
+        (Direction::Backward, context.prev_batch_token, "older"),
+        (Direction::Forward, context.next_batch_token, "newer"),
+    ] {
+        let token = token.context("middle context lacked a pagination token")?;
+        let result = room
+            .relations(root.clone(), RelationsOptions {
+                from: Some(token),
+                dir: direction,
+                limit: Some(3u32.into()),
+                include_relations: IncludeRelations::AllRelations,
+                recurse: true,
+            })
+            .await;
+        println!(
+            "OBSERVE Tuwunel context token in relations {label}: {}",
+            if result.is_ok() {
+                "accepted"
+            } else {
+                "rejected"
+            }
+        );
+    }
+    let (cache, handles) = client
+        .event_cache()
+        .event_focused(room.room_id(), anchor, EventFocusThreadMode::ForceThread, 2)
+        .await?;
+    assert_focused_thread_history(&cache, &root, &replies).await?;
+    drop(cache);
+    drop(handles);
+    println!("PASS focused thread older/newer history excludes unrelated room and thread events");
+
+    room.redact(&root, None, None).await?;
+    let redacted = wire_event(client, room.room_id(), &root).await?;
+    ensure!(redacted["unsigned"].get("redacted_because").is_some(), "root was not redacted");
+    sync(client).await?;
+    let (cache, handles) = client
+        .event_cache()
+        .event_focused(room.room_id(), &replies[8], EventFocusThreadMode::ForceThread, 2)
+        .await?;
+    assert_focused_thread_history(&cache, &root, &replies).await?;
+    let events = cache.events().await?;
+    let loaded_root = events
+        .iter()
+        .find(|event| event.event_id().as_deref() == Some(root.as_ref()))
+        .context("redacted thread root was omitted")?;
+    let loaded: Value = serde_json::from_str(loaded_root.raw().json().get())?;
+    ensure!(loaded["content"].get("body").is_none(), "redacted root body reappeared in cache");
+    drop(cache);
+    drop(handles);
+    println!("PASS focused thread older/newer history retains its redacted root");
+
+    let redacted_anchor = &replies[9];
+    room.redact(redacted_anchor, None, None).await?;
+    let wire = wire_event(client, room.room_id(), redacted_anchor).await?;
+    ensure!(wire["unsigned"].get("redacted_because").is_some(), "anchor was not redacted");
+    ensure!(wire["content"].get("m.relates_to").is_none(), "anchor still disclosed its thread");
+    sync(client).await?;
+    let (cache, handles) = client
+        .event_cache()
+        .event_focused_in_thread(room.room_id(), redacted_anchor, &root, 2)
+        .await?;
+    assert_focused_thread_history(&cache, &root, &replies).await?;
+    let events = cache.events().await?;
+    let loaded_anchor = events
+        .iter()
+        .find(|event| event.event_id() == Some(redacted_anchor.as_ref()))
+        .context("known redacted anchor was omitted")?;
+    let loaded: Value = serde_json::from_str(loaded_anchor.raw().json().get())?;
+    ensure!(loaded["content"].get("body").is_none(), "redacted anchor body reappeared in cache");
+    drop(cache);
+    drop(handles);
+    println!("PASS known-root focus preserves a redacted anchor and both history directions");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable local server from cargo run -p ode-test-driver --locked -- tuwunel"]
 async fn real_accounts_sync_messages_media_spaces_and_encrypted_store_restart() -> Result<()> {
@@ -203,6 +377,8 @@ async fn scenario() -> Result<()> {
     ensure!(received.event_id == sent.response.event_id);
     ensure!(received.content.body() == "a real server delivered this");
     println!("PASS live room invite/join, send and sync-handler delivery");
+
+    focused_thread_history(&alice, &plain).await?;
 
     let payload = b"Ode authenticated media integration fixture\n".to_vec();
     let config = AttachmentConfig::new()
