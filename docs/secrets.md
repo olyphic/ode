@@ -36,7 +36,10 @@ secure profile files use owner-only permissions.
 
 This protection covers credentials and private crypto data. Room state, message
 history, media previews, and ordinary downloads retain their existing cache and
-storage behavior; the entire application data directory is not encrypted.
+storage behavior; the entire application data directory is not encrypted. The
+[source-audited cache privacy inventory and proposed policy](cache-privacy-policy.md)
+explain this boundary and the pending Wave 8B decision. No new cache encryption
+has been enabled by that audit.
 
 Saved sessions and existing private crypto stores must already be encrypted.
 Plaintext sessions and databases are rejected without modifying their contents;

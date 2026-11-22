@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–7 complete; Wave 8 remains proposed.** This sequence addresses the
+Status: **Waves 5–7 complete; Wave 8A audit complete; 8B awaits policy selection.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -1180,7 +1180,7 @@ not justified by these results. Remaining five-second tag reads and empty-sync
 metadata projection are source-identified candidates, not measured exact shares
 or authorization for another speculative optimization.
 
-Wave 7 closes here. Wave 8 has not started.
+At the Wave 7 checkpoint, Wave 8 had not started.
 
 ### Wave 8 Cache privacy policy and conditional implementation
 
@@ -1199,6 +1199,31 @@ that encrypted credentials also encrypt cached message contents.
 ownership. It requires tests for wrong keys, locked state, crash recovery,
 temporary-file cleanup, account isolation, and offline restoration, plus measured
 startup/media costs. No cache-format changes precede the policy/cutover decision.
+
+#### Wave 8A results and policy gate
+
+Completed source/design audit on `0551116`; no production or cache-format change,
+profile/credential access, tests, release rebuild or installation. The
+[cache privacy decision record](cache-privacy-policy.md) inventories durable and
+temporary surfaces, actual SDK encryption coverage, key/lock lifetime, metadata,
+exports, retention, preservation hazards and acceptance criteria.
+
+Independent app-media and SDK-storage audits plus contract review found no
+blocking architectural issue in the proposed staged approach. Review corrections
+are incorporated: event caches contain decrypted history; state custom blobs
+bypass SDK value encryption; queued sends and protected media are not disposable;
+and key/format preflight must precede constructors that can migrate schemas.
+
+Recommendation: use purpose-separated account keys for supported state/event/
+media record encryption, preserve existing history/queues/media through an
+explicit crash-safe staged conversion, and keep metadata, user exports and active
+playback plaintext limitations explicit. SDK record encryption is not full-file
+or whole-directory encryption. No performance gain is promised.
+
+8A is complete. **8B has not begun:** choose the protection boundary (current,
+media-only, or all three supported stores) and old-data disposition before any
+implementation. The recommended disposition preserves data; a reset must be an
+explicit separate choice with offline-history/queued-send loss stated in advance.
 
 ### Parallel platform and maintenance lanes
 

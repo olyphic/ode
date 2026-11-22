@@ -129,9 +129,14 @@ these items and defines ownership, acceptance checks, and decision gates.
 - **Dependency maintenance:** the Matrix SDK and OpenTUI patches remain an
   ongoing rebase/review obligation. Reproduction checks and behavioral
   regressions now make that work explicit; they do not eliminate it.
-- **Cache privacy policy:** credentials and private crypto records are encrypted,
-  while state/event/media caches retain the existing unencrypted policy.
-  Changing that boundary is a separate product/security decision.
+- **Cache privacy policy:** Wave 8A's
+  [source audit and reviewed proposal](cache-privacy-policy.md) is complete.
+  Credentials/private crypto records remain encrypted; state/event/media stores
+  retain the current unencrypted policy until 8B is selected and implemented.
+  The proposal preserves offline history, durable queues and protected upload
+  media in a staged conversion. SDK record encryption has custom-value and
+  operational-metadata exceptions and does not protect exports/playback temp
+  files. Choose the protection boundary and old-data disposition before 8B.
 
 Gallery sending, embedded video/audio/file controls, and media-caption editing
 are feature gaps rather than unfinished hardening waves. Unsupported editing is
