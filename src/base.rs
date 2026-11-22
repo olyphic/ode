@@ -256,7 +256,7 @@ struct DisplayNameUsers {
 }
 
 /// Information about a user within a specific room.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSummary {
     /// The member's user identifier.
     pub user_id: OwnedUserId,
@@ -1188,18 +1188,32 @@ impl RoomInfo {
         None
     }
 
+    /// Duplicate or older receipts do not change the projected read markers.
+    pub fn receipt_would_change(
+        &self,
+        thread: &ReceiptThread,
+        user_id: &UserId,
+        event_id: &EventId,
+    ) -> bool {
+        let Some(old) = self.user_receipts.get(thread).and_then(|r| r.get(user_id)) else {
+            return true;
+        };
+        if old == event_id {
+            return false;
+        }
+        match (self.receipt_key(old), self.receipt_key(event_id)) {
+            (Some(old), Some(new)) => new > old,
+            _ => true,
+        }
+    }
+
     pub fn set_receipt(
         &mut self,
         thread: ReceiptThread,
         user_id: OwnedUserId,
         event_id: OwnedEventId,
     ) {
-        if let Some(old_event_id) =
-            self.user_receipts.get(&thread).and_then(|receipts| receipts.get(&user_id)) &&
-            let (Some(old_key), Some(new_key)) =
-                (self.receipt_key(old_event_id), self.receipt_key(&event_id)) &&
-            new_key <= old_key
-        {
+        if !self.receipt_would_change(&thread, &user_id, &event_id) {
             return;
         }
 

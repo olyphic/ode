@@ -77,13 +77,13 @@ where
         .transpose()
 }
 
+mod history;
 mod loader;
 mod policy;
-mod history;
 
+pub use history::{HistoryPolicy, HistorySettings};
 pub(crate) use loader::{ConfigLocation, LoadedConfig};
 pub use policy::{CachePolicy, Logging, LoggingValues};
-pub use history::{HistoryPolicy, HistorySettings};
 
 macro_rules! deserialize_str_with_visitor {
     ($t: ident, $v: ident) => {

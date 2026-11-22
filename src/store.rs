@@ -23,8 +23,8 @@ impl<T> StateStore<T> {
         self.revision.subscribe()
     }
 
-    /// Publish a change in SDK-owned state which is read by projections.
-    /// Call only for an actual external change, rather than an unchanged sync tick.
+    /// Publish a change in projection dependencies held outside this store, such as
+    /// SDK metadata or view selection. Unchanged sync ticks must not invalidate.
     pub fn invalidate(&self) {
         self.revision.send_modify(|revision| *revision = revision.wrapping_add(1));
     }

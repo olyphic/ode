@@ -1010,12 +1010,20 @@ async fn publish_cache_pagination(
     status: PaginationStatus,
 ) {
     let mut locked = store.lock().await;
+    let reached = matches!(status, PaginationStatus::Idle { hit_timeline_start: true });
+    if locked
+        .application
+        .rooms
+        .get(room.room_id())
+        .is_some_and(|info| info.reached_timeline_start == reached)
+    {
+        return;
+    }
     locked
         .application
         .rooms
         .get_or_default(room.room_id().to_owned())
-        .reached_timeline_start =
-        matches!(status, PaginationStatus::Idle { hit_timeline_start: true });
+        .reached_timeline_start = reached;
 }
 
 /// Drive one room's atomic snapshot/subscription pair. Ordered SDK diffs, including resets,
@@ -1223,39 +1231,59 @@ async fn refresh_rooms(
         }
     }
 
+    // SDK room iteration order is unspecified. Stable identity order keeps housekeeping
+    // from publishing a new application revision on an otherwise idle connection.
+    spaces.sort_by(|a, b| a.room_id().cmp(b.room_id()));
+    rooms.sort_by(|a, b| a.room_id().cmp(b.room_id()));
+    dms.sort_by(|a, b| a.room_id().cmp(b.room_id()));
     let mut locked = store.lock().await;
-
-    locked.application.sync_info.spaces = spaces;
-    locked.application.sync_info.rooms = rooms;
-    locked.application.sync_info.dms = dms;
+    let same_rooms = |old: &[MatrixRoom], new: &[MatrixRoom]| {
+        old.iter().map(|r| r.room_id()).eq(new.iter().map(|r| r.room_id()))
+    };
+    if !same_rooms(&locked.application.sync_info.spaces, &spaces) ||
+        !same_rooms(&locked.application.sync_info.rooms, &rooms) ||
+        !same_rooms(&locked.application.sync_info.dms, &dms)
+    {
+        locked.application.sync_info.spaces = spaces;
+        locked.application.sync_info.rooms = rooms;
+        locked.application.sync_info.dms = dms;
+    }
 
     for (room, mut name, tags, aliases, flags) in names_and_tags {
         let room_id = room.room_id().to_owned();
-
-        let rooms = &locked.application.settings.tunables.rooms;
-        let room_override = rooms
+        let overrides = &locked.application.settings.tunables.rooms;
+        let room_override = overrides
             .rooms
             .get(&room_id)
-            .or_else(|| aliases.iter().find_map(|alias| rooms.aliases.get(alias)));
-        if let Some(name_override) = room_override.and_then(|v| v.name.as_ref()) {
-            name.clone_from(name_override);
+            .or_else(|| aliases.iter().find_map(|alias| overrides.aliases.get(alias)));
+        if let Some(value) = room_override.and_then(|v| v.name.as_ref()) {
+            name.clone_from(value);
         }
-
-        locked.application.set_room_info(room_id, name, tags, aliases, flags);
-    }
-
-    let ChatStore { rooms, settings, .. } = &mut locked.application;
-    for (user_id, room_override) in settings.tunables.rooms.dms.iter() {
-        if let Some(name) = &room_override.name &&
-            let Some(room) = client.get_dm_room(user_id) &&
-            let Some(info) = rooms.get_mut(room.room_id())
-        {
-            info.name = Some(name.to_owned());
+        for (user, value) in &overrides.dms {
+            if let Some(value) = &value.name &&
+                client.get_dm_room(user).is_some_and(|r| r.room_id() == &room_id)
+            {
+                name.clone_from(value);
+            }
+        }
+        let changed = locked.application.rooms.get(&room_id).is_none_or(|info| {
+            info.name.as_ref() != Some(&name) || info.flags != flags || info.tags != tags
+        }) || aliases
+            .iter()
+            .any(|alias| locked.application.aliases.get(alias) != Some(&room_id));
+        if changed {
+            locked.application.set_room_info(room_id, name, tags, aliases, flags);
         }
     }
-
     for (room_id, pinned_events) in pinned {
-        locked.application.get_room_info(room_id).pinned_events = pinned_events;
+        if locked
+            .application
+            .rooms
+            .get(&room_id)
+            .is_none_or(|info| info.pinned_events != pinned_events)
+        {
+            locked.application.get_room_info(room_id).pinned_events = pinned_events;
+        }
     }
 }
 
@@ -1676,6 +1704,103 @@ async fn subscribe_sendqueue_forever(
 }
 
 #[tracing::instrument(skip_all)]
+/// Apply a space update only when its visible hierarchy actually changes.
+fn apply_space_child(
+    locked: &mut crate::store::StateGuard<'_, ProgramStore>,
+    room_id: OwnedRoomId,
+    event: SyncStateEvent<SpaceChildEventContent>,
+) {
+    match event {
+        SyncStateEvent::Original(event) => {
+            let next = (event.content, event.origin_server_ts);
+            if locked
+                .application
+                .spaces
+                .get(&room_id)
+                .and_then(|info| info.children.get(&event.state_key))
+                .is_none_or(|old| {
+                    old.1 != next.1 ||
+                        old.0.via != next.0.via ||
+                        old.0.order != next.0.order ||
+                        old.0.suggested != next.0.suggested
+                })
+            {
+                locked
+                    .application
+                    .spaces
+                    .entry(room_id)
+                    .or_default()
+                    .children
+                    .insert(event.state_key, next);
+            }
+        },
+        SyncStateEvent::Redacted(event) => {
+            if locked
+                .application
+                .spaces
+                .get(&room_id)
+                .is_some_and(|info| info.children.contains_key(&event.state_key))
+            {
+                locked
+                    .application
+                    .spaces
+                    .get_mut(&room_id)
+                    .unwrap()
+                    .children
+                    .remove(&event.state_key);
+            }
+        },
+    }
+}
+
+/// SDK-owned metadata can change without an active room timeline (including local read
+/// markers). Observe the SDK streams independently; an empty sync is not a UI revision.
+async fn observe_room_metadata_forever(
+    client: &Client,
+    store: &AsyncProgramStore,
+    stop: &WorkerStop,
+) {
+    let mut notable = client.room_info_notable_update_receiver();
+    let mut updates = client.subscribe_to_all_room_updates();
+    let fingerprint = || {
+        client
+            .rooms()
+            .into_iter()
+            .map(|room| {
+                (
+                    room.room_id().to_owned(),
+                    (
+                        room.state(),
+                        room.room_type(),
+                        room.num_unread_messages(),
+                        room.topic(),
+                        room.joined_members_count(),
+                        room.avatar_url(),
+                        room.cached_display_name().map(|name| name.to_string()),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut previous = fingerprint();
+    loop {
+        let Some(open) = stop.idle(async {
+            tokio::select! {
+                event = notable.recv() => !matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)),
+                event = updates.recv() => !matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)),
+            }
+        }).await else { return; };
+        if !open {
+            return;
+        }
+        let next = fingerprint();
+        if next != previous {
+            previous = next;
+            store.invalidate();
+        }
+    }
+}
+
 async fn load_space_children(client: &Client, store: &AsyncProgramStore) {
     let spaces = client.joined_space_rooms();
     let results: Vec<_> = spaces
@@ -1718,19 +1843,8 @@ async fn load_space_children(client: &Client, store: &AsyncProgramStore) {
     }
 
     let mut locked = store.lock().await;
-    let ChatStore { spaces, .. } = &mut locked.application;
-
-    for (room, ev) in all_events {
-        let room_id = room.room_id().to_owned();
-        let info = spaces.entry(room_id).or_default();
-        match ev {
-            SyncStateEvent::Original(ev) => {
-                info.children.insert(ev.state_key, (ev.content, ev.origin_server_ts));
-            },
-            SyncStateEvent::Redacted(ev) => {
-                info.children.remove(&ev.state_key);
-            },
-        }
+    for (room, event) in all_events {
+        apply_space_child(&mut locked, room.room_id().to_owned(), event);
     }
 }
 
@@ -2274,7 +2388,9 @@ impl ClientWorker {
         let _ = self.client.add_event_handler(|ev: PresenceEvent, store: WorkerStore| {
             async move {
                 let mut locked = store.lock().await;
-                locked.application.presences.insert(ev.sender, ev.content.presence);
+                if locked.application.presences.get(&ev.sender) != Some(&ev.content.presence) {
+                    locked.application.presences.insert(ev.sender, ev.content.presence);
+                }
             }
         });
 
@@ -2285,8 +2401,14 @@ impl ClientWorker {
                         let room_id = room.room_id().to_owned();
                         let room_name = Some(ev.content.name);
                         let mut locked = store.lock().await;
-                        let info = locked.application.rooms.get_or_default(room_id.clone());
-                        info.name = room_name;
+                        if locked
+                            .application
+                            .rooms
+                            .get(&room_id)
+                            .is_none_or(|info| info.name != room_name)
+                        {
+                            locked.application.rooms.get_or_default(room_id).name = room_name;
+                        }
                     }
                 }
             },
@@ -2297,17 +2419,7 @@ impl ClientWorker {
                 async move {
                     let room_id = room.room_id().to_owned();
                     let mut locked = store.lock().await;
-                    let ChatStore { spaces, .. } = &mut locked.application;
-
-                    let info = spaces.entry(room_id).or_default();
-                    match ev {
-                        SyncStateEvent::Original(ev) => {
-                            info.children.insert(ev.state_key, (ev.content, ev.origin_server_ts));
-                        },
-                        SyncStateEvent::Redacted(ev) => {
-                            info.children.remove(&ev.state_key);
-                        },
-                    }
+                    apply_space_child(&mut locked, room_id, ev);
                 }
             },
         );
@@ -2342,17 +2454,20 @@ impl ClientWorker {
 
                     let mut locked = store.lock().await;
 
-                    let info = locked.application.get_room_info(room_id.to_owned());
                     for (event_id, receipts) in ev.content.0.into_iter() {
                         let Some(receipts) = receipts.get(&ReceiptType::Read) else {
                             continue;
                         };
                         for (user_id, rcpt) in receipts.iter() {
-                            info.set_receipt(
-                                rcpt.thread.clone(),
-                                user_id.to_owned(),
-                                event_id.clone(),
-                            );
+                            if locked.application.rooms.get(room_id).is_none_or(|info| {
+                                info.receipt_would_change(&rcpt.thread, user_id, &event_id)
+                            }) {
+                                locked.application.get_room_info(room_id.to_owned()).set_receipt(
+                                    rcpt.thread.clone(),
+                                    user_id.to_owned(),
+                                    event_id.clone(),
+                                );
+                            }
                         }
                     }
                 }
@@ -2367,8 +2482,15 @@ impl ClientWorker {
                     let pinned = room.pinned_event_ids().unwrap_or_default();
 
                     let mut locked = store.lock().await;
-                    let info = locked.application.get_room_info(room.room_id().to_owned());
-                    info.pinned_events = pinned;
+                    if locked
+                        .application
+                        .rooms
+                        .get(room.room_id())
+                        .is_none_or(|info| info.pinned_events != pinned)
+                    {
+                        locked.application.get_room_info(room.room_id().to_owned()).pinned_events =
+                            pinned;
+                    }
                 }
             },
         );
@@ -2390,10 +2512,18 @@ impl ClientWorker {
                     });
 
                     let mut locked = store.lock().await;
-                    let info = locked.application.get_room_info(room_id.to_owned());
-                    let is_active = member_active(&ev.content.membership);
-                    info.display_names.set(user_id.clone(), ev.content.displayname, is_active);
-                    info.memberships.insert(user_id, summary);
+                    if locked
+                        .application
+                        .rooms
+                        .get(room_id)
+                        .and_then(|info| info.memberships.get(&user_id)) !=
+                        Some(&summary)
+                    {
+                        let info = locked.application.get_room_info(room_id.to_owned());
+                        let is_active = member_active(&ev.content.membership);
+                        info.display_names.set(user_id.clone(), ev.content.displayname, is_active);
+                        info.memberships.insert(user_id, summary);
+                    }
                 }
             },
         );
@@ -2515,8 +2645,17 @@ impl ClientWorker {
                 let spaces = load_space_children_forever(&client, &store, &stop);
                 let timeline =
                     subscribe_event_cache_until_stopped(&client, &store, cache_updates, &stop);
-                let ((), (), (), (), (), (), ()) =
-                    tokio::join!(load, room, rcpt, notifications, sendqueue, spaces, timeline);
+                let metadata = observe_room_metadata_forever(&client, &store, &stop);
+                let ((), (), (), (), (), (), (), ()) = tokio::join!(
+                    load,
+                    room,
+                    rcpt,
+                    notifications,
+                    sendqueue,
+                    spaces,
+                    timeline,
+                    metadata
+                );
             }
         })
         .into();
@@ -3371,3 +3510,49 @@ mod native_lifetime_tests {
 #[cfg(test)]
 #[path = "timeline_projection_tests.rs"]
 mod timeline_projection_tests;
+
+#[cfg(test)]
+mod projection_revision_tests {
+    use matrix_sdk::ruma::{owned_event_id, owned_room_id, owned_user_id};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn repeated_housekeeping_and_space_state_do_not_publish_revisions() {
+        let store = crate::store::StateStore::new(crate::tests::mock_store().await);
+        let store = Arc::new(store);
+        let client = store.lock().await.application.worker.client.clone();
+        let mut changes = store.subscribe();
+        refresh_rooms(&client, &store, true, &WorkerStop::default()).await;
+        assert!(!changes.has_changed().unwrap());
+        let event = || {
+            serde_json::from_value::<SyncStateEvent<SpaceChildEventContent>>(serde_json::json!({
+                "type":"m.space.child", "event_id":"$space", "sender":"@sender:example.org",
+                "state_key":"!child:example.org", "origin_server_ts":1,
+                "content":{"via":["example.org"]}
+            }))
+            .unwrap()
+        };
+        {
+            let mut guard = store.lock().await;
+            apply_space_child(&mut guard, owned_room_id!("!parent:example.org"), event());
+        }
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        {
+            let mut guard = store.lock().await;
+            apply_space_child(&mut guard, owned_room_id!("!parent:example.org"), event());
+        }
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn duplicate_unknown_receipt_is_not_a_change() {
+        let mut info = RoomInfo::default();
+        let user = owned_user_id!("@reader:example.org");
+        let event = owned_event_id!("$not-loaded");
+        assert!(info.receipt_would_change(&ReceiptThread::Main, &user, &event));
+        info.set_receipt(ReceiptThread::Main, user.clone(), event.clone());
+        assert!(!info.receipt_would_change(&ReceiptThread::Main, &user, &event));
+    }
+}

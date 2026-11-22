@@ -32,7 +32,9 @@ pub struct HistoryRetention {
 }
 
 impl HistoryRetention {
-    pub fn notifier(&self) -> Arc<Notify> { self.notify.clone() }
+    pub fn notifier(&self) -> Arc<Notify> {
+        self.notify.clone()
+    }
 
     fn request(&mut self, view: HistoryView, action: HistoryAction) {
         self.generation = self.generation.wrapping_add(1);
@@ -44,16 +46,26 @@ impl HistoryRetention {
 }
 
 impl ChatStore {
-    pub fn history_window_limit(&self) -> usize { self.settings.tunables.history.window_events }
+    pub fn history_window_limit(&self) -> usize {
+        self.settings.tunables.history.window_events
+    }
 
     pub fn select_history_view(&mut self, room: OwnedRoomId, thread: Option<OwnedEventId>) {
         let view = HistoryView { room, thread };
-        if self.history.request.as_ref().is_some_and(|request| request.view == view) { return; }
+        if self.history.request.as_ref().is_some_and(|request| request.view == view) {
+            return;
+        }
         self.history.request(view, HistoryAction::Latest);
     }
 
-    pub fn request_older_history(&mut self, room: OwnedRoomId, thread: Option<OwnedEventId>, anchor: Option<OwnedEventId>) {
-        self.history.request(HistoryView { room, thread }, HistoryAction::Older(anchor));
+    pub fn request_older_history(
+        &mut self,
+        room: OwnedRoomId,
+        thread: Option<OwnedEventId>,
+        anchor: Option<OwnedEventId>,
+    ) {
+        self.history
+            .request(HistoryView { room, thread }, HistoryAction::Older(anchor));
     }
 
     pub fn request_newer_history(&mut self, room: OwnedRoomId, thread: Option<OwnedEventId>) {

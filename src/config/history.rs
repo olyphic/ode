@@ -66,12 +66,24 @@ mod tests {
 
     #[test]
     fn history_counts_are_strict_and_merge_by_property() {
-        for source in ["window_events = 0", "window_events = 255", "window_events = 65536", "cached_rooms = 0", "cached_rooms = 1025", "window_events = 'unlimited'", "extra = 1"] {
+        for source in [
+            "window_events = 0",
+            "window_events = 255",
+            "window_events = 65536",
+            "cached_rooms = 0",
+            "cached_rooms = 1025",
+            "window_events = 'unlimited'",
+            "extra = 1",
+        ] {
             assert!(toml::from_str::<HistorySettings>(source).is_err(), "{source}");
         }
         let local: HistorySettings = toml::from_str("cached_rooms = 3").unwrap();
-        let global: HistorySettings = toml::from_str("window_events = 512\ncached_rooms = 8").unwrap();
-        assert_eq!(local.merge(global).values(), HistoryPolicy { window_events: 512, cached_rooms: 3 });
+        let global: HistorySettings =
+            toml::from_str("window_events = 512\ncached_rooms = 8").unwrap();
+        assert_eq!(local.merge(global).values(), HistoryPolicy {
+            window_events: 512,
+            cached_rooms: 3
+        });
         assert_eq!(HistorySettings::default().values(), HistoryPolicy::default());
     }
 }
