@@ -3563,7 +3563,12 @@ mod native_lifetime_tests {
         drop(events);
         tokio::time::timeout(
             Duration::from_secs(1),
-            forward_session_changes(changes, tx, watch::channel(SyncConnectionState::Connecting).0),
+            forward_session_changes(
+                changes,
+                tx,
+                watch::channel(SyncConnectionState::Connecting).0,
+                true,
+            ),
         )
         .await
         .expect("closed SDK notifications must stop the listener");
@@ -3578,6 +3583,7 @@ mod native_lifetime_tests {
             changes,
             tx,
             watch::channel(SyncConnectionState::Connecting).0,
+            true,
         ));
         tokio::task::yield_now().await;
         drop(rx);
