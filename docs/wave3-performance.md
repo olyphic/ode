@@ -95,16 +95,25 @@ resident mappings, and OS residency effects. Native tool byte totals have
 already established a plateau before history caps; this integrated run adds
 explicit bounded history navigation and does not reassign causality to caps.
 
-There is an unresolved CPU observation in the final navigation window. Initial
+There is a reproducible CPU issue in the final navigation window. Initial
 thirty-second samples are 0.798% of one core in both variants. Four-second
 windows through cycle five range from 0.728% to 1.700%, but cycle six records
 109.65%/108.73% (4.46/4.42 CPU seconds in about 4.07 wall seconds). Raw cumulative
 `ps time` values increase consistently through those samples; this is not a
-derived percentile error. The samples follow the final native diagnostic calls;
-their post-effects have not been isolated from application work. Some late
-windows also emit terminal bytes. This observation is retained and must be
-investigated before claiming uniformly low long-running idle CPU. The dedicated
-diagnostic-free idle scenario independently misses the 0.75% post-activity target.
+derived percentile error. Some late windows also emit terminal bytes.
+
+A second quiet control run at fixture revision `535d884` disables every native
+diagnostic invocation, retaining normal `ps` CPU/RSS sampling and the identical
+sixty-visit, 800-distinct-history-event workload. Both variants pass, including
+all ten PNGs, but the spike reproduces at 109.25%/109.91% in cycle six. Thus
+native diagnostics are not required to trigger it. Thirty-second initial CPU
+is 0.864% in both variants. Cycles one through four range from 0.725% to 1.215%;
+cycle five records 2.921%/1.461%. Cycles five and six emit 478 bytes for text and
+394 bytes for PNGs; the fixture records byte counts but not the changed screen
+content, so that output is unclassified. The [control dataset](baselines/2026-11-21-navigation-diagnostics-off.json)
+retains every sample and explicit disabled-diagnostic markers. This issue needs
+investigation before claiming low long-running idle CPU. The separate steady
+idle scenario independently misses the 0.75% post-activity target.
 
 ## Reproduction
 
@@ -113,6 +122,9 @@ Run the optimized unit executable with filter `frontend::backend::baseline::`,
 `--ignored --nocapture --test-threads=1`. Run the Rust terminal driver with
 `tests/terminal-harness/baseline-cases.json`, the prebuilt release application,
 a fresh artifact directory, and `--timeout 600`.
+For the diagnostics-free control, use a one-case inventory naming
+`live_process_repeated_navigation_without_native_diagnostics` on target
+`live_baseline`, platform `linux-macos`.
 
 The live fixture uses only disposable synthetic accounts and local fixture
 servers. It never accesses the user's credentials. Native diagnostics retain
