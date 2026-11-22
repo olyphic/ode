@@ -3,7 +3,8 @@
 Status: Waves 0, 1, 1.5, 2, and 3 are implemented and validated locally.
 Wave 3 results and its remaining steady-idle CPU target miss are recorded in
 [the performance report](wave3-performance.md). Wave 4 has resumed in bounded
-slices, starting with shared production libraries for the store/provider tests.
+slices: shared production libraries and the command/publishing boundary are
+complete. Trust/account UX and broader portability validation remain unstarted.
 Original measurements, limits, and acceptance
 criteria are in [the baseline record](backend-hardening-baseline.md).
 
@@ -627,7 +628,7 @@ documents the first slice and the remaining extraction interfaces.
 | Slice | Scope | Status |
 | --- | --- | --- |
 | 4A.1 | Shared native-credential and Matrix-store production libraries; remove external source inclusion and shadow settings from tests. | Complete; production `e1571e9`, workspace/terminal/real-server and isolated Linux credential checks pass. |
-| 4A.2 | Move commands/events and backend operations outside the frontend behind a bounded publishing interface. | Planned; not implemented by 4A.1. |
+| 4A.2 | Move commands/events and backend operations outside the frontend behind a bounded publishing interface. | Complete; production `406c6e9`, 767 workspace tests, 37 terminal scenarios, Tuwunel, strict Clippy/formatting, and headless checks validated. |
 | 4B | Trust and account UX with focused regression coverage. | Planned. |
 | 4C | Native platform validation and portability fixes. | Planned; checks required by earlier slices remain part of their validation. |
 

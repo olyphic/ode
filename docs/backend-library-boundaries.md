@@ -1,11 +1,15 @@
 # Backend library boundaries
 
-Wave 4 is split into independently validated changes. The first slice, **4A.1**,
-replaces external production-source inclusion with reusable production libraries.
-It does not complete the later command/event and UI-publishing extraction.
+Wave 4 is split into independently validated changes. **4A.1** replaces external
+production-source inclusion with reusable production libraries. **4A.2** moves
+commands/events and chat services outside the frontend behind a publication seam.
 
 Status: **4A.1 complete**, production revision `e1571e9`, validated locally on
 2026-11-21. No gallery rendering behavior or trust/account UI is changed.
+
+Status: **4A.2 complete**, production revision `406c6e9`, validated locally on
+2026-11-21. Test-readiness correction `eb7d84f` does not change application
+behavior. This slice keeps the existing queue and shutdown policies.
 
 ## Shared credential provider
 
@@ -47,32 +51,41 @@ This library depends on the pinned workspace Matrix SDK and SQLite patches,
 without introducing OpenTUI. It can be built/tested with the real-server scenarios
 independently of terminal setup.
 
-## Remaining command and publishing boundary (4A.2)
+## Command and publishing boundary (4A.2)
 
-The current `frontend/model.rs` values and `frontend/backend.rs` operations remain
-in the frontend. Moving the whole module graph into a library would not by itself
-remove the direct `AppProxy` dependency. Image/video/recovery services, command
-admission, and the terminal bell also cross that boundary and need explicit
-ownership.
+`src/backend` owns commands/events and projected values (`model`), command
+admission (`command_queue`), the Matrix command/snapshot runtime (`runtime`),
+image/video/poster/cache/recovery services, logout, and upload limits. These
+modules remain crate-private in the application; the seam supports direct backend
+tests and future extraction without making internal room state public API.
 
-The next extraction should establish typed commands/events and a bounded event
-sink with distinct full/closed outcomes. Keep the existing retry behavior,
-latest-value coalescing, ordered operations, shutdown/refresh ownership, and
-snapshot reuse under backpressure. A frontend adapter can translate published
-events and bell requests into OpenTUI operations. An unbounded forwarding queue
-would weaken the resource limits established in earlier waves.
+`Publisher` shares an `Arc<dyn EventSink>`. The sink accepts typed `BackendEvent`
+values and reports `PublishError::Full` or `Closed`; bells are an explicit sink
+operation. `frontend/publisher.rs` adapts these operations directly to the existing
+OpenTUI `AppProxy.send` and `post` calls. There is no second queue or forwarding
+task. Backend producers retain command outcomes while retrying a full sink every
+20 ms; a closed sink ends delivery, and dropping the future cancels its retry.
+The original queue capacities, coalescing, ordering, and task ownership remain.
 
-Agree on that interface before moving consumers. Keep internal room/message
-state private where possible, and do not expose UI implementation details through
-configuration. Validate ordering, backpressure, cancellation, and account/store
-lifetime with the existing production and terminal regressions.
+Snapshot construction still follows store revisions and explicit typing expiry.
+Full-mailbox retries reuse the pending snapshot without rebuilding it. Bells stay
+best effort, matching the previous runtime's behavior. Backend shutdown still
+aborts owned observers and drains command/service ownership before releasing
+account resources.
+
+Native image widgets live in `frontend/media.rs`; authenticated fetching, decoding,
+normalization, validation, and cache policy stay in `backend/media.rs`. Production
+backend modules have no OpenTUI imports. Existing native integration tests retain
+explicit `TestApp` use under `cfg(test)`, alongside five new renderer-free transport
+tests. Private frontend imports refer to the canonical backend modules rather than
+compiling duplicate definitions.
 
 ## Deferred compatibility report
 
 [Element X gallery rendering](gallery-rendering-followup.md) is recorded separately.
 Its receiving/rendering implementation is not part of these library extractions.
 
-## Validation record
+## 4A.1 validation record
 
 - Workspace: **762 passed, zero failed, 54 ignored**. All five original store tests
   moved with the implementation; the public opener boundary test adds one case.
@@ -100,3 +113,35 @@ and the sanitized Linux proof. Windows workflow/script package references were
 updated and reviewed; native Windows execution and hosted CI were not performed.
 The release executable remains the Wave 3 build; this slice rebuilt and validated
 the debug application.
+
+## 4A.2 validation record
+
+- Workspace: **767 passed, zero failed, 54 ignored**. Five new renderer-free
+  transport tests cover the consumer's bound, shared publisher clones, retained
+  send outcomes under backpressure, closure, cancellation, and bell outcomes.
+  Existing queue ordering/coalescing, snapshot construction counters, typing
+  deadlines, native adapter/backpressure, and service cleanup tests remain.
+- Strict workspace Clippy, pinned-nightly formatting, and the existing headless
+  check pass. The debug app was rebuilt from the integrated source.
+- All **37 unique terminal scenarios** were validated against that app. The
+  initial full run passed 36 and exposed a readiness race in upload preflight:
+  after Escape, the draft visible behind the closing modal could satisfy the
+  test before the modal disappeared. The test now explicitly waits for closure;
+  its rejection, no-upload/no-send, draft, and no-queued-file assertions remain.
+  The corrected scenario passed three consecutive isolated driver runs. Original
+  failure artifacts remain separate from the successful rechecks.
+- Real Tuwunel integration passes (5.934 seconds), with disposable server cleanup.
+- Production backend modules no longer import OpenTUI; frontend publication uses
+  its existing mailbox directly. There are no new forwarding buffers/tasks,
+  configuration keys, dependency changes, SDK patches, or gallery features.
+
+Local artifacts are under `target/wave4a2-*`; `wave4a2-final-validation.json`
+records the initial 36/37 result and the three corrected preflight runs explicitly.
+The full-suite and focused-run JSON records retain exact names and cleanup
+outcomes. Hosted CI and native Windows execution were not performed. The native
+credential-provider implementation is unchanged from 4A.1; its Linux checks were
+not repeated in this slice. Release remains the Wave 3 executable; validation here
+used the fresh debug app.
+
+Trust/account UX (4B) and broader portability validation (4C) remain separate,
+unstarted slices. No additional performance tuning was included in 4A.2.
