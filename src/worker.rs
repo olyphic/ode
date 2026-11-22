@@ -23,11 +23,11 @@ use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::event_cache::{
     DecryptionRetryRequest,
     PaginationStatus,
-    RoomEventCache,
     RoomEventCacheGenericUpdate,
     RoomEventCacheUpdate,
-    Subscriber,
 };
+#[cfg(test)]
+use matrix_sdk::event_cache::{RoomEventCache, Subscriber};
 use matrix_sdk::event_handler::{Ctx, EventHandlerContext, EventHandlerData};
 use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::RoomMember;
@@ -1658,6 +1658,7 @@ pub(crate) async fn restore_sendqueue_echoes(client: &Client, store: &AsyncProgr
     }
 }
 
+#[cfg(test)]
 pub(crate) fn apply_sendqueue_update(
     own_user_id: &UserId,
     info: &mut RoomInfo,
