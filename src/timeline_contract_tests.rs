@@ -403,19 +403,45 @@ async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicati
         ["$root", "$last", "$later"]
     );
     drop(store);
+    // A server-controlled plaintext edit must not impersonate the author of an
+    // authenticated encrypted reply, even when its sender and target match.
     fixture
         .sync(
-            "third",
+            "plaintext-forgery",
             vec![message(
-                "$reply-edit",
+                "$forged-plaintext-edit",
                 100,
-                json!({"msgtype":"m.text","body":"* edited thread reply",
-                    "m.new_content":{"msgtype":"m.text","body":"edited thread reply"},
+                json!({"msgtype":"m.text","body":"* forged plaintext edit",
+                    "m.new_content":{"msgtype":"m.text","body":"forged plaintext edit"},
                     "m.relates_to":{"rel_type":"m.replace","event_id":"$encrypted-reply"}}),
             )],
             false,
         )
         .await;
+    fixture
+        .wait_for(|info| {
+            info.timeline_positions.contains_key(event_id!("$forged-plaintext-edit")) &&
+                info.get_event(event_id!("$encrypted-reply")).is_some_and(|message| {
+                    message.was_encrypted && message.event.body() == "decrypted thread reply"
+                })
+        })
+        .await;
+    let edit_content = json!({"msgtype":"m.text","body":"* edited thread reply",
+        "m.new_content":{"msgtype":"m.text","body":"edited thread reply"},
+        "m.relates_to":{"rel_type":"m.replace","event_id":"$encrypted-reply"}});
+    let encrypted_edit = source
+        .encrypt_room_event_raw(
+            room,
+            "m.room.message",
+            &matrix_sdk::ruma::serde::Raw::from_json(
+                serde_json::value::to_raw_value(&edit_content).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut edit = message("$reply-edit", 101, serde_json::to_value(encrypted_edit.content).unwrap());
+    edit["type"] = json!("m.room.encrypted");
+    fixture.sync("third", vec![edit], false).await;
     fixture
         .wait_for(|info| {
             info.get_event(event_id!("$encrypted-reply"))
