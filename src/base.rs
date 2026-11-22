@@ -44,7 +44,7 @@ use crate::prelude::*;
 
 #[path = "retention.rs"]
 mod retention;
-pub use retention::{HistoryAction, HistoryRequest, HistoryRetention, HistoryView};
+pub use retention::{HistoryAction, HistoryRequest, HistoryRetention};
 
 const ROOM_FETCH_DEBOUNCE: Duration = Duration::from_secs(2);
 
