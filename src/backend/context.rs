@@ -1,12 +1,11 @@
 //! Cache-only selected-room permission and cryptographic identity warnings.
 use futures::stream::BoxStream;
 use futures::{StreamExt, future};
-use matrix_sdk::encryption::identities::UserIdentity;
 use matrix_sdk::ruma::events::MessageLikeEventType;
 use matrix_sdk::ruma::events::room::member::SyncRoomMemberEvent;
 use matrix_sdk::ruma::events::room::power_levels::SyncRoomPowerLevelsEvent;
 use matrix_sdk::{Room, RoomState};
-use matrix_sdk_base::crypto::UserIdentity as CryptoIdentity;
+use matrix_sdk_base::crypto::{RoomIdentityProvider, UserIdentity as CryptoIdentity};
 use matrix_sdk_base::{EncryptionState, RoomMemberships};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -54,12 +53,12 @@ pub(super) async fn require_composition(room: &Room) -> Result<(), String> {
     }
 }
 
-fn identity_needs_warning(identity: &UserIdentity) -> bool {
+fn identity_needs_warning(identity: &CryptoIdentity) -> bool {
     if identity.is_verified() {
         return false;
     }
     identity.has_verification_violation() ||
-        matches!(identity.underlying_identity(), CryptoIdentity::Other(other)
+        matches!(identity, CryptoIdentity::Other(other)
             if other.identity_needs_user_approval())
 }
 
@@ -83,8 +82,10 @@ async fn warnings(client: &matrix_sdk::Client, room: Option<&Room>) -> Vec<Trust
             if Some(member.user_id()) == client.user_id() {
                 continue;
             }
-            if let Ok(Some(identity)) =
-                client.encryption().get_user_identity(member.user_id()).await &&
+            // Use only the cache-only identity accessor of this SDK provider. Its membership
+            // helpers may synchronize over HTTP and are unsuitable for this cancellable observer.
+            if let Some(identity) =
+                RoomIdentityProvider::user_identity(room, member.user_id()).await &&
                 identity_needs_warning(&identity)
             {
                 warnings.push(TrustWarning {
@@ -102,13 +103,14 @@ async fn warnings(client: &matrix_sdk::Client, room: Option<&Room>) -> Vec<Trust
     warnings
 }
 
-fn fingerprint(room: &Room) -> (RoomState, u64, u64, bool, EncryptionState) {
+fn fingerprint(room: &Room) -> (RoomState, u64, u64, bool, bool, bool) {
     (
         room.state(),
         room.joined_members_count(),
         room.invited_members_count(),
         room.are_members_synced(),
-        room.encryption_state(),
+        room.encryption_state().is_unknown(),
+        room.encryption_state().is_encrypted(),
     )
 }
 

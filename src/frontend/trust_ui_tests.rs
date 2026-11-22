@@ -1,4 +1,6 @@
 //! Focused native regressions for account safety and permission transitions.
+use std::time::Duration;
+
 use opentui::testing::TestApp;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use unicode_width::UnicodeWidthStr;

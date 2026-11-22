@@ -2963,7 +2963,7 @@ impl ClientWorker {
                 auth.session()
                     .is_some_and(|session| session.tokens.refresh_token.is_none())
             },
-            None => false,
+            _ => false,
         };
         self.token_handle = Some(tokio::spawn(forward_session_changes(
             changes,

@@ -867,7 +867,10 @@ impl LoginUi {
         let saved = self.accounts.borrow().entries.iter().any(|entry| entry.name == profile);
         if !saved {
             self.show_accounts(app);
-            self.show_error(app, "This account is no longer saved. Choose an account to sign in.");
+            self.show_error(
+                app,
+                "This account is no longer saved. Choose an account to sign in.".into(),
+            );
             return;
         }
         self.fill(profile);

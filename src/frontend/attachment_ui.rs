@@ -14,7 +14,7 @@ pub(super) struct AttachmentState {
     result: Option<Result<Inspection, String>>,
     feedback: Option<String>,
     picture: Option<ImageView>,
-    confirm_when_ready: bool,
+    pub(super) confirm_when_ready: bool,
     preparing: bool,
     limit_checked: bool,
     maximum: Option<u64>,
