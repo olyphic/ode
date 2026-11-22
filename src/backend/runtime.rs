@@ -1717,14 +1717,23 @@ async fn send(
             .as_ref()
             .or(reply.as_ref())
             .and_then(|id| <&EventId>::try_from(id.as_str()).ok());
-        let related = info
-            .and_then(|info| related_id.and_then(|id| info.get_event(id)))
-            .and_then(|message| {
-                match &message.event {
-                    MessageEvent::Original(event, _) => Some(event.clone()),
-                    _ => None,
-                }
-            });
+        let target = info.and_then(|info| related_id.and_then(|id| info.get_event(id)));
+        if edit.is_some() &&
+            target
+                .and_then(|message| message.event.msgtype())
+                .is_some_and(|msgtype| !text_edit_supported(msgtype))
+        {
+            return Err(
+                "Only text messages can be edited here. The original message was kept unchanged."
+                    .into(),
+            );
+        }
+        let related = target.and_then(|message| {
+            match &message.event {
+                MessageEvent::Original(event, _) => Some(event.clone()),
+                _ => None,
+            }
+        });
         let root = view
             .thread
             .as_deref()
@@ -2902,6 +2911,47 @@ mod tests {
                 "failed edit must preserve the complete media source, gallery children and caption"
             );
         }
+        // A stale composer action must also respect a newer media replacement,
+        // even when the original event started as editable text.
+        let changed_id: OwnedEventId = "$text-changed-to-gallery".try_into().unwrap();
+        {
+            let mut store = fixture.store.lock().await;
+            let info = store.application.rooms.get_mut(&*TEST_ROOM1_ID).unwrap();
+            for event in [
+                serde_json::json!({
+                    "type":"m.room.message","room_id":TEST_ROOM1_ID.as_str(),"event_id":changed_id,
+                    "sender":TEST_USER1.as_str(),"origin_server_ts":1,
+                    "content":{"msgtype":"m.text","body":"Originally text"}
+                }),
+                serde_json::json!({
+                    "type":"m.room.message","room_id":TEST_ROOM1_ID.as_str(),"event_id":"$media-replacement",
+                    "sender":TEST_USER1.as_str(),"origin_server_ts":2,
+                    "content":{"msgtype":"m.text","body":"* Photos",
+                        "m.relates_to":{"rel_type":"m.replace","event_id":changed_id},
+                        "m.new_content":{"msgtype":"dm.filament.gallery","body":"Photos","itemtypes":[
+                            {"itemtype":"m.image","body":"photo.png","url":"mxc://example.org/kept"}
+                        ]}}
+                }),
+            ] {
+                info.insert_message(serde_json::from_value(event).unwrap(), &fixture.settings);
+            }
+            assert!(
+                !message_item(info.get_event(&changed_id).unwrap(), info, &fixture.settings)
+                    .can_edit
+            );
+        }
+        let error = send(
+            &fixture.client,
+            &fixture.store,
+            &fixture.settings,
+            &view,
+            "Stale text edit".into(),
+            None,
+            Some(changed_id.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("Only text messages can be edited"));
         assert!(
             fixture
                 .client
