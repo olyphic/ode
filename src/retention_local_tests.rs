@@ -265,9 +265,32 @@ async fn limited_sync_omitted_thread_refreshes_newest_relations_without_discardi
         .thread(room_id!("!a:example.org"), event_id!("$root"))
         .await
         .unwrap();
-    let (cached, mut updates) = cache.subscribe().await.unwrap();
+    let (mut cached, mut updates) = cache.subscribe().await.unwrap();
+    // Unobserved SDK threads intentionally reload only their latest chunk.
+    // Hold the observer while more live replies arrive to establish a genuinely
+    // large loaded view, independently of the initial durable chunk topology.
+    fixture
+        .sync("cached-tail", (301..=500).map(threaded_event).collect(), vec![], false)
+        .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if cached.len() >= 200 &&
+                cached.last().and_then(|event| event.event_id()) == Some(event_id!("$reply500"))
+            {
+                break;
+            }
+            let _ = updates.recv().await.unwrap();
+            (cached, updates) = cache.subscribe().await.unwrap();
+        }
+    })
+    .await
+    .expect("held observer must retain the added live thread tail");
     assert!(cached.len() >= 200, "cached cardinality alone must not skip a newest refresh");
-    let mut unrelated = joined(vec![event("$unrelated", 400, "not in thread")], false);
+    assert!(
+        fixture.gates.page_requests.lock().unwrap().is_empty(),
+        "the stale-cache precondition must use live SDK delivery without history HTTP"
+    );
+    let mut unrelated = joined(vec![event("$unrelated", 600, "not in thread")], false);
     unrelated["timeline"]["limited"] = json!(true);
     fixture
         .sync
@@ -293,13 +316,13 @@ async fn limited_sync_omitted_thread_refreshes_newest_relations_without_discardi
     .expect("an omitted thread must receive limited-room invalidation");
     assert!(cache.latest_refresh_needed().await.unwrap());
     *fixture.gates.relations_body.lock().unwrap() = json!({
-        "chunk":[threaded_event(302),threaded_event(301),threaded_event(300),threaded_event(299)],
-        "next_batch":"relations-before-299"
+        "chunk":[threaded_event(502),threaded_event(501),threaded_event(500),threaded_event(499)],
+        "next_batch":"relations-before-499"
     });
     cache.refresh_latest(4).await.unwrap();
     assert!(!cache.latest_refresh_needed().await.unwrap());
     let (fresh, _receiver) = cache.subscribe().await.unwrap();
-    assert_eq!(fresh.last().unwrap().event_id(), Some(event_id!("$reply302")));
+    assert_eq!(fresh.last().unwrap().event_id(), Some(event_id!("$reply502")));
     assert!(
         cache
             .find_event_with_relations(event_id!("$reply1"), None)
