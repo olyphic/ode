@@ -556,7 +556,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
  
  #[cfg(feature = "e2e-encryption")]
  use super::super::redecryptor::{MaybeResolvedEvent, TryResolveEvents};
-@@ -54,12 +56,20 @@
+@@ -54,16 +56,31 @@
      TimelineVectorDiffs,
      event_linked_chunk::EventLinkedChunk,
  };
@@ -579,7 +579,18 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
  /// Options for controlling the behaviour of an `EventFocusedCache` when the
  /// focused event may be part of a thread, or a thread's root.
  #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-@@ -117,12 +127,27 @@
+ pub enum EventFocusThreadMode {
++    /// Keep room context without inferring a thread from its raw anchor.
++    ///
++    /// Ode uses this when hidden relations or thread posts fill a bounded room
++    /// window. The caller still projects main/thread messages separately.
++    #[cfg(feature = "ode-memory-retention")]
++    Room,
++
+     /// Force the timeline represented by the linked chunk to only include
+     /// threaded events.
+     ///
+@@ -117,12 +134,27 @@
  
      /// A sender of timeline updates.
      pub update_sender: EventFocusedCacheUpdateSender,
@@ -607,7 +618,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      /// Initialize the cache from a focused event.
      ///
      /// This uses `/context` to fetch the event with surrounding context.
-@@ -134,6 +159,7 @@
+@@ -134,6 +166,7 @@
      /// - Backward token (start): Gap at the front of the linked chunk.
      /// - Forward token (end): Gap at the back of the linked chunk.
      #[instrument(skip(self), fields(room_id = %self.room.room_id(), event_id = %self.focused_event_id))]
@@ -615,7 +626,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn start_from(
          &mut self,
          num_context_events: u16,
-@@ -166,13 +192,24 @@
+@@ -166,13 +199,24 @@
          &mut self,
          _preprocessing: ReloadPreprocessing,
      ) -> Result<Vec<VectorDiff<Event>>> {
@@ -643,7 +654,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn reload_impl(&mut self) -> Result<StartFromResult> {
          let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
          let num_context_events = self.initial_num_context_events;
-@@ -314,6 +351,8 @@
+@@ -314,6 +358,8 @@
      fn propagate_changes(&mut self) {
          let updates = self.chunk.store_updates().take();
          if !updates.is_empty() {
@@ -652,7 +663,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
              let _ = self.linked_chunk_update_sender.send(RoomEventCacheLinkedChunkUpdate {
                  updates,
                  linked_chunk_id: OwnedLinkedChunkId::EventFocused(
-@@ -327,6 +366,8 @@
+@@ -327,6 +373,8 @@
      /// Notify subscribers of timeline updates.
      fn notify_subscribers(&mut self, origin: EventsOrigin) {
          let diffs = self.chunk.updates_as_vector_diffs();
@@ -661,7 +672,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          if !diffs.is_empty() {
              let _ = self.update_sender.send(TimelineVectorDiffs { diffs, origin });
          }
-@@ -348,6 +389,7 @@
+@@ -348,6 +396,7 @@
      /// events, replaces the gap with the events, and inserts a new gap if
      /// there are more events to fetch.
      #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
@@ -669,7 +680,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn paginate_backwards(&mut self, num_events: u16) -> Result<PaginationResult> {
          let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
  
-@@ -423,6 +465,7 @@
+@@ -423,6 +472,7 @@
      ///
      /// Returns the events in the same ordering as the one received by the
      /// server, i.e., newest to oldest.
@@ -677,7 +688,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn fetch_thread_backwards(
          room: &Room,
          num_events: u16,
-@@ -460,6 +503,7 @@
+@@ -460,6 +510,7 @@
      /// events, replaces the gap with the events, and inserts a new gap if
      /// there are more events to fetch.
      #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
@@ -685,7 +696,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn paginate_forwards(&mut self, num_events: u16) -> Result<PaginationResult> {
          let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
  
-@@ -525,6 +569,7 @@
+@@ -525,6 +576,7 @@
      }
  
      /// Fetch events for forward thread pagination.
@@ -693,7 +704,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      async fn fetch_thread_forwards(
          room: &Room,
          num_events: u16,
-@@ -565,9 +610,19 @@
+@@ -565,9 +617,19 @@
  #[derive(Clone)]
  pub struct EventFocusedCache {
      inner: Arc<CacheStateLock<EventFocusedStateSelector>>,
@@ -713,7 +724,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      /// Create a new empty event-focused cache.
      pub(super) async fn new(
          room: WeakRoom,
-@@ -589,13 +644,30 @@
+@@ -589,13 +651,30 @@
                          initial_num_context_events: 0, // dummy value
                          thread_mode: EventFocusThreadMode::Automatic, // dummy value
                          update_sender: Sender::new(32),
@@ -745,7 +756,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      }
  
      /// Read all current events.
-@@ -603,14 +675,24 @@
+@@ -603,14 +682,24 @@
      /// Use [`EventFocusedCache::subscribe`] to get all current events, plus a
      /// subscriber.
      pub async fn events(&self) -> Result<Vec<Event>> {
@@ -770,7 +781,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          let events = state.chunk.events().map(|(_position, item)| item.clone()).collect();
          let recv = state.update_sender.subscribe();
          Ok((events, recv))
-@@ -619,34 +701,53 @@
+@@ -619,34 +708,53 @@
      /// Check if we've hit the start of the timeline (no more backward
      /// pagination possible).
      pub async fn hit_timeline_start(&self) -> Result<bool> {
@@ -827,7 +838,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          self.inner.write().await?.paginate_forwards(num_events).await
      }
  
-@@ -674,7 +775,17 @@
+@@ -674,7 +782,17 @@
          // resolve events here with the current `EventLinkedChunk`.
          let new_resolved_events = resolved_events.try_resolve_events(&state.chunk);
  
@@ -850,7 +861,7 @@ diff --git a/src/event_cache/caches/event_focused/retention.rs b/src/event_cache
 new file mode 100644
 --- /dev/null
 +++ b/src/event_cache/caches/event_focused/retention.rs
-@@ -0,0 +1,507 @@
+@@ -0,0 +1,508 @@
 +// Copyright 2026 The Matrix.org Foundation C.I.C.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -943,6 +954,7 @@ new file mode 100644
 +        self.local = local::Cursors::default();
 +        // Detect if the focused event is part of a thread.
 +        let thread_root = match thread_mode {
++            EventFocusThreadMode::Room => None,
 +            EventFocusThreadMode::ForceThread => {
 +                // Try to extract a thread root from the focused event, first.
 +                let focused_event = result
