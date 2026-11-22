@@ -439,7 +439,8 @@ async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicati
         )
         .await
         .unwrap();
-    let mut edit = message("$reply-edit", 101, serde_json::to_value(encrypted_edit.content).unwrap());
+    let mut edit =
+        message("$reply-edit", 101, serde_json::to_value(encrypted_edit.content).unwrap());
     edit["type"] = json!("m.room.encrypted");
     fixture.sync("third", vec![edit], false).await;
     fixture
