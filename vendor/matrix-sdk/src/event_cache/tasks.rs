@@ -208,6 +208,19 @@ pub(super) async fn auto_shrink_linked_chunk_task(
         inner: &EventCacheInner,
         room_id: &RoomId,
     ) -> ControlFlow<(), OwnedRwLockReadGuard<CachesByRoom, Caches>> {
+        #[cfg(feature = "ode-memory-retention")]
+        {
+            // A subscriber-drop notification can outlive an explicit memory release.
+            // Never recreate the evicted room merely to process that stale shrink.
+            return match OwnedRwLockReadGuard::try_map(
+                inner.by_room.clone().read_owned().await,
+                |rooms| rooms.get(room_id),
+            ) {
+                Ok(caches) => ControlFlow::Continue(caches),
+                Err(_) => ControlFlow::Break(()),
+            };
+        }
+        #[cfg(not(feature = "ode-memory-retention"))]
         match inner.all_caches_for_room(room_id).await {
             Ok(caches) => ControlFlow::Continue(caches),
             Err(err) => {

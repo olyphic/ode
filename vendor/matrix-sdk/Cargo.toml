@@ -51,6 +51,7 @@ rustdoc-args = [
 ode-owned-refresh = []
 # ode: cooperative account teardown waits for admitted send-queue operations.
 ode-send-queue-drain = []
+ode-memory-retention = []
 ode-skip-failed-uploads = []
 ode-upload-progress = []
 automatic-room-key-forwarding = [

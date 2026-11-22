@@ -54,6 +54,9 @@ use super::{
     TimelineVectorDiffs,
     event_linked_chunk::EventLinkedChunk,
 };
+#[cfg(feature = "ode-memory-retention")]
+mod retention;
+
 use crate::{
     Room,
     paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
@@ -117,12 +120,25 @@ pub struct EventFocusedCacheState {
 
     /// A sender of timeline updates.
     pub update_sender: EventFocusedCacheUpdateSender,
+    #[cfg(feature = "ode-memory-retention")]
+    revision: u64,
+    #[cfg(feature = "ode-memory-retention")]
+    needs_refresh: bool,
+    #[cfg(feature = "ode-memory-retention")]
+    related: Vec<Event>,
+    #[cfg(feature = "ode-memory-retention")]
+    pending_sync: Vec<Event>,
+    #[cfg(feature = "ode-memory-retention")]
+    known_thread_root: Option<OwnedEventId>,
 
     /// A sender for globally observable linked chunk updates.
     linked_chunk_update_sender: Sender<RoomEventCacheLinkedChunkUpdate>,
 }
 
 impl EventFocusedCacheState {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_event_count(&self) -> usize { self.chunk.events().count() + self.related.len() }
+
     /// Initialize the cache from a focused event.
     ///
     /// This uses `/context` to fetch the event with surrounding context.
@@ -134,6 +150,7 @@ impl EventFocusedCacheState {
     /// - Backward token (start): Gap at the front of the linked chunk.
     /// - Forward token (end): Gap at the back of the linked chunk.
     #[instrument(skip(self), fields(room_id = %self.room.room_id(), event_id = %self.focused_event_id))]
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn start_from(
         &mut self,
         num_context_events: u16,
@@ -166,13 +183,24 @@ impl EventFocusedCacheState {
         &mut self,
         _preprocessing: ReloadPreprocessing,
     ) -> Result<Vec<VectorDiff<Event>>> {
-        let _ = self.reload_impl().await?;
-
-        Ok(self.chunk.updates_as_vector_diffs())
+        #[cfg(feature = "ode-memory-retention")]
+        {
+            // This cache has no backing-store state. Refresh its network context only
+            // from the public handle after releasing the global StateLock.
+            self.needs_refresh = true;
+            self.revision = self.revision.wrapping_add(1);
+            return Ok(vec![VectorDiff::Reset { values: self.retention_events().into_iter().collect() }]);
+        }
+        #[cfg(not(feature = "ode-memory-retention"))]
+        {
+            let _ = self.reload_impl().await?;
+            Ok(self.chunk.updates_as_vector_diffs())
+        }
     }
 
     /// Replace existing events, then load and store fresh events from
     /// `/context`.
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn reload_impl(&mut self) -> Result<StartFromResult> {
         let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
         let num_context_events = self.initial_num_context_events;
@@ -314,6 +342,8 @@ impl EventFocusedCacheState {
     fn propagate_changes(&mut self) {
         let updates = self.chunk.store_updates().take();
         if !updates.is_empty() {
+            #[cfg(feature = "ode-memory-retention")]
+            { self.revision = self.revision.wrapping_add(1); }
             let _ = self.linked_chunk_update_sender.send(RoomEventCacheLinkedChunkUpdate {
                 updates,
                 linked_chunk_id: OwnedLinkedChunkId::EventFocused(
@@ -327,6 +357,8 @@ impl EventFocusedCacheState {
     /// Notify subscribers of timeline updates.
     fn notify_subscribers(&mut self, origin: EventsOrigin) {
         let diffs = self.chunk.updates_as_vector_diffs();
+        #[cfg(feature = "ode-memory-retention")]
+        let diffs = { let _ = diffs; vec![VectorDiff::Reset { values: self.retention_events().into_iter().collect() }] };
         if !diffs.is_empty() {
             let _ = self.update_sender.send(TimelineVectorDiffs { diffs, origin });
         }
@@ -348,6 +380,7 @@ impl EventFocusedCacheState {
     /// events, replaces the gap with the events, and inserts a new gap if
     /// there are more events to fetch.
     #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn paginate_backwards(&mut self, num_events: u16) -> Result<PaginationResult> {
         let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
 
@@ -460,6 +493,7 @@ impl EventFocusedCacheState {
     /// events, replaces the gap with the events, and inserts a new gap if
     /// there are more events to fetch.
     #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
+    #[cfg(not(feature = "ode-memory-retention"))]
     async fn paginate_forwards(&mut self, num_events: u16) -> Result<PaginationResult> {
         let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
 
@@ -565,9 +599,19 @@ impl EventFocusedCacheState {
 #[derive(Clone)]
 pub struct EventFocusedCache {
     inner: Arc<CacheStateLock<EventFocusedStateSelector>>,
+    #[cfg(feature = "ode-memory-retention")]
+    operation: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(feature = "ode-memory-retention")]
+    initialized: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventFocusedCache {
+    // Registry removal is safe only when no external cache handle can start work.
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) fn retention_is_unshared(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1
+    }
+
     /// Create a new empty event-focused cache.
     pub(super) async fn new(
         room: WeakRoom,
@@ -589,13 +633,28 @@ impl EventFocusedCache {
                         initial_num_context_events: 0, // dummy value
                         thread_mode: EventFocusThreadMode::Automatic, // dummy value
                         update_sender: Sender::new(32),
+                        #[cfg(feature = "ode-memory-retention")]
+                        revision: 0,
+                        #[cfg(feature = "ode-memory-retention")]
+                        needs_refresh: false,
+                        #[cfg(feature = "ode-memory-retention")]
+                        related: Vec::new(),
+                        #[cfg(feature = "ode-memory-retention")]
+                        pending_sync: Vec::new(),
+                        #[cfg(feature = "ode-memory-retention")]
+                        known_thread_root: None,
                         linked_chunk_update_sender,
                     })
                 },
             )
             .await?;
 
-        Ok(Self { inner: Arc::new(cache_state) })
+        Ok(Self { inner: Arc::new(cache_state),
+            #[cfg(feature = "ode-memory-retention")]
+            operation: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(feature = "ode-memory-retention")]
+            initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        })
     }
 
     /// Read all current events.
@@ -603,14 +662,24 @@ impl EventFocusedCache {
     /// Use [`EventFocusedCache::subscribe`] to get all current events, plus a
     /// subscriber.
     pub async fn events(&self) -> Result<Vec<Event>> {
+        #[cfg(feature = "ode-memory-retention")]
+        self.retention_refresh_if_needed().await?;
         let state = self.inner.read().await?;
 
+        #[cfg(feature = "ode-memory-retention")]
+        return Ok(state.retention_events());
+        #[cfg(not(feature = "ode-memory-retention"))]
         Ok(state.chunk.events().map(|(_position, item)| item.clone()).collect())
     }
 
     /// Subscribe to updates from this event-focused timeline.
     pub async fn subscribe(&self) -> Result<(Vec<Event>, Receiver<TimelineVectorDiffs>)> {
+        #[cfg(feature = "ode-memory-retention")]
+        self.retention_refresh_if_needed().await?;
         let state = self.inner.read().await?;
+        #[cfg(feature = "ode-memory-retention")]
+        let events = state.retention_events();
+        #[cfg(not(feature = "ode-memory-retention"))]
         let events = state.chunk.events().map(|(_position, item)| item.clone()).collect();
         let recv = state.update_sender.subscribe();
         Ok((events, recv))
@@ -630,23 +699,32 @@ impl EventFocusedCache {
 
     /// Start the event-focused timeline from the focused event, fetching
     /// context events and detecting thread membership.
-    pub(super) async fn start_from(
+    pub(in crate::event_cache) async fn start_from(
         &self,
         num_context_events: u16,
         thread_mode: EventFocusThreadMode,
     ) -> Result<StartFromResult> {
+        #[cfg(feature = "ode-memory-retention")]
+        return self.retention_initialize(num_context_events, thread_mode).await;
+        #[cfg(not(feature = "ode-memory-retention"))]
         self.inner.write().await?.start_from(num_context_events, thread_mode).await
     }
 
     /// Paginate backwards in this event-focused timeline, be it room or thread
     /// pagination depending on the mode.
     pub async fn paginate_backwards(&self, num_events: u16) -> Result<PaginationResult> {
+        #[cfg(feature = "ode-memory-retention")]
+        return self.retention_paginate(num_events, true).await;
+        #[cfg(not(feature = "ode-memory-retention"))]
         self.inner.write().await?.paginate_backwards(num_events).await
     }
 
     /// Paginate forwards in this event-focused timeline, be it room or thread
     /// pagination depending on the mode.
     pub async fn paginate_forwards(&self, num_events: u16) -> Result<PaginationResult> {
+        #[cfg(feature = "ode-memory-retention")]
+        return self.retention_paginate(num_events, false).await;
+        #[cfg(not(feature = "ode-memory-retention"))]
         self.inner.write().await?.paginate_forwards(num_events).await
     }
 
@@ -674,7 +752,17 @@ impl EventFocusedCache {
         // resolve events here with the current `EventLinkedChunk`.
         let new_resolved_events = resolved_events.try_resolve_events(&state.chunk);
 
-        if state.chunk.replace_utds(&new_resolved_events) {
+        let replaced = state.chunk.replace_utds(&new_resolved_events);
+        #[cfg(feature = "ode-memory-retention")]
+        let replaced = {
+            let mut related = EventLinkedChunk::new();
+            related.push_live_events(None, &state.related);
+            let resolved = resolved_events.try_resolve_events(&related);
+            let changed = related.replace_utds(&resolved);
+            if changed { state.related = related.events().map(|(_, event)| event.clone()).collect(); state.revision = state.revision.wrapping_add(1); }
+            replaced || changed
+        };
+        if replaced {
             state.propagate_changes();
             state.notify_subscribers(EventsOrigin::Cache);
         }

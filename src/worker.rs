@@ -3556,3 +3556,6 @@ mod projection_revision_tests {
         assert!(!info.receipt_would_change(&ReceiptThread::Main, &user, &event));
     }
 }
+#[cfg(test)]
+#[path = "retention_sdk_tests.rs"]
+mod retention_sdk_tests;

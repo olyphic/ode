@@ -92,6 +92,12 @@ impl fmt::Debug for ThreadEventCache {
 }
 
 impl ThreadEventCache {
+    // Registry removal is safe only when no external cache handle can start work.
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) fn retention_is_unshared(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1
+    }
+
     /// Create a new empty thread event cache.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn new(

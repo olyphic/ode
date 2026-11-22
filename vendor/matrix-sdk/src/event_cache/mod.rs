@@ -88,6 +88,24 @@ use self::{
     states::StateLock,
 };
 
+/// Structural in-memory event cache counts, excluding the backing store and allocator retention.
+#[cfg(feature = "ode-memory-retention")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventCacheMemoryStats {
+    /// Loaded room states.
+    pub room_caches: usize,
+    /// Events held in loaded room chunks.
+    pub room_events: usize,
+    /// Loaded thread states.
+    pub thread_caches: usize,
+    /// Events held in loaded thread chunks.
+    pub thread_events: usize,
+    /// Loaded focused views.
+    pub focused_caches: usize,
+    /// Context events and related events held by focused views.
+    pub focused_events: usize,
+}
+
 /// An error observed in the [`EventCache`].
 #[derive(thiserror::Error, Clone, Debug)]
 pub enum EventCacheError {
@@ -131,6 +149,11 @@ pub enum EventCacheError {
         /// The thread root event ID.
         event_focused_id: EventFocusedCacheKey,
     },
+
+    /// A focused view changed while a prepared network response was in flight.
+    #[cfg(feature = "ode-memory-retention")]
+    #[error("The focused history changed while loading; retry the request")]
+    FocusChangedDuringRequest,
 
     /// A new cache was inserted at an occupied place, i.e. where an existing
     /// cache state was present.
@@ -463,14 +486,65 @@ impl EventCache {
 
         let caches_for_room = self.inner.all_caches_for_room(room_id).await?;
 
-        Ok((
-            caches_for_room
-                .event_focused(event_id.to_owned(), thread_mode, number_of_initial_events)
-                .await?
-                .deref()
-                .clone(),
-            drop_handles,
-        ))
+        let cache = caches_for_room
+            .event_focused(event_id.to_owned(), thread_mode, number_of_initial_events)
+            .await?.deref().clone();
+        drop(caches_for_room);
+        #[cfg(feature = "ode-memory-retention")]
+        cache.start_from(number_of_initial_events, thread_mode).await?;
+        Ok((cache, drop_handles))
+    }
+
+
+    /// Focus an event using an already-known thread root, including a redacted reply.
+    ///
+    /// The hint is existing caller evidence, not inference from stripped event content.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn event_focused_in_thread(
+        &self, room_id: &RoomId, event_id: &EventId, thread_root: &EventId,
+        number_of_initial_events: u16,
+    ) -> Result<(EventFocusedCache, Arc<EventCacheDropHandles>)> {
+        let drop_handles = self.inner.drop_handles.get().cloned().ok_or(EventCacheError::NotSubscribedYet)?;
+        let caches = self.inner.all_caches_for_room(room_id).await?;
+        let cache = caches.event_focused(event_id.to_owned(), EventFocusThreadMode::ForceThread, number_of_initial_events).await?.deref().clone();
+        drop(caches);
+        cache.retention_initialize_known(number_of_initial_events, thread_root.to_owned()).await?;
+        Ok((cache, drop_handles))
+    }
+
+    /// Count loaded objects without treating allocator RSS as live event memory.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn memory_stats(&self) -> Result<EventCacheMemoryStats> {
+        self.inner.state.memory_stats().await
+    }
+
+    /// Release unobserved in-memory room caches without deleting backing-store events.
+    ///
+    /// Returns false while an external cache handle, subscriber, or pinned-cache
+    /// listener still owns the room. No admitted operation is cancelled. A subsequent
+    /// room lookup reloads its latest durable chunk and can paginate older storage.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn release_room_memory(&self, room_id: &RoomId) -> Result<bool> {
+        let mut registry = self.inner.by_room.write().await;
+        if let Some(caches) = registry.get(room_id) {
+            if !caches.retention_is_unshared().await { return Ok(false); }
+        }
+        if !self.inner.state.release_room_memory(&registry, room_id).await? { return Ok(false); }
+        registry.remove(room_id);
+        Ok(true)
+    }
+
+    /// Remove only unused event-focused views from their registry and in-memory state.
+    ///
+    /// Drop the cache handle and its receiver after issued context/pagination work has
+    /// settled. Live handles and receivers are preserved. Durable room history is unchanged.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn release_unused_focused(&self, room_id: &RoomId) -> Result<usize> {
+        let registry = self.inner.by_room.write().await;
+        match registry.get(room_id) {
+            Some(caches) => caches.release_unused_focused().await,
+            None => Ok(0),
+        }
     }
 
     /// Forget all caches related to a single room.

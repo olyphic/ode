@@ -82,6 +82,27 @@ struct CachesInternals {
 }
 
 impl Caches {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn retention_is_unshared(&self) -> bool {
+        // A pinned cache owns a background listener that may have issued work. Its
+        // lifecycle is deliberately not shortened by this application-only API.
+        self.room.retention_is_unshared()
+            && self.pinned_events.get().is_none()
+            && self.threads.read().await.values().all(|cache| cache.retention_is_unshared())
+            && self.event_focused.read().await.values().all(|cache| cache.retention_is_unshared())
+    }
+
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn release_unused_focused(&self) -> Result<usize> {
+        let mut focused = self.event_focused.write().await;
+        let candidates = focused.iter()
+            .filter(|(_, cache)| cache.retention_is_unshared())
+            .map(|(key, _)| key.clone()).collect::<Vec<_>>();
+        let removed = self.internals.state.release_unused_focused(self.room.room_id(), candidates).await?;
+        for key in &removed { focused.remove(key); }
+        Ok(removed.len())
+    }
+
     /// Create a new [`Caches`].
     pub async fn new(
         weak_client: &WeakClient,
@@ -274,7 +295,10 @@ impl Caches {
                         self.internals.linked_chunk_update_sender.clone(),
                     )
                     .await?;
+                    #[cfg(not(feature = "ode-memory-retention"))]
                     cache.start_from(number_of_initial_events, thread_mode).await?;
+                    #[cfg(feature = "ode-memory-retention")]
+                    let _ = number_of_initial_events;
 
                     event_focused_caches.insert(key.clone(), cache);
 
@@ -389,7 +413,12 @@ impl Caches {
         {
             // An event-focused cache isn't listening to live update. Consequently, it is
             // not interested by this kind of update.
+            #[cfg(not(feature = "ode-memory-retention"))]
             let _ = event_focused;
+            #[cfg(feature = "ode-memory-retention")]
+            for focus in event_focused.read().await.values() {
+                focus.retention_apply_sync(&original_timeline.events).await?;
+            }
         }
 
         Ok(())

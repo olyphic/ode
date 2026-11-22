@@ -109,6 +109,14 @@ pub struct ThreadEventCacheState {
 }
 
 impl ThreadEventCacheState {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_event_count(&self) -> usize { self.thread_linked_chunk.events().count() }
+
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_has_observers(&self) -> bool {
+        self.subscribers_handle.count() > 0 || self.thread_info.subscriber_count() > 0
+    }
+
     /// Create a new state, or reload it from storage if it's been enabled.
     ///
     /// Not all events are going to be loaded. Only a portion of them. The

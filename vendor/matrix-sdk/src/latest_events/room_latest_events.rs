@@ -16,7 +16,9 @@ use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
 
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use ruma::{EventId, OwnedEventId, UserId, events::room::power_levels::RoomPowerLevels};
-use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+#[cfg(not(feature = "ode-memory-retention"))]
+use tokio::sync::OnceCell;
 use tracing::{debug, error, instrument, warn};
 
 use super::{
@@ -26,12 +28,15 @@ use super::{
 use crate::{
     Room,
     event_cache::{
-        BackPaginationOutcome, EventCache, EventCacheError, RoomEventCache,
+        BackPaginationOutcome, EventCache,
         back_pagination_queue::{self, BackPaginationRequest},
     },
     room::WeakRoom,
     send_queue::RoomSendQueueUpdate,
 };
+
+#[cfg(not(feature = "ode-memory-retention"))]
+use crate::event_cache::{EventCacheError, RoomEventCache};
 
 /// Type holding the [`LatestEvent`] for a room and for all its threads.
 #[derive(Debug)]
@@ -54,6 +59,7 @@ impl RoomLatestEvents {
                 per_thread: HashMap::new(),
                 weak_room,
                 event_cache: event_cache.clone(),
+                #[cfg(not(feature = "ode-memory-retention"))]
                 room_event_cache: OnceCell::new(),
             })),
         })
@@ -91,6 +97,7 @@ struct RoomLatestEventsState {
     event_cache: EventCache,
 
     /// The room event cache (lazily-loaded).
+    #[cfg(not(feature = "ode-memory-retention"))]
     room_event_cache: OnceCell<RoomEventCache>,
 
     /// The (weak) room.
@@ -169,7 +176,21 @@ impl RoomLatestEventsWriteGuard {
         let for_the_room = &mut inner.for_the_room;
         let per_thread = &mut inner.per_thread;
 
-        // Lazy-load the `RoomEventCache`.
+        // Ode releases inactive cache registries. An internal OnceCell would
+        // permanently pin them, so retain the same SDK handle only for this operation.
+        #[cfg(feature = "ode-memory-retention")]
+        let transient_cache = match inner.event_cache.room(room.room_id()).await {
+            Ok((cache, _)) => cache,
+            Err(err) => {
+                error!(room_id = ?room.room_id(), ?err, "Failed to fetch the `RoomEventCache`");
+                return;
+            }
+        };
+        #[cfg(feature = "ode-memory-retention")]
+        let room_event_cache = &transient_cache;
+
+        // Upstream retains the lazily initialized cache when the opt-in is off.
+        #[cfg(not(feature = "ode-memory-retention"))]
         let room_event_cache = match inner
             .room_event_cache
             .get_or_try_init(|| async {
@@ -226,7 +247,21 @@ impl RoomLatestEventsWriteGuard {
         let for_the_room = &mut inner.for_the_room;
         let per_thread = &mut inner.per_thread;
 
-        // Lazy-load the `RoomEventCache`.
+        // Ode releases inactive cache registries. An internal OnceCell would
+        // permanently pin them, so retain the same SDK handle only for this operation.
+        #[cfg(feature = "ode-memory-retention")]
+        let transient_cache = match inner.event_cache.room(room.room_id()).await {
+            Ok((cache, _)) => cache,
+            Err(err) => {
+                error!(room_id = ?room.room_id(), ?err, "Failed to fetch the `RoomEventCache`");
+                return;
+            }
+        };
+        #[cfg(feature = "ode-memory-retention")]
+        let room_event_cache = &transient_cache;
+
+        // Upstream retains the lazily initialized cache when the opt-in is off.
+        #[cfg(not(feature = "ode-memory-retention"))]
         let room_event_cache = match inner
             .room_event_cache
             .get_or_try_init(|| async {

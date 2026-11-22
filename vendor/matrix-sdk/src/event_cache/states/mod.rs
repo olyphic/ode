@@ -81,6 +81,61 @@ struct StateLockInner {
 }
 
 impl StateLock {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn memory_stats(&self) -> Result<super::EventCacheMemoryStats> {
+        let state = self.read().await?;
+        let mut counts = super::EventCacheMemoryStats::default();
+        for room in state.by_room.values() {
+            if let Some(room) = &room.room { counts.room_caches += 1; counts.room_events += room.retention_event_count(); }
+            counts.thread_caches += room.threads.len();
+            counts.thread_events += room.threads.values().map(|thread| thread.retention_event_count()).sum::<usize>();
+            counts.focused_caches += room.event_focused.len();
+            counts.focused_events += room.event_focused.values().map(|focus| focus.retention_event_count()).sum::<usize>();
+        }
+        Ok(counts)
+    }
+
+    // The registry write lock prevents a new cache handle from being created between
+    // the external-owner check and this state removal. Backing storage is untouched.
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn release_room_memory(
+        &self,
+        _registry_guard: &RwLockWriteGuard<'_, CachesByRoom>,
+        room_id: &RoomId,
+    ) -> Result<bool> {
+        let mut guard = self.write().await?;
+        if let Some(room) = guard.state.by_room.get(room_id) {
+            if room.room.as_ref().is_some_and(|room| room.retention_subscriber_count() > 0)
+                || room.threads.values().any(|thread| thread.retention_has_observers())
+                || room.pinned_events.is_some()
+                || room.event_focused.values().any(|focus| focus.update_sender.receiver_count() > 0)
+            {
+                return Ok(false);
+            }
+        }
+        guard.state.by_room.remove(room_id);
+        Ok(true)
+    }
+
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) async fn release_unused_focused(
+        &self,
+        room_id: &RoomId,
+        candidates: Vec<EventFocusedCacheKey>,
+    ) -> Result<Vec<EventFocusedCacheKey>> {
+        let mut guard = self.write().await?;
+        let mut removed = Vec::new();
+        if let Some(room) = guard.state.by_room.get_mut(room_id) {
+            for key in candidates {
+                if room.event_focused.get(&key).is_some_and(|focus| focus.update_sender.receiver_count() == 0) {
+                    room.event_focused.remove(&key);
+                    removed.push(key);
+                }
+            }
+        }
+        Ok(removed)
+    }
+
     /// Construct a new [`EventCacheStateLock`].
     pub fn new(store: EventCacheStoreLock) -> Self {
         Self {

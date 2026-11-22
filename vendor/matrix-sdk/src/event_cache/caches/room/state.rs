@@ -110,6 +110,14 @@ pub struct RoomEventCacheState {
 }
 
 impl RoomEventCacheState {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_event_count(&self) -> usize { self.room_linked_chunk.events().count() }
+
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) fn retention_subscriber_count(&self) -> usize {
+        self.subscribers_handle.count()
+    }
+
     /// Create a new state, or reload it from storage if it's been enabled.
     ///
     /// Not all events are going to be loaded. Only a portion of them. The
@@ -262,6 +270,30 @@ impl<'a> StateLockReadGuard<'a, RoomEventCacheState> {
 }
 
 impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
+    #[cfg(feature = "ode-memory-retention")]
+    pub(in crate::event_cache) async fn retention_compact(&mut self, max_events: usize) -> Result<Vec<VectorDiff<Event>>, EventCacheError> {
+        let id = LinkedChunkId::Room(&self.state.room_id);
+        let metadata = load_linked_chunk_metadata(&self.store, id).await?;
+        let (last, generator) = self.store.load_last_chunk(id).await?;
+        if last.is_none() { return Ok(Vec::new()); }
+        // Prepare a new in-memory representation before changing the observed cache.
+        // Errors never clear persisted chunks or destroy the current window.
+        let mut fresh = EventLinkedChunk::new();
+        fresh.shrink_to_last_reloaded_chunk(last, generator, metadata)?;
+        while fresh.events().count() < max_events {
+            let first = fresh.first_chunk();
+            if matches!(first.content(), matrix_sdk_base::linked_chunk::ChunkContent::Gap(_)) { break; }
+            let Some(previous) = self.store.load_previous_chunk(id, first.identifier()).await? else { break; };
+            fresh.insert_new_chunk_as_first(previous)?;
+        }
+        let _ = fresh.store_updates().take();
+        let _ = fresh.updates_as_vector_diffs();
+        let events = fresh.events().map(|(_, event)| event.clone()).collect();
+        self.state.room_linked_chunk = fresh;
+        self.state.pagination_status.set(SharedPaginationStatus::Idle { hit_timeline_start: false });
+        Ok(vec![VectorDiff::Reset { values: events }])
+    }
+
     /// Return a mutable reference to the underlying room linked chunk.
     pub fn room_linked_chunk_mut(&mut self) -> &mut EventLinkedChunk {
         &mut self.state.room_linked_chunk

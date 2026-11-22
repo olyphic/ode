@@ -68,6 +68,12 @@ impl fmt::Debug for RoomEventCache {
 }
 
 impl RoomEventCache {
+    // Registry removal is safe only when no external cache handle can start work.
+    #[cfg(feature = "ode-memory-retention")]
+    pub(super) fn retention_is_unshared(&self) -> bool {
+        Arc::strong_count(&self.inner) == 1 && self.inner.shared_pagination_status.subscriber_count() == 0
+    }
+
     /// Create a new [`RoomEventCache`] using the given room and store.
     pub(super) fn new(
         room_id: OwnedRoomId,
@@ -90,6 +96,39 @@ impl RoomEventCache {
                 shared_pagination_status,
             }),
         }
+    }
+
+
+    /// Compact an owned live timeline to the last durable chunk after it exceeds a bound.
+    ///
+    /// This opt-in API never removes backing-store data. The caller must own the sole
+    /// room subscriber; pagination callers must retain an additional subscriber until
+    /// their admitted operation settles. A busy or additionally observed cache is left
+    /// untouched. The retained window rounds up to chunk boundaries (at most max_events + 127 events).
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn compact_live_cache(&self, max_events: usize) -> Result<bool> {
+        if max_events < 128 {
+            return Ok(false);
+        }
+        let mut state = self.inner.state.write().await?;
+        if state.retention_subscriber_count() != 1
+            || !matches!(self.inner.shared_pagination_status.get(), SharedPaginationStatus::Idle { .. })
+            || state.room_linked_chunk().events().count() <= max_events.saturating_add(127)
+        {
+            return Ok(false);
+        }
+        let diffs = state.retention_compact(max_events).await?;
+        drop(state);
+        if !diffs.is_empty() {
+            self.inner.update_sender.send(
+                RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                    diffs,
+                    origin: EventsOrigin::Cache,
+                }),
+                Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+            );
+        }
+        Ok(true)
     }
 
     /// Get the room ID for this [`RoomEventCache`].
