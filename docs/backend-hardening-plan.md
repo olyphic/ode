@@ -512,10 +512,11 @@ timeline resets, gaps, pagination, and local-echo replacement.
 Snapshot restructuring waits until this wave's timeline contract settles.
 
 The contract is now implemented. Ordinary appends use the new-event path; reset,
-replacement, and removal batches use a prepared authoritative rebuild. Those
-full rebuilds, all-room subscription retention, and the existing periodic
-projections remain explicit Wave 3 performance work. Cold historical redactions
-without relation evidence retain the documented classification limitation.
+replacement, and removal batches use a prepared authoritative rebuild. At the
+Wave 2 checkpoint, full rebuilds, all-room subscription retention, and periodic
+projections remained Wave 3 performance work. The implementation record
+below supersedes that checkpoint. Cold historical redactions without relation
+evidence retain the documented classification limitation.
 
 Exit: the agreed timeline scenarios pass against the integrated implementation;
 obsolete ingestion paths are removed after equivalent behavior is covered.
@@ -548,6 +549,60 @@ the custom in-memory history policy.
 Exit: regression coverage passes, memory behavior is bounded under the agreed
 workloads, and measurements demonstrate whether the changes meet the targets
 established after Wave 0.
+
+### Wave 3 implementation checkpoint
+
+Status: **IN PROGRESS**. The implementation is integrated. Final functional checks
+and quiet-host performance acceptance must be recorded against the same final
+source and rebuilt binaries before this wave is marked complete. Earlier passing
+runs do not validate the later cache-feedback fix or establish its idle CPU cost.
+
+The shared store now publishes a watch revision for mutable access after unlocking;
+read-only access stays quiet. Snapshot construction follows those changes and an
+explicit typing deadline, with cached retry when the UI mailbox is full. SDK room
+metadata is observed independently. Unchanged sync/housekeeping work does not
+require a full periodic snapshot. Room and member projections are cached, and
+reader details share one backing pool per snapshot rather than one copy per
+message. Reader sorting computes its lowercase/name-ID keys once per item.
+
+Profiling found dynamic widget callbacks retaining their own card/action/badge
+subtrees. Typed weak handles in the pinned OpenTUI Rust bindings remove those
+cycles without changing the native library ABI. Empty visited-room/thread drafts
+are no longer cached; actual text, reply/edit context, and pre-edit text remain.
+
+The history policy defaults to 2000 events per materialized window and eight
+materialized rooms, including the active room. The selected room/thread has a
+bounded SDK-backed latest or historical window. Older/Newer/Latest transitions
+use stable event anchors and generation checks; a failed request preserves the
+installed view and observer. Raw boundaries keep windows containing only hidden
+events navigable. The installed observer remains live until a replacement is
+ready; superseded uncommitted generations cannot replace the current view.
+Inactive domain payloads and unobserved SDK room/thread/focused caches are
+released independently of durable history and disk-media policy. SDK chunk
+rounding can retain up to 127 additional raw entries; projected windows stay
+within their separate configured bound.
+
+Pending sends and acknowledged local echoes retain explicit ownership until the
+SDK confirms the durable remote event. One referenced thread root can accompany
+a window. Evicted draft reply/edit targets reload through the SDK outside the UI
+lock, retaining ownership, type, target-ID, and thread validation. Historical views
+update focus markers but do not automatically mark an absent live tail read.
+Known redacted relation identity survives encrypted SDK-cache reload without
+retaining erased content; unknown cold redactions stay unknown.
+
+Long-navigation profiling exposed a second feedback loop: announcing a reloaded,
+unchanged durable room cache caused latest-event computation to reopen a cache
+that retention had just released. The opt-in SDK path now separates cache
+materialization from real timeline notifications. A regression registers actual
+SDK latest-event listeners and checks that navigation and idle cleanup settle.
+The final quiet profile must verify that this fixes the measured CPU escalation.
+
+The final completion record must include current-source workspace tests, all 37
+routine terminal cases, the real Tuwunel scenario (including focused thread
+history), strict Clippy/formatting, SDK-patch reproduction, fresh debug/release
+builds, and the baseline comparison with exact source/build identities. Record
+native platform and hosted-CI checks separately; local macOS results must not be
+presented as native Windows/Linux execution.
 
 ## Wave 4 Core boundaries trust UX and portability
 

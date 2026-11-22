@@ -51,11 +51,15 @@ and explicitly recover from lag rather than copying that behavior. The pinned
 SDK's room cache includes thread events; enabled-threading regressions protect
 that assumption without introducing a second writer for the same events.
 
-Redaction preserves routing and hidden-relation identity when either raw relation
-metadata or the existing projection supplies evidence. A canonical redacted
-message loaded without that evidence cannot reveal whether it was originally an
-edit or a thread reply. This can happen on cold start or after the original
-classification has left the loaded cache. Ode does not fabricate a relation;
-durable classification metadata is a follow-up consideration, rather than a
-claim that the server can reconstruct erased content. This limitation also
-applies to historical data first received after it was already redacted.
+Redaction preserves routing and hidden-relation identity when raw relation metadata,
+the existing projection, or locally retained SDK evidence supplies it. For a known
+original, canonical redaction retains only its relation kind and target event ID
+inside the encrypted SDK cache; that identity survives memory release and reload.
+All network ingress strips the reserved local field, including bundled events.
+Neither erased message content nor a reaction emoji is retained in the hint.
+
+A canonical-redacted event first received without earlier relation evidence still
+cannot reveal whether it was an edit or a thread reply. Ode does not invent a
+classification or claim that the server can reconstruct erased content. The
+[projection and retention contract](projection-retention-contract.md) defines the
+bounded-memory, durable-hint, and cold-unknown behavior added in Wave 3.

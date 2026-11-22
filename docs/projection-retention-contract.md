@@ -39,11 +39,12 @@ names, and avatars. Partial UI snapshot merges must retain the matching pool.
 The retention owner coordinates the active room/thread, a bounded visible window,
 and stable event-ID anchors. Loading older history at the cap moves the window
 with overlap; it does not grow an unlimited newest-tail limit. Historical views
-offer both newer-window movement and a return to latest. Room navigation uses
-an explicit SDK room focus; a raw thread/reaction anchor must not silently
+offer both newer-window movement and a return to latest. A pending Older request
+does not enlarge the installed live window; only a successful replacement changes
+its contents and mode. Room navigation uses an explicit SDK room focus; a raw thread/reaction anchor must not silently
 change the requested conversation scope. Raw SDK boundaries keep windows
-containing only hidden events navigable. Failed/offline reloads
-preserve the current view and expose a usable retry.
+containing only hidden events navigable. Failed/offline reloads preserve the
+current view and expose a usable retry.
 
 Pending sends, referenced reply/thread roots, receipt positions, and known
 redaction classifications need explicit retention/reload treatment. Protecting
@@ -60,13 +61,32 @@ locks follow existing SDK lock ordering. Active latest-cache compaction requires
 the designated sole observer, idle pagination, and durable reload support;
 pagination's scoped subscription continues to prevent mid-request shrink.
 
+Materializing unchanged durable room data is not a new timeline mutation. Under
+the opt-in retention feature, cache reload must not emit a generic update that
+causes latest-event listeners to reopen an evicted cache indefinitely. Initial
+latest-event registration schedules its own computation; real sync, pagination,
+send and relation changes retain their normal notifications.
+
 Focused historical caches are bounded and released after their owners and
 operations settle. One desired view is retained; rapid navigation coalesces to
 that latest request. At most four transition tasks may be admitted, allowing a
 new selection while earlier issued HTTP requests settle. At most one is the
-current desired generation; retiring tasks cannot publish into that generation. Cache disposal must not cancel an issued authenticated
+current desired generation. The committed observer can keep updating the
+installed view while its replacement loads; an uncommitted obsolete generation
+cannot replace that view. Cache disposal must not cancel an issued authenticated
 request, split event ownership, or falsely report end of history. Fresh SDK
 snapshot/subscription pairs rebuild an evicted projection when reopening it.
+
+Draft relation targets can outlive their loaded window or domain-room payload.
+Explicit reply/edit targets and an absent thread root load through the SDK outside
+the UI lock. Reload does not bypass original-message/type, requested event-ID,
+edit ownership, or selected-thread validation. Empty visited-view drafts are not
+retained; actual unsent text and reply/edit/pre-edit work are preserved.
+
+Automatic read handling updates the focused/drawn-room marker in historical mode
+but must not advance local/server fully-read receipts using that window's last
+event as if it were the live tail. Successful return to latest restores ordinary
+read behavior.
 
 ## Implementation boundaries
 
@@ -85,7 +105,9 @@ before collecting comparable timing and idle measurements.
 ## Count policy and offline scope
 
 `[settings.history]` defaults to `window_events = 2000` and `cached_rooms = 8`.
-The room budget includes the active materialized room. Pending sends may retain
+The room budget includes the active materialized room. SDK chunk rounding can
+retain up to 127 additional raw entries beyond the configured event bound; the
+projected window has its own configured cap. Pending sends may retain
 explicit local-only remnants beyond it; one referenced thread root can accompany
 a window without counting as another history event. Membership and reader lists
 remain complete for materialized rooms, so their storage depends on participant
