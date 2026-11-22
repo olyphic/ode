@@ -232,3 +232,50 @@ async fn read_targets_follow_the_rendered_slice_and_snapshot_comparison() {
         .history_is_historical = true;
     assert!(snapshot(&program, Some(view(None)), 1).read_target.is_none());
 }
+
+#[tokio::test]
+async fn a_delayed_read_cannot_steal_notification_focus_from_a_selected_empty_or_populated_room() {
+    for empty in [false, true] {
+        let (mut program, mut receiver) = fixture().await;
+        add(&mut program, "$seen-in-a", false, None);
+        let seen_a = observation(&program, None, 1);
+        let room_b: OwnedRoomId = "!selected-b:example.org".try_into().unwrap();
+        let view_b = ViewKey { room: room_b.to_string(), thread: None };
+        let mut info_b = crate::base::RoomInfo::default();
+        if !empty {
+            info_b.append_timeline_order(vec![event_id!("$visible-in-b").to_owned()]);
+            info_b.insert_message(
+                serde_json::from_value(serde_json::json!({
+                    "type":"m.room.message","room_id":room_b,"event_id":"$visible-in-b",
+                    "sender":TEST_USER2.as_str(),"origin_server_ts":1,
+                    "content":{"msgtype":"m.text","body":"Room B"}
+                }))
+                .unwrap(),
+                &program.application.settings,
+            );
+        }
+        program.application.rooms.insert(room_b.clone(), info_b);
+        let settings = program.application.settings.clone();
+        let store = Arc::new(crate::store::StateStore::new(program));
+        let selection = Mutex::new(Selection::default());
+        select_history_view(&store, &selection, &view(None)).await.unwrap();
+        let old_a_marker = store.lock().await.application.rooms[&*TEST_ROOM1_ID].draw_last;
+        select_history_view(&store, &selection, &view_b).await.unwrap();
+        let selected_marker = {
+            let locked = store.lock().await;
+            assert_eq!(
+                snapshot(&locked, Some(view_b.clone()), PAGE_SIZE).read_target.is_none(),
+                empty
+            );
+            let marker = locked.application.draw_curr.expect("selection marks empty rooms too");
+            assert_eq!(locked.application.rooms[&room_b].draw_last, Some(marker));
+            marker
+        };
+        assert_eq!(mark_read(&store, &settings, &seen_a).await, ReadOutcome::Accepted);
+        assert_eq!(receiver.try_next().unwrap().update.3, event_id!("$seen-in-a"));
+        let locked = store.lock().await;
+        assert_eq!(locked.application.draw_curr, Some(selected_marker));
+        assert_eq!(locked.application.rooms[&room_b].draw_last, Some(selected_marker));
+        assert_eq!(locked.application.rooms[&*TEST_ROOM1_ID].draw_last, old_a_marker);
+    }
+}

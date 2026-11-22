@@ -1029,9 +1029,20 @@ async fn request_history(
         .map_err(|error| format!("Invalid room: {error}"))?;
     let mut locked = store.lock().await;
     let app = &mut locked.application;
-    // Invalidate the old visible-room marker until the new view reports itself read.
-    if members {
-        app.draw_curr = Some(Instant::now());
+    // Selection establishes visibility even for empty rooms with no read target.
+    // A delayed request for an older selection must not reclaim notification focus.
+    if members &&
+        app.history.request.as_ref().is_some_and(|request| {
+            request.view.room == id &&
+                request.view.thread.as_ref().map(|event| event.as_str()) ==
+                    view.thread.as_deref()
+        })
+    {
+        let now = Instant::now();
+        app.draw_curr = Some(now);
+        if let Some(info) = app.rooms.get_mut(&id) {
+            info.draw_last = Some(now);
+        }
     }
     if app
         .worker
@@ -2259,6 +2270,11 @@ async fn mark_read(
         None => ReceiptThread::Main,
     };
     let mut locked = store.lock().await;
+    let selected = locked.application.history.request.as_ref().is_some_and(|request| {
+        request.view.room == room_id &&
+            request.view.thread.as_ref().map(|event| event.as_str()) ==
+                target.view.thread.as_deref()
+    });
     let ChatStore {
         rooms,
         worker,
@@ -2268,9 +2284,11 @@ async fn mark_read(
         ..
     } = &mut locked.application;
     if *focused && let Some(info) = rooms.get_mut(&room_id) {
-        let now = Instant::now();
-        *draw_curr = Some(now);
-        info.draw_last = Some(now);
+        if selected {
+            let now = Instant::now();
+            *draw_curr = Some(now);
+            info.draw_last = Some(now);
+        }
         if !info.history_is_historical {
             return match info.fully_read(
                 room_id,

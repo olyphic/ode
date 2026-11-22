@@ -198,6 +198,7 @@ async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_res
     let (receipts, mut rx) = crate::worker::receipt_delivery::channel();
     program.application.worker.receipts = receipts;
     program.application.focused = true;
+    program.application.select_history_view(room.clone(), None);
     let info = program.application.rooms.get_mut(&room).unwrap();
     let order = info
         .get_thread(None)
