@@ -1,14 +1,18 @@
 # Backend hardening plan
 
-Status: Waves 0, 1, 1.5, 2, and 3 are implemented and validated locally.
+Status: Waves 0, 1, 1.5, 2, 3, and 4 are implemented and validated locally.
 Wave 3 results and its remaining steady-idle CPU target miss are recorded in
 [the performance report](wave3-performance.md). Wave 4 has resumed in bounded
-slices: shared production libraries and the command/publishing boundary are
-complete. Trust/account UX and broader portability validation remain unstarted.
+slices: shared production libraries, the command/publishing boundary, and
+trust/account UX are complete. Native macOS and isolated Linux validation pass;
+Windows execution remains a configured CI check, not a local result. The
+[platform record](wave4-platform-validation.md) distinguishes these boundaries.
+An independent review of all waves and its corrective follow-ups are recorded in
+[the review record](hardening-review.md).
 Original measurements, limits, and acceptance
 criteria are in [the baseline record](backend-hardening-baseline.md).
 
-Date: 2026-11-21.
+Date: 2026-11-22.
 
 Keep the Matrix Rust SDK as the protocol and encryption foundation. Harden ode's
 session lifecycle, command scheduling, timeline ownership, and UI projections in
@@ -629,8 +633,8 @@ documents the first slice and the remaining extraction interfaces.
 | --- | --- | --- |
 | 4A.1 | Shared native-credential and Matrix-store production libraries; remove external source inclusion and shadow settings from tests. | Complete; production `e1571e9`, workspace/terminal/real-server and isolated Linux credential checks pass. |
 | 4A.2 | Move commands/events and backend operations outside the frontend behind a bounded publishing interface. | Complete; production `406c6e9`, 767 workspace tests, 37 terminal scenarios, Tuwunel, strict Clippy/formatting, and headless checks validated. |
-| 4B | Trust and account UX with focused regression coverage. | Planned. |
-| 4C | Native platform validation and portability fixes. | Planned; checks required by earlier slices remain part of their validation. |
+| 4B | Trust and account UX with focused regression coverage. | Complete; cache-only identity/permission observations, explicit expired-session reauthentication, and draft preservation. Integrated validation: 780 workspace tests, 39 macOS terminal cases, and real Tuwunel. |
+| 4C | Native platform validation and portability fixes. | Complete within available hosts; 38 Linux terminal cases, native credential-provider checks, actual termios restoration, app/headless builds, and runner safety checks pass. Windows native execution is pending CI; Windows PTY ownership remains unsupported. |
 
 | Agent and suggested branch | Ownership | Deliverable |
 | --- | --- | --- |

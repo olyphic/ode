@@ -143,5 +143,8 @@ credential-provider implementation is unchanged from 4A.1; its Linux checks were
 not repeated in this slice. Release remains the Wave 3 executable; validation here
 used the fresh debug app.
 
-Trust/account UX (4B) and broader portability validation (4C) remain separate,
-unstarted slices. No additional performance tuning was included in 4A.2.
+At the 4A.2 checkpoint, trust/account UX (4B) and broader portability validation
+(4C) had not started. Both are now implemented; the
+[hardening plan](backend-hardening-plan.md#wave-4-core-boundaries-trust-ux-and-portability)
+and [platform record](wave4-platform-validation.md) retain their later results.
+No additional performance tuning was included in 4A.2.
