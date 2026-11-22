@@ -19,7 +19,7 @@ results do not automatically validate subsequent review fixes or gallery work.
 | Cross-author replacements can change another participant's displayed message or poll. Deferred edits lose the author's identity. | Inherited, retained through the authoritative timeline refactor. | Retain replacement author/room metadata and validate both arrival orders. Message fix `f795bb8`; stable/unstable polls `674304f`. |
 | Plaintext replacements of encrypted originals become indistinguishable after decoding. | Inherited projection boundary. | Carry SDK decryption provenance through hydration and validate replacements; never infer it from incoming JSON. Message/poll fixes above; actual crypto regression `93ab26e`. |
 | Poll closure accepts unauthorized or later end events, changing the effective results cutoff. | Inherited poll aggregation. | Validate creator/moderator authority and select the earliest valid closure, retaining evidence needed for redaction fallback (`674304f`). |
-| Effective history limits and their origins are omitted by configuration inspection. | New Wave 3 settings added after the Wave 1.5 inspection schema. | Include global/profile effective history values and inheritance regression coverage (`42d17f9`). |
+| Effective history limits and their origins are omitted by configuration inspection. | New Wave 3 settings added after the Wave 1.5 inspection schema. | Include global/profile effective history values and inheritance regression coverage (`4dc4b79`). |
 | Reauthentication waits silently when credential repair is still pending. | New Wave 4 transition. | Share observable draining between exit and reauthentication; preserve leases and durability ordering (`5be4c88`). |
 | New relations appended after a full historical corridor can be truncated before projection. | Wave 3 bounded focused history. | Apply a bounded relation overlay; an atomic SDK snapshot keeps live relations separate from navigation anchors (`f57e79a`, `2c77942`, `3551b64`). |
 | Generic editing converts media/gallery content into text and discards its attachment metadata. | Inherited media editing, also applicable to newly supported galleries. | Guard unsupported editing in both projected UI capabilities and backend admission, including effective content changed under a stale edit draft (`a79e2f9`, `b20c468`). |
@@ -34,6 +34,11 @@ including gallery pixels/cache, live permission grants, reauthentication, and
 native video controls; all cases exited successfully without leftover descendants.
 The same source passed all **40** macOS terminal scenarios with the same clean
 exit/descendant checks, including the additional native configuration-layer case.
+The stripped, ThinLTO release build also passes three focused native terminal
+scenarios: gallery pixels/viewer/parent reply/offline cache, live read-only room
+permissions, and expired-session reauthentication. It reports
+`ode 0.14.0-alpha.1 (77c8004)` and occupies 53,813,584 bytes. Its SHA-256 is
+`7b162fb4b07ff8600094f405248660425f62a51d03a139f851cecc7f08d6b476`.
 The [platform record](wave4-platform-validation.md) retains source/build identity,
 the earlier 38-case checkpoint, and interrupted attempts separately.
 
