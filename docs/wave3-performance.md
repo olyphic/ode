@@ -115,6 +115,35 @@ retains every sample and explicit disabled-diagnostic markers. This issue needs
 investigation before claiming low long-running idle CPU. The separate steady
 idle scenario independently misses the 0.75% post-activity target.
 
+A follow-up debug-symbol investigation uses application revision `9385355`,
+whose production application/SDK sources match release `cc5c716`, and fixture
+`9580db5`. It retains the full workload, captures synthetic screens around the
+late windows, then takes one bounded one-second symbolic stack sample and keeps
+the owned process alive for fifteen seconds. These intervention/debug samples
+are investigative evidence, not release performance measurements. The text
+variant stays near 5.84% CPU in its final window and 3.82% during continuation;
+the PNG variant reaches 107.59% and remains at 105.87% during continuation.
+The failure is therefore timing-sensitive and can persist beyond navigation.
+
+The hot PNG stack includes both SDK latest-event recomputation through
+`RoomLatestEventsWriteGuard::update_with_event_cache` →
+`EventCacheInner::all_caches_for_room` → `Caches::new`, and the application's
+`retention_worker::run` → `EventCache::release_room_memory` path. This supports
+the concrete source finding that releasing an inactive cache and reopening it
+for latest-event computation can feed synthetic restoration notifications back
+into cleanup/recomputation. The sampled tree is capped at 1,024 rows and reaches
+that cap; it proves these paths execute during the persistent hot interval,
+not their exact whole-process CPU shares. A targeted pre/post regression and
+release remeasurement are required to establish the fix.
+
+Screen differences classify the late 478/394 output bytes: only conversation
+scrollbar glyphs at column 118 change. Room, message text, composer, and Connected
+status stay unchanged. During the PNG's fifteen-second hot continuation there
+are zero output bytes and no screen changes. The hot work therefore does not
+require continuous visible repaint. The [investigation dataset](baselines/2026-11-21-navigation-cpu-investigation.json)
+records per-cycle samples, exact changed cells, and extracted symbolic paths;
+full bounded sanitized probe artifacts remain local under `target`.
+
 ## Reproduction
 
 Build application, application unit executable, and harness before collecting.
@@ -125,6 +154,8 @@ a fresh artifact directory, and `--timeout 600`.
 For the diagnostics-free control, use a one-case inventory naming
 `live_process_repeated_navigation_without_native_diagnostics` on target
 `live_baseline`, platform `linux-macos`.
+For the macOS symbolic investigation, name
+`live_process_repeated_navigation_cpu_investigation` and use the debug application.
 
 The live fixture uses only disposable synthetic accounts and local fixture
 servers. It never accesses the user's credentials. Native diagnostics retain

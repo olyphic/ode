@@ -628,7 +628,7 @@ fn sample_symbols(output: &str) -> Value {
             .join(" ");
         rows.push(format!("{prefix}{count} {}", frame.chars().take(320).collect::<String>()));
     }
-    json!({"available":!rows.is_empty(),"call_graph":rows,"scope":"one-second sample of owned synthetic child; counts/symbols only; addresses and paths removed"})
+    json!({"available":!rows.is_empty(),"row_limit_reached":rows.len()==1024,"row_limit":1024,"frame_character_limit":320,"call_graph":rows,"scope":"one-second sample of owned synthetic child; counts/symbols only; addresses and paths removed"})
 }
 
 fn profile_cpu_probe(
