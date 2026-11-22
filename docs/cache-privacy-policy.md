@@ -340,14 +340,14 @@ claiming Wave 7's budget survived unchanged or selecting a more favorable repeat
 After converter retirement, `303be28` passed 873 workspace and 295 available SDK
 tests, the macOS release checks and the installed-profile reopen. The initial
 macOS recovery-case failure remains recorded alongside the reviewed bounded
-masking wait and passing reruns. The subsequent native macOS SDK Tuwunel retry
-passes in 6.632 seconds with fixture/private-profile cleanup verified. The
-Linux `303be28` app/SDK build and headless check pass; its single normal run then hits
-the fixed 40-minute cap during the store-test SDK rebuild, before any store,
-driver or terminal cases execute. Post-removal Linux40 remains unverified.
-These results and separate production/harness identities are in the same
-baseline record; earlier `92c346f` Linux success is not a substitute for that missing
-runtime validation. A separately authorized 15-minute runtime-only lane is now
-in progress using the built303 app/prebuilt driver without an app/SDK/store
-rebuild; Linux16+1 store tests remain unverified. No additional privacy-format,
+masking wait and passing reruns. The native macOS SDK Tuwunel retry passes in
+6.632 seconds with fixture/private-profile cleanup verified. Linux `303be28` app/SDK
+compilation and headless checking pass; its normal run then reaches the fixed
+40-minute cap during the store-test SDK rebuild, before any tests execute.
+A separate bounded runtime-only lane reuses that same `303be28` binary and prebuilt
+driver, without an app/SDK/store rebuild, and passes all 40 current terminal cases
+in 4 minutes 39.8 seconds with every case exiting cleanly and owned cleanup verified.
+Standalone Linux 16 unit + 1 integration store and optional 36 driver-unit profiles remain unexecuted.
+The baseline keeps the partial normal attempt and successful follow-up separate,
+with `303be28` production and `bcc432c` harness identities. No additional privacy-format,
 production or installed-binary change is part of this evidence finalization.

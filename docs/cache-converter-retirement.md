@@ -110,13 +110,17 @@ release checks. The post-removal native macOS SDK Tuwunel retry passes in
 confirmed. Driver exit, private-profile cleanup and exact fixture absence also
 pass; the earlier failed-before-readiness attempt remains recorded.
 
-The Linux `303be28` app/SDK build and headless check pass, but the normal run hit its
-fixed 40-minute cap during the store-test SDK feature/profile rebuild. No store,
-driver or terminal cases executed. Post-removal Linux40 therefore remains
-unverified, distinct from the earlier `92c346f` 40-case success. Actual app version/hash,
-303 production inputs, bcc432c harness finalization, timeout/cleanup and native
-Tuwunel proofs are recorded in the cache-encryption baseline. A separately
-authorized single 15-minute runtime-only follow-up is in progress using the
-built303 binary and prebuilt driver, without an app/SDK/store rebuild. Linux16+1
-store tests remain unverified. No production or installed-binary change was made. Native Windows ACL/directory
-durability and hosted-CI billing remain limitations.
+The Linux `303be28` app/SDK build and headless check pass. The normal attempt
+then hit its fixed 40-minute cap during the store-test SDK feature/profile
+rebuild; it executed no store, driver or terminal tests and remains recorded
+as partial. A separately authorized single 15-minute runtime-only lane reused
+the built `303be28` app and prebuilt driver without an app/SDK/store rebuild and
+**passed all 40 terminal cases** in 4 minutes 39.8 seconds. Its actual303 version/
+`b0772c7a…` hash matched before and after, every proof exited cleanly, and all
+owned runtime/helper containers and clients were absent/finished at 22:41:22 UTC.
+
+Standalone Linux 16 unit + 1 integration store and optional 36 driver-unit profiles remain unverified.
+The capped normal attempt, complete runtime follow-up, `bcc432c` harness identity
+and successful native Tuwunel retry are separate records in the baseline.
+No production or installed-binary change was made for this evidence closure.
+Native Windows ACL/directory durability and hosted-CI billing remain limitations.
