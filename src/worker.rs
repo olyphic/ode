@@ -916,7 +916,7 @@ async fn project_cached_timeline_generation(
     if let Some(root) = thread_scope {
         for event in &events {
             if let Some(id) = event.event_id() &&
-                id != &root
+                id != root
             {
                 scopes.insert(id.to_owned(), ReceiptThread::Thread(root.clone()));
             }
@@ -1329,7 +1329,7 @@ async fn refresh_rooms(
         }
         for (user, value) in &overrides.dms {
             if let Some(value) = &value.name &&
-                client.get_dm_room(user).is_some_and(|r| r.room_id() == &room_id)
+                client.get_dm_room(user).is_some_and(|r| r.room_id() == room_id)
             {
                 name.clone_from(value);
             }

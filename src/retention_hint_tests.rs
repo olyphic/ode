@@ -229,9 +229,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
     fixture.sync("known", vec![root, reply, edit, reaction], true).await;
     fixture
         .events_when(|events| {
-            events
-                .iter()
-                .any(|event| event.event_id().as_deref() == Some(event_id!("$reaction")))
+            events.iter().any(|event| event.event_id() == Some(event_id!("$reaction")))
         })
         .await;
     fixture
@@ -258,7 +256,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
         assert_identity_only(
             known
                 .iter()
-                .find(|event| event.event_id().as_deref().is_some_and(|event| event.as_str() == id))
+                .find(|event| event.event_id().is_some_and(|event| event.as_str() == id))
                 .unwrap(),
             kind,
         );
@@ -278,9 +276,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
         .await;
     fixture
         .events_when(|events| {
-            events
-                .iter()
-                .any(|event| event.event_id().as_deref() == Some(event_id!("$after")))
+            events.iter().any(|event| event.event_id() == Some(event_id!("$after")))
         })
         .await;
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -302,7 +298,7 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
         assert_identity_only(
             reopened
                 .iter()
-                .find(|event| event.event_id().as_deref().is_some_and(|event| event.as_str() == id))
+                .find(|event| event.event_id().is_some_and(|event| event.as_str() == id))
                 .unwrap(),
             kind,
         );
@@ -360,7 +356,7 @@ async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_position
         .events_when(|events| {
             events
                 .iter()
-                .any(|event| event.event_id().as_deref() == Some(event_id!("$sync-edit")))
+                .any(|event| event.event_id() == Some(event_id!("$sync-edit")))
         })
         .await;
     assert!(sync_events.iter().all(|event| retained_relation(event).is_none()));

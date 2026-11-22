@@ -279,7 +279,7 @@ async fn focused_thread_history(client: &Client, room: &Room) -> Result<()> {
     let events = cache.events().await?;
     let loaded_root = events
         .iter()
-        .find(|event| event.event_id().as_deref() == Some(root.as_ref()))
+        .find(|event| event.event_id() == Some(root.as_ref()))
         .context("redacted thread root was omitted")?;
     let loaded: Value = serde_json::from_str(loaded_root.raw().json().get())?;
     ensure!(loaded["content"].get("body").is_none(), "redacted root body reappeared in cache");

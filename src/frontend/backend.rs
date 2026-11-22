@@ -929,7 +929,7 @@ async fn older_history_view(
                     .rev()
                     .take(visible_limit)
                     .filter_map(|message| message.event.event_id())
-                    .last()
+                    .next_back()
             })
         })
         .map(ToOwned::to_owned);
