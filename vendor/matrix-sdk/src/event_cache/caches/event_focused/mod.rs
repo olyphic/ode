@@ -63,12 +63,12 @@ mod local;
 
 use crate::{
     Room,
-    paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
+    paginators::{PaginationResult, Paginator, StartFromResult},
     room::{MessagesOptions, WeakRoom},
 };
 
 #[cfg(not(feature = "ode-memory-retention"))]
-use crate::room::{IncludeRelations, RelationsOptions};
+use crate::{paginators::thread::PaginableThread, room::{IncludeRelations, RelationsOptions}};
 
 /// Options for controlling the behaviour of an `EventFocusedCache` when the
 /// focused event may be part of a thread, or a thread's root.
