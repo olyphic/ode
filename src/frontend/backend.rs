@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::encryption::verification::{Verification, VerificationRequestState};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
@@ -18,7 +18,7 @@ use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk_crypto::{SasState, format_emojis};
 use opentui::app::{AppProxy, ProxyError};
-use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::sync::{Mutex, Notify, Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::model::*;
@@ -47,6 +47,9 @@ const UPLOAD_CAPACITY: usize = 4;
 #[cfg(test)]
 #[path = "command_limits_tests.rs"]
 mod command_limits_tests;
+#[cfg(test)]
+#[path = "projection_tests.rs"]
+mod projection_tests;
 // A blocking read keeps this permit even if its async caller is cancelled. This prevents a new
 // account/backend from starting another preparation while a cancelled read is still finishing.
 static UPLOAD_PREPARATION: Semaphore = Semaphore::const_new(1);
@@ -61,6 +64,8 @@ pub struct Backend {
     tasks: Vec<JoinHandle<()>>,
     command: Option<JoinHandle<()>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(test)]
+    projection_builds: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Backend {
@@ -98,10 +103,93 @@ struct Selection {
     limit: usize,
 }
 
+async fn wait_until(deadline: Option<tokio::time::Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn typing_deadline(store: &ProgramStore, view: Option<&ViewKey>) -> Option<tokio::time::Instant> {
+    if !store.application.settings.tunables.typing_notice_display {
+        return None;
+    }
+    let room: &RoomId = view?.room.as_str().try_into().ok()?;
+    let (received, users) = store.application.rooms.get(room)?.users_typing.as_ref()?;
+    let deadline = *received + Duration::from_secs(8);
+    (deadline > Instant::now() &&
+        users.iter().any(|user| user != &store.application.settings.user_id))
+    .then(|| tokio::time::Instant::from_std(deadline))
+}
+
+#[derive(Default)]
+struct ProjectionCache {
+    rooms: HashMap<OwnedRoomId, CachedRoom>,
+    member_room: Option<OwnedRoomId>,
+    member_source: Vec<crate::base::MemberSummary>,
+    members: Vec<String>,
+    suggestions: Vec<MemberItem>,
+}
+
+struct CachedRoom {
+    updates: futures::stream::BoxStream<'static, ()>,
+    domain_name: Option<String>,
+    item: RoomItem,
+}
+
+impl ProjectionCache {
+    fn members(
+        &mut self,
+        room: &RoomId,
+        info: &crate::base::RoomInfo,
+    ) -> (Vec<String>, Vec<MemberItem>) {
+        let unchanged = self.member_room.as_deref() == Some(room) &&
+            self.member_source.len() == info.memberships.len() &&
+            self.member_source.iter().all(|old| {
+                info.memberships.get(&old.user_id).is_some_and(|member| {
+                    old.display_name == member.display_name &&
+                        old.avatar_url == member.avatar_url &&
+                        old.membership == member.membership
+                })
+            });
+        if !unchanged {
+            self.member_room = Some(room.to_owned());
+            self.member_source = info.memberships.values().cloned().collect();
+            self.members = self
+                .member_source
+                .iter()
+                .filter(|member| member.membership == MembershipState::Join)
+                .map(|member| format!("{}  {}", member.name(), member.user_id))
+                .collect();
+            self.members.sort_by_cached_key(|member| member.to_lowercase());
+            self.suggestions = self
+                .member_source
+                .iter()
+                .filter(|member| member.membership == MembershipState::Join)
+                .map(|member| {
+                    MemberItem {
+                        user_id: member.user_id.to_string(),
+                        display_name: member.name().to_owned(),
+                        avatar_url: member.avatar_url.as_ref().map(ToString::to_string),
+                    }
+                })
+                .collect();
+            self.suggestions.sort_by_cached_key(|member| {
+                (member.display_name.to_lowercase(), member.user_id.clone())
+            });
+        }
+        (self.members.clone(), self.suggestions.clone())
+    }
+}
+
 pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: AppProxy) -> Backend {
     let (tx, mut rx) = super::command_queue::channel();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
+    let selection_changed = Arc::new(Notify::new());
+    #[cfg(test)]
+    let projection_builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let connection_task = tokio::spawn({
         let store = store.clone();
         let proxy = proxy.clone();
@@ -116,39 +204,72 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
     let snapshot_task = tokio::spawn({
         let store = store.clone();
         let selection = selection.clone();
+        let selection_changed = selection_changed.clone();
         let proxy = proxy.clone();
+        #[cfg(test)]
+        let projection_builds = projection_builds.clone();
         async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(300));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut changes = store.subscribe();
             let mut previous = None;
+            let mut pending = None;
+            let mut rebuild = true;
+            let mut typing_expiry = None;
+            let mut cache = ProjectionCache::default();
             loop {
-                interval.tick().await;
-                let (view, limit) = {
-                    let selection = selection.lock().await;
-                    (selection.view.clone(), selection.limit)
-                };
-                let (snapshot, error, bell) = {
-                    let mut locked = store.lock().await;
-                    let error = locked.application.draw_error.take();
-                    let bell = std::mem::take(&mut locked.application.ring_bell);
-                    (snapshot(&locked, view, limit), error, bell)
-                };
-                if bell {
-                    let _ = proxy.post(|cx| {
-                        let _ = cx.session().write(b"\x07");
-                    });
-                }
-                if let Some(error) = error &&
-                    !deliver(&proxy, BackendEvent::Notice(error)).await
-                {
-                    return;
-                }
-                if previous.as_ref() != Some(&snapshot) {
-                    match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
-                        Ok(()) => previous = Some(snapshot),
-                        Err(ProxyError::Closed) => return,
-                        Err(ProxyError::Full) => {},
+                if rebuild {
+                    // Consume the invalidation before reading: any writer committed during or
+                    // after this read remains observable on the next wait.
+                    changes.borrow_and_update();
+                    let (view, limit) = {
+                        let selection = selection.lock().await;
+                        (selection.view.clone(), selection.limit)
+                    };
+                    let (snapshot, error, bell) = {
+                        let mut locked = store.lock_quiet().await;
+                        let error = locked.application.draw_error.take();
+                        let bell = std::mem::take(&mut locked.application.ring_bell);
+                        typing_expiry = typing_deadline(&locked, view.as_ref());
+                        #[cfg(test)]
+                        projection_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        (snapshot_cached(&locked, view, limit, &mut cache), error, bell)
+                    };
+                    if bell {
+                        let _ = proxy.post(|cx| {
+                            let _ = cx.session().write(b"\x07");
+                        });
                     }
+                    if let Some(error) = error &&
+                        !deliver(&proxy, BackendEvent::Notice(error)).await
+                    {
+                        return;
+                    }
+                    pending = Some(snapshot);
+                }
+                let mut retry = None;
+                if let Some(snapshot) = &pending {
+                    if previous.as_ref() == Some(snapshot) {
+                        pending = None;
+                    } else {
+                        match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
+                            Ok(()) => previous = pending.take(),
+                            Err(ProxyError::Closed) => return,
+                            // Retry the already-built value, rather than reconstructing the
+                            // room while the UI mailbox is full.
+                            Err(ProxyError::Full) => {
+                                retry =
+                                    Some(tokio::time::Instant::now() + Duration::from_millis(20))
+                            },
+                        }
+                    }
+                }
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() { return; }
+                        rebuild = true;
+                    },
+                    _ = selection_changed.notified() => rebuild = true,
+                    _ = wait_until(typing_expiry) => rebuild = true,
+                    _ = wait_until(retry) => rebuild = false,
                 }
             }
         }
@@ -371,6 +492,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             selection.view = Some(view.clone());
                             selection.limit = PAGE_SIZE;
                             drop(selection);
+                            selection_changed.notify_one();
                             Some(request_history(&store, &view, true).await)
                         },
                         Intent::LoadMore(view) => {
@@ -379,6 +501,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                                 selection.limit = selection.limit.saturating_add(PAGE_SIZE);
                             }
                             drop(selection);
+                            selection_changed.notify_one();
                             Some(request_history(&store, &view, false).await)
                         },
                         Intent::Focus(focused) => {
@@ -496,6 +619,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
         tasks: vec![snapshot_task, connection_task],
         command: Some(command_task),
         shutdown: Some(shutdown_tx),
+        #[cfg(test)]
+        projection_builds,
     }
 }
 
@@ -784,7 +909,17 @@ async fn request_history(
     Ok(())
 }
 
+#[cfg(test)]
 fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapshot {
+    snapshot_cached(store, view, limit, &mut ProjectionCache::default())
+}
+
+fn snapshot_cached(
+    store: &ProgramStore,
+    view: Option<ViewKey>,
+    limit: usize,
+    cache: &mut ProjectionCache,
+) -> Snapshot {
     let app = &store.application;
     let dms: HashSet<_> = app.sync_info.dms().collect();
     let mut rooms: Vec<_> = app
@@ -803,33 +938,53 @@ fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapsh
             } else {
                 RoomKind::Room
             };
-            RoomItem {
-                id: room.room_id().to_string(),
-                name: app
-                    .rooms
-                    .get(room.room_id())
-                    .and_then(|info| info.name.clone())
-                    .or_else(|| room.cached_display_name().map(|name| name.to_string()))
-                    .unwrap_or_else(|| room.room_id().to_string()),
-                kind,
-                avatar_url: if kind == RoomKind::Space {
-                    room.avatar_url().map(|uri| uri.to_string())
-                } else {
-                    None
-                },
-                unread: room.num_unread_messages(),
-                topic: room.topic().unwrap_or_default(),
-                members: room.joined_members_count(),
-                favorite: app
-                    .rooms
-                    .get(room.room_id())
-                    .and_then(|info| info.tags.as_ref())
-                    .is_some_and(|tags| tags.contains_key(&TagName::Favorite)),
-                space_children: Vec::new(),
+            let entry = cache.rooms.entry(room.room_id().to_owned()).or_insert_with(|| {
+                CachedRoom {
+                    updates: Box::pin(room.subscribe_info().map(|_| ())),
+                    domain_name: None,
+                    item: RoomItem::default(),
+                }
+            });
+            let mut changed = entry.item.id.is_empty();
+            while let Some(Some(())) = entry.updates.next().now_or_never() {
+                changed = true;
             }
+            let domain_name = app.rooms.get(room.room_id()).and_then(|info| info.name.as_deref());
+            let favorite = app
+                .rooms
+                .get(room.room_id())
+                .and_then(|info| info.tags.as_ref())
+                .is_some_and(|tags| tags.contains_key(&TagName::Favorite));
+            if changed ||
+                entry.domain_name.as_deref() != domain_name ||
+                entry.item.kind != kind ||
+                entry.item.favorite != favorite
+            {
+                entry.domain_name = domain_name.map(ToOwned::to_owned);
+                entry.item = RoomItem {
+                    id: room.room_id().to_string(),
+                    name: domain_name
+                        .map(ToOwned::to_owned)
+                        .or_else(|| room.cached_display_name().map(|name| name.to_string()))
+                        .unwrap_or_else(|| room.room_id().to_string()),
+                    kind,
+                    avatar_url: if kind == RoomKind::Space {
+                        room.avatar_url().map(|uri| uri.to_string())
+                    } else {
+                        None
+                    },
+                    unread: room.num_unread_messages(),
+                    topic: room.topic().unwrap_or_default(),
+                    members: room.joined_members_count(),
+                    favorite,
+                    space_children: Vec::new(),
+                };
+            }
+            entry.item.clone()
         })
         .collect();
     let visible: HashSet<_> = rooms.iter().map(|room| room.id.clone()).collect();
+    cache.rooms.retain(|id, _| visible.contains(id.as_str()));
     for room in &mut rooms {
         if let Some(space) = <&RoomId>::try_from(room.id.as_str())
             .ok()
@@ -838,11 +993,8 @@ fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapsh
             room.space_children = space_children(space, &visible);
         }
     }
-    rooms.sort_by(|a, b| {
-        room_order(a.kind)
-            .cmp(&room_order(b.kind))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
+    rooms.sort_by_cached_key(|room| {
+        (room_order(room.kind), room.name.to_lowercase(), room.id.clone())
     });
     let mut snapshot = Snapshot { rooms, view: view.clone(), ..Default::default() };
     snapshot.verifications = app.verifications.values().map(verification_item).collect();
@@ -872,31 +1024,7 @@ fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapsh
     if app.settings.tunables.read_receipt_display {
         project_read_receipts(&mut snapshot.messages, info, thread, &app.settings.user_id);
     }
-    snapshot.members = info
-        .memberships
-        .values()
-        .filter(|member| member.membership == MembershipState::Join)
-        .map(|member| format!("{}  {}", member.name(), member.user_id))
-        .collect();
-    snapshot.members.sort_by_key(|member| member.to_lowercase());
-    snapshot.member_suggestions = info
-        .memberships
-        .values()
-        .filter(|member| member.membership == MembershipState::Join)
-        .map(|member| {
-            MemberItem {
-                user_id: member.user_id.to_string(),
-                display_name: member.name().to_owned(),
-                avatar_url: member.avatar_url.as_ref().map(ToString::to_string),
-            }
-        })
-        .collect();
-    snapshot.member_suggestions.sort_by(|a, b| {
-        a.display_name
-            .to_lowercase()
-            .cmp(&b.display_name.to_lowercase())
-            .then_with(|| a.user_id.cmp(&b.user_id))
-    });
+    (snapshot.members, snapshot.member_suggestions) = cache.members(id, info);
     if let Some((received, users)) = &info.users_typing &&
         app.settings.tunables.typing_notice_display &&
         received.elapsed() < Duration::from_secs(8)

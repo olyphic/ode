@@ -596,6 +596,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_reader_views_retain_one_table_and_materialize_only_the_requested_message() {
+        let readers: Arc<[RankedReader]> = (0..100)
+            .map(|index| {
+                RankedReader {
+                    rank: index,
+                    member: MemberItem {
+                        user_id: format!("@reader{index:03}:example.org"),
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect();
+        let messages: Vec<_> = (0..200)
+            .map(|index| ReadBy::shared(readers.clone(), index, 100usize.saturating_sub(index)))
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.storage_id() == messages[0].storage_id())
+        );
+        assert_eq!(messages[0].storage_len(), 100);
+        assert_eq!(messages[50].len(), 50);
+        assert_eq!(messages[50].iter().next().unwrap().user_id, "@reader050:example.org");
+        assert!(messages[100].is_empty());
+    }
+
+    #[test]
+    fn snapshot_and_message_comparison_detect_reader_only_changes_without_markers() {
+        let build = |name: &str| {
+            Snapshot {
+                messages: (0..200)
+                    .map(|_| {
+                        MessageItem {
+                            read_by: vec![MemberItem {
+                                user_id: "@reader:example.org".into(),
+                                display_name: name.into(),
+                                ..Default::default()
+                            }]
+                            .into(),
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        };
+        let original = build("Old name");
+        assert_eq!(original, build("Old name"));
+        let changed = build("New name");
+        assert_ne!(original, changed);
+        assert!(!messages_equal(&original.messages, &changed.messages));
+        assert_ne!(original.messages[0], changed.messages[0]);
+    }
+
+    #[test]
     fn recovery_material_is_redacted_from_intent_diagnostics() {
         let intent = Intent::Recover(RecoveryKey::new("fixture-recovery-secret".into()));
         let debug = format!("{intent:?}");
