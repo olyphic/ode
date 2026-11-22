@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–6 complete; Waves 7–8 remain proposed.** This sequence addresses the
+Status: **Waves 5–6 complete; Wave 7 started; Wave 8 remains proposed.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -993,6 +993,10 @@ Wave 6 closes here. Wave 7 has not begun.
 
 ### Wave 7 Measured idle-cost tuning
 
+Status: started on 2026-11-22 from `8dd6772`. The initial measured release is
+`ode 0.14.0-alpha.1 (5476121)`, SHA-256
+`a7ec0514d8393cd4bab9ff7026205ff11f0e15e57c9c3c90ea63d8ddb147757e`.
+
 Run after lifecycle work settles. Rebaseline the current release on a quiet host
 with the existing small/large and text/image scenarios. The 0.865% post-activity
 sample belongs to Wave 3; it is not a measurement of the current implementation.
@@ -1006,6 +1010,46 @@ Exit: a reproducible profile with exact source/binary identities and no concurre
 builds. Meet the existing 0.75% idle CPU target, or record the remaining dominant
 cost and an explicit decision to stop tuning. If the new baseline already meets
 the target, this wave closes with measurement evidence alone.
+
+#### Wave 7 measurement contract
+
+Entry review preserves the old ten-room live fixture for historical comparison,
+including its 250 ms server sync delay and twelve-response warmup. The initial
+release run passes startup/navigation/history/reconnect and observes 0.763% and
+0.795% of one core in its thirty-second before/after windows, with 39 successful
+sync responses and zero terminal output in each. These near-budget samples do
+not establish a clean 0.75% pass; macOS CPU-clock centisecond precision alone is
+about 0.033 percentage points over thirty seconds.
+
+Four additive opt-in cases cover 10/100 rooms × text/PNG, 200 initial events and
+ten member entries per room. The larger live account has 20,000 total initial
+events and 1,000 membership entries across ten shared users. It is distinct from
+the existing model benchmark's 500 rooms and 20,000 active-room events. Only ten
+rooms are visited; no historical messages are requested by the new steady cases.
+The old history/navigation workload remains a separate comparison.
+
+Both before/after phases settle for thirty seconds plus twelve additional sync
+replies, recording actual warmup time and response counts. Each phase then takes
+three sequential thirty-second windows in the same process. These are repeated
+windows, not independent process replicas. All settled windows must satisfy the
+target to claim a clean pass; report every window and aggregate CPU-time/wall-time
+as secondary context. Borderline results require confirmation or an explicit
+recorded miss, rather than selecting only favorable medians.
+
+Measure only the owned synthetic application's CPU/RSS, using
+`100 × CPU seconds / elapsed wall seconds`. Validate finite/monotonic counters,
+actual sync progress, room-marker paint, authenticated PNG downloads/paint, and
+clean process/descendant cleanup. Zero terminal bytes do not establish zero
+backend work. Four-second historical navigation checkpoints are diagnostic only.
+
+Freeze application and harness identities/hashes before collection; compile all
+tools first and run cases serially without other builds or stress jobs. Record
+ordinary host background load, including Docker VM activity, rather than stopping
+unrelated services. Native memory/stack probes stay outside baseline windows;
+debug probe CPU is not release performance. A one-second stack sample establishes
+path presence, not precise CPU attribution or absence of five/fifteen-second work.
+No production change precedes evidence identifying its relevant cost and an
+independent review of the behavioral invariants it must preserve.
 
 ### Wave 8 Cache privacy policy and conditional implementation
 
