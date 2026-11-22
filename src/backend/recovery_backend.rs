@@ -5,12 +5,11 @@ use std::time::Duration;
 use futures::StreamExt;
 use matrix_sdk::Client;
 use matrix_sdk::encryption::recovery::RecoveryState;
-use opentui::app::AppProxy;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::backend::deliver;
 use super::model::{BackendEvent, RecoveryKey, RecoveryStatus};
+use super::publish::{Publisher, deliver};
 
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -49,7 +48,7 @@ impl Drop for Service {
 }
 
 impl Service {
-    pub(super) fn start(client: Client, proxy: AppProxy) -> Self {
+    pub(super) fn start(client: Client, proxy: Publisher) -> Self {
         let (tx, mut rx) = mpsc::channel(4);
         let task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(15));

@@ -553,7 +553,7 @@ mod tests {
                 _ => {},
             }
         });
-        let mut service = super::super::video::Service::start(client, app.proxy());
+        let mut service = super::super::video::Service::start(client, app.proxy().into());
         service
             .request_poster("!room:example.org".into(), "$legacy".into(), video, false)
             .unwrap();

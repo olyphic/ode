@@ -14,13 +14,12 @@ use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
-use opentui::app::AppProxy;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::backend::deliver;
 use super::media::ImageAttachment;
 use super::model::BackendEvent;
+use super::publish::{Publisher, deliver};
 use crate::message::MessageEvent;
 
 pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
@@ -389,7 +388,7 @@ impl Drop for Service {
     }
 }
 impl Service {
-    pub fn start(client: Client, proxy: AppProxy) -> Self {
+    pub fn start(client: Client, proxy: Publisher) -> Self {
         let (tx, mut rx) = mpsc::channel::<Command>(MAX_PENDING);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -562,7 +561,7 @@ impl Service {
     }
 }
 async fn publish_poster(
-    proxy: &AppProxy,
+    proxy: &Publisher,
     request: Request,
     result: super::video_poster::Poster,
 ) -> bool {
@@ -574,7 +573,7 @@ async fn publish_poster(
     })
     .await
 }
-async fn publish(proxy: &AppProxy, request: Request, result: Loaded) -> bool {
+async fn publish(proxy: &Publisher, request: Request, result: Loaded) -> bool {
     deliver(proxy, BackendEvent::VideoLoaded {
         room: request.room,
         event: request.event,
@@ -812,7 +811,7 @@ mod tests {
                 seen.lock().unwrap().push(result.clone());
             }
         });
-        let mut service = Service::start(client, app.proxy());
+        let mut service = Service::start(client, app.proxy().into());
         for total in 1..=2 {
             service
                 .request("!room:example.org".into(), "$fixture".into(), descriptor())
@@ -918,7 +917,7 @@ mod tests {
             .await
             .unwrap();
         let app = opentui::testing::TestApp::new(20, 3);
-        let mut service = Service::start(client, app.proxy());
+        let mut service = Service::start(client, app.proxy().into());
         service
             .request("!room:example.org".into(), "$cancel".into(), descriptor())
             .unwrap();
