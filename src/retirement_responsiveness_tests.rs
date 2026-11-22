@@ -30,6 +30,7 @@ enum Mode {
     RefreshThenRetry,
     Media,
     MediaRefresh,
+    Logout,
 }
 
 fn unlock(context: SecretContext) -> Result<Arc<crate::secrets::UnlockedAccount>, SecretError> {
@@ -49,6 +50,8 @@ struct Fixture {
     release_refresh: Arc<Semaphore>,
     retry_seen: Arc<Semaphore>,
     release_retry: Arc<Semaphore>,
+    logout_seen: Arc<Semaphore>,
+    release_logout: Arc<Semaphore>,
     sync_requests: Arc<AtomicUsize>,
     refresh_requests: Arc<AtomicUsize>,
     _server: TestTask,
@@ -71,6 +74,8 @@ impl Fixture {
         let release_refresh = Arc::new(Semaphore::new(0));
         let retry_seen = Arc::new(Semaphore::new(0));
         let release_retry = Arc::new(Semaphore::new(0));
+        let logout_seen = Arc::new(Semaphore::new(0));
+        let release_logout = Arc::new(Semaphore::new(0));
         let refresh_requests = Arc::new(AtomicUsize::new(0));
         let seen = request_seen.clone();
         let release = release_request.clone();
@@ -80,6 +85,8 @@ impl Fixture {
         let refresh_release = release_refresh.clone();
         let retried = retry_seen.clone();
         let retry_release = release_retry.clone();
+        let logged_out = logout_seen.clone();
+        let logout_release = release_logout.clone();
         let refresh_count = refresh_requests.clone();
         let member = json!({"type":"m.room.member","state_key":USER,"event_id":"$member",
             "sender":USER,"origin_server_ts":2,"content":{"membership":"join"}});
@@ -113,6 +120,8 @@ impl Fixture {
                         let refresh_release = refresh_release.clone();
                         let retried = retried.clone();
                         let retry_release = retry_release.clone();
+                        let logged_out = logged_out.clone();
+                        let logout_release = logout_release.clone();
                         let refresh_count = refresh_count.clone();
                         let member = member.clone();
                         let initial = initial.clone();
@@ -131,11 +140,15 @@ impl Fixture {
                             let media = first.contains("/_matrix/client/v1/media/");
                             let refresh = first.starts_with("POST /_matrix/client/v3/refresh ");
                             let first_sync = sync && count.fetch_add(1, Ordering::SeqCst) == 0;
-                            let held_sync = sync && !first_sync && matches!(mode, Mode::Sync | Mode::LateUnauthorized);
+                            let held_sync = sync && !first_sync && matches!(mode, Mode::Sync | Mode::LateUnauthorized | Mode::Logout);
                             let held_media = media && mode == Mode::Media;
                             let needs_refresh = (sync && !first_sync && mode == Mode::RefreshThenRetry)
                                 || (media && mode == Mode::MediaRefresh);
-                            let (status, body) = if refresh {
+                            let (status, body) = if first.starts_with("POST /_matrix/client/v3/logout ") {
+                                logged_out.add_permits(1);
+                                logout_release.acquire().await.unwrap().forget();
+                                ("200 OK",json!({}))
+                            } else if refresh {
                                 refresh_count.fetch_add(1, Ordering::SeqCst);
                                 refreshed.add_permits(1);
                                 refresh_release.acquire().await.unwrap().forget();
@@ -232,6 +245,8 @@ impl Fixture {
             release_refresh,
             retry_seen,
             release_retry,
+            logout_seen,
+            release_logout,
             sync_requests,
             refresh_requests,
             _server: server,
@@ -499,7 +514,7 @@ async fn cancellation_after_sync_response_acceptance_does_not_abort_processing_o
     use matrix_sdk::config::SyncSettings;
     use matrix_sdk::ruma::events::room::message::OriginalSyncRoomMessageEvent;
 
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
     let entered = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));
     let completed = Arc::new(AtomicBool::new(false));
@@ -548,4 +563,50 @@ async fn cancellation_after_sync_response_acceptance_does_not_abort_processing_o
     assert!(completed.load(Ordering::SeqCst));
     assert_eq!(fixture.client.sync_token().await.as_deref(), Some("initial"));
     assert!(fixture.client.get_room(room_id!("!retirement:example.org")).is_some());
+    fixture.client.encryption().wait_for_e2ee_initialization_tasks().await;
+    fixture.client.close_refresh_admission().await;
+    let settings = fixture.settings.take().unwrap();
+    settings.persistence.as_ref().unwrap().checkpoint(&fixture.client).unwrap();
+    drop(settings);
+    fixture.drain_promptly("accepted_sync_processing").await;
+    assert_eq!(fixture.saved_access_token(), "retirement-before");
+}
+
+#[tokio::test]
+async fn dropping_guard_stops_sync_while_inline_logout_keeps_its_issued_write_and_profile_lease() {
+    let mut fixture = Fixture::with_mode(Mode::Logout).await;
+    let (store, worker) = fixture.start().await;
+    let requester = store.lock().await.application.worker.clone();
+    let mut status = requester.connection_status.clone();
+    assert_ne!(*status.borrow(), super::SyncConnectionState::Disconnected);
+    let logout = tokio::task::spawn_blocking(move || requester.logout(USER.into()));
+    wait(&fixture.logout_seen).await;
+    drop(worker);
+    drop(store);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while *status.borrow_and_update() != super::SyncConnectionState::Disconnected {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("guard drop must stop sync even while the worker command loop awaits logout");
+    assert!(matches!(unlock(fixture.context.clone()), Err(SecretError::AccountBusy)));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), fixture.supervisor.drain())
+            .await
+            .is_err(),
+        "the admitted logout POST and its credential owner must survive guard drop"
+    );
+    assert_eq!(fixture.release_request.available_permits(), 0);
+    fixture.release_logout.add_permits(1);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), logout)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok()
+    );
+    fixture.drain_promptly("released_inline_logout").await;
+    let _reopened = unlock(fixture.context.clone()).unwrap();
+    assert!(!fixture.path.exists(), "successful logout must durably remove local credentials");
 }
