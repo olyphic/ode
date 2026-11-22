@@ -88,7 +88,7 @@ jobs:
       run: cargo test --workspace --locked
     - name: Check build without desktop integrations
       run: cargo check --locked --no-default-features --features bundled
-    - name: Test encrypted stores and preserving cache conversion
+    - name: Test encrypted stores and cache initialization
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target
       # Published crate archives omit the two upstream test-vector database directories.

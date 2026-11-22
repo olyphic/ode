@@ -1,4 +1,4 @@
-//! Account-owned encrypted Matrix stores with a crash-safe, lossless cache cutover.
+//! Account-owned encrypted Matrix stores with crash-safe generation initialization.
 mod caches;
 use std::path::PathBuf;
 
@@ -55,7 +55,7 @@ async fn open_inner(
 ) -> Result<StoreConfig, String> {
     let settings = settings.clone();
     let key = zeroize::Zeroizing::new(*key);
-    // One owned job spans crypto initialization, conversion and all SDK constructors.
+    // One owned job spans crypto initialization, cache preparation and all SDK constructors.
     // Abandoning the awaiter cannot release its profile lock while an issued writer continues.
     tokio::task::spawn_blocking(move || {
         let _owner = owner;
@@ -356,8 +356,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_store_encryption_preserves_legacy_media_during_cutover() {
-        use matrix_sdk::media::store::{IgnoreMediaRetentionPolicy, MediaStore};
+    async fn all_store_encryption_preserves_media_across_client_restart() {
+        use matrix_sdk::media::store::IgnoreMediaRetentionPolicy;
         use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
         let directory = tempfile::tempdir().unwrap();
         let settings = StorePaths {
@@ -371,8 +371,17 @@ mod tests {
             ),
             format: MediaFormat::File,
         };
-        let cache = SqliteMediaStore::open(&settings.sqlite_cache_dir, None).await.unwrap();
-        cache
+        let initial = matrix_sdk::Client::builder()
+            .homeserver_url("http://localhost:1")
+            .store_config(open(&settings, &[19; 32]).await.unwrap())
+            .build()
+            .await
+            .unwrap();
+        initial
+            .media_store()
+            .lock()
+            .await
+            .unwrap()
             .add_media_content(
                 &request,
                 b"existing normalized cache".to_vec(),
@@ -380,8 +389,8 @@ mod tests {
             )
             .await
             .unwrap();
-        cache.close().await.unwrap();
-        drop(cache);
+        initial.media_store().close().await.unwrap();
+        drop(initial);
         let config = open(&settings, &[19; 32]).await.unwrap();
         let client = matrix_sdk::Client::builder()
             .homeserver_url("http://localhost:1")

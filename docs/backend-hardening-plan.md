@@ -658,7 +658,8 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–7 and Wave 8A complete; 8B selected and undergoing validation.** This sequence addresses the
+Status: **Waves 5–8 implemented; personal cache cutover verified, converter retirement
+undergoing final replacement-build validation.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -1226,7 +1227,7 @@ there is no reset or credential/crypto import. After every retained profile is
 converted and verified, immediately retire the one-time converter under the
 [explicit removal plan](cache-converter-retirement.md).
 
-#### Wave 8B implementation and validation in progress
+#### Wave 8B implementation, validation and converter retirement
 
 The selected implementation derives separate raw state/event/media keys from
 the existing account SDK key. A pinned-schema converter writes fresh encrypted
@@ -1257,12 +1258,57 @@ early crypto/copy cancellation ownership, generated-column/FK checks, typed
 media metadata validation and absolute-path-bound manifests. Targeted regressions
 and re-review cover these; final platform/runtime/performance evidence follows.
 
-Current local evidence: 866 workspace tests pass (67 opt-in ignores), strict
-Clippy, bundled headless/debug builds and SDK patch reproduction pass. The full
-pinned SDK suite passes 291 tests, with two preexisting ignores and exactly two
-explicit exclusions for test-vector databases absent from the published crate.
-Real Tuwunel, full terminal workflows, release and quiet startup/media/idle
-measurements remain required before personal cutover or declaring 8B complete.
+Before converter retirement: 866 workspace tests pass (67 opt-in ignores), strict
+Clippy, bundled headless/debug builds and SDK patch reproduction pass. The
+available pinned SDK suite passes 291 tests, with two preexisting ignores.
+Exactly two tests are explicitly excluded because their test-vector databases
+are absent from the published crate: `test_open_test_vector_store` and
+`test_open_test_vector_encrypted_store`. This is not a claim that the absent
+fixtures passed.
+Real Tuwunel integration also passes. On macOS, the initial terminal run passed
+37 of 41 cases; four native-video workflows reached working playback but failed
+a harness assertion that still searched the former flat temp-file layout. The
+reviewed observer update at `92c346f` passed six helper unit tests and all seven
+video/upload retests. Production code is unchanged from `8590662`.
+
+The release at `92c346f` (54,494,000 bytes, SHA-256
+`e81a045ef916d11b3b30462cc9a21701fd4b135242b46b3daf09c1bc2857a3fc`)
+passes five focused account/permissions/gallery/receipt cases plus seven
+video/upload cases. The user installed it, converted their sole retained profile
+and confirmed rooms, history and media after a second restart. Metadata-only
+inspection found the authenticated generation's commit file, both encrypted
+roots, no preparation marker and no flat legacy databases. No automated test
+used that personal profile, credentials or message contents.
+
+The first Linux attempt was interrupted during compilation/control issues; the
+single warm retry completed all 40 terminal cases with exit zero and no surviving
+descendants, plus 18 store unit tests, one integration test, headless build and
+36 process-driver tests. The actual executable stamp/hash was verified. Only
+documentation changed during that run; executable inputs remained frozen. Owned
+containers were confirmed absent before performance collection. This successful
+run does not establish a fix for Docker-control transience or hosted CI billing.
+
+The [full evidence](baselines/2026-11-22-cache-encryption.json) preserves the
+128 MiB optimized cache measurements and all six 100-room idle windows. Encrypted
+reopen/authentication took about 245 ms and all media reads 222–237 ms, versus
+61 ms plaintext reads; one-time conversion took 2.15 seconds and about twice
+logical disk space. The new idle mean was 0.773% of one core versus prior0.684%;
+five windows exceeded the former0.75% target. The workload passed, the CPU budget
+**did not**. These SDK timings are not full application/vault-unlock startup
+measurements; single-process sequential windows and counter resolution constrain
+attribution. No more favorable repeat replaces the observed run.
+
+With the personal gate satisfied, the converter is removed from source:
+plaintext row import, fingerprinting, legacy-manifest fields, cleanup and retry
+branches are gone. Fresh encrypted initialization, format/key/account validation,
+missing-vault safeguards, owned staging and cross-build lock identity remain.
+The root and SDK removals passed independent review; the focused production
+store suite passes 16 unit tests plus one integration test. After removal, 873
+workspace tests pass (65 opt-in ignores), strict Clippy/format and vendor patch
+reproduction pass, and 295 available SDK tests pass with the same two explicit
+missing-fixture exclusions. Platform/runtime and replacement-release verification
+are in progress.
+
 Windows native ACL and directory-durability validation remain unverified;
 Unix directory fsync and writable file sync are implemented. Record encryption
 still leaves the documented metadata/export/temp/memory boundaries.

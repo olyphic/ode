@@ -1,13 +1,15 @@
 # Cache privacy: Wave 8A decision record
 
-Status: **8A complete; all three stores selected, 8B implementation under validation.**
+Status: **8A/8B implemented and personal cutover verified; converter retirement
+is undergoing final replacement-build validation.**
 The audit itself changed no storage formats, cache contents, account behavior or
 installed binary. The user authorized the recommended data-preserving policy and
 requested removal of the temporary converter immediately after their retained
 profiles are verified; see [the retirement plan](cache-converter-retirement.md). Reviewed starting source: `0551116305c302bd803880b5240f3d34a27dbfe9`.
-This record uses the pinned local Matrix SDK 0.19.1 sources. It does not inspect
-personal accounts, credentials, caches, or Downloads and makes no new runtime or
-performance-validation claim.
+The audit sections use the pinned local Matrix SDK 0.19.1 sources. The original
+8A audit inspected no personal accounts, credentials, caches or Downloads. The
+final section separately records later synthetic validation and the user-run
+operational cutover.
 
 ## Recommendation and decision
 
@@ -129,6 +131,10 @@ Evidence:
 [logging](../src/main.rs#L46).
 
 ## Pinned SDK capabilities and limits
+
+This section records upstream/pre-8B behavior. The Ode-gated codec added in 8B
+encrypts state custom-value payloads as well; the exception below describes the
+unpatched SDK and does not apply to Ode stores opened with that feature.
 
 State, event and media stores all expose `open_with_key` and
 `open_with_config(SqliteStoreConfig::key)`. Ode supplies its own `StoreConfig`,
@@ -300,3 +306,32 @@ measure its cost with realistic media rather than assuming encryption is free.
 There is no performance improvement promised by this wave. Final validation and
 platform limitations belong to the Wave 8B results; personal cutover follows
 synthetic validation.
+
+
+## Measured 8B result and operational cutover
+
+The [recorded validation and measurements](baselines/2026-11-22-cache-encryption.json)
+cover core `8590662`, the corrected video harness at `92c346f`, available SDK
+regressions, Tuwunel, macOS and all 40 Linux terminal cases. The initial four
+macOS failures and corrected helper/reruns remain recorded rather than hidden.
+The user installed the exact release, completed the sole retained profile's
+cutover and confirmed its content after a second restart. The one-time converter
+is now removed from source; the following build preserves its finalized format.
+
+The optimized 128 MiB media fixture took 2.15 seconds for its one-time conversion
+and about twice the logical disk space before publication. Final logical size
+was 134,619,576 bytes versus 134,549,504 before. Authenticating/reopening the
+encrypted generation plus media store took 245–247 ms; reading all 128 MiB took
+222–237 ms versus 61 ms plaintext. These are SDK operation timings, not a
+whole-app startup or vault-unlock latency claim, peak allocated disk or peak RAM.
+
+On the matched 100-room text workload, all six new idle windows were
+0.828/0.664/0.794% before navigation and 0.761/0.794/0.794% afterward, normalized
+to one core. Mean CPU was 0.773% versus the earlier 0.684%. The workload passed,
+but five windows exceeded the former 0.75% target; that budget is **not passed**
+by this measurement. Zero key queries/uploads and zero text-workload media
+requests were observed in the timed windows. One process per revision, sequential
+windows and centisecond CPU counters limit attribution; ordinary user apps were
+open, including the newly installed personal client. No builds/platform jobs
+overlapped these windows. Keep the observed privacy cost visible rather than
+claiming Wave 7's budget survived unchanged or selecting a more favorable repeat.

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use matrix_sdk_sqlite::{CacheStoreKind, create_encrypted_cache, validate_encrypted_cache};
+use matrix_sdk_sqlite::{CacheStoreKind, initialize_encrypted_cache, validate_encrypted_cache};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::StorePaths;
@@ -44,16 +44,6 @@ fn derive(key: &[u8; 32], label: &[u8]) -> Zeroizing<[u8; 32]> {
 struct Manifest {
     version: u8,
     generation: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    legacy: Vec<Legacy>,
-}
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Legacy {
-    kind: u8,
-    suffix: String,
-    size: u64,
-    digest: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,18 +147,9 @@ fn decode(path: &Path, key: &[u8; 32], aad: &[u8]) -> Result<Manifest> {
     if m.version != 1 ||
         m.generation.len() != 45 ||
         !m.generation.starts_with("ode-cache-v1-") ||
-        !m.generation[13..].bytes().all(|b| b.is_ascii_hexdigit()) ||
-        m.legacy.len() > 12
+        !m.generation[13..].bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(failure());
-    }
-    for l in &m.legacy {
-        if l.kind > 2 ||
-            !["", "-wal", "-shm", "-journal"].contains(&l.suffix.as_str()) ||
-            l.digest.len() != 64
-        {
-            return Err(failure());
-        }
     }
     Ok(m)
 }
@@ -181,82 +162,21 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.persist_noclobber(path).map_err(|_| failure())?;
     sync_dir(parent)
 }
-fn fingerprint(path: &Path) -> Result<(u64, String)> {
-    if !exists(path)? {
-        return Err(failure());
-    }
-    let mut f = File::open(path).map_err(|_| failure())?;
-    let mut digest = Sha256::new();
-    let mut count = 0u64;
-    let mut buf = Zeroizing::new([0u8; 65536]);
-    loop {
-        let n = f.read(buf.as_mut()).map_err(|_| failure())?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buf[..n]);
-        count += n as u64;
-    }
-    Ok((count, hex(&digest.finalize())))
-}
-fn original(data: &Path, cache: &Path, kind: CacheStoreKind, suffix: &str) -> PathBuf {
-    if kind == CacheStoreKind::State {
-        data
-    } else {
-        cache
-    }
-    .join(format!("{}{}", kind.file_name(), suffix))
-}
-fn snapshot(data: &Path, cache: &Path, require_main: bool) -> Result<Vec<Legacy>> {
-    let mut out = Vec::new();
-    for (i, kind) in KINDS.iter().enumerate() {
-        let main = exists(&original(data, cache, *kind, ""))?;
-        for suffix in ["", "-wal", "-journal"] {
-            let path = original(data, cache, *kind, suffix);
-            if exists(&path)? {
-                if !main && require_main {
-                    return Err(failure());
+fn reject_unmanaged_databases(data: &Path, cache: &Path) -> Result<()> {
+    // Flat databases are unsupported input, never a source for import or cleanup.
+    // Include orphan sidecars and wrong-root files before initializing any cache.
+    for root in [data, cache] {
+        for kind in KINDS {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let path = root.join(format!("{}{}", kind.file_name(), suffix));
+                match fs::symlink_metadata(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    _ => return Err(failure()),
                 }
-                let (size, digest) = fingerprint(&path)?;
-                out.push(Legacy { kind: i as u8, suffix: suffix.into(), size, digest });
             }
         }
     }
-    Ok(out)
-}
-fn cleanup(m: &Manifest, data: &Path, cache: &Path, settings: &StorePaths) -> Result<()> {
-    // Validate the entire legacy set before deleting any file. Missing means prior cleanup succeeded.
-    let actual = snapshot(data, cache, false)?;
-    if actual.iter().any(|a| !m.legacy.iter().any(|l| a == l)) {
-        return Err(failure());
-    }
-    for l in &m.legacy {
-        let path = original(data, cache, KINDS[l.kind as usize], &l.suffix);
-        if exists(&path)? && fingerprint(&path)? != (l.size, l.digest.clone()) {
-            return Err(failure());
-        }
-    }
-    let mut deletion: Vec<_> = m.legacy.iter().collect();
-    deletion.sort_by_key(|l| l.suffix.is_empty());
-    for l in deletion {
-        let p = original(data, cache, KINDS[l.kind as usize], &l.suffix);
-        if exists(&p)? {
-            fs::remove_file(p).map_err(|_| failure())?;
-            checkpoint(settings, "after_cleanup_file")?;
-        }
-    }
-    // SHM contains SQLite reader marks, not durable content. Never fingerprint it as converted data.
-    for kind in KINDS {
-        let shm = original(data, cache, kind, "-shm");
-        if exists(&shm)? {
-            if !m.legacy.iter().any(|l| KINDS[l.kind as usize] == kind) {
-                return Err(failure());
-            }
-            fs::remove_file(shm).map_err(|_| failure())?;
-        }
-    }
-    sync_dir(data)?;
-    sync_dir(cache)
+    Ok(())
 }
 fn remove_preparation(m: &Manifest, data: &Path, cache: &Path) -> Result<()> {
     // Only authenticated preparation directories, strict known filenames and no recursive removal.
@@ -300,21 +220,7 @@ fn remove_preparation(m: &Manifest, data: &Path, cache: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn source_changed() -> String {
-    "Local cache files changed during secure conversion; existing data was preserved. Try again after account requests finish.".into()
-}
 pub(super) fn prepare(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        match prepare_once(settings, key) {
-            Err(e) if e == source_changed() && std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(25))
-            },
-            result => return result,
-        }
-    }
-}
-fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
     let data = directory(&settings.sqlite_dir)?;
     let cache = directory(&settings.sqlite_cache_dir)?;
     let mut roots = vec![data.clone(), cache.clone()];
@@ -322,6 +228,7 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
     roots.dedup();
     let mut locks = Vec::new();
     for root in roots {
+        // Stable cross-build lock identity; also used by the first encrypted-cache release.
         let lock_path = root.join(".ode-cache-conversion.lock");
         let mut opt = OpenOptions::new();
         opt.read(true).write(true).create(true).truncate(false);
@@ -347,7 +254,8 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
     let binding = aad(settings)?;
     let path = data.join(MANIFEST);
     let staging = data.join(STAGING);
-    let mut m = if exists(&path)? {
+    reject_unmanaged_databases(&data, &cache)?;
+    let m = if exists(&path)? {
         let m = decode(&path, &manifest_key, &binding)?;
         check_generations(&data, &cache, Some(&m.generation))?;
         m
@@ -360,10 +268,9 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
             sync_dir(&data)?;
         }
         check_generations(&data, &cache, None)?;
-        let before = snapshot(&data, &cache, true)?;
-        checkpoint(settings, "before_conversion")?;
+        checkpoint(settings, "before_initialization")?;
         let generation = format!("ode-cache-v1-{}", hex(&random::<16>()?));
-        let mut m = Manifest { version: 1, generation, legacy: Vec::new() };
+        let m = Manifest { version: 1, generation };
         atomic(&staging, &encode(&m, &manifest_key, &binding)?)?;
         let dest_data = directory(&data.join(&m.generation))?;
         let dest_cache = directory(&cache.join(&m.generation))?;
@@ -372,15 +279,13 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
             (CacheStoreKind::Events, &event_key),
             (CacheStoreKind::Media, &media_key),
         ] {
-            let source = original(&data, &cache, kind, "");
-            let source = exists(&source)?.then_some(source);
             let destination = if kind == CacheStoreKind::State {
                 &dest_data
             } else {
                 &dest_cache
             }
             .join(kind.file_name());
-            create_encrypted_cache(kind, source.as_deref(), &destination, derived)?;
+            initialize_encrypted_cache(kind, &destination, derived)?;
         }
         sync_dir(&dest_data)?;
         sync_dir(&dest_cache)?;
@@ -388,12 +293,8 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
         sync_dir(&cache)?;
         staging_open(&dest_data, &dest_cache, &state_key, &event_key, &media_key)?;
         checkpoint(settings, "before_publication")?;
-        if snapshot(&data, &cache, true)? != before {
-            return Err(source_changed());
-        }
         sync_generation(&dest_data)?;
         sync_generation(&dest_cache)?;
-        m.legacy = before;
         atomic(&path, &encode(&m, &manifest_key, &binding)?)?;
         m
     };
@@ -416,17 +317,6 @@ fn prepare_once(settings: &StorePaths, key: &[u8; 32]) -> Result<Prepared> {
         validate_encrypted_cache(kind, &root.join(kind.file_name()), derived)?;
     }
     checkpoint(settings, "after_publication")?;
-    cleanup(&m, &data, &cache, settings)?;
-    if !m.legacy.is_empty() {
-        m.legacy.clear();
-        let bytes = encode(&m, &manifest_key, &binding)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&data).map_err(|_| failure())?;
-        temp.write_all(&bytes)
-            .and_then(|_| temp.as_file().sync_all())
-            .map_err(|_| failure())?;
-        temp.persist(&path).map_err(|_| failure())?;
-        sync_dir(&data)?;
-    }
     if exists(&staging)? {
         if decode(&staging, &manifest_key, &binding)?.generation != m.generation {
             return Err(failure());

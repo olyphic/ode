@@ -56,11 +56,11 @@
       "patched_files": [
         "Cargo.toml",
         "Cargo.toml.orig",
-        "src/cache_conversion/events_media.rs",
-        "src/cache_conversion/mod.rs",
-        "src/cache_conversion/state.rs",
-        "src/cache_conversion/tests.rs",
         "src/crypto_guard.rs",
+        "src/encrypted_cache/events_media.rs",
+        "src/encrypted_cache/mod.rs",
+        "src/encrypted_cache/state.rs",
+        "src/encrypted_cache/tests.rs",
         "src/lib.rs",
         "src/state_cache_tests.rs",
         "src/state_store.rs"

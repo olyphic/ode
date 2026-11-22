@@ -58,15 +58,20 @@ a live vault-lock command: the Accounts picker retains its active connection.
 
 Saved sessions and existing private crypto stores must already be encrypted.
 Plaintext credentials/private-crypto databases are rejected unchanged; their old
-import/conversion code remains retired. Existing plaintext state/event/media
-caches have a separate one-time data-preserving conversion: a fresh encrypted
-generation is validated before one authenticated manifest publishes it, then
-verified legacy files are removed. Offline history and queued upload bytes are
-preserved. Interruptions resume or rebuild owned staging; wrong/missing keys,
-unknown schemas and incomplete/foreign generations fail closed without reset.
-The temporary cache converter will be removed after every retained local profile
-has been converted and verified. Finalized manifests omit its legacy metadata. Encrypted profiles created by
-the earlier build remain compatible, with the same vault and key derivation.
+import/conversion code remains retired. State/event/media caches are now also
+required to use the authenticated encrypted generation. The sole retained local
+profile was converted with build `92c346f`, and its owner confirmed a second
+restart with rooms, history and media intact. The one-time plaintext converter
+has been removed from source; unexpected flat databases or orphan sidecars are
+rejected unchanged rather than imported, deleted or silently reset.
+
+New accounts initialize fresh encrypted stores and publish one authenticated
+manifest only after validation and durable writes. Interrupted initialization
+can rebuild recognized owned staging. Wrong/missing keys, unknown schemas and
+incomplete/foreign generations fail closed. The finalized manifest format, vault,
+key derivation and encrypted record format remain unchanged, so the verified
+profile needs no further conversion. Temporary playback-workspace cleanup and
+ordinary upstream SDK schema migrations are normal lifetime/maintenance code.
 The app does not discover old sessions in configuration directories.
 
 The earlier conversion replaced plaintext files and removed staging copies after
