@@ -1255,7 +1255,9 @@ fn project_read_receipts(
         (reader.member.display_name.to_lowercase(), reader.member.user_id.clone())
     });
     for users in markers.values_mut() {
-        users.sort_by_cached_key(|member| (member.display_name.to_lowercase(), member.user_id.clone()));
+        users.sort_by_cached_key(|member| {
+            (member.display_name.to_lowercase(), member.user_id.clone())
+        });
     }
     let mut reader_ranks: Vec<_> = readers.iter().map(|reader| reader.rank).collect();
     reader_ranks.sort_unstable();
