@@ -42,6 +42,10 @@ use crate::message::poll::{
 use crate::notifications::NotificationHandle;
 use crate::prelude::*;
 
+#[path = "retention.rs"]
+mod retention;
+pub use retention::{HistoryAction, HistoryRequest, HistoryRetention, HistoryView};
+
 const ROOM_FETCH_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// An action taken against an ongoing verification request.
@@ -456,6 +460,9 @@ pub struct RoomInfo {
 
     /// Whether all messages are loaded.
     pub reached_timeline_start: bool,
+
+    pub history_is_historical: bool,
+    pub history_has_newer: bool,
 
     /// The time that we last fetched scrollback for this room.
     pub fetch_last: Option<Instant>,
@@ -1475,6 +1482,8 @@ pub struct ChatStore {
     /// Set of rooms that need more messages loaded in their scrollback.
     pub need_load: RoomNeeds,
 
+    pub history: HistoryRetention,
+
     /// Information gathered by the background thread.
     pub sync_info: SyncInfo,
 
@@ -1507,6 +1516,7 @@ impl ChatStore {
             presences: Default::default(),
             verifications: Default::default(),
             need_load: Default::default(),
+            history: Default::default(),
             sync_info: Default::default(),
             draw_curr: None,
             ring_bell: false,

@@ -79,9 +79,11 @@ where
 
 mod loader;
 mod policy;
+mod history;
 
 pub(crate) use loader::{ConfigLocation, LoadedConfig};
 pub use policy::{CachePolicy, Logging, LoggingValues};
+pub use history::{HistoryPolicy, HistorySettings};
 
 macro_rules! deserialize_str_with_visitor {
     ($t: ident, $v: ident) => {
@@ -525,6 +527,7 @@ pub struct TunableValues {
     pub notifications: Notifications,
     pub ssl_verify: bool,
     pub cache_policy: MediaRetentionPolicy,
+    pub history: HistoryPolicy,
     pub security: SecuritySettings,
 }
 
@@ -554,6 +557,7 @@ pub struct Tunables {
     pub notifications: Option<NotificationSettings>,
     pub ssl_verify: Option<bool>,
     pub cache_policy: Option<CachePolicy>,
+    pub history: Option<HistorySettings>,
     pub security: Option<SecuritySettings>,
 }
 
@@ -577,6 +581,7 @@ impl Tunables {
             notifications: merge_options!(self.notifications, other.notifications),
             ssl_verify: self.ssl_verify.or(other.ssl_verify),
             cache_policy: merge_options!(self.cache_policy, other.cache_policy),
+            history: merge_options!(self.history, other.history),
             security: self.security.or(other.security),
         }
     }
@@ -599,6 +604,7 @@ impl Tunables {
             notifications: self.notifications.unwrap_or_default().values(),
             ssl_verify: self.ssl_verify.unwrap_or(true),
             cache_policy: self.cache_policy.unwrap_or_default().values(),
+            history: self.history.unwrap_or_default().values(),
             security: self.security.unwrap_or_default(),
         }
     }
