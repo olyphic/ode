@@ -549,24 +549,130 @@ fn native_memory(terminal: &mut Terminal) -> Result<Value> {
 #[test]
 #[ignore = "opt-in repeated navigation/media retention profile; run on a quiet host"]
 fn live_process_repeated_navigation_retention_profile() -> Result<()> {
-    repeated_navigation_retention_profile(true)
+    repeated_navigation_retention_profile(true, false)
 }
 
 #[test]
 #[ignore = "opt-in repeated navigation CPU profile without native diagnostics; run on a quiet host"]
 fn live_process_repeated_navigation_without_native_diagnostics() -> Result<()> {
-    repeated_navigation_retention_profile(false)
+    repeated_navigation_retention_profile(false, false)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opt-in symbolic CPU investigation after navigation; probe samples are not normal timing data"]
+fn live_process_repeated_navigation_cpu_investigation() -> Result<()> {
+    repeated_navigation_retention_profile(false, true)
+}
+
+fn probe_screen(
+    terminal: &Terminal,
+    credentials: &account_flow::Credentials,
+    server: &MatrixFixture,
+) -> String {
+    let mut text = terminal.text();
+    for secret in [
+        credentials.password.as_str(),
+        credentials.passphrase.as_str(),
+    ]
+    .into_iter()
+    .chain(server.tokens().iter().map(String::as_str))
+    {
+        text = text.replace(secret, "[REDACTED]");
+    }
+    text.chars().take(8192).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn sample_symbols(output: &str) -> Value {
+    let mut graph = false;
+    let mut rows = Vec::new();
+    for line in output.lines() {
+        if line.trim() == "Call graph:" {
+            graph = true;
+            continue;
+        }
+        if !graph {
+            continue;
+        }
+        if line.trim_start().starts_with("Total number in stack") || rows.len() == 1024 {
+            break;
+        }
+        let Some(number) = line.find(|ch: char| ch.is_ascii_digit()) else {
+            continue;
+        };
+        let prefix = &line[..number];
+        if !prefix.chars().all(|ch| ch.is_ascii_whitespace() || "+|!:".contains(ch)) {
+            continue;
+        }
+        let rest = &line[number..];
+        let Some((count, frame)) = rest.split_once(' ') else {
+            continue;
+        };
+        if count.parse::<u64>().is_err() {
+            continue;
+        }
+        // Keep bounded call counts and symbols, never addresses, process headers,
+        // source paths, binary image tables, or arbitrary diagnostic lines.
+        let frame = frame
+            .split_whitespace()
+            .filter(|word| !word.contains('/') && !word.contains("0x"))
+            .map(|word| {
+                if word.starts_with("Thread_") {
+                    "Thread"
+                } else {
+                    word
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        rows.push(format!("{prefix}{count} {}", frame.chars().take(320).collect::<String>()));
+    }
+    json!({"available":!rows.is_empty(),"call_graph":rows,"scope":"one-second sample of owned synthetic child; counts/symbols only; addresses and paths removed"})
+}
+
+fn profile_cpu_probe(
+    terminal: &mut Terminal,
+    credentials: &account_flow::Credentials,
+    server: &MatrixFixture,
+) -> Result<Value> {
+    let screen_before = probe_screen(terminal, credentials, server);
+    #[cfg(target_os = "macos")]
+    let symbols = {
+        let pid = terminal.process_id()?.to_string();
+        let output = diagnostic_output(terminal, "/usr/bin/sample", &[
+            &pid,
+            "1",
+            "1",
+            "-mayDie",
+            "-file",
+            "/dev/stdout",
+        ])?;
+        output.as_deref().map(sample_symbols)
+    };
+    #[cfg(target_os = "linux")]
+    let symbols = Value::Null;
+    let continuation =
+        idle_for(terminal, server, "investigation_after_stack_probe", Duration::from_secs(15))?;
+    Ok(json!({"symbols":symbols,"continuation":continuation,"screen_before":screen_before,
+        "screen_after":probe_screen(terminal,credentials,server),
+        "limitations":"debug-only investigation after normal navigation; sampler intervention and this continuation are not normal performance baselines"}))
 }
 
 fn profile_native_memory(terminal: &mut Terminal, enabled: bool) -> Result<Value> {
     if enabled {
         native_memory(terminal)
     } else {
-        Ok(json!({"disabled":true,"reason":"diagnostics-free control; no heap/vmmap/smaps subprocess or file access"}))
+        Ok(
+            json!({"disabled":true,"reason":"diagnostics-free control; no heap/vmmap/smaps subprocess or file access"}),
+        )
     }
 }
 
-fn repeated_navigation_retention_profile(native_diagnostics: bool) -> Result<()> {
+fn repeated_navigation_retention_profile(
+    native_diagnostics: bool,
+    investigation: bool,
+) -> Result<()> {
     const CYCLES: usize = 6;
     let identity = binary_identity()?;
     let mut variants = Vec::new();
@@ -617,8 +723,33 @@ fn repeated_navigation_retention_profile(native_diagnostics: bool) -> Result<()>
             } else {
                 Value::Null
             };
-            checkpoints.push(json!({"cycle":cycle,"room_visits":cycle*ROOMS,"idle":idle_for(&mut terminal,&server,"after_navigation_cycle",Duration::from_secs(4))?,"native":diagnostic}));
+            let screen_before = (investigation && cycle >= 5)
+                .then(|| probe_screen(&terminal, &credentials, &server));
+            let idle =
+                idle_for(&mut terminal, &server, "after_navigation_cycle", Duration::from_secs(4))?;
+            let screen_after = screen_before
+                .as_ref()
+                .map(|_| probe_screen(&terminal, &credentials, &server));
+            checkpoints.push(
+                json!({"cycle":cycle,"room_visits":cycle*ROOMS,"idle":idle,"native":diagnostic,
+                "screen_before":screen_before,"screen_after":screen_after}),
+            );
         }
+        let probe = if investigation {
+            let probe = profile_cpu_probe(&mut terminal, &credentials, &server)?;
+            let directory = PathBuf::from(
+                std::env::var_os("ODE_TEST_ARTIFACTS")
+                    .context("Missing private investigation artifacts")?,
+            );
+            fs::create_dir_all(&directory)?;
+            fs::write(
+                directory.join(format!("cpu-probe-{name}.json")),
+                serde_json::to_vec_pretty(&probe)?,
+            )?;
+            Some(probe)
+        } else {
+            None
+        };
         let snapshot = server.snapshot();
         terminal.require(snapshot.message_sends.is_empty(), "profiling must not send messages")?;
         terminal.require(
@@ -636,7 +767,7 @@ fn repeated_navigation_retention_profile(native_diagnostics: bool) -> Result<()>
             "history_event_deliveries_by_endpoint":{"messages":snapshot.history_via_messages,"context":snapshot.history_via_context},
             "history_rpc_counts":{"messages":snapshot.requests.iter().filter(|request| request.path.ends_with("/messages")&&request.status==200).count(),"context":snapshot.context_requests_started},
             "history_hydration":"bounded explicit Older actions during each room's first-cycle visit; oldest event painted; Jump to latest resets card limit before leaving",
-            "latest_card_limit":200,"decoded_fixture_image_pixel_bytes":if images {ROOMS*320*240*4} else {0},"checkpoints":checkpoints}));
+            "latest_card_limit":200,"decoded_fixture_image_pixel_bytes":if images {ROOMS*320*240*4} else {0},"checkpoints":checkpoints,"investigation_probe":probe}));
         terminal.quit_cleanly()?;
     }
     let directory =
@@ -649,7 +780,7 @@ fn repeated_navigation_retention_profile(native_diagnostics: bool) -> Result<()>
     fs::write(
         directory.join("retention-profile.json"),
         serde_json::to_vec_pretty(
-            &json!({"schema":2,"binary":identity,"native_diagnostics":native_diagnostics,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","Schema2 explicitly hydrates historical content in cycle1; earlier profiles relied on background pagination and recorded deliveries, not a distinct-ID union. Compare warmed cycle3-to6 slopes separately from first-cycle allocation changes.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
+            &json!({"schema":2,"binary":identity,"native_diagnostics":native_diagnostics,"investigation":investigation,"variants":variants,"limitations":["VM and malloc totals do not identify reachable Rust or native object ownership.","Diagnostic tools can pause the child; CPU samples are collected outside their execution.","Schema2 explicitly hydrates historical content in cycle1; earlier profiles relied on background pagination and recorded deliveries, not a distinct-ID union. Compare warmed cycle3-to6 slopes separately from first-cycle allocation changes.","This fixture isolates repeated navigation with and without PNGs; it does not establish a leak from RSS alone.","No addresses, arbitrary tool diagnostics, process paths, or object contents are retained."]}),
         )?,
     )?;
     Ok(())
@@ -844,4 +975,18 @@ fn process_metric_reader_observes_only_the_requested_process() -> Result<()> {
         "Process accounting returned invalid values"
     );
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn symbolic_probe_retains_call_tree_without_addresses_paths_or_headers() {
+    let parsed = sample_symbols(
+        "Process: private-name [123]\nPath: /private/app\nCall graph:\n    900 Thread_123 tokio-runtime-worker\n    + 890 ode::worker::run (in ode) + 12 [0xabcdef] /private/source.rs:8\nTotal number in stack (recursive counted multiple):\n    890 private-tail\n",
+    );
+    assert_eq!(parsed["call_graph"][0], "    900 Thread tokio-runtime-worker");
+    assert_eq!(parsed["call_graph"][1], "    + 890 ode::worker::run (in ode) + 12");
+    let text = parsed.to_string();
+    assert!(!text.contains("private"));
+    assert!(!text.contains("abcdef"));
+    assert!(!text.contains("Thread_123"));
 }
