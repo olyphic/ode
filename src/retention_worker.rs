@@ -68,7 +68,7 @@ async fn focused(
     } else {
         client
             .event_cache()
-            .event_focused(&request.view.room, anchor, EventFocusThreadMode::Automatic, count)
+            .event_focused(&request.view.room, anchor, EventFocusThreadMode::Room, count)
             .await
             .map(|(cache, _)| cache)
     }
@@ -226,6 +226,51 @@ async fn drive_thread_latest(
     }
 }
 
+/// Hidden relations can fill an entire raw window. They still provide SDK
+/// positions for reaching older/newer history when there is no rendered message.
+fn raw_anchor(info: &RoomInfo, thread: Option<&EventId>, newer: bool) -> Option<OwnedEventId> {
+    let candidates = info.timeline_positions.iter().filter(|(id, _)| {
+        match thread {
+            Some(root) => id.as_str() != root.as_str() && matches!(info.timeline_scopes.get(*id), Some(ReceiptThread::Thread(actual)) if actual.as_str() == root.as_str()),
+            // A raw room anchor can itself be a thread event; explicit Room
+            // focus prevents that anchor from changing the conversation scope.
+            None => true,
+        }
+    });
+    if newer {
+        candidates.max_by_key(|(_, key)| key.order)
+    } else {
+        candidates.min_by_key(|(_, key)| key.order)
+    }
+    .map(|(id, _)| id.clone())
+}
+
+fn retained_anchor(info: &RoomInfo, thread: Option<&EventId>, newer: bool) -> Option<OwnedEventId> {
+    // Once historical, advance through the raw corridor even when its sparse
+    // rendered messages have not changed. Otherwise a long hidden stretch can
+    // repeatedly reanchor at the same body and reset before crossing the cap.
+    if info.history_is_historical &&
+        let Some(anchor) = raw_anchor(info, thread, newer)
+    {
+        return Some(anchor);
+    }
+    let remote = |key: &MessageKey| {
+        match &key.id {
+            MessageId::Origin(id) => Some(id.clone()),
+            _ => None,
+        }
+    };
+    info.get_thread(thread)
+        .and_then(|messages| {
+            if newer {
+                messages.keys().rev().find_map(remote)
+            } else {
+                messages.keys().find_map(remote)
+            }
+        })
+        .or_else(|| raw_anchor(info, thread, newer))
+}
+
 async fn drive(
     client: Client,
     store: AsyncProgramStore,
@@ -330,26 +375,24 @@ async fn drive(
         },
         HistoryAction::Older(_) | HistoryAction::Newer => {
             let anchor = match &request.action {
-                HistoryAction::Older(Some(anchor)) => Some(anchor.clone()),
-                _ => {
+                HistoryAction::Older(Some(anchor)) => {
                     let locked = store.lock().await;
-                    let messages = locked
+                    locked
                         .application
                         .rooms
                         .get(&request.view.room)
-                        .and_then(|info| info.get_thread(request.view.thread.as_deref()));
-                    messages.and_then(|messages| {
-                        let remote = |key: &MessageKey| {
-                            match &key.id {
-                                MessageId::Origin(id) => Some(id.clone()),
-                                _ => None,
-                            }
-                        };
-                        if matches!(request.action, HistoryAction::Newer) {
-                            messages.keys().rev().find_map(remote)
-                        } else {
-                            messages.keys().find_map(remote)
-                        }
+                        .filter(|info| info.history_is_historical)
+                        .and_then(|info| raw_anchor(info, request.view.thread.as_deref(), false))
+                        .or_else(|| Some(anchor.clone()))
+                },
+                _ => {
+                    let locked = store.lock().await;
+                    locked.application.rooms.get(&request.view.room).and_then(|info| {
+                        retained_anchor(
+                            info,
+                            request.view.thread.as_deref(),
+                            matches!(request.action, HistoryAction::Newer),
+                        )
                     })
                 },
             };

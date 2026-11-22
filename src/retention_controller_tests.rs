@@ -829,3 +829,154 @@ async fn same_source_reanchor_retries_a_refused_cap_after_old_receiver_drops() {
     stop.stop();
     task.await.unwrap();
 }
+
+fn reaction_window_bounds(info: &RoomInfo) -> (usize, usize) {
+    let numbers = info
+        .timeline_positions
+        .keys()
+        .filter_map(|id| {
+            id.as_str()
+                .strip_prefix("$reaction-")
+                .and_then(|number| number.parse::<usize>().ok())
+        })
+        .collect::<Vec<_>>();
+    (*numbers.iter().min().unwrap(), *numbers.iter().max().unwrap())
+}
+
+#[tokio::test]
+async fn hidden_only_windows_keep_older_and_newer_history_reachable() {
+    let fixture = Fixture::new().await;
+    let mut events = vec![event("$old-body", 1, "body behind a reaction-only window")];
+    events.extend((0..500).map(|index|json!({"type":"m.reaction","event_id":format!("$reaction-{index}"),"sender":"@remote:example.org","origin_server_ts":index+2,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$old-body","key":"👍"}}})));
+    fixture.sync("first", events, vec![], true).await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$reaction-499"))
+        .await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| app.history.committed_generation.is_some()).await;
+    let initial = {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(
+            info.get_thread(None).unwrap().is_empty(),
+            "fixture must exercise an entirely hidden latest corridor"
+        );
+        reaction_window_bounds(info)
+    };
+    store.lock().await.application.request_older_history(
+        room_id!("!a:example.org").to_owned(),
+        None,
+        None,
+    );
+    let older = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(older)).await;
+    let previous = {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(info.get_thread(None).unwrap().is_empty());
+        let bounds = reaction_window_bounds(info);
+        assert!(bounds.0 < initial.0, "Older(None) did not move its raw SDK anchor");
+        bounds
+    };
+    store
+        .lock()
+        .await
+        .application
+        .request_newer_history(room_id!("!a:example.org").to_owned(), None);
+    let newer = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(newer)).await;
+    {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(
+            reaction_window_bounds(info).1 > previous.1,
+            "Newer did not move through hidden SDK events"
+        );
+    }
+    let mut found = false;
+    for _ in 0..6 {
+        store.lock().await.application.request_older_history(
+            room_id!("!a:example.org").to_owned(),
+            None,
+            None,
+        );
+        let generation = store.lock().await.application.history.generation;
+        wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(info.timeline_positions.len() <= 256);
+        if info.get_event(event_id!("$old-body")).is_some() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a bounded hidden-only corridor made the earlier conversation unreachable");
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn thread_only_raw_room_window_can_reach_earlier_main_conversation() {
+    let fixture = Fixture::with_threading(true).await;
+    let mut events = vec![
+        event("$old-main", 1, "main conversation before threads"),
+        event("$thread-root", 2, "thread root"),
+    ];
+    events.extend((0..500).map(|index| {
+        let mut reply = event(&format!("$thread-only{index}"), index + 3, "thread-only raw window");
+        reply["content"]["m.relates_to"] =
+            json!({"rel_type":"m.thread","event_id":"$thread-root","is_falling_back":true});
+        reply
+    }));
+    fixture.sync("first", events, vec![], true).await;
+    fixture
+        .wait_event(room_id!("!a:example.org"), event_id!("$thread-only499"))
+        .await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store
+        .lock()
+        .await
+        .application
+        .select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| app.history.committed_generation.is_some()).await;
+    assert!(
+        store
+            .lock()
+            .await
+            .application
+            .rooms
+            .get(room_id!("!a:example.org"))
+            .unwrap()
+            .get_thread(None)
+            .unwrap()
+            .is_empty(),
+        "SDK room cache no longer retains thread posts; update fixture contract"
+    );
+    let mut found = false;
+    for _ in 0..6 {
+        store.lock().await.application.request_older_history(
+            room_id!("!a:example.org").to_owned(),
+            None,
+            None,
+        );
+        let generation = store.lock().await.application.history.generation;
+        wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room_id!("!a:example.org")).unwrap();
+        assert!(info.timeline_positions.len() <= 256);
+        if info.get_event(event_id!("$old-main")).is_some() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "thread-only raw window made the earlier main-room history unreachable");
+    stop.stop();
+    task.await.unwrap();
+}

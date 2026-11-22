@@ -90,6 +90,7 @@ impl EventFocusedCacheState {
         self.local = local::Cursors::default();
         // Detect if the focused event is part of a thread.
         let thread_root = match thread_mode {
+            EventFocusThreadMode::Room => None,
             EventFocusThreadMode::ForceThread => {
                 // Try to extract a thread root from the focused event, first.
                 let focused_event = result

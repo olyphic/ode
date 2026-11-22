@@ -74,6 +74,13 @@ use crate::{paginators::thread::PaginableThread, room::{IncludeRelations, Relati
 /// focused event may be part of a thread, or a thread's root.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum EventFocusThreadMode {
+    /// Keep room context without inferring a thread from its raw anchor.
+    ///
+    /// Ode uses this when hidden relations or thread posts fill a bounded room
+    /// window. The caller still projects main/thread messages separately.
+    #[cfg(feature = "ode-memory-retention")]
+    Room,
+
     /// Force the timeline represented by the linked chunk to only include
     /// threaded events.
     ///
