@@ -108,10 +108,24 @@ these items and defines ownership, acceptance checks, and decision gates.
   cases. Neither CPU affinity, a native source volume, nor the requested pipeline
   setting is established as a root-cause fix. Hosted cold/native Windows checks
   remain blocked separately by billing.
-- **Residual idle CPU:** the last quiet Wave 3 measurement was 0.865% of one core
-  after activity, above the 0.75% target. The former 109% feedback loop was fixed.
-  This is a tuning follow-up; those measurements have not been repeated after
-  Wave 4 and its review fixes.
+- **Idle CPU measurement limits:** Wave 7 corrects an opt-in mock device-key
+  response and shares notification settings within each housekeeping pass.
+  All 24 primary release windows and six fresh-process confirmation windows are
+  below the observed 0.75% target. The 100-room text/PNG aggregates fall from
+  0.829/0.763% to 0.684/0.663%; small text is essentially unchanged. Three values
+  near 0.729% retain counter-resolution uncertainty, so this is a confirmed
+  observed pass, not an uncertainty-free bound. The wave explicitly stops here;
+  [all raw data and the disposition](backend-hardening-plan.md#wave-7-implementation-and-results)
+  remain available. No broader SDK optimization is implied.
+- **Test/build infrastructure:** the history-window smoke failed on the first
+  macOS/Linux runs, then passed unchanged in isolated macOS checks and the final
+  full Linux run. Startup hydration moving the first pointer target is a source-
+  identified hypothesis; the original assertion was not retained, so the cause
+  is unconfirmed. Preserve bounded sanitized phase/assertion diagnostics on a
+  future reproduction. Cargo's generated Vergen metadata also lacks a watch for
+  `VERGEN_GIT_SHA`; Linux validation refreshed it through an already-watched
+  variable and verified the actual final version/hash. Add that missing watch
+  separately. Neither workaround establishes a Docker-control-stall fix.
 - **Dependency maintenance:** the Matrix SDK and OpenTUI patches remain an
   ongoing rebase/review obligation. Reproduction checks and behavioral
   regressions now make that work explicit; they do not eliminate it.

@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Waves 5–6 complete; Wave 7 started; Wave 8 remains proposed.** This sequence addresses the
+Status: **Waves 5–7 complete; Wave 8 remains proposed.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -989,11 +989,11 @@ installed checksum matches. Its account switch/logout terminal scenario also
 passes with a clean exit and no leftover descendants
 (`target/wave6-installed-terminal/`). The running personal client was not restarted.
 
-Wave 6 closes here. Wave 7 has not begun.
+At the Wave 6 checkpoint, Wave 7 had not begun.
 
 ### Wave 7 Measured idle-cost tuning
 
-Status: started on 2026-11-22 from `8dd6772`. The initial measured release is
+Status: complete on 2026-11-22. Started from `8dd6772`; the initial measured release is
 `ode 0.14.0-alpha.1 (5476121)`, SHA-256
 `a7ec0514d8393cd4bab9ff7026205ff11f0e15e57c9c3c90ea63d8ddb147757e`.
 
@@ -1069,6 +1069,118 @@ private keys, or one-time-key request bodies in this map. Existing one-time-key
 counts and the fixed sync cadence remain unchanged. Record per-window key-query
 and key-upload request counts so quiet crypto behavior is established at runtime.
 No application/SDK crypto change is justified by the mock's incomplete response.
+
+#### Wave 7 implementation and results
+
+The coherent fixture removes the artificial crypto-query loop: every settled
+primary before/after window records zero key queries and uploads without
+changing SDK crypto processing or the 250 ms server sync delay. The legacy
+0.763%/0.795% observations describe the incomplete fixture and are not the
+baseline used to attribute application savings.
+
+The coherent release baseline still misses the target in nine of 24 windows
+across the four shapes; all nine misses belong to the 100-room accounts. A separate ten-second debug probe identifies the
+five-second room housekeeping path rebuilding SDK notification settings and
+reading/deserializing push rules once per joined room. This is repeated
+construction and temporary handler registration, not a handler leak. Samples
+establish path presence; they do not assign a precise CPU share.
+
+`f745bb5` introduces one lazy notification-settings reader per housekeeping pass.
+It remains scoped to that pass/account, honors explicit room rules before any
+encryption lookup, and preserves SDK defaults based on encryption and active
+member count, including invited members. The cadence is unchanged. Seven tests
+compare behavior against the real pinned SDK, including live push-rule changes,
+unknown encryption state, non-joined rooms, distinct overrides and accounts.
+`b97ba7f` fixes only those tests' reused synthetic sync tokens; the SDK correctly
+discards a response with an already-applied token. All seven assertions pass.
+No SDK, dependency, layout, or shortcut change is included.
+
+The [before dataset](baselines/2026-11-22-wave7-before.json) and
+[after dataset](baselines/2026-11-22-wave7-after.json) retain all 48 primary raw
+windows, successful sync counts, CPU/RSS samples, workload proofs, source and
+binary hashes. Both collections ran serially after builds/tests completed.
+Ordinary applications and Docker remained active. Pre-collection host spot
+checks show 80.42% idle before and 77.27% idle after; these are not whole-run
+load guarantees. These are controlled synthetic local observations,
+not guarantees for every homeserver or terminal.
+
+| Account shape | Before range | After range | Before aggregate | After aggregate |
+| --- | --- | --- | --- | --- |
+| 10 rooms, text | 0.533–0.600% | 0.530–0.597% | 0.576% | 0.575% |
+| 10 rooms, PNG | 0.564–0.633% | 0.562–0.595% | 0.597% | 0.568% |
+| 100 rooms, text | 0.794–0.866% | 0.661–0.729% | 0.829% | 0.684% |
+| 100 rooms, PNG | 0.697–0.860% | 0.629–0.696% | 0.763% | 0.663% |
+
+Each range contains all six thirty-second windows for that shape. Aggregates
+are total process CPU time divided by total wall time, secondary to the declared
+per-window criterion. The observed aggregate reduction is 17.5% for 100-room
+text and 13.2% for 100-room PNG; the small text workload is essentially unchanged.
+All 24 primary after windows are below 0.75%, with 38–40 successful sync responses,
+zero key queries/uploads, and zero terminal output per window. The large text
+0.729%/0.727% windows are within a centisecond clock tick of the limit, so they
+prompt the separate fresh-process confirmation and qualified disposition below.
+
+Validation on frozen `b97ba7fc2d70095a2275e2ef0d29ada5cc79af2c`:
+
+- 846 workspace passes, zero failures, 64 opt-in ignores; pinned formatting,
+  strict all-target Clippy, bundled headless check, debug/release builds, and
+  real Tuwunel integration pass.
+- macOS full terminal run: 40/41 initially; the history-window case passes
+  unchanged in both a direct isolated rerun and the normal driver rerun.
+  The initial failure remains retained, rather than reclassified as a full clean run.
+- Final Linux ARM64: 40/40, headless and 36 driver tests pass; every case exits
+  cleanly with zero leftover descendants, and all owned containers are removed.
+  The first Linux run was 39/40 with the same history case failing; the correctly
+  identified final binary passes it unchanged. A source review finds a plausible
+  startup-hydration/coordinate race in that test's first click, but the discarded
+  original assertion prevents confirmation. Keep this as test-infrastructure debt.
+- Five focused release scenarios pass: account switching/logout, permission
+  changes, expired-session recovery, galleries/offline images, and outgoing receipts.
+  `install -m 0755 target/release/ode ~/.bin/ode` installs the identical verified
+  binary; its account-switch/logout smoke also passes.
+- Independent contract, implementation, fixture-token and integration reviews
+  find no unresolved confirmed P1/P2 issue. Final evidence review independently
+  recomputes all 30 CPU deltas and approves the qualified budget disposition.
+
+Release: `ode 0.14.0-alpha.1 (b97ba7f)`, 53,218,928 bytes, SHA-256
+`898328e0a0577ecd36193cfc51920ba082db8ba4e5c4f8c042263603041a0fd0`.
+Final Linux binary: version `b97ba7f`, SHA-256
+`ba7f5f9338070b99aae0b02d168401c059ae83b8c7c5c6dd6dd3d1a7ed4d6225`.
+
+The first Linux build again temporarily lost Docker control while compiling only
+the application. Bounded owned-container stop/kill requests timed out; none
+dispatched. Control recovered and the original process completed, with its
+first-run failure retained. No VM or unrelated service was restarted. A cached
+build-script output also retained the old version because `VERGEN_GIT_SHA` is
+not watched. Toggling the already-watched `VERGEN_IDEMPOTENT` to the frozen SHA
+forced a targeted app rebuild and verified the final identity without cleaning
+SDK caches or editing source. Adding the missing metadata watch is a small
+build-infrastructure follow-up; the workaround does not resolve Docker stalls.
+
+Artifacts: `target/wave7-{workspace,clippy,headless,debug-build,tuwunel}.log`,
+`target/wave7-terminal`, `target/wave7-history-{diagnostic,retry}*`,
+`target/wave7-linux-corrected-*`, `target/wave7-release-terminal`,
+`target/wave7-coherent-steady`, `target/wave7-large-probe`,
+`target/wave7-steady-after`, and `target/wave7-steady-confirm`.
+
+The same prebuilt 100-room text case then ran in a fresh process with six more
+windows: **0.696, 0.661, 0.695, 0.729, 0.695, 0.698%**. All six confirm the
+observed threshold and exit cleanly, with successful sync progress and zero
+key queries/uploads or terminal output. The after dataset includes this separate
+confirmation, rather than merging it into the original four-shape collection.
+
+**Budget disposition:** all 24 primary observations and six fresh-process
+confirmation observations are below 0.75%. Three near-boundary values (two
+primary, one confirmation) still allow conservative upper bounds above the
+target because the CPU clock reports centiseconds. This is a confirmed observed
+pass, not an uncertainty-free guarantee or confidence interval. Stop this
+narrow tuning wave here: the measured large-account reduction is useful, the
+small text case is unchanged, and broader SDK crypto/invalidation changes are
+not justified by these results. Remaining five-second tag reads and empty-sync
+metadata projection are source-identified candidates, not measured exact shares
+or authorization for another speculative optimization.
+
+Wave 7 closes here. Wave 8 has not started.
 
 ### Wave 8 Cache privacy policy and conditional implementation
 
