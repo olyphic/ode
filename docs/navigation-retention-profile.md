@@ -4,7 +4,8 @@ Initial measurement: 2026-11-21, ode release revision `70bc99f`, Apple M4 Pro,
 14 logical CPUs, 24 GiB, ARM64 macOS 27.0. The source fixture is
 `live_process_repeated_navigation_retention_profile` in
 [`live_baseline.rs`](../tests/terminal-harness/tests/live_baseline.rs).
-[Numeric observations](baselines/2026-11-21-navigation-retention-before.json)
+[Initial numeric observations](baselines/2026-11-21-navigation-retention-before.json)
+and the [fixed-run observations](baselines/2026-11-21-navigation-retention-after.json)
 retain the measured counters and sanitized native summaries.
 
 ## Workload and measurement boundaries
@@ -66,12 +67,54 @@ callbacks when the application ends, which explains why process exit can clean
 up while repeated in-process rebuilding accumulates detached widget subtrees.
 
 These are application ownership cycles, rather than evidence that SDK history
-or normalized image bytes own the full increase. Replace self-captures with
-`WeakWidget` upgrades and add production UI regressions proving old cards,
-actions, reactions, and badges are collectible after replacement. A repeated
-profile against the fixed executable is required to quantify the contribution
-and confirm a plateau; the initial measurements do not establish the remaining
-post-fix memory floor.
+or normalized image bytes own the full increase. The fixed application replaces
+self-captures with typed weak-handle upgrades. Production UI regressions prove
+that replaced cards, detached actions, reaction chips, and reader badges become
+unavailable through their weak handles after replacement. Those regressions
+passed in the integrated 635-test application suite. This is direct
+collectability evidence for the specific widget graphs; it does not count all
+application or native allocations.
+
+## After ownership and projection fixes
+
+The identical fixture passed against isolated optimized revision `c1c2052`,
+which contains the weak callback fixes and shared, change-driven projections.
+It predates the new history retention caps, so those caps cannot explain this
+result. The executable lives in a custom directory, which the fixture labels
+`custom`; the application was built with the release profile. There were no
+concurrent builds or stress workloads during collection. Both variants still
+served 800 history events, and the image variant fetched all ten PNGs.
+
+| Completed ten-room cycles | Text-only RSS | Text-only malloc allocated | Text-only allocations | PNG RSS | PNG malloc allocated | PNG allocations |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 74.69 MiB | 35.8 MiB | 70,598 | 139.88 MiB | 36.2 MiB | 70,744 |
+| 1 | 78.41 MiB | 37.1 MiB | 76,361 | 81.25 MiB | 40.4 MiB | 76,288 |
+| 3 | 81.70 MiB | 37.7 MiB | 80,811 | 84.48 MiB | 41.0 MiB | 80,765 |
+| 6 | 81.77 MiB | 37.8 MiB | 80,853 | 84.58 MiB | 41.0 MiB | 80,719 |
+
+Over the final thirty room visits, allocated bytes changed by about 0.1 MiB for
+text and zero at the tool's precision for PNGs. Allocation counts changed by +42
+and -46 respectively. RSS changed by 0.06 and 0.09 MiB. This short fixed workload
+shows a plateau after warmup instead of the previous near-linear accumulation.
+At cycle six, occupied malloc storage is about 302 MiB lower for text and 360 MiB
+lower for PNGs. The initial PNG RSS floor falling while malloc storage increases
+also illustrates why RSS alone cannot measure retained objects.
+
+Together, the source ownership proof, weak-handle regressions, and plateau in
+both variants attribute the original navigation growth primarily to detached
+widget graphs. The fixed build also changes projection storage and scheduling;
+this comparison does not isolate each change's byte contribution or distinguish
+native from Rust allocations within a widget graph. The remaining 38–41 MiB
+malloc floor includes application, SDK, native renderer, and cache state. No
+per-owner heap accounting is claimed. The plateau is evidence for sixty fixed
+room visits, not a proof that every possible long-running workload is bounded.
+
+Idle terminal output stayed at zero in every measured window. The twelve-second
+initial CPU samples were 0.90% and 0.91% of one core. Four-second samples after
+warmup were mostly 0.72–1.21%, with both cycle-two windows at about 2.66%. These
+short samples have coarse process-CPU resolution and include successful sync
+replies; they do **not** establish the 0.75% idle CPU target. A longer dedicated
+idle run after the remaining unchanged-write guards is still needed.
 
 ## Retention sizing guidance
 
@@ -90,7 +133,9 @@ separate budgets where feasible. A render window of 500 to 1,000 cards can bound
 UI work while a larger domain window supports anchors and pagination, provided
 older history remains reachable through a real sliding window rather than a
 fixed latest-message tail. Choose final defaults after the post-fix profile and
-retention correctness checks.
+retention correctness checks. The fixed 200-card run now plateaus without those
+caps; the earlier per-card slope estimates should not be presented as a measured
+size for a live card in the corrected implementation.
 
 ## Reproduction
 
