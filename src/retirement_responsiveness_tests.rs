@@ -561,7 +561,15 @@ async fn cancellation_after_sync_response_acceptance_does_not_abort_processing_o
         .expect("an accepted sync response must finish processing despite cancellation");
     assert_eq!(response.next_batch, "initial");
     assert!(completed.load(Ordering::SeqCst));
-    assert_eq!(fixture.client.sync_token().await.as_deref(), Some("initial"));
+    let token = fixture
+        .client
+        .state_store()
+        .get_kv_data(matrix_sdk_base::StateStoreDataKey::SyncToken)
+        .await
+        .unwrap();
+    assert!(
+        matches!(token, Some(matrix_sdk_base::StateStoreDataValue::SyncToken(token)) if token == "initial")
+    );
     assert!(fixture.client.get_room(room_id!("!retirement:example.org")).is_some());
     fixture.client.encryption().wait_for_e2ee_initialization_tasks().await;
     fixture.client.close_refresh_admission().await;
