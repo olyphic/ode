@@ -485,21 +485,16 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             Some(Ok(()))
                         },
                         Intent::View(view) => {
-                            let mut selection = selection.lock().await;
-                            selection.view = Some(view.clone());
-                            selection.limit = PAGE_SIZE;
-                            drop(selection);
-                            store.invalidate();
-                            Some(request_history(&store, &view, true).await)
+                            Some(select_history_view(&store, &selection, &view).await)
                         },
                         Intent::LoadMore(view) => {
-                            let mut selection = selection.lock().await;
-                            if selection.view.as_ref() == Some(&view) {
-                                selection.limit = selection.limit.saturating_add(PAGE_SIZE);
-                            }
-                            drop(selection);
-                            store.invalidate();
-                            Some(request_history(&store, &view, false).await)
+                            Some(older_history_view(&store, &selection, &view).await)
+                        },
+                        Intent::LoadNewer(view) => {
+                            Some(move_history_view(&store, &selection, &view, false).await)
+                        },
+                        Intent::Latest(view) => {
+                            Some(move_history_view(&store, &selection, &view, true).await)
                         },
                         Intent::Focus(focused) => {
                             store.lock().await.application.focused = focused;
@@ -773,6 +768,8 @@ async fn execute(
         Intent::LoadVideo { .. } |
         Intent::LoadVideoPoster { .. } |
         Intent::LoadMore(_) |
+        Intent::LoadNewer(_) |
+        Intent::Latest(_) |
         Intent::Focus(_) |
         Intent::Read(_) |
         Intent::Typing(_) |
@@ -866,6 +863,103 @@ fn space_children(space: &crate::base::SpaceInfo, visible: &HashSet<String>) -> 
         .then_with(|| a_id.cmp(b_id))
     });
     children.into_iter().map(|(id, _)| id.to_string()).collect()
+}
+
+fn history_keys(view: &ViewKey) -> Result<(OwnedRoomId, Option<OwnedEventId>), String> {
+    let room = view
+        .room
+        .as_str()
+        .try_into()
+        .map_err(|error| format!("Invalid room: {error}"))?;
+    let thread = view
+        .thread
+        .as_deref()
+        .map(OwnedEventId::try_from)
+        .transpose()
+        .map_err(|error| format!("Invalid thread: {error}"))?;
+    Ok((room, thread))
+}
+
+async fn select_history_view(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    view: &ViewKey,
+) -> Result<(), String> {
+    let (room, thread) = history_keys(view)?;
+    {
+        let mut selected = selection.lock().await;
+        selected.view = Some(view.clone());
+        selected.limit = PAGE_SIZE;
+    }
+    store.lock().await.application.select_history_view(room, thread);
+    store.invalidate();
+    request_history(store, view, true).await
+}
+
+async fn older_history_view(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    view: &ViewKey,
+) -> Result<(), String> {
+    let (room, thread) = history_keys(view)?;
+    let cap = store.lock().await.application.history_window_limit();
+    let limit = {
+        let mut selected = selection.lock().await;
+        if selected.view.as_ref() != Some(view) {
+            return Ok(());
+        }
+        let previous = selected.limit;
+        selected.limit = selected.limit.saturating_add(PAGE_SIZE).min(cap);
+        previous
+    };
+    let mut locked = store.lock().await;
+    let anchor = locked
+        .application
+        .rooms
+        .get(&room)
+        .and_then(|info| {
+            let visible_limit = if info.history_is_historical {
+                cap
+            } else {
+                limit.min(cap)
+            };
+            info.get_thread(thread.as_deref()).and_then(|messages| {
+                messages
+                    .values()
+                    .rev()
+                    .take(visible_limit)
+                    .filter_map(|message| message.event.event_id())
+                    .last()
+            })
+        })
+        .map(ToOwned::to_owned);
+    locked.application.request_older_history(room, thread, anchor);
+    Ok(())
+}
+
+async fn move_history_view(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    view: &ViewKey,
+    latest: bool,
+) -> Result<(), String> {
+    let (room, thread) = history_keys(view)?;
+    {
+        let mut selected = selection.lock().await;
+        if selected.view.as_ref() != Some(view) {
+            return Ok(());
+        }
+        if latest {
+            selected.limit = PAGE_SIZE;
+        }
+    }
+    let mut locked = store.lock().await;
+    if latest {
+        locked.application.return_to_latest_history(room, thread);
+    } else {
+        locked.application.request_newer_history(room, thread);
+    }
+    Ok(())
 }
 
 async fn request_history(
@@ -1004,6 +1098,13 @@ fn snapshot_cached(
         return snapshot;
     };
     let thread = view.thread.as_deref().and_then(|id| <&EventId>::try_from(id).ok());
+    snapshot.history_is_historical = info.history_is_historical;
+    snapshot.history_has_newer = info.history_has_newer;
+    let limit = if info.history_is_historical {
+        app.history_window_limit()
+    } else {
+        limit.min(app.history_window_limit())
+    };
     if let Some(messages) = info.get_thread(thread) {
         let count = messages.len();
         snapshot.messages = messages

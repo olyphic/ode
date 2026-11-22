@@ -1017,6 +1017,8 @@ impl ClientUi {
             m.snapshot.messages.clear();
             m.snapshot.view = Some(view.clone());
             m.snapshot.typing.clear();
+            m.snapshot.history_is_historical = false;
+            m.snapshot.history_has_newer = false;
             if !self.demo {
                 m.snapshot.member_suggestions.clear();
             }
@@ -1548,12 +1550,14 @@ impl ClientUi {
                     .find(|r| r.kind != RoomKind::Space && r.kind != RoomKind::Invite)
                     .map(|r| r.id.clone());
                 let matches = self.model.borrow().view == snapshot.view;
-                let (old_messages, old_members, old_verifications) = {
+                let (old_messages, old_members, old_verifications, was_historical, had_newer) = {
                     let m = self.model.borrow();
                     (
                         m.snapshot.messages.clone(),
                         m.snapshot.members.clone(),
                         m.snapshot.verifications.clone(),
+                        m.snapshot.history_is_historical,
+                        m.snapshot.history_has_newer,
                     )
                 };
                 {
@@ -1568,6 +1572,8 @@ impl ClientUi {
                         m.snapshot.members = snapshot.members;
                         m.snapshot.typing = snapshot.typing;
                         m.snapshot.can_load_more = snapshot.can_load_more;
+                        m.snapshot.history_is_historical = snapshot.history_is_historical;
+                        m.snapshot.history_has_newer = snapshot.history_has_newer;
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
                 }
@@ -1584,7 +1590,17 @@ impl ClientUi {
                         self.set_status("No rooms yet. Join a room to start a conversation.");
                     }
                 } else if matches {
-                    if !messages_equal(&old_messages, &self.model.borrow().snapshot.messages) {
+                    if was_historical && !self.model.borrow().snapshot.history_is_historical {
+                        self.timeline.scroll_to_bottom();
+                    }
+                    let history_changed = {
+                        let model = self.model.borrow();
+                        was_historical != model.snapshot.history_is_historical ||
+                            had_newer != model.snapshot.history_has_newer
+                    };
+                    if history_changed ||
+                        !messages_equal(&old_messages, &self.model.borrow().snapshot.messages)
+                    {
                         self.render_timeline(app);
                     }
                     self.typing.set_text(&self.model.borrow().snapshot.typing);
@@ -1813,6 +1829,22 @@ impl ClientUi {
     }
 
     fn render_timeline(&self, app: &App) {
+        let history_anchor = if self.model.borrow().snapshot.history_is_historical {
+            let viewport = self.timeline.rect();
+            self.message_cards
+                .borrow()
+                .iter()
+                .filter_map(|(target, card)| {
+                    let card = card.upgrade()?;
+                    let rect = card.rect();
+                    (rect.screen_y < viewport.screen_y + f64::from(viewport.height) &&
+                        rect.screen_y + f64::from(rect.height) > viewport.screen_y)
+                        .then(|| (target.clone(), rect.screen_y))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        } else {
+            None
+        };
         let marker_target = self.focused_read_marker(app);
         self.reconcile_video_viewer(app);
         let keyboard_target = self.focused_message_target(app);
@@ -1829,6 +1861,8 @@ impl ClientUi {
         let selected = m.selected_message;
         let view = m.view.clone();
         let more = m.snapshot.can_load_more;
+        let historical = m.snapshot.history_is_historical;
+        let newer = m.snapshot.history_has_newer;
         let room = m
             .view
             .as_ref()
@@ -1841,6 +1875,21 @@ impl ClientUi {
         self.inline_images.borrow_mut().clear();
         self.begin_avatar_render(app, &messages);
         self.clear_inline_videos();
+        if historical {
+            let navigation = View::new(app).row().gap(2).padding_x(2).height(1).shrink(0.0);
+            if newer {
+                let ui = self.clone();
+                navigation.add(&button(app, "↓ Newer messages", move |cx| {
+                    let view = ui.model.borrow().view.clone();
+                    if let Some(view) = view {
+                        ui.emit(cx, Intent::LoadNewer(view));
+                    }
+                }));
+            }
+            let ui = self.clone();
+            navigation.add(&button(app, "Jump to latest", move |cx| ui.jump_to_latest(cx)));
+            self.timeline.add(&navigation);
+        }
         if let Some(view) = view.clone().filter(|v| v.thread.is_some()) {
             let ui = self.clone();
             self.timeline.add(&button(app, "← Back to conversation", move |cx| {
@@ -2071,6 +2120,26 @@ impl ClientUi {
         }
         if let Some(target) = marker_target {
             self.restore_read_marker(app, &target);
+        }
+        if let Some((target, old_y)) = history_anchor &&
+            let Some(card) =
+                self.message_cards.borrow().get(&target).and_then(WeakWidget::upgrade)
+        {
+            let delta = card.rect().screen_y - old_y;
+            if delta.abs() >= 0.5 {
+                self.message_paging.set(true);
+                self.timeline.scroll_by(0.0, delta);
+            }
+        }
+    }
+
+    fn jump_to_latest(&self, app: &App) {
+        let view = self.model.borrow().view.clone();
+        if let Some(view) = view {
+            if !self.model.borrow().snapshot.history_is_historical {
+                self.timeline.scroll_to_bottom();
+            }
+            self.emit(app, Intent::Latest(view));
         }
     }
 
@@ -3822,6 +3891,7 @@ impl ClientUi {
                 rooms: &m.snapshot.rooms,
                 view: m.view.as_ref(),
                 selected: m.selected_message.and_then(|index| m.snapshot.messages.get(index)),
+                can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
             },
             &query,
         );
@@ -3866,6 +3936,13 @@ impl ClientUi {
             },
             Action::PageDown => {
                 self.timeline.perform(ScrollAction::PageDown);
+            },
+            Action::Latest => self.jump_to_latest(app),
+            Action::LoadNewer => {
+                let view = self.model.borrow().view.clone();
+                if let Some(view) = view {
+                    self.emit(app, Intent::LoadNewer(view));
+                }
             },
             Action::Accounts => self.open_accounts(app),
             Action::Image | Action::Video => self.open_selected_media(app),

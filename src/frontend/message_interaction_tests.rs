@@ -87,6 +87,101 @@ fn detached_reaction_chip_does_not_retain_itself_through_focus_styling() {
     app.render();
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn historical_navigation_has_keyboard_actions_and_palette_return_without_sending() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.history_is_historical = true;
+    snapshot.history_has_newer = true;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    let (x, y) = find(&app.render(), "Newer messages");
+    let mut focused = false;
+    for _ in 0..64 {
+        app.press("tab");
+        let _ = app.render();
+        focused = app.focused().is_some_and(|widget| {
+            let rect = widget.rect();
+            f64::from(x) >= rect.screen_x &&
+                f64::from(x) < rect.screen_x + f64::from(rect.width) &&
+                f64::from(y) >= rect.screen_y &&
+                f64::from(y) < rect.screen_y + f64::from(rect.height)
+        });
+        if focused {
+            break;
+        }
+    }
+    assert!(focused, "historical controls participate in native keyboard focus");
+    app.press("enter");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::LoadNewer(current) if current == view()))
+    );
+    app.press("ctrl+p");
+    app.type_text("Jump to latest");
+    app.press("enter");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::Latest(current) if current == view()))
+    );
+    assert_eq!(ui.composer.text(), DRAFT);
+    let mut latest = ui.model.borrow().snapshot.clone();
+    latest.history_is_historical = false;
+    latest.history_has_newer = false;
+    ui.receive(&app, BackendEvent::Snapshot(latest));
+    assert!(!app.render().text().contains("Jump to latest"));
+    no_sends(&mut rx);
+}
+
+#[test]
+fn prepending_a_historical_window_keeps_the_visible_event_at_its_screen_position() {
+    let (app, ui, _rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.history_is_historical = true;
+    snapshot.history_has_newer = true;
+    snapshot.messages = (0..64)
+        .map(|index| {
+            message(
+                &format!("$history-{index}"),
+                &format!("Historical message {index}\nSecond line"),
+            )
+        })
+        .collect();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    ui.timeline.scroll_to(0.0, 50.0);
+    app.render();
+    let viewport = ui.timeline.rect();
+    let (target, old_y) = ui
+        .message_cards
+        .borrow()
+        .iter()
+        .filter_map(|(target, widget)| {
+            let rect = widget.upgrade()?.rect();
+            (rect.screen_y >= viewport.screen_y &&
+                rect.screen_y < viewport.screen_y + f64::from(viewport.height))
+            .then(|| (target.clone(), rect.screen_y))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let mut older: Vec<_> = (0..20)
+        .map(|index| message(&format!("$older-{index}"), "Older context\nSecond line"))
+        .collect();
+    older.extend(snapshot.messages);
+    snapshot.messages = older;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    let next_y = ui
+        .message_cards
+        .borrow()
+        .get(&target)
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .rect()
+        .screen_y;
+    assert!((next_y - old_y).abs() < 1.0, "historical anchor moved from {old_y} to {next_y}");
+    assert_eq!(ui.composer.text(), DRAFT);
+}
 fn find(frame: &Capture, text: &str) -> (u16, u16) {
     for y in 0..frame.height {
         for x in 0..frame.width {

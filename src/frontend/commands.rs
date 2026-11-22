@@ -18,6 +18,8 @@ pub enum Action {
     NextUnreadRoom,
     PageUp,
     PageDown,
+    LoadNewer,
+    Latest,
     Favorite,
     Room(String),
     Compose,
@@ -75,6 +77,7 @@ pub struct Context<'a> {
     pub rooms: &'a [RoomItem],
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
+    pub can_load_newer: bool,
 }
 
 struct Shortcut {
@@ -211,6 +214,20 @@ const DEFINITIONS: &[Definition] = &[
         "Conversation",
     )
     .shortcut("Ctrl+F", &["ctrl+f"]),
+    Definition::new(
+        Action::Latest,
+        "conversation.latest",
+        "Jump to latest messages",
+        "Return to the live conversation",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::LoadNewer,
+        "conversation.newer",
+        "Show newer messages",
+        "Load a newer window of conversation history",
+        "Conversation",
+    ),
     Definition::new(
         Action::ToggleSidebar,
         "sidebar.toggle",
@@ -470,6 +487,8 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
         .filter_map(|definition| {
             let action = definition.action.as_ref()?;
             let available = match action {
+                Action::Latest => context.view.is_some(),
+                Action::LoadNewer => context.view.is_some() && context.can_load_newer,
                 Action::Favorite => current_room.is_some(),
                 Action::Image => {
                     context.selected.is_some_and(|message| {
@@ -720,6 +739,7 @@ mod tests {
             rooms: &rooms,
             view: Some(&view),
             selected: Some(&selected),
+            can_load_newer: false,
         });
         assert!(before.iter().any(|command| command.action == Action::React));
         assert!(before.iter().any(|command| command.action == Action::ReactionInfo));
@@ -732,6 +752,7 @@ mod tests {
             rooms: &rooms,
             view: Some(&view),
             selected: Some(&selected),
+            can_load_newer: false,
         });
         let changed = after.iter().find(|command| command.action == Action::Favorite).unwrap();
         assert_eq!(changed.id, favorite.id);

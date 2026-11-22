@@ -89,11 +89,22 @@ pub(crate) struct RankedReader {
 
 /// A message's eligible readers, sharing the room's reader details with every other message.
 /// Details are visited on demand; the ordinary snapshot path stores only a rank and count.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ReadBy {
     readers: Arc<[RankedReader]>,
     minimum_rank: usize,
     count: usize,
+}
+
+impl std::fmt::Debug for ReadBy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReadBy")
+            .field("count", &self.count)
+            .field("minimum_rank", &self.minimum_rank)
+            .field("shared_reader_entries", &self.readers.len())
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct ReadByIter<'a> {
@@ -389,6 +400,8 @@ pub struct Snapshot {
     pub member_suggestions: Vec<MemberItem>,
     pub verifications: Vec<VerificationItem>,
     pub can_load_more: bool,
+    pub history_is_historical: bool,
+    pub history_has_newer: bool,
 }
 
 impl PartialEq for Snapshot {
@@ -402,6 +415,8 @@ impl PartialEq for Snapshot {
             member_suggestions,
             verifications,
             can_load_more,
+            history_is_historical,
+            history_has_newer,
         } = self;
         let Self {
             rooms: b_rooms,
@@ -412,18 +427,30 @@ impl PartialEq for Snapshot {
             member_suggestions: b_member_suggestions,
             verifications: b_verifications,
             can_load_more: b_can_load_more,
+            history_is_historical: b_history_is_historical,
+            history_has_newer: b_history_has_newer,
         } = other;
-        (rooms, view, typing, members, member_suggestions, verifications, can_load_more) ==
-            (
-                b_rooms,
-                b_view,
-                b_typing,
-                b_members,
-                b_member_suggestions,
-                b_verifications,
-                b_can_load_more,
-            ) &&
-            messages_equal(messages, b_messages)
+        (
+            rooms,
+            view,
+            typing,
+            members,
+            member_suggestions,
+            verifications,
+            can_load_more,
+            history_is_historical,
+            history_has_newer,
+        ) == (
+            b_rooms,
+            b_view,
+            b_typing,
+            b_members,
+            b_member_suggestions,
+            b_verifications,
+            b_can_load_more,
+            b_history_is_historical,
+            b_history_has_newer,
+        ) && messages_equal(messages, b_messages)
     }
 }
 
@@ -496,6 +523,8 @@ pub enum Intent {
         emoji: String,
     },
     LoadMore(ViewKey),
+    LoadNewer(ViewKey),
+    Latest(ViewKey),
     Join(String),
     AcceptInvite(String),
     Upload {
