@@ -15,9 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: Linux terminal workflows
-    runs-on: ubuntu-24.04
+  native:
+    name: ${{ matrix.name }} terminal workflows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-24.04
+            name: Linux
+            cache: linux
+          - platform: macos-15
+            name: macOS
+            cache: macos
+    runs-on: ${{ matrix.platform }}
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
@@ -25,14 +35,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96
-      - name: Install native build dependencies
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev ffmpeg
+      - name: Install macOS video fixture dependency
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
       - name: Cache Rust dependencies and debug build
         uses: Swatinem/rust-cache@v2
         with:
-          key: terminal-smoke-linux
+          key: terminal-smoke-${{ matrix.cache }}
       - name: Install verified pinned OpenTUI library
         run: cargo run -p ode-opentui-setup --locked --
       - name: Build application once
@@ -50,7 +64,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: terminal-smoke-summaries
+          name: terminal-smoke-${{ matrix.cache }}-summaries
           path: |
             target/terminal-smoke-results/*.json
             target/terminal-smoke-results/captures/**/screen.txt

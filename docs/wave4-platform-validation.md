@@ -1,0 +1,80 @@
+# Wave 4 platform validation
+
+Implementation checkpoint, 2026-11-22. Runtime results below must distinguish
+native execution, cross-compilation, and configured CI. A workflow definition is
+not evidence that a Windows or hosted job ran successfully.
+
+## Changes
+
+- The independent-stdio PTY probe now captures actual `termios` state before and
+  after ode exits, in addition to the existing blocking-file flags. Both inherited
+  open descriptions are checked for portable input/output/control/local flags,
+  control characters, and input/output speeds. The test rejects an incomplete
+  report; comparing raw struct bytes would incorrectly include platform padding.
+  The existing ignored scenario remains registered under its original name and
+  exercises both demo and sign-in shutdown.
+- Main CI checks `--no-default-features --features bundled` on its existing Linux,
+  macOS, and Windows native runners. This checks the application without desktop
+  integrations; it does not claim a separate terminal-free backend target.
+- Terminal smoke CI now has separate Linux and macOS jobs, with ffmpeg installed
+  on each host. Each uses the same bounded Rust driver and applicable case
+  inventory, with separate caches and sanitized failure artifacts.
+- The existing real Linux Secret Service and native Windows Credential Manager
+  jobs remain separate from terminal tests. The canonical production credential
+  library from 4A.1 is used; no mock provider substitutes for native execution.
+
+Existing media coverage is retained rather than duplicated. Backend tests cover
+extractor cancellation/reaping, excessive output, interrupted upload preparation,
+and release of private originals. Terminal cases cover native MP4/MOV playback,
+poster/cache restoration, failed optional encoding, outgoing thumbnails, and
+private playback-file cleanup on quit.
+
+## Reusable local Linux execution
+
+The Linux fixture builds the real application and verifies the pinned native
+OpenTUI release, checks the no-desktop build and runner safety tests, then runs
+the applicable complete Rust terminal inventory. It uses Rust 1.96.1 on Debian
+Bookworm as an unprivileged user, with read-only source and separate Cargo,
+target, and native-artifact volumes. No personal profiles, credential bus, or
+desktop session is mounted. The container and Rust driver both impose deadlines.
+
+```sh
+docker build -f tests/platforms/Dockerfile.linux \
+  -t ode-linux-platform:wave4 tests/platforms
+docker run --rm --init --cpus=2 --memory=6g \
+  --mount type=bind,src="$PWD",dst=/src,readonly \
+  --mount type=volume,src=ode-platform-cargo,dst=/work/cargo \
+  --mount type=volume,src=ode-platform-target,dst=/work/target \
+  --mount type=volume,src=ode-platform-native,dst=/work/native \
+  ode-linux-platform:wave4
+```
+
+During parallel development, mount a committed, frozen worktree so compilation
+cannot observe partially edited source. After integration, rerun with the final
+checkout at the same `/src` path and the same volumes; this reuses dependencies
+while validating the final application and inventory. Sanitized case summaries
+and captures are in the target volume's `linux-platform-results` directory.
+The native credential fixture has its own image/volumes and private D-Bus session;
+see [the native fixture](../tests/native-credentials/linux-driver.md).
+
+## Native results and limitations
+
+At this implementation checkpoint, runtime validation of the new probe and Linux
+application fixture is pending. The coordinator records final-source results
+after integration. Earlier 4A macOS application/terminal and Linux credential
+results are documented in [the library record](backend-library-boundaries.md);
+they are not silently relabeled as results for later trust/UI changes.
+
+| Surface | Local capability | CI configuration and remaining boundary |
+| --- | --- | --- |
+| macOS application, PTY, and media | Native host available; final integrated suite to run. | Main unit/build checks and new native terminal job. |
+| Linux application, PTY, and media | Native Linux kernel in an isolated Docker VM; frozen-source fixture to run. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
+| Linux Secret Service | Real GNOME Keyring/private D-Bus fixture available. | Dedicated native credential job; locked-existing-key and cleanup guards are required. |
+| Windows Credential Manager | No Windows host or VM available locally. | Existing native Windows credential job runs on the next push; native outcome remains unverified until execution. |
+| Windows application | No local native run claimed. | Existing native unit/build/package jobs plus the new no-desktop check. Cross-compilation does not establish native behavior. |
+| Windows terminal driver | Execution deliberately fails closed before spawning. | Native process ownership/descendant cleanup is not implemented for Windows. A Windows PTY smoke job must wait for that support. |
+
+The terminal driver uses creation-identified owned processes on Linux/macOS and
+does not treat Windows compilation as proof of Windows process cleanup. No claim
+is made that this slice adds Windows terminal execution or replaces the required
+native Credential Manager result with a Linux/container result.

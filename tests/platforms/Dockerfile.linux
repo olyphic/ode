@@ -1,0 +1,23 @@
+FROM rust:1.96.1-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates git pkg-config libwayland-dev libxkbcommon-dev ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --user-group --uid 10001 fixture \
+    && mkdir -p /work/cargo /work/target /work/native \
+    && chown -R fixture:fixture /work
+
+ENV CARGO_HOME=/work/cargo \
+    CARGO_TARGET_DIR=/work/target \
+    CARGO_BUILD_JOBS=2 \
+    RUSTUP_HOME=/usr/local/rustup \
+    RUSTUP_TOOLCHAIN=1.96.1 \
+    OPENTUI_LIB_DIR=/work/native
+
+USER fixture
+WORKDIR /src
+
+# This wrapper orchestrates existing Rust tools; test assertions and cleanup stay in the driver.
+# Source is mounted read-only. Cargo output and verified native artifacts use separate volumes.
+ENTRYPOINT ["timeout", "--kill-after=10s", "2400s", "sh", "-ec", "cargo run -p ode-opentui-setup --locked --\ncargo build --locked --bin ode\ncargo check --locked --no-default-features --features bundled\ncargo test -p ode-test-driver --locked\nexec cargo run -p ode-test-driver --locked -- terminal --binary /work/target/debug/ode --artifacts /work/target/linux-platform-results --timeout 240"]

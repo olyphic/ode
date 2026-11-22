@@ -86,6 +86,8 @@ jobs:
       run: cargo clippy --workspace --all-targets --locked -- -D warnings
     - name: Run tests
       run: cargo test --workspace --locked
+    - name: Check build without desktop integrations
+      run: cargo check --locked --no-default-features --features bundled
     - name: Test encrypted-store guards
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target

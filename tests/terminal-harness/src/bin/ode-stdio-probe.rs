@@ -22,7 +22,31 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
         }
         Ok(values)
     };
+    let attributes = || -> anyhow::Result<[serde_json::Value; 2]> {
+        let inspect = |file: &std::fs::File| -> anyhow::Result<serde_json::Value> {
+            let mut value = std::mem::MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: the descriptor stays open, and tcgetattr initializes the value on success.
+            anyhow::ensure!(
+                unsafe { libc::tcgetattr(file.as_raw_fd(), value.as_mut_ptr()) } == 0,
+                "Could not inspect PTY terminal attributes"
+            );
+            // SAFETY: tcgetattr succeeded above. Compare portable fields, never struct padding.
+            let value = unsafe { value.assume_init() };
+            Ok(serde_json::json!({
+                "input_flags": value.c_iflag,
+                "output_flags": value.c_oflag,
+                "control_flags": value.c_cflag,
+                "local_flags": value.c_lflag,
+                "control_characters": value.c_cc.to_vec(),
+                // SAFETY: both accessors read the initialized termios value only.
+                "input_speed": unsafe { libc::cfgetispeed(&value) },
+                "output_speed": unsafe { libc::cfgetospeed(&value) },
+            }))
+        };
+        Ok([inspect(&input)?, inspect(&output)?])
+    };
     let before = flags()?;
+    let termios_before = attributes()?;
     let status = Command::new(executable)
         .args(arguments)
         .stdin(Stdio::from(input.try_clone()?))
@@ -30,9 +54,15 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
         .stderr(Stdio::from(output.try_clone()?))
         .status()?;
     let after = flags()?;
+    let termios_after = attributes()?;
     std::fs::write(
         report,
-        serde_json::to_vec(&serde_json::json!({"before": before, "after": after}))?,
+        serde_json::to_vec(&serde_json::json!({
+            "before": before,
+            "after": after,
+            "termios_before": termios_before,
+            "termios_after": termios_after,
+        }))?,
     )?;
     Ok(std::process::ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
 }

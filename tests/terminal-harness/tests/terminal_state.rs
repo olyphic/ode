@@ -40,6 +40,33 @@ fn independent_stdio_flags_and_termios_are_restored_after_demo_and_signin() -> a
                 &format!("ode changed inherited PTY blocking state: {report}"),
             )?;
         }
+        let before = report["termios_before"].as_array();
+        let after = report["termios_after"].as_array();
+        terminal.require(
+            before.is_some_and(|values| {
+                values.len() == 2 &&
+                    values.iter().all(|value| {
+                        [
+                            "input_flags",
+                            "output_flags",
+                            "control_flags",
+                            "local_flags",
+                            "input_speed",
+                            "output_speed",
+                        ]
+                        .iter()
+                        .all(|field| value[*field].as_u64().is_some()) &&
+                            value["control_characters"]
+                                .as_array()
+                                .is_some_and(|characters| !characters.is_empty())
+                    })
+            }) && after.is_some_and(|values| values.len() == 2),
+            "PTY probe did not inspect termios on both inherited open descriptions",
+        )?;
+        terminal.require(
+            before == after,
+            "ode did not restore terminal flags, control characters, and speeds",
+        )?;
     }
     Ok(())
 }
