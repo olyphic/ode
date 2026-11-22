@@ -31,8 +31,10 @@ use matrix_sdk::ruma::{OwnedMxcUri, OwnedTransactionId};
 use tokio::sync::Notify;
 
 use crate::message::poll::{
+    PendingPollEdit,
     Poll,
     PollEventLocation,
+    PollIdentity,
     PollRelation,
     UnloadedPoll,
     UnloadedUnstablePoll,
@@ -936,7 +938,12 @@ impl RoomInfo {
     }
 
     /// Insert the start of a poll.
-    pub fn insert_poll_start(&mut self, poll: PollStartEvent, own_user_id: &UserId) {
+    pub fn insert_poll_start_with_encryption(
+        &mut self,
+        poll: PollStartEvent,
+        own_user_id: &UserId,
+        was_encrypted: bool,
+    ) {
         let event_id = poll.event_id().to_owned();
         let key = MessageKey {
             order: 0,
@@ -946,6 +953,11 @@ impl RoomInfo {
 
         match poll {
             MessageLikeEvent::Original(ev) => {
+                let identity = PollIdentity {
+                    sender: ev.sender.clone(),
+                    room: ev.room_id.clone(),
+                    was_encrypted,
+                };
                 if let Some(Relation::Replacement(Replacement {
                     event_id: poll_event_id,
                     new_content,
@@ -956,22 +968,24 @@ impl RoomInfo {
                         poll_event_id.to_owned(),
                         PollEventLocation::Replacement(key.clone()),
                     );
-                    self.keys.insert(event_id.clone(), loc);
-
+                    let edit = PendingPollEdit { identity, content: new_content };
                     if let Some(msg) = self.get_event_mut(&poll_event_id) {
                         let MessageEvent::Poll(poll) = &mut msg.event else {
                             tracing::warn!("encountered poll replacement for non-poll message");
                             return;
                         };
 
-                        poll.replacements.insert(key, new_content);
+                        if !poll.insert_replacement(key, edit) {
+                            return;
+                        }
                     } else {
                         self.unloaded_polls
                             .entry(poll_event_id)
                             .or_default()
                             .replacements
-                            .insert(key, new_content);
+                            .insert(key, edit);
                     }
+                    self.keys.insert(event_id.clone(), loc);
                 } else {
                     let thread_root = match &ev.content.relates_to {
                         Some(Relation::Thread(Thread { event_id, .. })) => {
@@ -982,7 +996,14 @@ impl RoomInfo {
 
                     let unloaded = self.unloaded_polls.remove(&ev.event_id).unwrap_or_default();
                     let msg = MessageEvent::Poll(
-                        Poll::new(ev.event_id, own_user_id.to_owned(), ev.content, unloaded).into(),
+                        Poll::new(
+                            ev.event_id,
+                            own_user_id.to_owned(),
+                            ev.content,
+                            unloaded,
+                            identity,
+                        )
+                        .into(),
                     );
                     let msg = Message::new(msg, ev.sender, ev.origin_server_ts.into());
 
@@ -998,10 +1019,11 @@ impl RoomInfo {
     }
 
     /// Insert the start of a poll.
-    pub fn insert_unstable_poll_start(
+    pub fn insert_unstable_poll_start_with_encryption(
         &mut self,
         poll: UnstablePollStartEvent,
         own_user_id: &UserId,
+        was_encrypted: bool,
     ) {
         let event_id = poll.event_id().to_owned();
         let key = MessageKey {
@@ -1012,6 +1034,11 @@ impl RoomInfo {
 
         match poll {
             MessageLikeEvent::Original(ev) => {
+                let identity = PollIdentity {
+                    sender: ev.sender.clone(),
+                    room: ev.room_id.clone(),
+                    was_encrypted,
+                };
                 match ev.content {
                     UnstablePollStartEventContent::New(content) => {
                         let thread_root = match &content.relates_to {
@@ -1029,6 +1056,7 @@ impl RoomInfo {
                                 own_user_id.to_owned(),
                                 content,
                                 unloaded,
+                                identity,
                             )
                             .into(),
                         );
@@ -1041,22 +1069,25 @@ impl RoomInfo {
                             content.relates_to.event_id.to_owned(),
                             PollEventLocation::Replacement(key.clone()),
                         );
-                        self.keys.insert(event_id.clone(), loc);
-
-                        if let Some(msg) = self.get_event_mut(&content.relates_to.event_id) {
+                        let target = content.relates_to.event_id.clone();
+                        let edit = PendingPollEdit { identity, content };
+                        if let Some(msg) = self.get_event_mut(&target) {
                             let MessageEvent::UnstablePoll(poll) = &mut msg.event else {
                                 tracing::warn!("encountered poll replacement for non-poll message");
                                 return;
                             };
 
-                            poll.replacements.insert(key, content);
+                            if !poll.insert_replacement(key, edit) {
+                                return;
+                            }
                         } else {
                             self.unloaded_unstable_polls
-                                .entry(content.relates_to.event_id.to_owned())
+                                .entry(target)
                                 .or_default()
                                 .replacements
-                                .insert(key, content);
+                                .insert(key, edit);
                         }
+                        self.keys.insert(event_id.clone(), loc);
                     },
                     _ => {
                         tracing::warn!("ignoring unknown unstable poll variant");
@@ -1072,7 +1103,17 @@ impl RoomInfo {
     }
 
     /// Insert an event that relates to a poll
+    #[cfg(test)]
     pub fn insert_poll_relation(&mut self, relation: PollRelation) {
+        self.insert_poll_relation_with_provenance(relation, false, false);
+    }
+
+    pub fn insert_poll_relation_with_provenance(
+        &mut self,
+        relation: PollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) {
         let event_id = relation.event_id().to_owned();
         let poll_event_id = relation.poll_event_id().to_owned();
 
@@ -1082,19 +1123,27 @@ impl RoomInfo {
                 return;
             };
 
-            poll.insert_relation(relation)
+            poll.insert_relation(relation, was_encrypted, can_redact)
         } else {
-            self.unloaded_polls
-                .entry(poll_event_id.to_owned())
-                .or_default()
-                .insert_relation(relation)
+            Some(
+                self.unloaded_polls
+                    .entry(poll_event_id.to_owned())
+                    .or_default()
+                    .insert_relation(relation, was_encrypted, can_redact),
+            )
         };
-
+        let Some(loc) = loc else {
+            return;
+        };
         self.keys.insert(event_id, EventLocation::Poll(poll_event_id, loc));
     }
 
-    /// Insert an event that relates to a poll
-    pub fn insert_unstable_poll_relation(&mut self, relation: UnstablePollRelation) {
+    pub fn insert_unstable_poll_relation_with_provenance(
+        &mut self,
+        relation: UnstablePollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) {
         let event_id = relation.event_id().to_owned();
         let poll_event_id = relation.poll_event_id().to_owned();
 
@@ -1104,14 +1153,18 @@ impl RoomInfo {
                 return;
             };
 
-            poll.insert_relation(relation)
+            poll.insert_relation(relation, was_encrypted, can_redact)
         } else {
-            self.unloaded_unstable_polls
-                .entry(poll_event_id.to_owned())
-                .or_default()
-                .insert_relation(relation)
+            Some(
+                self.unloaded_unstable_polls
+                    .entry(poll_event_id.to_owned())
+                    .or_default()
+                    .insert_relation(relation, was_encrypted, can_redact),
+            )
         };
-
+        let Some(loc) = loc else {
+            return;
+        };
         self.keys.insert(event_id, EventLocation::Poll(poll_event_id, loc));
     }
 
@@ -2171,3 +2224,7 @@ pub mod tests {
         assert_eq!(store.get(&TEST_USER5).unwrap().as_ref(), "John (@user5:example.com)");
     }
 }
+
+#[cfg(test)]
+#[path = "poll_validation_tests.rs"]
+mod poll_validation_tests;

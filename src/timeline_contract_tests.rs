@@ -467,3 +467,60 @@ async fn delayed_key_routes_an_encrypted_reply_into_its_thread_without_duplicati
     assert_eq!(info.get_thread(Some(event_id!("$root"))).unwrap().len(), 1);
     assert_eq!(info.get_thread(None).unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn cached_room_power_levels_authorize_poll_moderators_without_trusting_event_flags() {
+    for unstable in [false, true] {
+        let fixture = Fixture::new().await;
+        let poll_type = if unstable {
+            "org.matrix.msc3381.poll.start"
+        } else {
+            "m.poll.start"
+        };
+        let end_type = if unstable {
+            "org.matrix.msc3381.poll.end"
+        } else {
+            "m.poll.end"
+        };
+        let poll_content = if unstable {
+            json!({"org.matrix.msc1767.text":"Poll authority",
+                "org.matrix.msc3381.poll.start":{"question":{"org.matrix.msc1767.text":"Poll authority"},
+                "answers":[{"id":"a","org.matrix.msc1767.text":"Yes"},{"id":"b","org.matrix.msc1767.text":"No"}]}})
+        } else {
+            json!({"m.text":[{"body":"Poll authority"}],
+                "m.poll":{"question":{"m.text":[{"body":"Poll authority"}]},
+                "answers":[{"m.id":"a","m.text":[{"body":"Yes"}]},{"m.id":"b","m.text":[{"body":"No"}]}]}})
+        };
+        let end_content = if unstable {
+            json!({"org.matrix.msc1767.text":"Closed","m.relates_to":{"rel_type":"m.reference","event_id":"$authority-poll"}})
+        } else {
+            json!({"m.text":[{"body":"Closed"}],"m.relates_to":{"rel_type":"m.reference","event_id":"$authority-poll"}})
+        };
+        fixture.sync("poll-authority", vec![
+            json!({"type":"m.room.power_levels","event_id":"$powers","sender":"@local:example.org","state_key":"","origin_server_ts":1,
+                "content":{"users":{"@local:example.org":100,"@moderator:example.org":50},"users_default":0,"redact":50}}),
+            json!({"type":poll_type,"event_id":"$authority-poll","sender":"@remote:example.org","origin_server_ts":2,"content":poll_content}),
+            // Network event fields cannot invent cached moderation authority.
+            json!({"type":end_type,"event_id":"$member-end","sender":"@ordinary:example.org","origin_server_ts":3,
+                "sender_can_redact":true,"content":end_content.clone()}),
+        ], true).await;
+        fixture
+            .wait_for(|info| {
+                info.timeline_positions.contains_key(event_id!("$member-end")) &&
+                    info.get_event(event_id!("$authority-poll")).is_some_and(|message| {
+                        message.event.body().contains("Poll authority") &&
+                            !message.event.body().contains("Ended:")
+                    })
+            })
+            .await;
+        fixture.sync("poll-moderator", vec![
+            json!({"type":end_type,"event_id":"$moderator-end","sender":"@moderator:example.org","origin_server_ts":4,"content":end_content}),
+        ], false).await;
+        fixture
+            .wait_for(|info| {
+                info.get_event(event_id!("$authority-poll"))
+                    .is_some_and(|message| message.event.body().contains("Ended:"))
+            })
+            .await;
+    }
+}

@@ -238,7 +238,19 @@ fn is_expired_session_error(error: &matrix_sdk::Error) -> bool {
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
 type ReceiptUpdate = (OwnedRoomId, ReceiptThread, ReceiptType, OwnedEventId);
 
-type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>, bool);
+#[derive(Clone, Copy, Default)]
+struct EventProvenance {
+    was_encrypted: bool,
+    sender_can_redact: bool,
+}
+
+impl From<bool> for EventProvenance {
+    fn from(was_encrypted: bool) -> Self {
+        Self { was_encrypted, sender_can_redact: false }
+    }
+}
+
+type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>, EventProvenance);
 type MessageFetchResult = OdeResult<bool>;
 
 fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
@@ -620,11 +632,16 @@ async fn hydrate_timeline_receipts(
 ) -> Vec<MessageAndReceipts> {
     resolve_timeline_scopes(events.iter().map(|(event, _)| event), scopes);
     let mut messages = Vec::with_capacity(events.len());
+    // Cached power levels only: missing state never grants moderation authority.
+    let power_levels = room.power_levels().await.ok();
     for (event, was_encrypted) in events {
         let id = event.event_id();
         let scope = scopes.get(id).cloned().unwrap_or(ReceiptThread::Main);
         let receipts = load_public_event_receipts(room, id, scope).await;
-        messages.push((event, receipts, was_encrypted));
+        let sender_can_redact = power_levels
+            .as_ref()
+            .is_some_and(|levels| levels.user_can_redact_event_of_other(event.sender()));
+        messages.push((event, receipts, EventProvenance { was_encrypted, sender_can_redact }));
     }
     messages
 }
@@ -683,7 +700,8 @@ fn insert_msgs_and_receipts(
     presences: &mut BTreeMap<OwnedUserId, PresenceState>,
     settings: &ApplicationSettings,
 ) {
-    for (msg, receipts, was_encrypted) in msgs {
+    for (msg, receipts, provenance) in msgs {
+        let was_encrypted = provenance.was_encrypted;
         let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
         let _ = presences.get_or_default(sender);
@@ -723,29 +741,49 @@ fn insert_msgs_and_receipts(
                     info.redact(ev.into());
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
-                    info.insert_poll_start(ev, &settings.user_id);
+                    info.insert_poll_start_with_encryption(ev, &settings.user_id, was_encrypted);
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(ev)) => {
-                    info.insert_unstable_poll_start(ev, &settings.user_id);
+                    info.insert_unstable_poll_start_with_encryption(
+                        ev,
+                        &settings.user_id,
+                        was_encrypted,
+                    );
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollResponse(ev)) => {
                     if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_poll_relation(ev.into());
+                        info.insert_poll_relation_with_provenance(
+                            ev.into(),
+                            was_encrypted,
+                            provenance.sender_can_redact,
+                        );
                     }
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollResponse(ev)) => {
                     if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_unstable_poll_relation(ev.into());
+                        info.insert_unstable_poll_relation_with_provenance(
+                            ev.into(),
+                            was_encrypted,
+                            provenance.sender_can_redact,
+                        );
                     }
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollEnd(ev)) => {
                     if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_poll_relation(ev.into());
+                        info.insert_poll_relation_with_provenance(
+                            ev.into(),
+                            was_encrypted,
+                            provenance.sender_can_redact,
+                        );
                     }
                 },
                 AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollEnd(ev)) => {
                     if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_unstable_poll_relation(ev.into());
+                        info.insert_unstable_poll_relation_with_provenance(
+                            ev.into(),
+                            was_encrypted,
+                            provenance.sender_can_redact,
+                        );
                     }
                 },
                 AnyTimelineEvent::MessageLike(ev) => {

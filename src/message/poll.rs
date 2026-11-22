@@ -23,7 +23,14 @@ use matrix_sdk::ruma::events::poll::unstable_start::{
     UnstablePollStartContentBlock,
 };
 use matrix_sdk::ruma::events::{OriginalMessageLikeEvent, poll};
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{
+    EventId,
+    MilliSecondsSinceUnixEpoch,
+    OwnedEventId,
+    OwnedRoomId,
+    OwnedUserId,
+    UserId,
+};
 
 use crate::message::{MessageKey, MessageTimeStamp};
 
@@ -37,7 +44,45 @@ pub enum PollEventLocation {
     /// The [EventId] belongs to a response and has key [MessageKey].
     Response(MessageKey),
     /// The [EventId] belongs to the end event.
-    End,
+    End(MessageKey),
+}
+
+/// Provenance comes from the SDK envelope, never a JSON field supplied by the server.
+#[derive(Debug, Clone)]
+pub(crate) struct PollIdentity {
+    pub sender: OwnedUserId,
+    pub room: OwnedRoomId,
+    pub was_encrypted: bool,
+}
+
+impl PollIdentity {
+    fn same_context(&self, other: &Self) -> bool {
+        self.room == other.room && (!self.was_encrypted || other.was_encrypted)
+    }
+
+    fn accepts_edit(&self, other: &Self) -> bool {
+        self.sender == other.sender && self.same_context(other)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPollEdit<C> {
+    pub identity: PollIdentity,
+    pub content: C,
+}
+
+#[derive(Debug, Clone)]
+struct PendingPollEnd<E> {
+    identity: PollIdentity,
+    can_redact: bool,
+    event: E,
+}
+
+impl<E> PendingPollEnd<E> {
+    fn applies_to(&self, original: &PollIdentity) -> bool {
+        original.same_context(&self.identity) &&
+            (original.sender == self.identity.sender || self.can_redact)
+    }
 }
 
 /// The first entry in the tuples produced by the iterators is the answer id.
@@ -92,30 +137,39 @@ fn body_cow<'a>(
 /// All data related to a poll in an unsupported room version.
 #[derive(Debug, Clone)]
 pub struct Poll {
+    identity: PollIdentity,
     event_id: OwnedEventId,
     own_user_id: OwnedUserId,
     pub start: PollStartEventContent,
-    pub replacements: BTreeMap<MessageKey, PollStartEventContentWithoutRelation>,
+    pub(crate) replacements:
+        BTreeMap<MessageKey, PendingPollEdit<PollStartEventContentWithoutRelation>>,
 
     pub responses: BTreeMap<MessageKey, OriginalPollResponseEvent>,
 
-    pub end: Option<OriginalMessageLikeEvent<PollEndEventContent>>,
+    ends: BTreeMap<MessageKey, PendingPollEnd<OriginalMessageLikeEvent<PollEndEventContent>>>,
 }
 
 impl Poll {
-    pub fn new(
+    pub(crate) fn new(
         event_id: OwnedEventId,
         own_user_id: OwnedUserId,
         start: PollStartEventContent,
-        unloaded: UnloadedPoll,
+        mut unloaded: UnloadedPoll,
+        identity: PollIdentity,
     ) -> Self {
+        unloaded
+            .replacements
+            .retain(|_, edit| identity.accepts_edit(&edit.identity));
+        unloaded.responses.retain(|_, response| response.room_id == identity.room);
+        unloaded.ends.retain(|_, end| end.applies_to(&identity));
         Self {
+            identity,
             event_id,
             own_user_id,
             start,
             replacements: unloaded.replacements,
             responses: unloaded.responses,
-            end: unloaded.end,
+            ends: unloaded.ends,
         }
     }
 
@@ -123,7 +177,7 @@ impl Poll {
         self.replacements
             .iter()
             .rev()
-            .map(|(_, v)| &v.poll)
+            .map(|(_, v)| &v.content.poll)
             .next()
             .unwrap_or(&self.start.poll)
     }
@@ -131,7 +185,7 @@ impl Poll {
     fn results(&self) -> impl IntoIterator<Item = (&str, BTreeSet<&UserId>)> {
         let poll = self.content();
         let responses = self.responses.values().map(OriginalPollResponseEvent::data);
-        let end_timestamp = self.end.as_ref().map(|end| end.origin_server_ts);
+        let end_timestamp = self.ends.first_key_value().map(|(_, end)| end.event.origin_server_ts);
 
         poll::compile_poll_results(poll, responses, end_timestamp)
     }
@@ -148,13 +202,35 @@ impl Poll {
             PollEventLocation::Response(key) => {
                 self.responses.remove(key);
             },
-            PollEventLocation::End => self.end = None,
+            PollEventLocation::End(key) => {
+                self.ends.remove(key);
+            },
         }
     }
 
-    pub fn insert_relation(&mut self, value: PollRelation) -> PollEventLocation {
-        match value {
+    pub(crate) fn insert_replacement(
+        &mut self,
+        key: MessageKey,
+        edit: PendingPollEdit<PollStartEventContentWithoutRelation>,
+    ) -> bool {
+        if !self.identity.accepts_edit(&edit.identity) {
+            return false;
+        }
+        self.replacements.insert(key, edit);
+        true
+    }
+
+    pub fn insert_relation(
+        &mut self,
+        value: PollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) -> Option<PollEventLocation> {
+        Some(match value {
             PollRelation::Response(ev) => {
+                if ev.room_id != self.identity.room {
+                    return None;
+                }
                 let key = MessageKey {
                     order: 0,
                     ts: ev.origin_server_ts.into(),
@@ -166,10 +242,33 @@ impl Poll {
                 PollEventLocation::Response(key)
             },
             PollRelation::End(ev) => {
-                self.end = Some(ev);
-                PollEventLocation::End
+                let end_identity = PollIdentity {
+                    sender: ev.sender.clone(),
+                    room: ev.room_id.clone(),
+                    was_encrypted,
+                };
+                if !self.identity.same_context(&end_identity) ||
+                    (self.identity.sender != ev.sender && !can_redact)
+                {
+                    return None;
+                }
+                let key = MessageKey {
+                    order: 0,
+                    ts: ev.origin_server_ts.into(),
+                    id: ev.event_id.clone().into(),
+                };
+                self.ends.insert(key.clone(), PendingPollEnd {
+                    identity: PollIdentity {
+                        sender: ev.sender.clone(),
+                        room: ev.room_id.clone(),
+                        was_encrypted,
+                    },
+                    can_redact,
+                    event: ev,
+                });
+                PollEventLocation::End(key)
             },
-        }
+        })
     }
 
     pub fn body_cow(&self) -> Cow<'_, str> {
@@ -181,7 +280,7 @@ impl Poll {
             (answer.id.as_str(), answer.text.find_plain().unwrap_or(PLAINTEXT_FALLBACK))
         });
         let results = self.results();
-        let ended = self.end.as_ref().map(|ev| ev.origin_server_ts);
+        let ended = self.ends.first_key_value().map(|(_, end)| end.event.origin_server_ts);
 
         body_cow(&start.kind, &self.own_user_id, question, answers, results, ended).into()
     }
@@ -190,11 +289,12 @@ impl Poll {
 /// All data accumulated for a [`Poll`] before the start event was loaded.
 #[derive(Debug, Clone, Default)]
 pub struct UnloadedPoll {
-    pub replacements: BTreeMap<MessageKey, PollStartEventContentWithoutRelation>,
+    pub(crate) replacements:
+        BTreeMap<MessageKey, PendingPollEdit<PollStartEventContentWithoutRelation>>,
 
     pub responses: BTreeMap<MessageKey, OriginalPollResponseEvent>,
 
-    pub end: Option<OriginalMessageLikeEvent<PollEndEventContent>>,
+    ends: BTreeMap<MessageKey, PendingPollEnd<OriginalMessageLikeEvent<PollEndEventContent>>>,
 }
 
 impl UnloadedPoll {
@@ -206,11 +306,18 @@ impl UnloadedPoll {
             PollEventLocation::Response(key) => {
                 self.responses.remove(key);
             },
-            PollEventLocation::End => self.end = None,
+            PollEventLocation::End(key) => {
+                self.ends.remove(key);
+            },
         }
     }
 
-    pub fn insert_relation(&mut self, value: PollRelation) -> PollEventLocation {
+    pub fn insert_relation(
+        &mut self,
+        value: PollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) -> PollEventLocation {
         match value {
             PollRelation::Response(ev) => {
                 let key = MessageKey {
@@ -224,8 +331,21 @@ impl UnloadedPoll {
                 PollEventLocation::Response(key)
             },
             PollRelation::End(ev) => {
-                self.end = Some(ev);
-                PollEventLocation::End
+                let key = MessageKey {
+                    order: 0,
+                    ts: ev.origin_server_ts.into(),
+                    id: ev.event_id.clone().into(),
+                };
+                self.ends.insert(key.clone(), PendingPollEnd {
+                    identity: PollIdentity {
+                        sender: ev.sender.clone(),
+                        room: ev.room_id.clone(),
+                        was_encrypted,
+                    },
+                    can_redact,
+                    event: ev,
+                });
+                PollEventLocation::End(key)
             },
         }
     }
@@ -269,30 +389,40 @@ impl From<OriginalPollEndEvent> for PollRelation {
 /// All data related to a poll in an unsupported room version.
 #[derive(Debug, Clone)]
 pub struct UnstablePoll {
+    identity: PollIdentity,
     event_id: OwnedEventId,
     own_user_id: OwnedUserId,
     pub start: NewUnstablePollStartEventContent,
-    pub replacements: BTreeMap<MessageKey, ReplacementUnstablePollStartEventContent>,
+    pub(crate) replacements:
+        BTreeMap<MessageKey, PendingPollEdit<ReplacementUnstablePollStartEventContent>>,
 
     pub responses: BTreeMap<MessageKey, OriginalUnstablePollResponseEvent>,
 
-    pub end: Option<OriginalMessageLikeEvent<UnstablePollEndEventContent>>,
+    ends:
+        BTreeMap<MessageKey, PendingPollEnd<OriginalMessageLikeEvent<UnstablePollEndEventContent>>>,
 }
 
 impl UnstablePoll {
-    pub fn new(
+    pub(crate) fn new(
         event_id: OwnedEventId,
         own_user_id: OwnedUserId,
         start: NewUnstablePollStartEventContent,
-        unloaded: UnloadedUnstablePoll,
+        mut unloaded: UnloadedUnstablePoll,
+        identity: PollIdentity,
     ) -> Self {
+        unloaded
+            .replacements
+            .retain(|_, edit| identity.accepts_edit(&edit.identity));
+        unloaded.responses.retain(|_, response| response.room_id == identity.room);
+        unloaded.ends.retain(|_, end| end.applies_to(&identity));
         Self {
+            identity,
             event_id,
             own_user_id,
             start,
             replacements: unloaded.replacements,
             responses: unloaded.responses,
-            end: unloaded.end,
+            ends: unloaded.ends,
         }
     }
 
@@ -300,7 +430,7 @@ impl UnstablePoll {
         self.replacements
             .iter()
             .rev()
-            .map(|(_, v)| &v.relates_to.new_content.poll_start)
+            .map(|(_, v)| &v.content.relates_to.new_content.poll_start)
             .next()
             .unwrap_or(&self.start.poll_start)
     }
@@ -308,7 +438,7 @@ impl UnstablePoll {
     fn results(&self) -> impl IntoIterator<Item = (&str, BTreeSet<&UserId>)> {
         let poll = self.content();
         let responses = self.responses.values().map(OriginalUnstablePollResponseEvent::data);
-        let end_timestamp = self.end.as_ref().map(|end| end.origin_server_ts);
+        let end_timestamp = self.ends.first_key_value().map(|(_, end)| end.event.origin_server_ts);
 
         poll::compile_unstable_poll_results(poll, responses, end_timestamp)
     }
@@ -325,13 +455,35 @@ impl UnstablePoll {
             PollEventLocation::Response(key) => {
                 self.responses.remove(key);
             },
-            PollEventLocation::End => self.end = None,
+            PollEventLocation::End(key) => {
+                self.ends.remove(key);
+            },
         }
     }
 
-    pub fn insert_relation(&mut self, value: UnstablePollRelation) -> PollEventLocation {
-        match value {
+    pub(crate) fn insert_replacement(
+        &mut self,
+        key: MessageKey,
+        edit: PendingPollEdit<ReplacementUnstablePollStartEventContent>,
+    ) -> bool {
+        if !self.identity.accepts_edit(&edit.identity) {
+            return false;
+        }
+        self.replacements.insert(key, edit);
+        true
+    }
+
+    pub fn insert_relation(
+        &mut self,
+        value: UnstablePollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) -> Option<PollEventLocation> {
+        Some(match value {
             UnstablePollRelation::Response(ev) => {
+                if ev.room_id != self.identity.room {
+                    return None;
+                }
                 let key = MessageKey {
                     order: 0,
                     ts: ev.origin_server_ts.into(),
@@ -343,10 +495,33 @@ impl UnstablePoll {
                 PollEventLocation::Response(key)
             },
             UnstablePollRelation::End(ev) => {
-                self.end = Some(ev);
-                PollEventLocation::End
+                let end_identity = PollIdentity {
+                    sender: ev.sender.clone(),
+                    room: ev.room_id.clone(),
+                    was_encrypted,
+                };
+                if !self.identity.same_context(&end_identity) ||
+                    (self.identity.sender != ev.sender && !can_redact)
+                {
+                    return None;
+                }
+                let key = MessageKey {
+                    order: 0,
+                    ts: ev.origin_server_ts.into(),
+                    id: ev.event_id.clone().into(),
+                };
+                self.ends.insert(key.clone(), PendingPollEnd {
+                    identity: PollIdentity {
+                        sender: ev.sender.clone(),
+                        room: ev.room_id.clone(),
+                        was_encrypted,
+                    },
+                    can_redact,
+                    event: ev,
+                });
+                PollEventLocation::End(key)
             },
-        }
+        })
     }
 
     pub fn body_cow(&self) -> Cow<'_, str> {
@@ -358,7 +533,7 @@ impl UnstablePoll {
             .iter()
             .map(|answer| (answer.id.as_str(), answer.text.as_str()));
         let results = self.results();
-        let ended = self.end.as_ref().map(|ev| ev.origin_server_ts);
+        let ended = self.ends.first_key_value().map(|(_, end)| end.event.origin_server_ts);
 
         body_cow(&start.kind, &self.own_user_id, question, answers, results, ended).into()
     }
@@ -367,11 +542,13 @@ impl UnstablePoll {
 /// All data accumulated for a [`UnstablePoll`] before the start event was loaded.
 #[derive(Debug, Clone, Default)]
 pub struct UnloadedUnstablePoll {
-    pub replacements: BTreeMap<MessageKey, ReplacementUnstablePollStartEventContent>,
+    pub(crate) replacements:
+        BTreeMap<MessageKey, PendingPollEdit<ReplacementUnstablePollStartEventContent>>,
 
     pub responses: BTreeMap<MessageKey, OriginalUnstablePollResponseEvent>,
 
-    pub end: Option<OriginalMessageLikeEvent<UnstablePollEndEventContent>>,
+    ends:
+        BTreeMap<MessageKey, PendingPollEnd<OriginalMessageLikeEvent<UnstablePollEndEventContent>>>,
 }
 
 impl UnloadedUnstablePoll {
@@ -383,11 +560,18 @@ impl UnloadedUnstablePoll {
             PollEventLocation::Response(key) => {
                 self.responses.remove(key);
             },
-            PollEventLocation::End => self.end = None,
+            PollEventLocation::End(key) => {
+                self.ends.remove(key);
+            },
         }
     }
 
-    pub fn insert_relation(&mut self, value: UnstablePollRelation) -> PollEventLocation {
+    pub fn insert_relation(
+        &mut self,
+        value: UnstablePollRelation,
+        was_encrypted: bool,
+        can_redact: bool,
+    ) -> PollEventLocation {
         match value {
             UnstablePollRelation::Response(ev) => {
                 let key = MessageKey {
@@ -401,8 +585,21 @@ impl UnloadedUnstablePoll {
                 PollEventLocation::Response(key)
             },
             UnstablePollRelation::End(ev) => {
-                self.end = Some(ev);
-                PollEventLocation::End
+                let key = MessageKey {
+                    order: 0,
+                    ts: ev.origin_server_ts.into(),
+                    id: ev.event_id.clone().into(),
+                };
+                self.ends.insert(key.clone(), PendingPollEnd {
+                    identity: PollIdentity {
+                        sender: ev.sender.clone(),
+                        room: ev.room_id.clone(),
+                        was_encrypted,
+                    },
+                    can_redact,
+                    event: ev,
+                });
+                PollEventLocation::End(key)
             },
         }
     }
@@ -461,6 +658,11 @@ mod tests {
             owned_user_id!("@user:example.com"),
             start,
             UnloadedPoll::default(),
+            PollIdentity {
+                sender: owned_user_id!("@user:example.com"),
+                room: "!room:example.com".try_into().unwrap(),
+                was_encrypted: false,
+            },
         )
     }
 
