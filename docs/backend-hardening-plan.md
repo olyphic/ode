@@ -833,8 +833,9 @@ warm artifacts, so affinity alone is not established as the fix. Interrupted
 logs and corrected runs remain separate. Native Windows remains unverified while
 hosted jobs cannot start because of the GitHub account billing/spending limit.
 
-Wave 5 is the stop point. Wave 6 responsiveness work has not begun; issued SDK
-requests still settle under their credential/profile lease owner by design.
+Wave 5 closed at this checkpoint; these results do not cover later responsiveness
+changes. Issued SDK requests still settled under their credential/profile lease
+owner by design.
 
 ### Wave 6 Responsive account retirement
 

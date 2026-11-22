@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "date": "2026-11-22",
+  "scenario": "controlled held-sync retirement; response gate released after 1500ms",
+  "measurement": "one local sample per revision; worker lifecycle boundary, not end-to-end UI or idle-CPU benchmark",
+  "before": {
+    "application_base": "c64bde27184a3e34eb34b6966a89348a37b803f8",
+    "harness_commit": "060e5f0",
+    "registration_commit": "7964c3c",
+    "guard_drop_ms": 0.031,
+    "drain_ms": 1582.012,
+    "profile_reopen_ms": 2843.626,
+    "log": "target/wave6-retirement-before.log"
+  },
+  "after": {
+    "application_revision": "e4d5d7d",
+    "guard_drop_ms": 0.03,
+    "drain_ms": 10.142,
+    "profile_reopen_ms": 1275.997,
+    "log": "target/wave6-retirement-after.log"
+  },
+  "regression_budget": {
+    "idle_sync_drain_ms": 1000,
+    "scope": "held sync transport only; other writes, crypto processing and credential repair retain ownership without an unconditional deadline"
+  },
+  "notes": [
+    "Profile reopen includes the separate vault key-derivation/unlock cost.",
+    "All accounts, tokens and storage paths are synthetic and disposable.",
+    "Existing held video-download shutdown test passes before integration in 0.03 seconds; media cancellation already existed."
+  ],
+  "environment": {
+    "os": "macOS 27",
+    "architecture": "aarch64",
+    "host": "Apple M4 Pro, 14 logical CPUs, 24GiB memory",
+    "rust": "1.96.1"
+  }
+}
