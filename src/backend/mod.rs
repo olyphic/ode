@@ -3,6 +3,7 @@
 //! Production modules publish through a renderer-neutral sink. OpenTUI adapters and native
 //! pictures belong to the frontend; domain state and worker ownership remain shared below it.
 pub(crate) mod command_queue;
+mod context;
 mod image_cache;
 pub(crate) mod logout_backend;
 pub(crate) mod media;

@@ -111,10 +111,16 @@ pub enum SyncConnectionState {
     Connecting,
     Connected,
     Disconnected,
+    SessionExpired,
 }
 
 fn publish_connection(status: &watch::Sender<SyncConnectionState>, state: SyncConnectionState) {
     status.send_if_modified(|previous| {
+        // A final SDK authentication failure requires reauthentication. In-flight successes or
+        // shutdown must not turn that account back into an ordinary offline/connected session.
+        if *previous == SyncConnectionState::SessionExpired {
+            return false;
+        }
         if *previous == state {
             return false;
         }
@@ -169,10 +175,14 @@ async fn sync_forever(
 ) {
     let mut settings = SyncSettings::default();
     let mut last_sync_time: Option<Instant> = None;
-    while !stop.stopped() {
+    while !stop.stopped() && *status.borrow() != SyncConnectionState::SessionExpired {
         // One complete SDK operation owns both the sync request and outgoing crypto requests.
         // Never select cancellation against this future: a refresh response may be in flight.
         let result = client.sync_once(settings.clone()).await;
+        if result.as_ref().is_err_and(is_expired_session_error) {
+            publish_connection(&status, SyncConnectionState::SessionExpired);
+            return;
+        }
         publish_connection(
             &status,
             if result.is_ok() {
@@ -201,6 +211,28 @@ async fn sync_forever(
         }
     }
     publish_connection(&status, SyncConnectionState::Disconnected);
+}
+
+fn is_expired_session_error(error: &matrix_sdk::Error) -> bool {
+    fn http(error: &matrix_sdk::HttpError) -> bool {
+        if matches!(
+            error.client_api_error_kind(),
+            Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken { .. })
+        ) {
+            return true;
+        }
+        match error {
+            matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::MatrixAuth(
+                error,
+            )) |
+            matrix_sdk::HttpError::Cached(error) => http(error),
+            matrix_sdk::HttpError::RefreshToken(
+                matrix_sdk::RefreshTokenError::RefreshTokenRequired,
+            ) => true,
+            _ => false,
+        }
+    }
+    matches!(error, matrix_sdk::Error::Http(error) if http(error))
 }
 
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
@@ -2081,6 +2113,8 @@ impl Debug for WorkerTask {
 async fn forward_session_changes(
     mut changes: tokio::sync::broadcast::Receiver<matrix_sdk::SessionChange>,
     tx: UnboundedSender<WorkerTask>,
+    status: watch::Sender<SyncConnectionState>,
+    sdk_unknown_token_is_final: bool,
 ) {
     loop {
         let change = tokio::select! {
@@ -2090,6 +2124,9 @@ async fn forward_session_changes(
         };
         match change {
             Ok(matrix_sdk::SessionChange::UnknownToken(unknown_token)) => {
+                if sdk_unknown_token_is_final {
+                    publish_connection(&status, SyncConnectionState::SessionExpired);
+                }
                 tracing::warn!(
                     "client encountered an unknown token: soft logout = {}",
                     unknown_token.soft_logout
@@ -2917,7 +2954,23 @@ impl ClientWorker {
         }
         // Subscribe before spawning so an immediate refresh cannot fall into a startup gap.
         let changes = self.client.subscribe_to_session_changes();
-        self.token_handle = Some(tokio::spawn(forward_session_changes(changes, tx)));
+        // The SDK broadcasts OAuth invalid_grant only after refresh is definitively rejected,
+        // but its native Matrix refresh path also broadcasts transient refresh errors. Those
+        // require the typed sync-error classifier above, rather than blindly expiring a session.
+        let sdk_unknown_token_is_final = match self.client.auth_api() {
+            Some(AuthApi::OAuth(_)) => true,
+            Some(AuthApi::Matrix(auth)) => {
+                auth.session()
+                    .is_some_and(|session| session.tokens.refresh_token.is_none())
+            },
+            None => false,
+        };
+        self.token_handle = Some(tokio::spawn(forward_session_changes(
+            changes,
+            tx,
+            self.connection_status.clone(),
+            sdk_unknown_token_is_final,
+        )));
     }
 
     async fn save_tokens(&mut self) {
@@ -3487,7 +3540,12 @@ mod native_lifetime_tests {
         }
         // Two notifications have been lost before the listener runs. Both the lag recovery
         // and retained notification request the *current* SDK session, not an old token.
-        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx)));
+        let _listener = TestTask(tokio::spawn(forward_session_changes(
+            changes,
+            tx,
+            watch::channel(SyncConnectionState::Connecting).0,
+            true,
+        )));
         for _ in 0..2 {
             fixture.worker.run(next_token_save(&mut rx).await).await;
             assert_current_tokens_are_saved(&fixture);
@@ -3503,9 +3561,12 @@ mod native_lifetime_tests {
         let (events, changes) = tokio::sync::broadcast::channel(1);
         let (tx, mut rx) = unbounded_channel();
         drop(events);
-        tokio::time::timeout(Duration::from_secs(1), forward_session_changes(changes, tx))
-            .await
-            .expect("closed SDK notifications must stop the listener");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            forward_session_changes(changes, tx, watch::channel(SyncConnectionState::Connecting).0),
+        )
+        .await
+        .expect("closed SDK notifications must stop the listener");
         assert!(rx.recv().await.is_none());
     }
 
@@ -3513,7 +3574,11 @@ mod native_lifetime_tests {
     async fn session_listener_exits_when_idle_worker_channel_closes() {
         let (_events, changes) = tokio::sync::broadcast::channel(1);
         let (tx, rx) = unbounded_channel();
-        let listener = tokio::spawn(forward_session_changes(changes, tx));
+        let listener = tokio::spawn(forward_session_changes(
+            changes,
+            tx,
+            watch::channel(SyncConnectionState::Connecting).0,
+        ));
         tokio::task::yield_now().await;
         drop(rx);
         tokio::time::timeout(Duration::from_secs(1), listener)
@@ -3529,7 +3594,12 @@ mod native_lifetime_tests {
         let (tx, mut rx) = unbounded_channel();
         events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
         events.send(matrix_sdk::SessionChange::TokensRefreshed).unwrap();
-        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx)));
+        let _listener = TestTask(tokio::spawn(forward_session_changes(
+            changes,
+            tx,
+            watch::channel(SyncConnectionState::Connecting).0,
+            true,
+        )));
         let lag_recovery = next_token_save(&mut rx).await;
         let retained_refresh = next_token_save(&mut rx).await;
         fixture.worker.logout("@user:example.com".into()).await.unwrap();

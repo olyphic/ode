@@ -103,6 +103,38 @@ struct Selection {
     limit: usize,
 }
 
+async fn session_expired(store: &AsyncProgramStore) -> bool {
+    let worker = store.lock().await.application.worker.clone();
+    *worker.connection_status.borrow() == crate::worker::SyncConnectionState::SessionExpired
+}
+
+async fn require_active_session(store: &AsyncProgramStore) -> Result<(), String> {
+    if session_expired(store).await {
+        Err(super::context::SESSION_EXPIRED.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn requires_active_session(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Send { .. } |
+            Intent::Upload { .. } |
+            Intent::React { .. } |
+            Intent::ToggleReaction { .. } |
+            Intent::RetryQueued { .. } |
+            Intent::Join(_) |
+            Intent::AcceptInvite(_) |
+            Intent::Favorite { .. } |
+            Intent::Verify { .. } |
+            Intent::RequestVerification |
+            Intent::RequestUserVerification(_) |
+            Intent::Recover(_) |
+            Intent::Typing(_)
+    )
+}
+
 async fn wait_until(deadline: Option<tokio::time::Instant>) {
     if let Some(deadline) = deadline {
         tokio::time::sleep_until(deadline).await;
@@ -187,6 +219,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
     let (tx, mut rx) = super::command_queue::channel();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
+    let (context_view, context_selection) = tokio::sync::watch::channel(None);
+    let context_task = super::context::start(store.clone(), proxy.clone(), context_selection);
     #[cfg(test)]
     let projection_builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let connection_task = tokio::spawn({
@@ -325,9 +359,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
         pending.spawn({
             let client = client.clone();
             let proxy = proxy.clone();
+            let store = store.clone();
             async move {
                 while let Some((view, path, owner)) = upload_rx.recv().await {
-                    let result = std::panic::AssertUnwindSafe(upload(&client, &view, path))
+                    let result = std::panic::AssertUnwindSafe(upload(&client, &store, &view, path))
                         .catch_unwind()
                         .await
                         .unwrap_or_else(|_| {
@@ -363,6 +398,20 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             continue;
                         },
                     };
+                    if requires_active_session(&intent) && session_expired(&store).await {
+                        if !deliver(
+                            &proxy,
+                            super::command_queue::rejection(
+                                intent,
+                                super::context::SESSION_EXPIRED,
+                            ),
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        continue;
+                    }
                     let immediate = match intent {
                         Intent::LoadVideoPoster {
                             room,
@@ -483,7 +532,11 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::View(view) => {
-                            Some(select_history_view(&store, &selection, &view).await)
+                            let result = select_history_view(&store, &selection, &view).await;
+                            if result.is_ok() {
+                                context_view.send_replace(Some(view));
+                            }
+                            Some(result)
                         },
                         Intent::LoadMore(view) => {
                             Some(older_history_view(&store, &selection, &view).await)
@@ -606,7 +659,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
     });
     Backend {
         tx,
-        tasks: vec![snapshot_task, connection_task],
+        tasks: vec![snapshot_task, connection_task, context_task],
         command: Some(command_task),
         shutdown: Some(shutdown_tx),
         #[cfg(test)]
@@ -623,13 +676,18 @@ async fn forward_connection(
             crate::worker::SyncConnectionState::Connecting => ConnectionStatus::Connecting,
             crate::worker::SyncConnectionState::Connected => ConnectionStatus::Connected,
             crate::worker::SyncConnectionState::Disconnected => ConnectionStatus::Disconnected,
+            crate::worker::SyncConnectionState::SessionExpired => ConnectionStatus::SessionExpired,
         };
         if !deliver(&proxy, BackendEvent::ConnectionStatus(current)).await {
             return;
         }
         if status.changed().await.is_err() {
-            let _ = deliver(&proxy, BackendEvent::ConnectionStatus(ConnectionStatus::Disconnected))
-                .await;
+            let final_status = if current == ConnectionStatus::SessionExpired {
+                current
+            } else {
+                ConnectionStatus::Disconnected
+            };
+            let _ = deliver(&proxy, BackendEvent::ConnectionStatus(final_status)).await;
             return;
         }
     }
@@ -729,7 +787,7 @@ async fn execute(
             }
         },
         Intent::Upload { view, path, owner } => {
-            let result = upload(&client, &view, path).await;
+            let result = upload(&client, &store, &view, path).await;
             deliver(&proxy, BackendEvent::UploadPrepared { owner, result }).await;
             return;
         },
@@ -757,6 +815,9 @@ async fn execute(
         },
         Intent::Verify { id, action } => verify(&store, &id, action).await,
         Intent::RequestVerification => request_verification(&client, &store).await,
+        Intent::RequestUserVerification(user) => {
+            request_user_verification(&client, &store, &user).await
+        },
         Intent::View(_) |
         Intent::ToggleReaction { .. } |
         Intent::Favorite { .. } |
@@ -806,6 +867,7 @@ async fn favorite(
     id: &str,
     favorite: bool,
 ) -> Result<(), String> {
+    require_active_session(store).await?;
     let room = room(client, id)?;
     let tag = {
         let locked = store.lock().await;
@@ -1633,10 +1695,12 @@ async fn send(
     reply: Option<String>,
     edit: Option<String>,
 ) -> Result<(), String> {
+    require_active_session(store).await?;
     if text.trim().is_empty() {
         return Err("Write a message before sending".into());
     }
     let room = room(client, &view.room)?;
+    super::context::require_composition(&room).await?;
     if room.state() != MatrixRoomState::Joined {
         return Err("Join this room before sending".into());
     }
@@ -1725,6 +1789,8 @@ async fn send(
         let original = related.ok_or("The message to reply to is no longer available")?;
         content = content.make_reply_to(original.as_ref(), ForwardThread::Yes, AddMentions::Yes);
     }
+    require_active_session(store).await?;
+    super::context::require_composition(&room).await?;
     room.send_queue()
         .send(content.into())
         .await
@@ -1828,6 +1894,7 @@ async fn react(
         return Err("You have already added that reaction".into());
     }
     let content = ReactionEventContent::new(Annotation::new(id, emoji));
+    require_active_session(store).await?;
     room.send_queue()
         .send(content.into())
         .await
@@ -1865,6 +1932,7 @@ async fn toggle_reaction(
     event: &str,
     emoji: &str,
 ) -> Result<bool, String> {
+    require_active_session(store).await?;
     if emoji.trim().is_empty() {
         return Err("Choose a reaction".into());
     }
@@ -1902,6 +1970,7 @@ async fn toggle_reaction(
         Ok(true)
     } else {
         for own_id in own_ids {
+            require_active_session(store).await?;
             // Only IDs collected from this account's reaction events are ever sent to redact.
             room.redact(&own_id, None, None).await.map_err(|error| error.to_string())?;
             if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
@@ -1933,8 +2002,15 @@ async fn join(client: &Client, alias: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-async fn upload(client: &Client, view: &ViewKey, path: String) -> Result<(), String> {
+async fn upload(
+    client: &Client,
+    store: &AsyncProgramStore,
+    view: &ViewKey,
+    path: String,
+) -> Result<(), String> {
+    require_active_session(store).await?;
     let room = room(client, &view.room)?;
+    super::context::require_composition(&room).await?;
     // Thread attachment relations need AttachmentConfig's reply metadata; do not silently post to the main room.
     if view.thread.is_some() {
         return Err("Attachments in threads are not supported yet; switch to the room first".into());
@@ -1956,6 +2032,8 @@ async fn upload(client: &Client, view: &ViewKey, path: String) -> Result<(), Str
     let thumbnail =
         super::video_poster::upload_thumbnail(&bytes, &name, &mime, maximum, preparation.clone())
             .await;
+    require_active_session(store).await?;
+    super::context::require_composition(&room).await?;
     room.send_queue()
         .send_attachment(
             &name,
@@ -2037,6 +2115,9 @@ async fn queue_action(
     transaction: &str,
     action: QueueAction,
 ) -> Result<(), String> {
+    if action == QueueAction::Retry {
+        require_active_session(store).await?;
+    }
     if client.user_id() != Some(settings.user_id.as_ref()) {
         return Err("Reconnect this account before changing queued sends.".into());
     }
@@ -2101,6 +2182,9 @@ async fn mark_read(
     settings: &ApplicationSettings,
     view: &ViewKey,
 ) -> Result<(), String> {
+    if session_expired(store).await {
+        return Ok(());
+    }
     let room_id: OwnedRoomId = view
         .room
         .as_str()
@@ -2138,6 +2222,7 @@ async fn mark_read(
 }
 
 async fn verify(store: &AsyncProgramStore, id: &str, action: VerifyAction) -> Result<(), String> {
+    require_active_session(store).await?;
     let request = store
         .lock()
         .await
@@ -2179,16 +2264,26 @@ async fn verify(store: &AsyncProgramStore, id: &str, action: VerifyAction) -> Re
 
 async fn request_verification(client: &Client, store: &AsyncProgramStore) -> Result<(), String> {
     let user = client.user_id().ok_or("Sign in before verifying")?;
+    request_user_verification(client, store, user.as_str()).await
+}
+
+async fn request_user_verification(
+    client: &Client,
+    store: &AsyncProgramStore,
+    user: &str,
+) -> Result<(), String> {
+    require_active_session(store).await?;
+    let user: &matrix_sdk::ruma::UserId = user.try_into().map_err(|_| "Invalid Matrix user ID")?;
     let identity = client
         .encryption()
         .get_user_identity(user)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|_| "Could not load this user's signing identity. Try again.")?
         .ok_or("No signing identity was found for this account")?;
     let request = identity
         .request_verification_with_methods(METHODS.into())
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "Could not start verification. Reconnect and try again.")?;
     store
         .lock()
         .await
@@ -3375,9 +3470,10 @@ mod tests {
         let path = directory.path().join("too-large.mov");
         std::fs::File::create(&path).unwrap().set_len(40_473_229).unwrap();
         let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
-        let error = upload(&fixture.client, &view, path.to_string_lossy().into_owned())
-            .await
-            .unwrap_err();
+        let error =
+            upload(&fixture.client, &fixture.store, &view, path.to_string_lossy().into_owned())
+                .await
+                .unwrap_err();
         assert!(error.contains("24 MiB") && error.contains("38.6 MiB"));
         assert!(
             fixture
@@ -3422,7 +3518,7 @@ mod tests {
         ] {
             let path = directory.path().join(name);
             std::fs::write(&path, bytes).unwrap();
-            upload(&fixture.client, &view, path.to_string_lossy().into_owned())
+            upload(&fixture.client, &fixture.store, &view, path.to_string_lossy().into_owned())
                 .await
                 .unwrap();
             expected.insert(name, bytes.len() as u64);
@@ -3496,6 +3592,7 @@ mod tests {
         let mut updates = fixture.client.send_queue().subscribe();
         upload(
             &fixture.client,
+            &fixture.store,
             &ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None },
             path.to_string_lossy().into_owned(),
         )
@@ -3557,6 +3654,7 @@ mod tests {
         let mut updates = fixture.client.send_queue().subscribe();
         upload(
             &fixture.client,
+            &fixture.store,
             &ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None },
             path.to_string_lossy().into_owned(),
         )
@@ -3623,7 +3721,7 @@ mod tests {
         std::fs::write(&path, include_bytes!("../../scripts/fixtures/video-smoke.mov")).unwrap();
         let mut updates = fixture.client.send_queue().subscribe();
         let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
-        upload(&fixture.client, &view, path.to_string_lossy().into_owned())
+        upload(&fixture.client, &fixture.store, &view, path.to_string_lossy().into_owned())
             .await
             .unwrap();
         let mut transaction: Option<matrix_sdk::ruma::OwnedTransactionId> = None;

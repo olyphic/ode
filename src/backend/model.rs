@@ -12,6 +12,30 @@ pub enum ConnectionStatus {
     Connecting,
     Connected,
     Disconnected,
+    SessionExpired,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ComposePermission {
+    #[default]
+    Allowed,
+    ReadOnly(String),
+}
+
+impl ComposePermission {
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Allowed => None,
+            Self::ReadOnly(reason) => Some(reason),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustWarning {
+    pub user_id: String,
+    pub display_name: String,
+    pub own: bool,
 }
 
 /// Recovery material must never appear in intent diagnostics.
@@ -541,6 +565,7 @@ pub enum Intent {
         action: VerifyAction,
     },
     RequestVerification,
+    RequestUserVerification(String),
     CheckRecovery,
     Recover(RecoveryKey),
     Logout,
@@ -551,6 +576,14 @@ pub enum Intent {
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    RoomAccess {
+        view: ViewKey,
+        permission: ComposePermission,
+    },
+    TrustWarnings {
+        view: Option<ViewKey>,
+        warnings: Vec<TrustWarning>,
+    },
     UploadPrepared {
         owner: u64,
         result: Result<(), String>,
