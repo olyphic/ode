@@ -18,7 +18,7 @@ use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
 use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk_crypto::{SasState, format_emojis};
 use opentui::app::{AppProxy, ProxyError};
-use tokio::sync::{Mutex, Notify, Semaphore, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::model::*;
@@ -187,7 +187,6 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
     let (tx, mut rx) = super::command_queue::channel();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let selection = Arc::new(Mutex::new(Selection { limit: PAGE_SIZE, ..Default::default() }));
-    let selection_changed = Arc::new(Notify::new());
     #[cfg(test)]
     let projection_builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let connection_task = tokio::spawn({
@@ -204,7 +203,6 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
     let snapshot_task = tokio::spawn({
         let store = store.clone();
         let selection = selection.clone();
-        let selection_changed = selection_changed.clone();
         let proxy = proxy.clone();
         #[cfg(test)]
         let projection_builds = projection_builds.clone();
@@ -267,7 +265,6 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                         if changed.is_err() { return; }
                         rebuild = true;
                     },
-                    _ = selection_changed.notified() => rebuild = true,
                     _ = wait_until(typing_expiry) => rebuild = true,
                     _ = wait_until(retry) => rebuild = false,
                 }
@@ -492,7 +489,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                             selection.view = Some(view.clone());
                             selection.limit = PAGE_SIZE;
                             drop(selection);
-                            selection_changed.notify_one();
+                            store.invalidate();
                             Some(request_history(&store, &view, true).await)
                         },
                         Intent::LoadMore(view) => {
@@ -501,7 +498,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: App
                                 selection.limit = selection.limit.saturating_add(PAGE_SIZE);
                             }
                             drop(selection);
-                            selection_changed.notify_one();
+                            store.invalidate();
                             Some(request_history(&store, &view, false).await)
                         },
                         Intent::Focus(focused) => {
