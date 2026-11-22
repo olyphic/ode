@@ -91,9 +91,23 @@ pub async fn launch(
     let result = launch_inner(cli, initial_room, &supervisor).await;
     // The terminal has been restored. Keep the runtime alive while a cancelled startup finishes
     // an issued refresh or a failed credential write is retried, and make actual failures visible.
-    let mut status = supervisor.subscribe_status();
-    if let Some(message) = supervisor.status() {
+    drain_account_requests(&supervisor, "Finishing account requests before exiting…", |message| {
         eprintln!("{message}");
+    })
+    .await;
+    result
+}
+
+/// Retain credential ownership until durable cleanup, including when returning to sign-in.
+/// Both callers have restored the terminal, so failures must remain visible outside the TUI.
+async fn drain_account_requests(
+    supervisor: &crate::session_persistence::SessionSupervisor,
+    waiting_message: &str,
+    mut report: impl FnMut(&str),
+) {
+    let mut status = supervisor.subscribe_status();
+    if let Some(message) = status.borrow_and_update().as_ref() {
+        report(message);
     }
     let drain = supervisor.drain();
     tokio::pin!(drain);
@@ -105,7 +119,7 @@ pub async fn launch(
         tokio::select! {
             _ = &mut drain => break,
             _ = &mut waiting, if !announced => {
-                eprintln!("Finishing account requests before exiting…");
+                report(waiting_message);
                 announced = true;
             },
             changed = status.changed(), if status_open => {
@@ -114,12 +128,11 @@ pub async fn launch(
                     continue;
                 }
                 if let Some(message) = status.borrow_and_update().as_ref() {
-                    eprintln!("{message}");
+                    report(message);
                 }
             },
         }
     }
-    result
 }
 
 async fn launch_inner(
@@ -178,7 +191,12 @@ async fn launch_inner(
                 // Releasing the expired worker and finishing credential repairs must precede
                 // opening the same account's vault again. Never revoke or delete its keys here.
                 active.take();
-                supervisor.drain().await;
+                drain_account_requests(
+                    supervisor,
+                    "Finishing account requests before signing in again…",
+                    |message| eprintln!("{message}"),
+                )
+                .await;
                 sign_in_again = Some(profile.clone());
             },
             Some(ui::Navigation::LoggedOut) => {
@@ -330,3 +348,7 @@ async fn resolve_initial(
         _ => Err("This Matrix link is not supported.".into()),
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_wait_tests.rs"]
+mod persistence_wait_tests;
