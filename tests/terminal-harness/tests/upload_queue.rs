@@ -211,6 +211,11 @@ fn preflight_limit_blocks_upload_and_send_without_losing_the_draft() -> Result<(
         "attachment preflight did not fetch server media configuration",
     )?;
     terminal.send(b"\x1b")?;
+    // The composer draft is also visible behind the modal. Wait for the Escape transition,
+    // rather than letting that unchanged background text satisfy readiness too early.
+    terminal.wait_for(STEP, "attachment review closes after Escape", |screen| {
+        !screen.contents().contains("Attach a file")
+    })?;
     account_flow::wait_draft(&mut terminal, "Preflight draft stays here")?;
     terminal.require(
         !terminal.text().contains("oversize-preflight.png"),
