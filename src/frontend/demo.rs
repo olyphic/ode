@@ -193,7 +193,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                     vec![]
                 },
                 read_markers: readers(room, index, true),
-                read_by: readers(room, index, false),
+                read_by: readers(room, index, false).into(),
                 has_attachment: false,
                 image: None,
                 full_image: None,

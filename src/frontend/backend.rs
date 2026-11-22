@@ -939,29 +939,26 @@ fn project_read_receipts(
     thread: Option<&EventId>,
     own_user: &matrix_sdk::ruma::UserId,
 ) {
-    let mut eligible = Vec::new();
-    if let Some(root) = thread.and_then(|root| info.get_event(root)) &&
-        let Some(event) = root.event.event_id() &&
-        let Some(key) = info.get_message_key(event)
-    {
-        eligible.push((event, key));
-    }
-    if let Some(messages) = info.get_thread(thread) {
-        eligible.extend(
-            messages
-                .iter()
-                .filter_map(|(key, message)| message.event.event_id().map(|event| (event, key))),
-        );
-    }
-    let positions: HashMap<_, _> = eligible
+    let eligible: Vec<_> = items
         .iter()
         .enumerate()
-        .map(|(index, (event, _))| (event.as_str(), index))
+        .filter_map(|(rank, item)| {
+            if item.pending {
+                return None;
+            }
+            let id = item.id.as_deref()?;
+            let id = <&EventId>::try_from(id).ok()?;
+            let key = info.get_message_key(id)?;
+            let crate::message::MessageId::Origin(id) = &key.id else {
+                return None;
+            };
+            let id: &EventId = id;
+            Some((rank, id, key))
+        })
         .collect();
-    // Unthreaded receipts cover all room timelines. Project their globally known anchor onto this
-    // view, rather than requiring the anchor itself to be a member of this thread.
-    let mut chronological: Vec<_> =
-        eligible.iter().enumerate().map(|(rank, (_, key))| (*key, rank)).collect();
+    let positions: HashMap<_, _> =
+        eligible.iter().map(|(rank, id, _)| (id.as_str(), *rank)).collect();
+    let mut chronological: Vec<_> = eligible.iter().map(|(rank, _, key)| (*key, *rank)).collect();
     chronological.sort_by_key(|(key, _)| *key);
     let mut farthest = 0;
     for (_, rank) in &mut chronological {
@@ -969,7 +966,7 @@ fn project_read_receipts(
         *rank = farthest;
     }
     let scoped = thread.map_or(ReceiptThread::Main, |root| ReceiptThread::Thread(root.to_owned()));
-    let mut readers = HashMap::<&matrix_sdk::ruma::UserId, usize>::new();
+    let mut anchors = HashMap::<&matrix_sdk::ruma::UserId, &crate::message::MessageKey>::new();
     for (category, receipts) in &info.user_receipts {
         if *category != scoped && *category != ReceiptThread::Unthreaded {
             continue;
@@ -981,66 +978,70 @@ fn project_read_receipts(
             let known_scope = *category == ReceiptThread::Unthreaded ||
                 info.get_receipt_thread(anchor).is_some_and(|scope| scope == scoped) ||
                 thread.is_some_and(|root| root == anchor);
-            let position = if known_scope {
-                info.get_message_key(anchor).and_then(|anchor| {
-                    let count = chronological.partition_point(|(key, _)| *key <= anchor);
-                    count.checked_sub(1).map(|index| chronological[index].1)
-                })
-            } else {
-                None
-            };
-            if let Some(position) = position {
-                readers
-                    .entry(user)
-                    .and_modify(|old| *old = (*old).max(position))
-                    .or_insert(position);
+            if known_scope && let Some(key) = info.get_message_key(anchor) {
+                anchors.entry(user).and_modify(|old| *old = (*old).max(key)).or_insert(key);
             }
         }
     }
-    let mut readers: Vec<_> = readers
-        .into_iter()
-        .map(|(user, rank)| {
-            let display_name = info
+    let mut readers = Vec::with_capacity(anchors.len());
+    let mut markers = HashMap::<usize, Vec<MemberItem>>::new();
+    for (user, anchor) in anchors {
+        let count = chronological.partition_point(|(key, _)| *key <= anchor);
+        let Some(index) = count.checked_sub(1) else {
+            continue;
+        };
+        let rank = chronological[index].1;
+        let member = MemberItem {
+            user_id: user.to_string(),
+            display_name: info
                 .display_names
                 .get(user)
                 .map(|name| name.into_owned())
                 .or_else(|| info.memberships.get(user).map(|member| member.name().to_owned()))
-                .unwrap_or_else(|| user.localpart().to_owned());
-            (rank, MemberItem {
-                user_id: user.to_string(),
-                display_name,
-                avatar_url: info
-                    .memberships
-                    .get(user)
-                    .and_then(|member| member.avatar_url.as_ref())
-                    .map(ToString::to_string),
-            })
-        })
-        .collect();
-    readers.sort_by_key(|reader| std::cmp::Reverse(reader.0));
-    let mut markers = HashMap::<usize, Vec<MemberItem>>::new();
-    for (rank, user) in &readers {
-        markers.entry(*rank).or_default().push(user.clone());
+                .unwrap_or_else(|| user.localpart().to_owned()),
+            avatar_url: info
+                .memberships
+                .get(user)
+                .and_then(|member| member.avatar_url.as_ref())
+                .map(ToString::to_string),
+        };
+        // Find the true predecessor in all retained history, not merely in this displayed page.
+        // A receipt beyond the page still covers its messages, but must not create a false badge.
+        let mut predecessor = info.get_thread(thread).and_then(|messages| {
+            messages
+                .range(..=anchor.clone())
+                .next_back()
+                .and_then(|(key, message)| message.event.event_id().map(|id| (key, id)))
+        });
+        if let Some(root) = thread &&
+            let Some(key) = info.get_message_key(root) &&
+            key <= anchor &&
+            predecessor.is_none_or(|(other, _)| key > other)
+        {
+            predecessor = Some((key, root));
+        }
+        if let Some(marker) = predecessor.and_then(|(_, id)| positions.get(id.as_str())).copied() {
+            markers.entry(marker).or_default().push(member.clone());
+        }
+        readers.push(RankedReader { rank, member });
     }
+    readers.sort_by_key(|reader| {
+        (reader.member.display_name.to_lowercase(), reader.member.user_id.clone())
+    });
     for users in markers.values_mut() {
-        users.sort_by_key(|user| (user.display_name.to_lowercase(), user.user_id.clone()));
+        users.sort_by_key(|member| (member.display_name.to_lowercase(), member.user_id.clone()));
     }
-    let mut cumulative = BTreeMap::new();
-    let mut readers = readers.into_iter().peekable();
-    for item in items.iter_mut().rev() {
+    let mut reader_ranks: Vec<_> = readers.iter().map(|reader| reader.rank).collect();
+    reader_ranks.sort_unstable();
+    let readers: Arc<[RankedReader]> = readers.into();
+    for (rank, item) in items.iter_mut().enumerate() {
         item.read_markers.clear();
         item.read_by.clear();
-        if item.pending {
+        if item.pending || !item.id.as_deref().is_some_and(|id| positions.contains_key(id)) {
             continue;
         }
-        let Some(rank) = item.id.as_deref().and_then(|id| positions.get(id)).copied() else {
-            continue;
-        };
-        while readers.peek().is_some_and(|(position, _)| *position >= rank) {
-            let (_, user) = readers.next().expect("peeked reader");
-            cumulative.insert((user.display_name.to_lowercase(), user.user_id.clone()), user);
-        }
-        item.read_by = cumulative.values().cloned().collect();
+        let count = reader_ranks.len() - reader_ranks.partition_point(|position| *position < rank);
+        item.read_by = ReadBy::shared(readers.clone(), rank, count);
         item.read_markers = markers.remove(&rank).unwrap_or_default();
     }
 }
@@ -1126,7 +1127,7 @@ fn message_item(
             .collect(),
         reaction_details,
         read_markers: Vec::new(),
-        read_by: Vec::new(),
+        read_by: ReadBy::default(),
         replies: event
             .and_then(|event| info.get_thread(Some(event)))
             .map_or(0, |messages| messages.len()),
@@ -1970,8 +1971,8 @@ mod tests {
         items
     }
 
-    fn reader_ids(users: &[MemberItem]) -> Vec<&str> {
-        users.iter().map(|user| user.user_id.as_str()).collect()
+    fn reader_ids<'a>(users: impl IntoIterator<Item = &'a MemberItem>) -> Vec<&'a str> {
+        users.into_iter().map(|user| user.user_id.as_str()).collect()
     }
 
     #[test]

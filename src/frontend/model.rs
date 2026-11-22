@@ -1,4 +1,7 @@
 //! Values crossing the Matrix worker / OpenTUI thread boundary.
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use zeroize::Zeroize;
 
 use crate::base::VerifyAction;
@@ -77,6 +80,151 @@ pub struct MemberItem {
     pub avatar_url: Option<String>,
 }
 
+/// One room reader and its latest known position in the projected conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RankedReader {
+    pub rank: usize,
+    pub member: MemberItem,
+}
+
+/// A message's eligible readers, sharing the room's reader details with every other message.
+/// Details are visited on demand; the ordinary snapshot path stores only a rank and count.
+#[derive(Clone, Debug, Default)]
+pub struct ReadBy {
+    readers: Arc<[RankedReader]>,
+    minimum_rank: usize,
+    count: usize,
+}
+
+pub struct ReadByIter<'a> {
+    readers: std::slice::Iter<'a, RankedReader>,
+    minimum_rank: usize,
+}
+
+impl<'a> Iterator for ReadByIter<'a> {
+    type Item = &'a MemberItem;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.readers
+            .find(|reader| reader.rank >= self.minimum_rank)
+            .map(|reader| &reader.member)
+    }
+}
+
+impl<'a> IntoIterator for &'a ReadBy {
+    type Item = &'a MemberItem;
+    type IntoIter = ReadByIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl ReadBy {
+    pub(crate) fn shared(readers: Arc<[RankedReader]>, minimum_rank: usize, count: usize) -> Self {
+        Self { readers, minimum_rank, count }
+    }
+
+    pub fn iter(&self) -> ReadByIter<'_> {
+        ReadByIter {
+            readers: self.readers.iter(),
+            minimum_rank: self.minimum_rank,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn storage_id(&self) -> usize {
+        self.readers.as_ptr() as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn storage_len(&self) -> usize {
+        self.readers.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, member: MemberItem) {
+        let mut members: Vec<_> = self.iter().cloned().collect();
+        members.push(member);
+        *self = members.into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pop(&mut self) -> Option<MemberItem> {
+        let mut members: Vec<_> = self.iter().cloned().collect();
+        let member = members.pop();
+        *self = members.into();
+        member
+    }
+
+    fn eq_cached(&self, other: &Self, compared: &mut HashMap<(usize, usize), bool>) -> bool {
+        if self.count != other.count {
+            return false;
+        }
+        if self.count == 0 {
+            return true;
+        }
+        if self.minimum_rank != other.minimum_rank {
+            return self.iter().eq(other.iter());
+        }
+        if Arc::ptr_eq(&self.readers, &other.readers) {
+            return true;
+        }
+        let pair = (self.readers.as_ptr() as usize, other.readers.as_ptr() as usize);
+        *compared.entry(pair).or_insert_with(|| self.readers == other.readers)
+    }
+}
+
+impl From<Vec<MemberItem>> for ReadBy {
+    fn from(members: Vec<MemberItem>) -> Self {
+        let count = members.len();
+        Self {
+            readers: members
+                .into_iter()
+                .map(|member| RankedReader { rank: 0, member })
+                .collect(),
+            minimum_rank: 0,
+            count,
+        }
+    }
+}
+
+impl PartialEq for ReadBy {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count &&
+            (self.count == 0 ||
+                (self.minimum_rank == other.minimum_rank &&
+                    Arc::ptr_eq(&self.readers, &other.readers)) ||
+                self.iter().eq(other.iter()))
+    }
+}
+
+impl Eq for ReadBy {}
+
+impl PartialEq<Vec<MemberItem>> for ReadBy {
+    fn eq(&self, other: &Vec<MemberItem>) -> bool {
+        self.count == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl FromIterator<MemberItem> for ReadBy {
+    fn from_iter<T: IntoIterator<Item = MemberItem>>(iter: T) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReactionItem {
     pub emoji: String,
@@ -107,8 +255,99 @@ pub struct MessageItem {
     /// Other members whose latest known public receipt is displayed at this message.
     pub read_markers: Vec<MemberItem>,
     /// Other members with a known public receipt at or beyond this message in this conversation.
-    pub read_by: Vec<MemberItem>,
+    pub read_by: ReadBy,
     pub replies: usize,
+}
+
+/// Compare each shared reader table once, even when hundreds of message cards refer to it.
+pub(crate) fn messages_equal(a: &[MessageItem], b: &[MessageItem]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut compared = HashMap::new();
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| a.same_content(b) && a.read_by.eq_cached(&b.read_by, &mut compared))
+}
+
+impl MessageItem {
+    fn same_content(&self, other: &Self) -> bool {
+        // Exhaustive destructuring keeps new message fields in the comparison contract.
+        let Self {
+            id,
+            sender,
+            sender_id,
+            time,
+            timestamp_ms,
+            groupable,
+            body,
+            own,
+            pending,
+            send_queue,
+            has_attachment,
+            image,
+            full_image,
+            video,
+            reactions,
+            reaction_details,
+            read_markers,
+            read_by: _,
+            replies,
+        } = self;
+        let Self {
+            id: b_id,
+            sender: b_sender,
+            sender_id: b_sender_id,
+            time: b_time,
+            timestamp_ms: b_timestamp_ms,
+            groupable: b_groupable,
+            body: b_body,
+            own: b_own,
+            pending: b_pending,
+            send_queue: b_send_queue,
+            has_attachment: b_has_attachment,
+            image: b_image,
+            full_image: b_full_image,
+            video: b_video,
+            reactions: b_reactions,
+            reaction_details: b_reaction_details,
+            read_markers: b_read_markers,
+            read_by: _,
+            replies: b_replies,
+        } = other;
+        (id, sender, sender_id, time, timestamp_ms, groupable, body, own, pending, send_queue) ==
+            (
+                b_id,
+                b_sender,
+                b_sender_id,
+                b_time,
+                b_timestamp_ms,
+                b_groupable,
+                b_body,
+                b_own,
+                b_pending,
+                b_send_queue,
+            ) &&
+            (
+                has_attachment,
+                image,
+                full_image,
+                video,
+                reactions,
+                reaction_details,
+                read_markers,
+                replies,
+            ) == (
+                b_has_attachment,
+                b_image,
+                b_full_image,
+                b_video,
+                b_reactions,
+                b_reaction_details,
+                b_read_markers,
+                b_replies,
+            )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -140,7 +379,7 @@ pub struct VerificationItem {
     pub can_confirm: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub rooms: Vec<RoomItem>,
     pub view: Option<ViewKey>,
@@ -151,6 +390,44 @@ pub struct Snapshot {
     pub verifications: Vec<VerificationItem>,
     pub can_load_more: bool,
 }
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            rooms,
+            view,
+            messages,
+            typing,
+            members,
+            member_suggestions,
+            verifications,
+            can_load_more,
+        } = self;
+        let Self {
+            rooms: b_rooms,
+            view: b_view,
+            messages: b_messages,
+            typing: b_typing,
+            members: b_members,
+            member_suggestions: b_member_suggestions,
+            verifications: b_verifications,
+            can_load_more: b_can_load_more,
+        } = other;
+        (rooms, view, typing, members, member_suggestions, verifications, can_load_more) ==
+            (
+                b_rooms,
+                b_view,
+                b_typing,
+                b_members,
+                b_member_suggestions,
+                b_verifications,
+                b_can_load_more,
+            ) &&
+            messages_equal(messages, b_messages)
+    }
+}
+
+impl Eq for Snapshot {}
 
 #[derive(Clone, Debug)]
 pub enum Intent {

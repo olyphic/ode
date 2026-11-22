@@ -272,7 +272,8 @@ fn message_origin_returns_to_the_same_event_after_a_receipt_only_widget_rebuild(
         user_id: "@reader:example.org".into(),
         display_name: "Reader".into(),
         ..Default::default()
-    }];
+    }]
+    .into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.render();
     assert!(ui.details_body.is_focused());

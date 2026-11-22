@@ -1561,7 +1561,7 @@ impl ClientUi {
                     m.snapshot.rooms = snapshot.rooms;
                     m.snapshot.verifications = snapshot.verifications;
                     if matches {
-                        if m.snapshot.messages != snapshot.messages {
+                        if !messages_equal(&m.snapshot.messages, &snapshot.messages) {
                             m.selected_message = None;
                         }
                         m.snapshot.messages = snapshot.messages;
@@ -1584,7 +1584,7 @@ impl ClientUi {
                         self.set_status("No rooms yet. Join a room to start a conversation.");
                     }
                 } else if matches {
-                    if old_messages != self.model.borrow().snapshot.messages {
+                    if !messages_equal(&old_messages, &self.model.borrow().snapshot.messages) {
                         self.render_timeline(app);
                     }
                     self.typing.set_text(&self.model.borrow().snapshot.typing);
@@ -2932,7 +2932,7 @@ impl ClientUi {
                         pending: false,
                         reactions: vec![],
                         read_markers: vec![],
-                        read_by: vec![],
+                        read_by: Default::default(),
                         reaction_details: vec![],
                         replies: 0,
                         has_attachment: false,

@@ -81,7 +81,7 @@ fn setup(width: u16) -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
                     id: Some("$older".into()),
                     sender: "Alex".into(),
                     body: "An older message".into(),
-                    read_by: readers(),
+                    read_by: readers().into(),
                     ..Default::default()
                 },
                 MessageItem {
@@ -89,7 +89,7 @@ fn setup(width: u16) -> (TestApp, ClientUi, UnboundedReceiver<Intent>) {
                     sender: "Maya".into(),
                     body: "The selected message".into(),
                     read_markers: readers(),
-                    read_by: readers(),
+                    read_by: readers().into(),
                     ..Default::default()
                 },
             ],
@@ -205,8 +205,8 @@ fn message_local_v_opens_live_reader_target_and_escape_restores_it_after_history
         .iter_mut()
         .find(|message| message.id.as_deref() == Some(EVENT))
         .unwrap();
-    updated.read_by = vec![member("Dave", "dave")];
-    updated.read_markers = updated.read_by.clone();
+    updated.read_by = vec![member("Dave", "dave")].into();
+    updated.read_markers = updated.read_by.iter().cloned().collect();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.press("end");
     assert!(body(&app, &ui).contains("Dave"));
@@ -266,7 +266,7 @@ fn removal_closes_the_reader_dialog_and_composer_origin_keeps_its_focus_after_li
     ui.composer.focus();
     ui.open_read_by(&app, target());
     let mut snapshot = ui.model.borrow().snapshot.clone();
-    snapshot.messages[1].read_by = vec![member("Updated", "updated")];
+    snapshot.messages[1].read_by = vec![member("Updated", "updated")].into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
     app.press("escape");
     assert!(ui.composer.is_focused());
@@ -373,7 +373,7 @@ fn large_reader_panel_keeps_scrolling_tab_escape_and_live_filter_local() {
     snapshot.messages[1].read_markers = (0..220)
         .map(|i| member(&format!("Reader {i:03}"), &format!("reader{i:03}")))
         .collect();
-    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone();
+    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone().into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.type_text("Conversation draft");
     assert!(ui.focus_message_target(&app, &target()));
@@ -408,7 +408,7 @@ fn large_reader_panel_keeps_scrolling_tab_escape_and_live_filter_local() {
     assert!(ui.read_by_close.is_focused());
     let mut changed = ui.model.borrow().snapshot.clone();
     changed.messages[1].read_markers = vec![member("Live Update", "updated")];
-    changed.messages[1].read_by = changed.messages[1].read_markers.clone();
+    changed.messages[1].read_by = changed.messages[1].read_markers.clone().into();
     ui.receive(&app, BackendEvent::Snapshot(changed));
     assert!(ui.read_by_close.is_focused());
     assert!(body(&app, &ui).contains("Live Update"));
@@ -454,7 +454,7 @@ fn a_clicked_marker_returns_to_its_message_after_a_live_receipt_rebuild() {
     app.click(rect.screen_x as u16 + 2, rect.screen_y as u16);
     let mut snapshot = ui.model.borrow().snapshot.clone();
     snapshot.messages[1].read_markers = vec![member("New Marker", "new")];
-    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone();
+    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone().into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.press("escape");
     assert_eq!(ui.focused_message_target(&app), Some(target()));
@@ -468,7 +468,7 @@ fn switching_members_and_reader_context_starts_at_top_instead_of_inheriting_old_
     snapshot.messages[1].read_markers = (0..100)
         .map(|i| member(&format!("Reader {i}"), &format!("reader{i}")))
         .collect();
-    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone();
+    snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone().into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     ui.open_read_by(&app, target());
     app.render();
@@ -503,7 +503,7 @@ fn avatar_member(name: &str, local: &str, uri: Option<&str>) -> MemberItem {
 fn change_readers(app: &TestApp, ui: &ClientUi, members: Vec<MemberItem>) {
     let mut snapshot = ui.model.borrow().snapshot.clone();
     snapshot.messages[1].read_markers = members.clone();
-    snapshot.messages[1].read_by = members;
+    snapshot.messages[1].read_by = members.into();
     ui.receive(app, BackendEvent::Snapshot(snapshot));
     app.render();
 }
