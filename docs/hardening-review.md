@@ -66,3 +66,31 @@ has returned. A later change should bound admission/coalescing across this final
 worker boundary while preserving accepted reads, per-thread identity, ordering,
 retry, and shutdown ownership. Evicting pending reads without an explicit outcome
 would violate the Wave 1 contract.
+
+## Other remaining work
+
+- **Windows validation and terminal ownership:** hosted jobs cannot start while
+  GitHub's account billing/spending restriction is active. Native Windows
+  Credential Manager and application checks remain unverified. The terminal
+  harness also needs Windows process/descendant ownership and cleanup before
+  Windows PTY smoke tests can be enabled; it currently fails closed.
+- **Retirement responsiveness:** account switching and shutdown deliberately let
+  issued authenticated requests settle so rotated credentials are not lost.
+  A sync long-poll or longer media request can delay exit or temporarily keep
+  the previous account busy. Faster cancellation must preserve refresh
+  persistence and account-lock ownership.
+- **Residual idle CPU:** the last quiet Wave 3 measurement was 0.865% of one core
+  after activity, above the 0.75% target. The former 109% feedback loop was fixed.
+  This is a tuning follow-up; those measurements have not been repeated after
+  Wave 4 and its review fixes.
+- **Dependency maintenance:** the Matrix SDK and OpenTUI patches remain an
+  ongoing rebase/review obligation. Reproduction checks and behavioral
+  regressions now make that work explicit; they do not eliminate it.
+- **Cache privacy policy:** credentials and private crypto records are encrypted,
+  while state/event/media caches retain the existing unencrypted policy.
+  Changing that boundary is a separate product/security decision.
+
+Gallery sending, embedded video/audio/file controls, and media-caption editing
+are feature gaps rather than unfinished hardening waves. Unsupported editing is
+blocked to preserve attachments. Malformed known gallery items can still fail
+the SDK's typed deserialization, as documented in the gallery record.

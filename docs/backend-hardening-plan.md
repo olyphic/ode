@@ -696,5 +696,7 @@ features after the correctness and scaling work is measured and integrated.
 
 The [Element X gallery rendering report](gallery-rendering-followup.md) records
 the user's blank multi-image message symptom and the confirmed MSC4274 support
-gap. Receiving/rendering support is deferred separately from Wave 4's architecture
-work; the user's exact event has not yet been captured or reproduced.
+gap. Receiving image galleries is now implemented and validated with synthetic
+MSC4274 events, including native pixels, keyboard viewing, parent-event actions,
+and offline cache restoration. The user's original event has not been inspected.
+Gallery sending and per-item non-image controls remain feature follow-ups.
