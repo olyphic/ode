@@ -72,6 +72,10 @@ mod keys {
     pub const GLOBAL_PROFILES: &str = "global_profiles";
 }
 
+#[cfg(all(test, feature = "ode-encrypted-store"))]
+#[path = "state_cache_tests.rs"]
+mod ode_cache_tests;
+
 /// The filename used for the SQLITE database file used by the state store.
 pub const DATABASE_NAME: &str = "matrix-sdk-state.sqlite3";
 
@@ -563,6 +567,28 @@ impl SqliteStateStore {
         let mut full_key = b"custom:".to_vec();
         full_key.extend(key);
         self.encode_key(keys::KV_BLOB, full_key)
+    }
+
+    fn encode_custom_value(&self, value: Vec<u8>) -> Result<Vec<u8>> {
+        #[cfg(feature = "ode-encrypted-store")]
+        {
+            self.encode_value(value)
+        }
+        #[cfg(not(feature = "ode-encrypted-store"))]
+        {
+            Ok(value)
+        }
+    }
+
+    fn decode_custom_value(&self, value: Vec<u8>) -> Result<Vec<u8>> {
+        #[cfg(feature = "ode-encrypted-store")]
+        {
+            self.decode_value(&value).map(Cow::into_owned)
+        }
+        #[cfg(not(feature = "ode-encrypted-store"))]
+        {
+            Ok(value)
+        }
     }
 
     /// Acquire a connection for executing read operations.
@@ -1970,12 +1996,18 @@ impl StateStore for SqliteStateStore {
     }
 
     async fn get_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.read().await?.get_kv_blob(self.encode_custom_key(key)).await
+        self.read()
+            .await?
+            .get_kv_blob(self.encode_custom_key(key))
+            .await?
+            .map(|value| self.decode_custom_value(value))
+            .transpose()
     }
 
     async fn set_custom_value_no_read(&self, key: &[u8], value: Vec<u8>) -> Result<()> {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
+        let value = self.encode_custom_value(value)?;
         conn.set_kv_blob(key, value).await?;
         Ok(())
     }
@@ -1983,7 +2015,12 @@ impl StateStore for SqliteStateStore {
     async fn set_custom_value(&self, key: &[u8], value: Vec<u8>) -> Result<Option<Vec<u8>>> {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
-        let previous = conn.get_kv_blob(key.clone()).await?;
+        let previous = conn
+            .get_kv_blob(key.clone())
+            .await?
+            .map(|value| self.decode_custom_value(value))
+            .transpose()?;
+        let value = self.encode_custom_value(value)?;
         conn.set_kv_blob(key, value).await?;
         Ok(previous)
     }
@@ -1991,7 +2028,11 @@ impl StateStore for SqliteStateStore {
     async fn remove_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
-        let previous = conn.get_kv_blob(key.clone()).await?;
+        let previous = conn
+            .get_kv_blob(key.clone())
+            .await?
+            .map(|value| self.decode_custom_value(value))
+            .transpose()?;
         if previous.is_some() {
             conn.delete_kv_blob(key).await?;
         }
