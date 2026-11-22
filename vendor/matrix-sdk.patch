@@ -756,7 +756,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
      }
  
      /// Read all current events.
-@@ -603,14 +682,24 @@
+@@ -603,14 +682,38 @@
      /// Use [`EventFocusedCache::subscribe`] to get all current events, plus a
      /// subscriber.
      pub async fn events(&self) -> Result<Vec<Event>> {
@@ -770,6 +770,20 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          Ok(state.chunk.events().map(|(_position, item)| item.clone()).collect())
      }
  
++    /// Read the ordered context corridor and its live relation overlay atomically.
++    ///
++    /// Relations can update a historical context without becoming positions for
++    /// Older/Newer navigation. Callers must bound each projection separately;
++    /// splitting the flattened `events()` result at a configured cap cannot
++    /// recover this boundary when the raw context is shorter than the cap.
++    #[cfg(feature = "ode-memory-retention")]
++    pub async fn projection_snapshot(&self) -> Result<(Vec<Event>, Vec<Event>)> {
++        self.retention_refresh_if_needed().await?;
++        let state = self.inner.read().await?;
++        let corridor = state.chunk.events().map(|(_, event)| event.clone()).collect();
++        Ok((corridor, state.related.clone()))
++    }
++
      /// Subscribe to updates from this event-focused timeline.
      pub async fn subscribe(&self) -> Result<(Vec<Event>, Receiver<TimelineVectorDiffs>)> {
 +        #[cfg(feature = "ode-memory-retention")]
@@ -781,7 +795,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          let events = state.chunk.events().map(|(_position, item)| item.clone()).collect();
          let recv = state.update_sender.subscribe();
          Ok((events, recv))
-@@ -619,34 +708,53 @@
+@@ -619,34 +722,53 @@
      /// Check if we've hit the start of the timeline (no more backward
      /// pagination possible).
      pub async fn hit_timeline_start(&self) -> Result<bool> {
@@ -838,7 +852,7 @@ diff --git a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/cache
          self.inner.write().await?.paginate_forwards(num_events).await
      }
  
-@@ -674,7 +782,17 @@
+@@ -674,7 +796,17 @@
          // resolve events here with the current `EventLinkedChunk`.
          let new_resolved_events = resolved_events.try_resolve_events(&state.chunk);
  

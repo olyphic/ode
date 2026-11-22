@@ -35,10 +35,12 @@ fn supported_overlay_relation(event_type: &str, relation: &str) -> bool {
 pub(super) fn historical_projection_events(
     room: &MatrixRoom,
     mut events: Vec<TimelineEvent>,
+    relations: Vec<TimelineEvent>,
     limit: usize,
     root: Option<&EventId>,
 ) -> (Vec<TimelineEvent>, Vec<TimelineEvent>) {
-    let remainder = events.split_off(events.len().min(limit));
+    let mut remainder = events.split_off(events.len().min(limit));
+    remainder.extend(relations);
     let mut anchors = events
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
@@ -145,7 +147,7 @@ async fn project(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
     request: &HistoryRequest,
-    mut events: Vec<TimelineEvent>,
+    projection: (Vec<TimelineEvent>, Vec<TimelineEvent>),
     historical: bool,
     has_newer: bool,
     reached_start: bool,
@@ -156,9 +158,15 @@ async fn project(
     }
     let limit = locked.application.history_window_limit();
     drop(locked);
+    let (mut events, relations) = projection;
     let overlay = if historical {
-        let selected =
-            historical_projection_events(room, events, limit, request.view.thread.as_deref());
+        let selected = historical_projection_events(
+            room,
+            events,
+            relations,
+            limit,
+            request.view.thread.as_deref(),
+        );
         events = selected.0;
         selected.1
     } else {
@@ -295,7 +303,7 @@ async fn drive_thread_latest(
                 room,
                 store,
                 request,
-                visible,
+                (visible, Vec::new()),
                 !fresh,
                 !fresh,
                 fresh && cache.hit_timeline_start().await?,
@@ -449,7 +457,7 @@ async fn drive(
                         &room,
                         &store,
                         &request,
-                        visible,
+                        (visible, Vec::new()),
                         false,
                         false,
                         matches!(status.get(), PaginationStatus::Idle { hit_timeline_start: true }),
@@ -556,35 +564,27 @@ async fn drive(
                     break;
                 }
             }
-            let (initial, mut receiver) = cache.subscribe().await?;
-            let mut events: eyeball_im::Vector<_> = initial.into_iter().collect();
+            let (_, mut receiver) = cache.subscribe().await?;
             loop {
                 if stop.stopped() {
                     return Ok(());
                 }
-                let visible = events.iter().cloned().collect();
+                let projection = cache.projection_snapshot().await?;
                 project(
                     &room,
                     &store,
                     &request,
-                    visible,
+                    projection,
                     true,
                     !cache.hit_timeline_end().await?,
                     cache.hit_timeline_start().await?,
                 )
                 .await;
                 match stop.idle(receiver.recv()).await {
-                    Some(Ok(update)) => {
-                        if matches!(update.origin, matrix_sdk::event_cache::EventsOrigin::Cache) {
-                            events = cache.events().await?.into_iter().collect();
-                        } else {
-                            apply_timeline_diffs(&mut events, update.diffs);
-                        }
-                    },
+                    Some(Ok(_)) => {},
                     Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                        let (snapshot, replacement) = cache.subscribe().await?;
+                        let (_, replacement) = cache.subscribe().await?;
                         receiver = replacement;
-                        events = snapshot.into_iter().collect();
                     },
                     _ => return Ok(()),
                 }

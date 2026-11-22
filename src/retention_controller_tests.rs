@@ -169,7 +169,7 @@ async fn historical_overlay_filters_unrelated_originals_cycles_and_child_targets
         relation("$cycle-b", "$cycle-a"),
     ];
     let (corridor, overlay) =
-        retention_worker::historical_projection_events(&room, values, 1, None);
+        retention_worker::historical_projection_events(&room, values, Vec::new(), 1, None);
     assert_eq!(corridor.len(), 1);
     assert_eq!(
         overlay
@@ -183,7 +183,7 @@ async fn historical_overlay_filters_unrelated_originals_cycles_and_child_targets
         .chain((0..600).map(|i| relation(&format!("$overlay{i}"), "$anchor")))
         .collect();
     let (corridor, overlay) =
-        retention_worker::historical_projection_events(&room, values, 1, None);
+        retention_worker::historical_projection_events(&room, values, Vec::new(), 1, None);
     assert_eq!(corridor.len(), 1);
     assert_eq!(overlay.len(), 512);
     assert_eq!(overlay.first().unwrap().event_id().unwrap(), "$overlay88");

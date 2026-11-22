@@ -128,7 +128,10 @@ and reaction emoji are not retained. A cold canonical-redacted event with no
 previously known identity remains unknown.
 
 Historical projection keeps its bounded raw corridor separate from live
-relations that affect its selected events. The relation overlay keeps at most
+relations that affect its selected events. The opt-in SDK atomic projection
+snapshot exposes that boundary explicitly; a short corridor must not acquire
+navigation positions merely because relations fit below the configured cap.
+The relation overlay keeps at most
 `2 * max(window_events, 256)` newest eligible events in SDK order, including
 targeted relation/redaction chains. It does not add navigation positions or
 bring unrelated originals into the displayed window. Canonical-redacted edits

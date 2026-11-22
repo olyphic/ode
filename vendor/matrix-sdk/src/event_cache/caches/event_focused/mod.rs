@@ -692,6 +692,20 @@ impl EventFocusedCache {
         Ok(state.chunk.events().map(|(_position, item)| item.clone()).collect())
     }
 
+    /// Read the ordered context corridor and its live relation overlay atomically.
+    ///
+    /// Relations can update a historical context without becoming positions for
+    /// Older/Newer navigation. Callers must bound each projection separately;
+    /// splitting the flattened `events()` result at a configured cap cannot
+    /// recover this boundary when the raw context is shorter than the cap.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn projection_snapshot(&self) -> Result<(Vec<Event>, Vec<Event>)> {
+        self.retention_refresh_if_needed().await?;
+        let state = self.inner.read().await?;
+        let corridor = state.chunk.events().map(|(_, event)| event.clone()).collect();
+        Ok((corridor, state.related.clone()))
+    }
+
     /// Subscribe to updates from this event-focused timeline.
     pub async fn subscribe(&self) -> Result<(Vec<Event>, Receiver<TimelineVectorDiffs>)> {
         #[cfg(feature = "ode-memory-retention")]
