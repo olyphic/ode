@@ -64,8 +64,8 @@ fn command(terminal: &mut Terminal, query: &str) -> Result<()> {
 }
 
 fn readonly(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("read-only") || text.contains("read only")
+    // A preserved draft may itself contain "read-only". Observe the actual composer title.
+    text.lines().any(|line| line.contains("Message · read only"))
 }
 
 #[test]

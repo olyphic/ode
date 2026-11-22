@@ -3562,11 +3562,9 @@ mod tests {
                         .unwrap()
                         .is_empty()
                 );
-                assert!(
-                    !fixture.requests.lock().unwrap().iter().any(|(request, _)| {
-                        request.contains("/send/") || request.contains("/media/")
-                    })
-                );
+                assert!(!fixture.requests.lock().unwrap().iter().any(|(request, _)| {
+                    request.contains("/send/") || request.contains("/media/")
+                }));
             } else {
                 send(
                     &fixture.client,
