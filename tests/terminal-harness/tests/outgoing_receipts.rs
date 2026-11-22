@@ -171,6 +171,14 @@ fn outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_up
                 .all(|path| path.contains("/receipt/m.read.private/") != public),
             "every outgoing receipt respects the configured privacy mode",
         )?;
+        terminal.require(
+            server
+                .snapshot()
+                .receipt_posts
+                .iter()
+                .all(|request| request.authorized && request.status == 200),
+            "outgoing receipts complete as authenticated successful HTTP requests",
+        )?;
         terminal.require(server.snapshot().message_sends.is_empty(), "the draft was never sent")?;
         account_flow::wait_draft(&mut terminal, "Keep the Wave 5 receipt draft")?;
         terminal.quit_cleanly()?;
