@@ -1040,9 +1040,7 @@ async fn request_history(
     {
         let now = Instant::now();
         app.draw_curr = Some(now);
-        if let Some(info) = app.rooms.get_mut(&id) {
-            info.draw_last = Some(now);
-        }
+        app.rooms.entry(id.clone()).or_default().draw_last = Some(now);
     }
     if app
         .worker

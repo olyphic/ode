@@ -235,7 +235,7 @@ async fn read_targets_follow_the_rendered_slice_and_snapshot_comparison() {
 
 #[tokio::test]
 async fn a_delayed_read_cannot_steal_notification_focus_from_a_selected_empty_or_populated_room() {
-    for empty in [false, true] {
+    for (empty, hydrated) in [(false, true), (true, true), (true, false)] {
         let (mut program, mut receiver) = fixture().await;
         add(&mut program, "$seen-in-a", false, None);
         let seen_a = observation(&program, None, 1);
@@ -254,7 +254,11 @@ async fn a_delayed_read_cannot_steal_notification_focus_from_a_selected_empty_or
                 &program.application.settings,
             );
         }
-        program.application.rooms.insert(room_b.clone(), info_b);
+        if hydrated {
+            program.application.rooms.insert(room_b.clone(), info_b);
+        } else {
+            assert!(!program.application.rooms.contains_key(&room_b));
+        }
         let settings = program.application.settings.clone();
         let store = Arc::new(crate::store::StateStore::new(program));
         let selection = Mutex::new(Selection::default());
