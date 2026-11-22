@@ -38,21 +38,37 @@ pub fn retained_relation(event: &Event) -> Option<RetainedRelation> {
     parse(unsigned.get(FIELD)?)
 }
 
+// Inspect unsigned objects recursively because bundled thread/replacement events can
+// themselves enter durable cache storage. serde_json's normal depth limit bounds
+// this traversal; textual message bodies are never interpreted as JSON.
+fn strip_network_hints(value: &mut Value, unsigned: bool) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let mut changed = unsigned && fields.remove(FIELD).is_some();
+            for (key, child) in fields {
+                changed |= strip_network_hints(child, key == "unsigned");
+            }
+            changed
+        },
+        Value::Array(values) => {
+            values
+                .iter_mut()
+                .fold(false, |changed, child| strip_network_hints(child, false) || changed)
+        },
+        _ => false,
+    }
+}
+
 pub(crate) fn sanitize_network_events(events: &mut [Event]) {
     for event in events {
-        let has_hint = event
-            .raw()
-            .get_field::<Value>("unsigned")
-            .ok()
-            .flatten()
-            .is_some_and(|unsigned| unsigned.get(FIELD).is_some());
-        if !has_hint {
+        let Some(mut unsigned) = event.raw().get_field::<Value>("unsigned").ok().flatten() else {
+            continue;
+        };
+        if !strip_network_hints(&mut unsigned, true) {
             continue;
         }
         if let Ok(mut value) = serde_json::from_str::<Value>(event.raw().json().get()) {
-            if let Some(unsigned) = value.get_mut("unsigned").and_then(Value::as_object_mut) {
-                unsigned.remove(FIELD);
-            }
+            value["unsigned"] = unsigned;
             if let Ok(raw) = serde_json::value::to_raw_value(&value) {
                 event.replace_raw(Raw::from_json(raw));
             }
