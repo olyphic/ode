@@ -14,6 +14,7 @@ use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
+pub(super) use temp::Scope as TempScope;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -21,6 +22,9 @@ use super::media::ImageAttachment;
 use super::model::BackendEvent;
 use super::publish::{Publisher, deliver};
 use crate::message::MessageEvent;
+
+#[path = "video_temp.rs"]
+mod temp;
 
 pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -114,6 +118,7 @@ pub fn attachment(event: &MessageEvent) -> Option<VideoAttachment> {
 /// The final Arc owner removes this decrypted file. Players must retain their Arc while using it.
 pub struct VideoFile {
     file: tempfile::NamedTempFile,
+    _workspace: temp::Workspace,
     size: usize,
 }
 impl VideoFile {
@@ -132,7 +137,7 @@ impl VideoFile {
     /// Prepare bounded local bytes for a player without exposing or reusing a caller's filename.
     #[cfg(test)]
     pub fn from_bytes(bytes: Vec<u8>, filename: &str) -> Result<Arc<Self>, String> {
-        private_file(bytes, suffix(filename, None))
+        private_file(TempScope::isolated()?, bytes, suffix(filename, None))
     }
 }
 impl fmt::Debug for VideoFile {
@@ -170,19 +175,20 @@ pub(super) fn suffix(filename: &str, mime: Option<&str>) -> &'static str {
     }
 }
 
-pub(super) fn private_file(bytes: Vec<u8>, suffix: &str) -> Result<Arc<VideoFile>, String> {
+pub(super) fn private_file(
+    scope: TempScope,
+    bytes: Vec<u8>,
+    suffix: &str,
+) -> Result<Arc<VideoFile>, String> {
     validate_length(bytes.len())?;
-    // NamedTempFile uses unpredictable names and owner-only permissions, follows no symlinks,
-    // and removes the file even when a cancelled blocking job drops its unclaimed result.
-    let mut file = tempfile::Builder::new()
-        .prefix("ode-video-")
-        .suffix(suffix)
-        .tempfile()
-        .map_err(|_| "Could not prepare a private video file. Try again.".to_owned())?;
+    // The file and its account-scoped workspace lease survive until the final player Arc drops.
+    // Abandoned workspaces can be reclaimed on the same account's next media preparation.
+    let workspace = scope.prepare()?;
+    let mut file = workspace.file(suffix)?;
     file.write_all(&bytes)
         .and_then(|_| file.flush())
         .map_err(|_| "Could not prepare this video for playback. Try again.".to_owned())?;
-    Ok(Arc::new(VideoFile { file, size: bytes.len() }))
+    Ok(Arc::new(VideoFile { file, _workspace: workspace, size: bytes.len() }))
 }
 
 fn validate_length(size: usize) -> Result<(), String> {
@@ -216,7 +222,8 @@ async fn fetch(
     .map_err(|_| {
         "Could not download or decrypt this video. Try again or download the attachment.".to_owned()
     })?;
-    tokio::task::spawn_blocking(move || private_file(bytes, extension))
+    let scope = TempScope::for_client(&client)?;
+    tokio::task::spawn_blocking(move || private_file(scope, bytes, extension))
         .await
         .map_err(|_| "Could not prepare this video for playback. Try again.".to_owned())?
 }
@@ -231,8 +238,8 @@ async fn cancelled(cancellation: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
-/// SDK upload cache entries are already plaintext, just as Media::get_media_content returns them
-/// before its download/decryption path. This reads local storage only and never fetches the MXC.
+/// The SDK media store returns decoded upload bytes, including when its on-disk records are
+/// encrypted. This reads local storage only and never fetches the MXC or decrypts those bytes again.
 async fn cached_original(
     client: &Client,
     video: &VideoAttachment,
@@ -251,7 +258,8 @@ async fn cached_original(
         return None;
     }
     let extension = suffix(&video.filename, video.mime.as_deref());
-    tokio::task::spawn_blocking(move || private_file(bytes, extension))
+    let scope = TempScope::for_client(client).ok()?;
+    tokio::task::spawn_blocking(move || private_file(scope, bytes, extension))
         .await
         .ok()?
         .ok()

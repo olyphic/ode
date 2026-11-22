@@ -274,6 +274,7 @@ pub(super) async fn generate(
 
 /// Optional upload metadata: failure to prepare a thumbnail never prevents sending the video.
 pub(super) async fn upload_thumbnail(
+    client: &Client,
     bytes: &[u8],
     filename: &str,
     mime: &mime::Mime,
@@ -281,8 +282,16 @@ pub(super) async fn upload_thumbnail(
     preparation: Arc<tokio::sync::SemaphorePermit<'static>>,
 ) -> Option<matrix_sdk::attachment::Thumbnail> {
     let binary = ffmpeg();
-    upload_thumbnail_guarded(binary.as_deref(), bytes, filename, mime, maximum, Some(preparation))
-        .await
+    upload_thumbnail_guarded(
+        binary.as_deref(),
+        bytes,
+        filename,
+        mime,
+        maximum,
+        Some(preparation),
+        super::video::TempScope::for_client(client).ok(),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -293,7 +302,16 @@ async fn upload_thumbnail_with(
     mime: &mime::Mime,
     maximum: Option<u64>,
 ) -> Option<matrix_sdk::attachment::Thumbnail> {
-    upload_thumbnail_guarded(binary, bytes, filename, mime, maximum, None).await
+    upload_thumbnail_guarded(
+        binary,
+        bytes,
+        filename,
+        mime,
+        maximum,
+        None,
+        super::video::TempScope::isolated().ok(),
+    )
+    .await
 }
 
 async fn upload_thumbnail_guarded(
@@ -303,19 +321,21 @@ async fn upload_thumbnail_guarded(
     mime: &mime::Mime,
     maximum: Option<u64>,
     preparation: Option<Arc<tokio::sync::SemaphorePermit<'static>>>,
+    scope: Option<super::video::TempScope>,
 ) -> Option<matrix_sdk::attachment::Thumbnail> {
     if mime.type_() != mime::VIDEO || bytes.is_empty() || bytes.len() > super::video::MAX_FILE_BYTES
     {
         return None;
     }
     let binary = binary?;
+    let scope = scope?;
     let extension = super::video::suffix(filename, Some(mime.as_ref()));
     let bytes = bytes.to_vec();
     let file = tokio::task::spawn_blocking(move || {
         // Cancelling the async upload cannot free its preparation slot while this owned copy is
         // still being written. The temporary file cleans itself up if its result is unclaimed.
         let _preparation = preparation;
-        super::video::private_file(bytes, extension)
+        super::video::private_file(scope, bytes, extension)
     })
     .await
     .ok()?

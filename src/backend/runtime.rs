@@ -2085,9 +2085,15 @@ async fn upload(
     .await
     .map_err(|error| error.to_string())??;
     let info = attachment_info(&mime, bytes.len())?;
-    let thumbnail =
-        super::video_poster::upload_thumbnail(&bytes, &name, &mime, maximum, preparation.clone())
-            .await;
+    let thumbnail = super::video_poster::upload_thumbnail(
+        client,
+        &bytes,
+        &name,
+        &mime,
+        maximum,
+        preparation.clone(),
+    )
+    .await;
     require_active_session(store).await?;
     super::context::require_composition(&room).await?;
     room.send_queue()
