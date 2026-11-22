@@ -82,7 +82,7 @@ check (1m46s), and all 36 driver unit/safety tests passed (seven ignored). The
 owned priming container was then deliberately stopped at terminal discovery so
 the coordinator can run the final integrated trust/UI revision and inventory
 using the warmed volumes. The interrupted terminal command is not counted as a
-passed suite. The final-source Linux terminal result remains pending here.
+passed suite. The final integrated result is recorded below.
 
 The first final-source Linux discovery reused an old harness library after the
 read-only checkout changed at the same `/src` path. Cleaning only
@@ -100,8 +100,28 @@ retry passed all three cases against the unchanged production executable
 The Rust driver recorded exit 0 and no leftover owned descendants for each case;
 the owned container was removed. This proves native decoding, frame advancement,
 pause/seek/mute controls, and private-file cleanup with virtual audio, not audible
-hardware output. A complete suite against the integrated fixture remains the
-final validation gate.
+hardware output.
+
+The complete final Linux run then passed **38/38 applicable terminal cases**
+against clean frozen source `7d8763f6ea392c5c2537e660eb9503f664db3ac9`.
+The checkout was unchanged and clean after execution. Verified OpenTUI bootstrap,
+the actual application build (20.75 seconds), no-desktop check (2.07 seconds), and
+all 36 driver unit/safety tests (seven intentionally ignored) also passed. Actual
+executable provenance, rather than container Git warnings, was recorded:
+`ode 0.14.0-alpha.1 (7d8763f)`, SHA-256
+`4f4b7d501e7adce91d8e8adf76bd8944cabb26c6bb212421670f8adde42cc2b4`.
+The complete command took 5m05.9s with the same memory-bounded debug profile.
+
+All 38 Rust case proofs report success, exit 0, no deadline/process stop, and zero
+leftover descendants requiring driver cleanup. The owned final container was
+removed. This includes all native video controls and both live permission/expired
+session transitions; no playback assertions were skipped or weakened. Logs,
+source/profile metadata, and aggregated case proofs are respectively
+`target/wave4-platform-linux-final-pulse.log`,
+`target/wave4-platform-linux-final-pulse-host.json`, and
+`target/wave4-platform-linux-final-pulse-proofs.json`. Sanitized captures and
+original per-case proofs remain in the target volume at
+`linux-platform-final-pulse-results`.
 
 The first full-symbol priming attempt made the local Docker VM/control calls
 unresponsive during compilation/linking. Only the owned fixture container was
@@ -114,12 +134,13 @@ Local component logs and sanitized credential proof are under
 `target/wave4-platform-*`. Earlier 4A results remain in
 [the library record](backend-library-boundaries.md); they are not silently
 relabeled as final results for later trust/UI changes. Final integrated app,
-terminal, media, and headless outcomes are recorded by the coordinator.
+terminal, media, and headless outcomes are recorded above for Linux; macOS
+results and remaining platform boundaries are coordinated separately.
 
 | Surface | Local capability | CI configuration and remaining boundary |
 | --- | --- | --- |
 | macOS application, PTY, and media | Enhanced termios scenario and 27 harness unit tests pass; final integrated suite to run. | Main unit/build checks and new native terminal job. |
-| Linux application, PTY, and media | Frozen-source application/headless/runner checks pass in the Docker VM; final integrated terminal/media run pending. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
+| Linux application, PTY, and media | Final clean-source app/headless/runner checks and all 38 applicable terminal/media cases pass in the Docker VM. | Existing Linux jobs plus the no-desktop check. Container results are not a physical desktop-session claim. |
 | Linux Secret Service | All nine real GNOME Keyring/private D-Bus checks pass, including locked-existing-key and cleanup guards. | Dedicated native credential job. |
 | Windows Credential Manager | No Windows host or VM available locally. | Existing native Windows credential job runs on the next push; native outcome remains unverified until execution. |
 | Windows application | No local native run claimed. | Existing native unit/build/package jobs plus the new no-desktop check. Cross-compilation does not establish native behavior. |
