@@ -159,6 +159,10 @@ fn tunables_json(settings: TunableValues, cache_policy: Value) -> Value {
         "ssl_verify": settings.ssl_verify,
         "cache_policy": cache_policy,
         "security": { "provider": settings.security.provider },
+        "history": {
+            "window_events": settings.history.window_events,
+            "cached_rooms": settings.history.cached_rooms,
+        },
     })
 }
 
@@ -258,10 +262,15 @@ directory = "logs"
 [settings.notifications]
 enabled = true
 via = "bell"
+[settings.history]
+window_events = 1200
+cached_rooms = 5
 [profiles.work]
 user_id = "@alice:example.org"
 [profiles.work.settings.notifications]
 show_message = false
+[profiles.work.settings.history]
+cached_rooms = 3
 "#;
         std::fs::write(directory.path().join("config.toml"), source).unwrap();
         let output = inspect(directory.path(), ConfigCommand::Show { sources: true }).unwrap();
@@ -270,6 +279,18 @@ show_message = false
         assert_eq!(profile["settings"]["notifications"]["enabled"], true);
         assert_eq!(profile["settings"]["notifications"]["show_message"], false);
         assert_eq!(profile["settings"]["request_timeout"], 120);
+        assert_eq!(output["config"]["settings"]["history"]["window_events"], 1200);
+        assert_eq!(output["config"]["settings"]["history"]["cached_rooms"], 5);
+        assert_eq!(profile["settings"]["history"]["window_events"], 1200);
+        assert_eq!(profile["settings"]["history"]["cached_rooms"], 3);
+        assert_eq!(
+            output["origins"]["profiles.work.settings.history.window_events"],
+            directory.path().join("config.toml").to_str().unwrap()
+        );
+        assert_eq!(
+            output["origins"]["profiles.work.settings.history.cached_rooms"],
+            directory.path().join("config.toml").to_str().unwrap()
+        );
         assert_eq!(output["origins"]["profiles.work.settings.request_timeout"], "<default>");
         assert_eq!(
             output["origins"]["profiles.work.settings.notifications.enabled"],
