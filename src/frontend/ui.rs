@@ -4388,19 +4388,18 @@ impl ClientUi {
         for control in self.modal_buttons.children() {
             self.dialog_controls.borrow_mut().push(control);
         }
-        self.modal_body.add(
-            &Text::new(
-                app,
-                "Compare these emoji with your other device. Only confirm when they all match.",
-            )
-            .fg(app.theme().muted),
-        );
-        let warnings = self.model.borrow().trust_warnings.clone();
+        let (warnings, requests) = {
+            let model = self.model.borrow();
+            (model.trust_warnings.clone(), model.snapshot.verifications.clone())
+        };
         if !warnings.is_empty() {
-            self.modal_body.add(&Text::new(app,
-                "A signing identity changed. Verify it manually before trusting the new identity."
-            ).fg(app.theme().error));
-            for warning in warnings {
+            self.modal_body.add(
+                &Text::new(app, "Identity changed · verify before trusting.")
+                    .fg(app.theme().error)
+                    .height(1)
+                    .truncate(true),
+            );
+            for warning in &warnings {
                 let label = if warning.own {
                     "Your account".to_owned()
                 } else if warning.display_name.trim().is_empty() {
@@ -4408,33 +4407,48 @@ impl ClientUi {
                 } else {
                     warning.display_name.clone()
                 };
-                self.modal_body.add(
-                    &Text::new(app, format!("{label} · {}", warning.user_id)).fg(app.theme().muted),
-                );
                 let ui = self.clone();
-                self.modal_body.add(&self.dialog_button(
-                    app,
-                    &format!("Verify {label}"),
-                    move |cx| {
-                        if ui.model.borrow().connection_status == ConnectionStatus::SessionExpired {
-                            ui.set_status("Sign in again before requesting verification.");
-                            return;
-                        }
-                        ui.emit(
-                            cx,
-                            if warning.own {
-                                Intent::RequestVerification
-                            } else {
-                                Intent::RequestUserVerification(warning.user_id.clone())
-                            },
-                        );
-                    },
-                ));
+                let target = warning.clone();
+                let verify = self.dialog_button(app, &format!("Verify {label}"), move |cx| {
+                    if ui.model.borrow().connection_status == ConnectionStatus::SessionExpired {
+                        ui.set_status("Sign in again before requesting verification.");
+                        return;
+                    }
+                    ui.emit(
+                        cx,
+                        if target.own {
+                            Intent::RequestVerification
+                        } else {
+                            Intent::RequestUserVerification(target.user_id.clone())
+                        },
+                    );
+                });
+                self.modal_body.add(
+                    &View::new(app)
+                        .row()
+                        .gap(1)
+                        .align_items(Align::Center)
+                        .child(&verify.max_width(28).truncate(true).shrink(1.0))
+                        .child(
+                            &Text::new(app, &warning.user_id)
+                                .fg(app.theme().muted)
+                                .height(1)
+                                .truncate(true)
+                                .min_width(0)
+                                .grow(1.0),
+                        ),
+                );
             }
         }
-        let requests = self.model.borrow().snapshot.verifications.clone();
-        if requests.is_empty() {
-            self.modal_body.add(&Text::new(app,"No verification requests. Request verification from another signed-in device, or use the button below."));
+        if requests.iter().any(|request| request.can_confirm) {
+            self.modal_body.add(
+                &Text::new(app, "Only confirm when every emoji matches your other device.")
+                    .fg(app.theme().muted),
+            );
+        } else if requests.is_empty() && warnings.is_empty() {
+            self.modal_body.add(&Text::new(app,
+                "No verification requests. Request verification from another signed-in device, or use the button below."
+            ).fg(app.theme().muted));
         }
         for request in requests {
             self.modal_body.add(&Text::new(app, &request.label).bold());
