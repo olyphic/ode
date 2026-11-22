@@ -74,6 +74,15 @@ impl RoomEventCache {
         Arc::strong_count(&self.inner) == 1 && self.inner.shared_pagination_status.subscriber_count() == 0
     }
 
+    /// Remember SDK-fetched context anchors without changing timeline ordering.
+    ///
+    /// This trusted opt-in API accepts authoritative SDK-loaded/fetched events only;
+    /// callers must not pass unsanitized server JSON or use it as timeline ingestion.
+    #[cfg(feature = "ode-memory-retention")]
+    pub async fn remember_context_events(&self, events: impl IntoIterator<Item = Event>) -> Result<()> {
+        self.inner.state.write().await?.save_events(events).await
+    }
+
     /// Create a new [`RoomEventCache`] using the given room and store.
     pub(super) fn new(
         room_id: OwnedRoomId,

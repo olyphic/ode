@@ -78,7 +78,7 @@ use matrix_sdk::{
 use matrix_sdk_base::RoomStateFilter;
 use matrix_sdk_base::store::QueueWedgeError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::{Instrument as _, warn};
@@ -312,8 +312,18 @@ async fn load_plans(store: &AsyncProgramStore) -> Vec<Plan> {
     return plan;
 }
 
+fn history_room_retained(app: &ChatStore, room: &RoomId) -> bool {
+    app.history.request.is_none() || app.history.recent.iter().any(|retained| retained == room)
+}
+
 async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: &WorkerStop) {
     if stop.stopped() {
+        return;
+    }
+    let planned_room = match &plan {
+        Plan::Messages(room, _) | Plan::Members(room) | Plan::Pinned(room, _) => room,
+    };
+    if !history_room_retained(&store.lock().await.application, planned_room) {
         return;
     }
     match plan {
@@ -336,11 +346,17 @@ async fn run_plan(client: &Client, store: &AsyncProgramStore, plan: Plan, stop: 
         Plan::Members(room_id) => {
             let res = members_load(client, &room_id).await;
             let mut locked = store.lock().await;
+            if !history_room_retained(&locked.application, &room_id) {
+                return;
+            }
             members_insert(room_id, res, locked.deref_mut());
         },
         Plan::Pinned(room_id, event_ids) => {
             let msgs = pinned_load(client, &room_id, event_ids, stop).await;
             let mut locked = store.lock().await;
+            if !history_room_retained(&locked.application, &room_id) {
+                return;
+            }
             let info = locked.application.get_room_info(room_id);
 
             for (event_id, msg) in msgs {
@@ -743,10 +759,9 @@ fn load_insert(
 async fn load_older(client: &Client, store: &AsyncProgramStore, stop: &WorkerStop) -> usize {
     let plans = load_plans(store).await;
 
-    plans
-        .into_iter()
+    futures::stream::iter(plans)
         .map(|plan| run_plan(client, store, plan, stop))
-        .collect::<FuturesUnordered<_>>()
+        .buffer_unordered(4)
         .count()
         .await
 }
@@ -802,70 +817,6 @@ fn members_insert(
     // else ???
 }
 
-async fn load_initial_messages(client: Client, stop: WorkerStop) {
-    let rooms = client.joined_rooms();
-    let mut need_load = vec![];
-
-    // load initial cache
-    for room in rooms.iter().filter(|room| !room.is_space()) {
-        if stop.stopped() {
-            return;
-        }
-        let cache = match room.event_cache().await {
-            Ok((c, _)) => c,
-            Err(e) => {
-                // we got the room id from the client and have subscribed to the event cache,
-                // so this should only error on IO errors. Skipping here just means that we
-                // don't get any events from the cache and will fetch them from the homeserver
-                // later on when viewing the room.
-                tracing::error!(err = %e, "failed to load events from room cache");
-                continue;
-            },
-        };
-
-        let events = match cache.events().await {
-            Ok(events) => events,
-            Err(e) => {
-                tracing::warn!(room_id = ?room.room_id(), "failed to load cached events: {e}");
-                continue;
-            },
-        };
-
-        if events.len() < MIN_MSG_LOAD as usize {
-            need_load.push(room);
-        }
-    }
-
-    // This is an arbitrary limit on how much work we do in parallel to avoid
-    // spawning too many tasks at startup and overwhelming the client. We
-    // should normally only surpass this limit at startup when doing an initial
-    // fetch for each room.
-    const LIMIT: usize = 15;
-    let permits = Semaphore::new(LIMIT);
-
-    // paginate backwards to get more events in the rooms
-    need_load
-        .into_iter()
-        .map(|room| {
-            async {
-                let Some(permit) = stop.idle(permits.acquire()).await else { return; };
-                if stop.stopped() { return; }
-
-                match load_older_one(room, &stop).await {
-                    Ok(_) => {},
-                    Err(e) => {
-                        tracing::warn!(room_id = ?room.room_id(), "failed to paginate cached events: {e}");
-                        return;
-                    },
-                };
-                drop(permit);
-            }
-        })
-        .collect::<FuturesUnordered<_>>()
-        .count()
-        .await;
-}
-
 /// Recover relation metadata before typed redacted contents discard it.
 fn raw_thread_scopes(events: &[TimelineEvent]) -> HashMap<OwnedEventId, ReceiptThread> {
     events
@@ -910,10 +861,21 @@ fn raw_hidden_relations(events: &[TimelineEvent]) -> HashSet<OwnedEventId> {
 
 /// Replace the remote projection atomically from the ordered SDK cache. SDK store reads and
 /// receipt hydration happen before taking the UI store lock. Pending local echoes survive resets.
+#[cfg(test)]
 pub(crate) async fn project_cached_timeline(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
     events: Vec<TimelineEvent>,
+) {
+    project_cached_timeline_generation(room, store, events, None, None).await;
+}
+
+async fn project_cached_timeline_generation(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    events: Vec<TimelineEvent>,
+    generation: Option<u64>,
+    window: Option<(bool, bool, bool)>,
 ) {
     let order = events
         .iter()
@@ -946,22 +908,50 @@ pub(crate) async fn project_cached_timeline(
         .collect();
     insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
+    if generation.is_some_and(|generation| {
+        locked
+            .application
+            .history
+            .request
+            .as_ref()
+            .is_none_or(|request| request.generation != generation)
+    }) {
+        return;
+    }
     let ChatStore { presences, rooms, .. } = &mut locked.application;
     for sender in senders.into_keys() {
         presences.entry(sender).or_default();
     }
-    rooms
-        .get_or_default(room.room_id().to_owned())
-        .install_remote_timeline(remote, &baseline_receipts);
+    let info = rooms.get_or_default(room.room_id().to_owned());
+    info.install_remote_timeline(remote, &baseline_receipts);
+    if let Some((historical, has_newer, reached_start)) = window {
+        info.history_is_historical = historical;
+        info.history_has_newer = has_newer;
+        info.reached_timeline_start = reached_start;
+        info.fetching = false;
+    }
 }
 
 /// Ordinary appended batches only hydrate and insert new events; resets/replacements use the
 /// full prepared projection so removed relations cannot survive a cache reset.
+#[cfg(test)]
 async fn append_cached_timeline(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
     events: Vec<TimelineEvent>,
 ) -> bool {
+    append_cached_timeline_generation(room, store, events, None).await
+}
+
+async fn append_cached_timeline_generation(
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    events: Vec<TimelineEvent>,
+    generation: Option<u64>,
+) -> bool {
+    if events.is_empty() {
+        return true;
+    }
     let order: Vec<_> = events
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
@@ -986,11 +976,26 @@ async fn append_cached_timeline(
     }
     let messages = hydrate_timeline_receipts(room, decoded, &mut scopes).await;
     let mut locked = store.lock().await;
-    let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
-    let info = rooms.get_or_default(room.room_id().to_owned());
-    if order.iter().any(|event| info.timeline_positions.contains_key(event)) {
+    if generation.is_some_and(|generation| {
+        locked
+            .application
+            .history
+            .request
+            .as_ref()
+            .is_none_or(|request| request.generation != generation)
+    }) {
         return false;
     }
+    if locked
+        .application
+        .rooms
+        .get(room.room_id())
+        .is_some_and(|info| order.iter().any(|event| info.timeline_positions.contains_key(event)))
+    {
+        return false;
+    }
+    let ChatStore { presences, rooms, settings, .. } = &mut locked.application;
+    let info = rooms.get_or_default(room.room_id().to_owned());
     info.append_timeline_order(order);
     info.timeline_scopes.extend(scopes);
     info.hidden_relations.extend(hidden);
@@ -1017,6 +1022,7 @@ fn apply_timeline_diffs(
     appended
 }
 
+#[cfg(test)]
 async fn publish_cache_pagination(
     room: &MatrixRoom,
     store: &AsyncProgramStore,
@@ -1041,6 +1047,7 @@ async fn publish_cache_pagination(
 
 /// Drive one room's atomic snapshot/subscription pair. Ordered SDK diffs, including resets,
 /// pagination and delayed decryption, are the only source of remote timeline changes.
+#[cfg(test)]
 async fn drive_room_cache(
     room: MatrixRoom,
     cache: RoomEventCache,
@@ -1107,6 +1114,7 @@ pub(crate) async fn subscribe_event_cache_forever(
     subscribe_event_cache_until_stopped(client, store, updates, &WorkerStop::default()).await;
 }
 
+#[cfg(test)]
 async fn subscribe_event_cache_until_stopped(
     client: &Client,
     store: &AsyncProgramStore,
@@ -2161,7 +2169,6 @@ pub struct ClientWorker {
     load_handle: Option<JoinHandle<()>>,
     sync_handle: Option<JoinHandle<()>>,
     token_handle: Option<JoinHandle<()>>,
-    initial_handle: Option<JoinHandle<()>>,
     background_start: Option<tokio::sync::oneshot::Sender<()>>,
 
     /// this will be removed after login
@@ -2218,14 +2225,10 @@ impl Drop for ClientWorker {
     fn drop(&mut self) {
         self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
-        let requests = [
-            self.load_handle.take(),
-            self.sync_handle.take(),
-            self.initial_handle.take(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        let requests = [self.load_handle.take(), self.sync_handle.take()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         let listener = self.token_handle.take();
         if requests.is_empty() && listener.is_none() {
             return;
@@ -2317,7 +2320,6 @@ impl ClientWorker {
             load_handle: None,
             sync_handle: None,
             token_handle: None,
-            initial_handle: None,
             background_start: None,
             unspawned_receipt_stream: Some(receipt_rx),
             store: None,
@@ -2348,14 +2350,10 @@ impl ClientWorker {
             }
         }
         self.stop.stop();
-        let requests = [
-            self.load_handle.take(),
-            self.sync_handle.take(),
-            self.initial_handle.take(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        let requests = [self.load_handle.take(), self.sync_handle.take()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         settle_worker(
             self.client.clone(),
             self.settings.clone(),
@@ -2656,8 +2654,7 @@ impl ClientWorker {
                 let notifications = register_notifications(&client, &settings, &store);
                 let sendqueue = subscribe_sendqueue_forever(&client, &store, &stop);
                 let spaces = load_space_children_forever(&client, &store, &stop);
-                let timeline =
-                    subscribe_event_cache_until_stopped(&client, &store, cache_updates, &stop);
+                let timeline = retention_worker::run(&client, &store, cache_updates, &stop);
                 let metadata = observe_room_metadata_forever(&client, &store, &stop);
                 let ((), (), (), (), (), (), (), ()) = tokio::join!(
                     load,
@@ -2683,8 +2680,6 @@ impl ClientWorker {
         let Some(start) = self.background_start.take() else {
             return;
         };
-        self.initial_handle =
-            Some(tokio::spawn(load_initial_messages(self.client.clone(), self.stop.clone())));
         let _ = start.send(());
         self.start_sync();
     }
@@ -2900,7 +2895,6 @@ mod native_lifetime_tests {
             load_handle: None,
             sync_handle: None,
             token_handle: None,
-            initial_handle: None,
             unspawned_receipt_stream: Some(receipt_rx),
             background_start: None,
             store: None,
@@ -3264,7 +3258,6 @@ mod native_lifetime_tests {
                 load_handle: None,
                 sync_handle: None,
                 token_handle: Some(tokio::spawn(std::future::pending())),
-                initial_handle: None,
                 unspawned_receipt_stream: None,
                 background_start: None,
                 store: None,
@@ -3499,7 +3492,6 @@ mod native_lifetime_tests {
             load_handle: None,
             sync_handle: None,
             token_handle: None,
-            initial_handle: None,
             unspawned_receipt_stream: Some(receipt_rx),
             background_start: None,
             store: None,
@@ -3576,3 +3568,6 @@ mod retention_sdk_tests;
 #[cfg(test)]
 #[path = "retention_hint_tests.rs"]
 mod retention_hint_tests;
+
+#[path = "retention_worker.rs"]
+mod retention_worker;
