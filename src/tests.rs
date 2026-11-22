@@ -194,7 +194,7 @@ pub fn mock_settings() -> ApplicationSettings {
 
 pub async fn mock_store() -> ProgramStore {
     let (tx, _) = unbounded_channel();
-    let (receipts, _) = unbounded_channel();
+    let receipts = crate::worker::ReceiptSender::for_test();
     let client = matrix_sdk::Client::builder()
         .homeserver_url("https://localhost")
         // don't panic if no certs are available like in a nix build sandbox

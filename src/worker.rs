@@ -82,7 +82,6 @@ use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::{Instrument as _, warn};
 
 use crate::base::{EchoLocation, MessageNeed};
@@ -172,6 +171,7 @@ async fn sync_forever(
     status: watch::Sender<SyncConnectionState>,
     retry_delay: Duration,
     stop: WorkerStop,
+    receipts: Option<ReceiptSender>,
 ) {
     let mut settings = SyncSettings::default();
     let mut last_sync_time: Option<Instant> = None;
@@ -180,6 +180,9 @@ async fn sync_forever(
         // Never select cancellation against this future: a refresh response may be in flight.
         let result = client.sync_once(settings.clone()).await;
         if result.as_ref().is_err_and(is_expired_session_error) {
+            if let Some(receipts) = &receipts {
+                receipts.close(CloseReason::SessionExpired);
+            }
             publish_connection(&status, SyncConnectionState::SessionExpired);
             return;
         }
@@ -237,6 +240,11 @@ fn is_expired_session_error(error: &matrix_sdk::Error) -> bool {
 
 type ReceiptKey = (OwnedRoomId, ReceiptThread, ReceiptType);
 type ReceiptUpdate = (OwnedRoomId, ReceiptThread, ReceiptType, OwnedEventId);
+
+#[path = "receipt_delivery.rs"]
+pub(crate) mod receipt_delivery;
+use receipt_delivery::{CloseReason, ReceiptReceiver};
+pub use receipt_delivery::{ReceiptAdmission, ReceiptError, ReceiptSender};
 
 #[derive(Clone, Copy, Default)]
 struct EventProvenance {
@@ -1490,8 +1498,14 @@ fn convert_receipt_type(value: ReceiptType) -> CreateReceiptType {
     }
 }
 
-/// Send a single read receipt, and return `true` if the server accepted it and we don't need
-/// to retry sending it later on.
+#[derive(Clone, Copy)]
+enum ReceiptOutcome {
+    Sent,
+    Retry,
+    SessionExpired,
+}
+
+/// Issued SDK operations are never dropped when retirement or expiry arrives.
 async fn send_single_receipt(
     client: &Client,
     room_id: &RoomId,
@@ -1499,97 +1513,116 @@ async fn send_single_receipt(
     receipt_type: ReceiptType,
     event_id: OwnedEventId,
     stop: &WorkerStop,
-) -> bool {
+    receipts: &ReceiptSender,
+) -> ReceiptOutcome {
+    if stop.stopped() || receipts.is_closed() {
+        return ReceiptOutcome::Retry;
+    }
     let Some(room) = client.get_room(room_id) else {
         tracing::warn!(?room_id, "trying to send receipt to unknown room");
-        return false;
+        return ReceiptOutcome::Retry;
     };
-
     if ReceiptThread::Main == thread || ReceiptThread::Unthreaded == thread {
-        let _ = room
-            .set_unread_flag(false)
-            .await
-            .inspect_err(|e| tracing::warn!(?room_id, "Failed to clear unread flag: {e}"));
+        if let Err(error) = room.set_unread_flag(false).await {
+            tracing::warn!(?room_id, "Failed to clear unread flag: {error}");
+            if is_expired_session_error(&error) {
+                return ReceiptOutcome::SessionExpired;
+            }
+        }
     }
-
-    if stop.stopped() {
-        return false;
+    // The first finite operation may have refreshed credentials. It has settled; stop
+    // before issuing a second operation if admission was sealed while it was in flight.
+    if stop.stopped() || receipts.is_closed() {
+        return ReceiptOutcome::Retry;
     }
-    room.send_single_receipt(convert_receipt_type(receipt_type), thread, event_id)
+    match room
+        .send_single_receipt(convert_receipt_type(receipt_type), thread, event_id)
         .await
-        .inspect_err(|e| tracing::warn!(?room_id, "Failed to send read receipt: {e}"))
-        .is_ok()
+    {
+        Ok(()) => ReceiptOutcome::Sent,
+        Err(error) => {
+            tracing::warn!(?room_id, "Failed to send read receipt: {error}");
+            if is_expired_session_error(&error) {
+                ReceiptOutcome::SessionExpired
+            } else {
+                ReceiptOutcome::Retry
+            }
+        },
+    }
 }
 
-/// Listen for receipt updates from the main thread, and try sending them to the homeserver.
-///
-/// Any receipts we fail to send will be queued for resending later on.
+/// Bounded admission remains available while one immutable request settles. A stop/expiry
+/// signal seals future work immediately but never cancels a refresh-capable SDK future.
 async fn send_receipts_forever(
     client: &Client,
-    stream: UnboundedReceiver<ReceiptUpdate>,
+    mut receiver: ReceiptReceiver,
+    receipts: ReceiptSender,
+    status: watch::Sender<SyncConnectionState>,
     stop: &WorkerStop,
 ) {
-    let mut stream = UnboundedReceiverStream::new(stream);
-
-    let mut sent: HashMap<ReceiptKey, OwnedEventId> = Default::default();
-    let mut outstanding: HashMap<ReceiptKey, OwnedEventId> = Default::default();
-    let mut next_attempt = Instant::now();
-
+    let mut changes = status.subscribe();
+    let mut status_open = true;
     loop {
-        tokio::select! {
+        if stop.stopped() {
+            receipts.close(CloseReason::Retired);
+            return;
+        }
+        if *changes.borrow() == SyncConnectionState::SessionExpired {
+            receipts.close(CloseReason::SessionExpired);
+            return;
+        }
+        let request = tokio::select! {
             biased;
-            _ = stop.cancelled() => return,
-            update = stream.next() => {
-                let Some((room_id, thread, receipt_type, event_id)) = update else {
-                    // The sender side has gone away, so just exit the loop.
-                    return;
-                };
-
-                let key = (room_id, thread, receipt_type);
-
-                if sent.get(&key).is_some_and(|sent| *sent == event_id) {
-                    // Skip sending a duplicate receipt update.
-                    continue;
-                }
-
-                outstanding.insert(key, event_id);
-            },
-
-            // If we have outstanding receipts, then ensure that we attempt a retry before
-            // the next receipt update arrives over the stream:
-            _ = tokio::time::sleep_until(next_attempt.into()), if !outstanding.is_empty() => {},
-        }
-
-        if Instant::now() < next_attempt {
-            // Still backing off from an earlier failure.
-            continue;
-        }
-
-        // Receipts are sent one at a time: two updates for the same room sent concurrently
-        // can land out of order and leave the server pointing at the older event.
-        let mut failed = false;
-
-        for (key, event_id) in std::mem::take(&mut outstanding) {
-            if stop.stopped() {
+            _ = stop.cancelled() => {
+                receipts.close(CloseReason::Retired);
                 return;
+            },
+            changed = changes.changed(), if status_open => {
+                if changed.is_err() { status_open = false; }
+                continue;
+            },
+            request = receiver.next() => {
+                let Some(request) = request else { return };
+                request
+            },
+        };
+        let (room, thread, receipt_type, event) = &request.update;
+        let operation = send_single_receipt(
+            client,
+            room,
+            thread.clone(),
+            receipt_type.clone(),
+            event.clone(),
+            stop,
+            &receipts,
+        );
+        tokio::pin!(operation);
+        let mut sealed = false;
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled(), if !sealed => {
+                    receipts.close(CloseReason::Retired);
+                    sealed = true;
+                },
+                changed = changes.changed(), if status_open && !sealed => {
+                    if changed.is_err() {
+                        status_open = false;
+                    } else if *changes.borrow_and_update() == SyncConnectionState::SessionExpired {
+                        receipts.close(CloseReason::SessionExpired);
+                        sealed = true;
+                    }
+                },
+                result = &mut operation => break result,
             }
-            let (room_id, thread, receipt_type) = key.clone();
-            let success =
-                send_single_receipt(client, &room_id, thread, receipt_type, event_id.clone(), stop)
-                    .await;
-
-            if success {
-                sent.insert(key, event_id);
-            } else {
-                // Could not contact homeserver to send the receipt, so queue for a later
-                // retry and mark that we need to backoff to avoid spamming send failures.
-                outstanding.insert(key, event_id);
-                failed = true;
-            }
+        };
+        if matches!(result, ReceiptOutcome::SessionExpired) {
+            receipts.close(CloseReason::SessionExpired);
+            publish_connection(&status, SyncConnectionState::SessionExpired);
         }
-
-        if failed {
-            next_attempt = Instant::now() + RECEIPT_RETRY_INTERVAL;
+        receiver.complete(&request, matches!(result, ReceiptOutcome::Sent));
+        if sealed || receipts.is_closed() {
+            return;
         }
     }
 }
@@ -2196,6 +2229,7 @@ async fn forward_session_changes(
     tx: UnboundedSender<WorkerTask>,
     status: watch::Sender<SyncConnectionState>,
     sdk_unknown_token_is_final: bool,
+    receipts: Option<ReceiptSender>,
 ) {
     loop {
         let change = tokio::select! {
@@ -2206,6 +2240,9 @@ async fn forward_session_changes(
         match change {
             Ok(matrix_sdk::SessionChange::UnknownToken(unknown_token)) => {
                 if sdk_unknown_token_is_final {
+                    if let Some(receipts) = &receipts {
+                        receipts.close(CloseReason::SessionExpired);
+                    }
                     publish_connection(&status, SyncConnectionState::SessionExpired);
                 }
                 tracing::warn!(
@@ -2354,7 +2391,7 @@ async fn try_client(settings: &ApplicationSettings, persistent: bool) -> Result<
 pub struct Requester {
     pub client: Client,
     pub tx: UnboundedSender<WorkerTask>,
-    pub receipts: UnboundedSender<ReceiptUpdate>,
+    pub receipts: ReceiptSender,
     pub connection_status: watch::Receiver<SyncConnectionState>,
 }
 
@@ -2371,16 +2408,18 @@ impl Requester {
         thread: ReceiptThread,
         event: OwnedEventId,
         settings: &ApplicationSettings,
-    ) {
+        sequence: u64,
+    ) -> Result<ReceiptAdmission, ReceiptError> {
+        if *self.connection_status.borrow() == SyncConnectionState::SessionExpired {
+            self.receipts.close(CloseReason::SessionExpired);
+            return Err(ReceiptError::Closed);
+        }
         let receipt_type = if settings.tunables.read_receipt_send {
             ReceiptType::Read
         } else {
             ReceiptType::ReadPrivate
         };
-        let _ = self
-            .receipts
-            .send((room, thread, receipt_type, event))
-            .inspect_err(|_| tracing::warn!("Read receipt worker is no longer running"));
+        self.receipts.try_send((room, thread, receipt_type, event), sequence)
     }
     pub fn logout(&self, user_id: String) -> OdeResult<Option<String>> {
         let (reply, response) = oneshot();
@@ -2419,13 +2458,14 @@ pub struct ClientWorker {
     settings: ApplicationSettings,
     client: Client,
     connection_status: watch::Sender<SyncConnectionState>,
+    receipt_sender: ReceiptSender,
     load_handle: Option<JoinHandle<()>>,
     sync_handle: Option<JoinHandle<()>>,
     token_handle: Option<JoinHandle<()>>,
     background_start: Option<tokio::sync::oneshot::Sender<()>>,
 
     /// this will be removed after login
-    unspawned_receipt_stream: Option<UnboundedReceiver<ReceiptUpdate>>,
+    unspawned_receipt_stream: Option<ReceiptReceiver>,
 
     /// Take care when locking since worker commands are sent with the lock already held
     store: Option<AsyncProgramStore>,
@@ -2476,6 +2516,7 @@ fn supervise_worker(
 
 impl Drop for ClientWorker {
     fn drop(&mut self) {
+        self.receipt_sender.close(CloseReason::Retired);
         self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
         let requests = [self.load_handle.take(), self.sync_handle.take()]
@@ -2504,6 +2545,7 @@ impl Drop for ClientWorker {
 /// The app supervisor retains the worker until final checkpoint and lease release.
 pub struct WorkerGuard {
     stop: WorkerStop,
+    receipts: ReceiptSender,
     worker: Option<JoinHandle<()>>,
     settings: ApplicationSettings,
 }
@@ -2512,15 +2554,17 @@ impl WorkerGuard {
     fn spawn(mut worker: ClientWorker, rx: UnboundedReceiver<WorkerTask>) -> Self {
         let stop = worker.lifetime_stop.clone();
         let settings = worker.settings.clone();
+        let receipts = worker.receipt_sender.clone();
         let worker = tokio::spawn(async move {
             worker.work(rx).await;
         });
-        Self { stop, worker: Some(worker), settings }
+        Self { stop, receipts, worker: Some(worker), settings }
     }
 }
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
+        self.receipts.close(CloseReason::Retired);
         self.stop.stop();
         if let Some(worker) = self.worker.take() {
             supervise_worker(&self.settings, async move {
@@ -2550,12 +2594,12 @@ impl ClientWorker {
     ) -> OdeResult<(AsyncProgramStore, WorkerGuard)> {
         client.send_queue().enable_upload_progress(true);
         let (tx, rx) = unbounded_channel();
-        let (receipts, receipt_rx) = unbounded_channel();
+        let (receipts, receipt_rx) = receipt_delivery::channel();
         let (connection_tx, connection_rx) = watch::channel(SyncConnectionState::Connecting);
         let requester = Requester {
             client: client.clone(),
             tx,
-            receipts,
+            receipts: receipts.clone(),
             connection_status: connection_rx,
         };
         let chat = ChatStore::new(requester.clone(), settings.clone())?;
@@ -2570,6 +2614,7 @@ impl ClientWorker {
             settings,
             client: client.clone(),
             connection_status: connection_tx,
+            receipt_sender: receipts,
             load_handle: None,
             sync_handle: None,
             token_handle: None,
@@ -2602,6 +2647,7 @@ impl ClientWorker {
                 _ = retry.tick(), if self.credentials_dirty => self.save_tokens().await,
             }
         }
+        self.receipt_sender.close(CloseReason::Retired);
         self.stop.stop();
         let requests = [self.load_handle.take(), self.sync_handle.take()]
             .into_iter()
@@ -2913,6 +2959,8 @@ impl ClientWorker {
             let client = self.client.clone();
             let settings = self.settings.clone();
             let stop = self.stop.clone();
+            let receipts = self.receipt_sender.clone();
+            let connection_status = self.connection_status.clone();
 
             async move {
                 let Some(started) = stop.idle(started).await else {
@@ -2923,7 +2971,13 @@ impl ClientWorker {
                 }
 
                 let load = load_older_forever(&client, &store, &stop);
-                let rcpt = send_receipts_forever(&client, unspawned_receipt_stream, &stop);
+                let rcpt = send_receipts_forever(
+                    &client,
+                    unspawned_receipt_stream,
+                    receipts,
+                    connection_status,
+                    &stop,
+                );
                 let room = refresh_rooms_forever(&client, &store, &stop);
                 let notifications = register_notifications(&client, &settings, &store);
                 let sendqueue = subscribe_sendqueue_forever(&client, &store, &stop);
@@ -3005,6 +3059,7 @@ impl ClientWorker {
             handle.abort();
         }
         self.signed_out = true;
+        self.receipt_sender.close(CloseReason::LoggedOut);
         self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);
         self.credentials_dirty = false;
@@ -3026,6 +3081,7 @@ impl ClientWorker {
             self.connection_status.clone(),
             sync_delay,
             self.stop.clone(),
+            Some(self.receipt_sender.clone()),
         )));
     }
 
@@ -3051,6 +3107,7 @@ impl ClientWorker {
             tx,
             self.connection_status.clone(),
             sdk_unknown_token_is_final,
+            Some(self.receipt_sender.clone()),
         )));
     }
 
@@ -3173,7 +3230,7 @@ mod native_lifetime_tests {
             .application
             .select_history_view(room_id!("!receipts:example.com").to_owned(), None);
         let store = Arc::new(crate::store::StateStore::new(program));
-        let (_receipt_tx, receipt_rx) = unbounded_channel();
+        let (_receipt_tx, receipt_rx) = receipt_delivery::channel();
         let mut worker_settings = crate::tests::mock_settings();
         worker_settings.tunables.state_event_display = false;
         let mut worker = ClientWorker {
@@ -3185,6 +3242,7 @@ mod native_lifetime_tests {
             settings: worker_settings,
             client: client.clone(),
             connection_status: watch::channel(SyncConnectionState::Connecting).0,
+            receipt_sender: _receipt_tx.clone(),
             load_handle: None,
             sync_handle: None,
             token_handle: None,
@@ -3426,6 +3484,7 @@ mod native_lifetime_tests {
             status,
             Duration::from_millis(1),
             WorkerStop::default(),
+            None,
         )));
         assert_eq!(*observed.borrow_and_update(), SyncConnectionState::Connecting);
         for (response, expected) in [
@@ -3482,8 +3541,13 @@ mod native_lifetime_tests {
         let (events, changes) = tokio::sync::broadcast::channel(4);
         let (tx, mut rx) = unbounded_channel();
         let (status, mut observed) = watch::channel(SyncConnectionState::Connected);
-        let _listener =
-            TestTask(tokio::spawn(forward_session_changes(changes, tx, status.clone(), true)));
+        let _listener = TestTask(tokio::spawn(forward_session_changes(
+            changes,
+            tx,
+            status.clone(),
+            true,
+            None,
+        )));
         events
             .send(matrix_sdk::SessionChange::UnknownToken(
                 matrix_sdk::ruma::api::error::UnknownTokenErrorData::new(),
@@ -3510,7 +3574,8 @@ mod native_lifetime_tests {
         let (events, changes) = tokio::sync::broadcast::channel(4);
         let (tx, mut rx) = unbounded_channel();
         let (status, observed) = watch::channel(SyncConnectionState::Connected);
-        let _listener = TestTask(tokio::spawn(forward_session_changes(changes, tx, status, false)));
+        let _listener =
+            TestTask(tokio::spawn(forward_session_changes(changes, tx, status, false, None)));
         events
             .send(matrix_sdk::SessionChange::UnknownToken(
                 matrix_sdk::ruma::api::error::UnknownTokenErrorData::new(),
@@ -3615,6 +3680,7 @@ mod native_lifetime_tests {
                 settings,
                 client,
                 connection_status: watch::channel(SyncConnectionState::Connecting).0,
+                receipt_sender: ReceiptSender::for_test(),
                 load_handle: None,
                 sync_handle: None,
                 token_handle: Some(tokio::spawn(std::future::pending())),
@@ -3693,6 +3759,7 @@ mod native_lifetime_tests {
             tx,
             watch::channel(SyncConnectionState::Connecting).0,
             true,
+            None,
         )));
         for _ in 0..2 {
             fixture.worker.run(next_token_save(&mut rx).await).await;
@@ -3716,6 +3783,7 @@ mod native_lifetime_tests {
                 tx,
                 watch::channel(SyncConnectionState::Connecting).0,
                 true,
+                None,
             ),
         )
         .await
@@ -3732,6 +3800,7 @@ mod native_lifetime_tests {
             tx,
             watch::channel(SyncConnectionState::Connecting).0,
             true,
+            None,
         ));
         tokio::task::yield_now().await;
         drop(rx);
@@ -3753,6 +3822,7 @@ mod native_lifetime_tests {
             tx,
             watch::channel(SyncConnectionState::Connecting).0,
             true,
+            None,
         )));
         let lag_recovery = next_token_save(&mut rx).await;
         let retained_refresh = next_token_save(&mut rx).await;
@@ -3861,7 +3931,7 @@ mod native_lifetime_tests {
         let client = program.application.worker.client.clone();
         let store = Arc::new(crate::store::StateStore::new(program));
         let weak_store = Arc::downgrade(&store);
-        let (_receipt_tx, receipt_rx) = unbounded_channel();
+        let (_receipt_tx, receipt_rx) = receipt_delivery::channel();
         let (_tx, rx) = unbounded_channel();
         let mut worker = ClientWorker {
             lifetime_stop: WorkerStop::default(),
@@ -3872,6 +3942,7 @@ mod native_lifetime_tests {
             settings: crate::tests::mock_settings(),
             client: client.clone(),
             connection_status: watch::channel(SyncConnectionState::Connecting).0,
+            receipt_sender: _receipt_tx.clone(),
             load_handle: None,
             sync_handle: None,
             token_handle: None,
@@ -3954,3 +4025,7 @@ mod retention_hint_tests;
 
 #[path = "retention_worker.rs"]
 mod retention_worker;
+
+#[cfg(test)]
+#[path = "receipt_delivery_protocol_tests.rs"]
+mod receipt_delivery_protocol_tests;
