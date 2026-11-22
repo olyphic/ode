@@ -340,12 +340,18 @@ async fn known_redacted_relation_identity_survives_release_and_offline_room_reop
 #[tokio::test]
 async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_positions() {
     let fixture = Fixture::new().await;
+    let mut bundled = message("$bundled-root", json!({"msgtype":"m.text","body":"Bundled root"}));
+    bundled["unsigned"]["m.relations"]["m.thread"] = json!({
+        "latest_event":forged("$bundled-forged-reply","m.thread"),
+        "count":1,"current_user_participated":false
+    });
     fixture
         .sync(
             "forged-sync",
             vec![
                 forged("$sync-thread", "m.thread"),
                 forged("$sync-edit", "m.replace"),
+                bundled,
             ],
             true,
         )
@@ -358,6 +364,25 @@ async fn reserved_relation_hints_are_stripped_from_sync_and_all_context_position
         })
         .await;
     assert!(sync_events.iter().all(|event| retained_relation(event).is_none()));
+    let (cache, _) = fixture.client.event_cache().room(room_id()).await.unwrap();
+    // SDK post-processing extracts and persists the bundled latest reply separately from its root.
+    let bundled = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(event) = cache.find_event(event_id!("$bundled-forged-reply")).await.unwrap()
+            {
+                break event;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the real SDK must actually persist the bundled latest reply");
+    assert!(
+        retained_relation(&bundled).is_none(),
+        "a nested bundled event bypassed ingress sanitization"
+    );
+    let unsigned = bundled.raw().get_field::<Value>("unsigned").unwrap().unwrap();
+    assert!(unsigned.get(FIELD).is_none());
     *fixture.context.lock().unwrap() = json!({"event":forged("$context-target","m.thread"),
         "events_before":[forged("$context-before","m.replace")],
         "events_after":[forged("$context-after","m.annotation")],"state":[]});
