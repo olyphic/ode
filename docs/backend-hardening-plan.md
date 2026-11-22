@@ -1051,6 +1051,25 @@ path presence, not precise CPU attribution or absence of five/fifteen-second wor
 No production change precedes evidence identifying its relevant cost and an
 independent review of the behavioral invariants it must preserve.
 
+Entry investigation found a P2 measurement-representativeness defect in the mock
+server: `/keys/query` always returned an empty `device_keys` map even after a
+successful device-key upload. The SDK marks users up to date from response user
+keys, so its own user remained dirty and was queried again around later syncs.
+The completed legacy release/probe results remain valid observations of that
+legacy workload, not proof that this repeated work is required steady idle cost.
+The first new steady-case attempt was deliberately interrupted and is not a pass.
+
+The approved correction is opt-in coherent public device-key handling for the
+four new steady cases only, preserving old scenario behavior. Retain bounded,
+validated uploaded public device keys under their authenticated owner, answer
+only requested users/devices (including empty maps for requested users without
+devices), and preserve keys across one-time-key-only uploads. Reject malformed,
+unauthorized, or over-capacity writes without mutation; do not store tokens,
+private keys, or one-time-key request bodies in this map. Existing one-time-key
+counts and the fixed sync cadence remain unchanged. Record per-window key-query
+and key-upload request counts so quiet crypto behavior is established at runtime.
+No application/SDK crypto change is justified by the mock's incomplete response.
+
 ### Wave 8 Cache privacy policy and conditional implementation
 
 8A is a decision/design slice. Inventory cached state, events, thumbnails,
