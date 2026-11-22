@@ -633,7 +633,12 @@ async fn hydrate_timeline_receipts(
     resolve_timeline_scopes(events.iter().map(|(event, _)| event), scopes);
     let mut messages = Vec::with_capacity(events.len());
     // Cached power levels only: missing state never grants moderation authority.
-    let power_levels = room.power_levels().await.ok();
+    let has_poll_end = events.iter().any(|(event, _)| {
+        matches!(event, AnyTimelineEvent::MessageLike(
+            AnyMessageLikeEvent::PollEnd(_) | AnyMessageLikeEvent::UnstablePollEnd(_)
+        ))
+    });
+    let power_levels = if has_poll_end { room.power_levels().await.ok() } else { None };
     for (event, was_encrypted) in events {
         let id = event.event_id();
         let scope = scopes.get(id).cloned().unwrap_or(ReceiptThread::Main);
