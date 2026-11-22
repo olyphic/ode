@@ -149,6 +149,16 @@ async fn historical_overlay_filters_unrelated_originals_cycles_and_child_targets
         timeline(event("$anchor", 1, "anchor")),
         timeline(event("$outside", 2, "not in the corridor")),
         timeline(
+            json!({"type": "m.room.message", "event_id": "$custom-reference", "sender": "@remote:example.org",
+            "origin_server_ts": 2, "content": {"msgtype": "m.text", "body": "must stay outside",
+                "m.relates_to": {"rel_type": "m.reference", "event_id": "$anchor"}}}),
+        ),
+        timeline(
+            json!({"type": "m.room.message", "event_id": "$custom-annotation", "sender": "@remote:example.org",
+            "origin_server_ts": 2, "content": {"msgtype": "m.text", "body": "must stay outside",
+                "m.relates_to": {"rel_type": "m.annotation", "event_id": "$anchor", "key": "👍"}}}),
+        ),
+        timeline(
             json!({"type": "m.room.redaction", "event_id": "$redact-child", "sender": "@remote:example.org",
             "origin_server_ts": 3, "redacts": "$child", "content": {}}),
         ),

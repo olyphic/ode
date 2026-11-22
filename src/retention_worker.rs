@@ -7,6 +7,28 @@ use crate::base::{HistoryAction, HistoryRequest};
 
 const MAX_TRANSITIONS: usize = 4;
 
+fn supported_overlay_relation(event_type: &str, relation: &str) -> bool {
+    match relation {
+        "m.replace" => {
+            matches!(
+                event_type,
+                "m.room.message" | "m.poll.start" | "org.matrix.msc3381.poll.start"
+            )
+        },
+        "m.annotation" => event_type == "m.reaction",
+        "m.reference" => {
+            matches!(
+                event_type,
+                "m.poll.response" |
+                    "m.poll.end" |
+                    "org.matrix.msc3381.poll.response" |
+                    "org.matrix.msc3381.poll.end"
+            )
+        },
+        _ => false,
+    }
+}
+
 /// Keep historical navigation positions separate from live relations affecting
 /// those positions. Focused SDK snapshots append their bounded relation cache
 /// after the context corridor, so truncating the combined list loses new edits.
@@ -27,6 +49,16 @@ pub(super) fn historical_projection_events(
         .into_iter()
         .filter_map(|event| {
             let id = event.event_id()?;
+            let event_type = event.raw().get_field::<String>("type").ok().flatten()?;
+            if event
+                .raw()
+                .get_field::<serde_json::Value>("state_key")
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return None;
+            }
             let target = matrix_sdk_base::serde_helpers::extract_redaction_target(
                 event.raw(),
                 &rules.redaction,
@@ -34,7 +66,7 @@ pub(super) fn historical_projection_events(
             .or_else(|| {
                 matrix_sdk::event_cache::retained_relation(&event)
                     .filter(|relation| {
-                        matches!(relation.relation_type.as_str(), "m.replace" | "m.annotation")
+                        supported_overlay_relation(&event_type, &relation.relation_type)
                     })
                     .map(|relation| relation.target)
             })
@@ -42,12 +74,9 @@ pub(super) fn historical_projection_events(
                 let content =
                     event.raw().get_field::<serde_json::Value>("content").ok().flatten()?;
                 let relation = content.get("m.relates_to")?;
-                matches!(
-                    relation.get("rel_type")?.as_str()?,
-                    "m.replace" | "m.annotation" | "m.reference"
-                )
-                .then(|| relation.get("event_id")?.as_str()?.try_into().ok())
-                .flatten()
+                supported_overlay_relation(&event_type, relation.get("rel_type")?.as_str()?)
+                    .then(|| relation.get("event_id")?.as_str()?.try_into().ok())
+                    .flatten()
             })?;
             Some((id.to_owned(), target, event))
         })
