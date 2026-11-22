@@ -111,6 +111,40 @@ fn scan_window(terminal: &mut Terminal) -> Result<BTreeSet<usize>> {
     Ok(found)
 }
 
+fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result<()> {
+    // Reopening can paint a durable tail and append startup hydration. Reveal and retry
+    // if that replaces the control between pointer lookup and native dispatch.
+    for _ in 0..3 {
+        top(terminal, "Load earlier messages")?;
+        terminal.pump(Duration::from_millis(100))?;
+        if !terminal.text().contains("Load earlier messages") {
+            continue;
+        }
+        terminal.click("Load earlier messages")?;
+        let until = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < until {
+            terminal.pump(Duration::from_millis(50))?;
+            terminal.require(
+                !terminal.text().contains("Could not load history"),
+                "the real SDK history request failed",
+            )?;
+            let replaced = match previous_start {
+                Some(start) => {
+                    visible_indices(terminal.screen())
+                        .first()
+                        .is_some_and(|first| *first < start)
+                },
+                None => terminal.text().contains("Jump to latest"),
+            };
+            if replaced {
+                return Ok(());
+            }
+            terminal.send(b"\x1b[5~")?;
+        }
+    }
+    terminal.require(false, "Older must paint its requested historical window")
+}
+
 fn observed(
     terminal: &mut Terminal,
     description: &str,
@@ -186,9 +220,7 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     let mut older = BTreeSet::new();
     for _ in 0..3 {
-        top(&mut terminal, "Load earlier messages")?;
-        terminal.click("Load earlier messages")?;
-        terminal.wait_text_for(WAIT, "Jump to latest")?;
+        start_older(&mut terminal, older.first().copied())?;
         older = scan_window(&mut terminal)?;
         if older.len() > 100 && older.last().is_some_and(|last| *last < 499) {
             break;
@@ -200,14 +232,17 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     )?;
     command(&mut terminal, "Show newer messages")?;
     let until = Instant::now() + WAIT;
-    loop {
-        let newer = scan_window(&mut terminal)?;
-        if newer.last() > older.last() {
-            break;
-        }
+    while visible_indices(terminal.screen()).last() <= older.last() {
         terminal
-            .require(Instant::now() < until, "Newer must advance the window toward live history")?;
+            .require(Instant::now() < until, "Newer must paint events beyond the old window")?;
+        terminal.send(b"\x1b[6~")?;
+        terminal.pump(Duration::from_millis(50))?;
     }
+    let newer = scan_window(&mut terminal)?;
+    terminal.require(
+        newer.last() > older.last(),
+        "Newer must advance the window toward live history",
+    )?;
     command(&mut terminal, "Jump to latest messages")?;
     terminal.wait_text_for(WAIT, "Window A 0499")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
