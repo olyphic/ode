@@ -13,7 +13,7 @@ ENV CARGO_HOME=/work/cargo \
     CARGO_BUILD_JOBS=2 \
     RUSTUP_HOME=/usr/local/rustup \
     RUSTUP_TOOLCHAIN=1.96.1 \
-    OPENTUI_LIB_DIR=/work/native
+    OPENTUI_LIB_DIR=/work/native/current
 
 USER fixture
 WORKDIR /src

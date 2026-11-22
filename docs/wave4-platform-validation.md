@@ -37,6 +37,8 @@ the applicable complete Rust terminal inventory. It uses Rust 1.96.1 on Debian
 Bookworm as an unprivileged user, with read-only source and separate Cargo,
 target, and native-artifact volumes. No personal profiles, credential bus, or
 desktop session is mounted. The container and Rust driver both impose deadlines.
+The native installation uses `/work/native/current`, a child of its mounted
+volume, so verified atomic activation can rename the installation directory.
 
 ```sh
 docker build -f tests/platforms/Dockerfile.linux \
