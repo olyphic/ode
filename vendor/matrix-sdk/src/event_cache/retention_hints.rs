@@ -51,9 +51,11 @@ fn strip_network_hints(value: &mut Value, unsigned: bool) -> bool {
             changed
         },
         Value::Array(values) => {
-            values
-                .iter_mut()
-                .fold(false, |changed, child| strip_network_hints(child, false) || changed)
+            let mut changed = false;
+            for child in values {
+                changed |= strip_network_hints(child, false);
+            }
+            changed
         },
         _ => false,
     }
