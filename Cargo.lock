@@ -3563,7 +3563,6 @@ dependencies = [
 [[package]]
 name = "opentui"
 version = "0.9.2"
-source = "git+https://github.com/anomalyco/opentui?rev=3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80#3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -3573,7 +3572,6 @@ dependencies = [
 [[package]]
 name = "opentui-sys"
 version = "0.9.2"
-source = "git+https://github.com/anomalyco/opentui?rev=3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80#3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80"
 
 [[package]]
 name = "option-ext"

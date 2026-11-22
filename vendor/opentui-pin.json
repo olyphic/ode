@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/anomalyco/opentui",
+  "revision": "3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80",
+  "paths": [
+    "LICENSE",
+    "packages/rust",
+    "packages/core/src/theme-mode.conformance.json",
+    "packages/core/src/renderables/diff.conformance.json",
+    "packages/core/src/tests/fixtures/interaction-machines.json",
+    "packages/core/src/tests/animation-tick.conformance.json",
+    "packages/core/src/renderables/markdown.conformance.json",
+    "packages/core/src/tests/fixtures/sibling-paint-order.json",
+    "packages/core/src/renderables/input-max-length.conformance.json",
+    "packages/core/src/tests/fixtures/video"
+  ],
+  "patch": "opentui.patch",
+  "patched_files": [
+    "packages/rust/crates/opentui/src/widget/mod.rs",
+    "packages/rust/crates/opentui/src/widget/text.rs",
+    "packages/rust/crates/opentui/src/widget/view.rs"
+  ]
+}
