@@ -121,23 +121,22 @@ fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result
         if !terminal.text().contains("Load earlier messages") {
             continue;
         }
+        let before = previous_start.or_else(|| visible_indices(terminal.screen()).first().copied());
         terminal.click("Load earlier messages")?;
         terminal.send(b"\x0a")?; // Keep focus on a stable pane while its history control is replaced.
-        let until = Instant::now() + Duration::from_millis(900);
+        let until = Instant::now() + WAIT;
         while Instant::now() < until {
             terminal.pump(Duration::from_millis(50))?;
             terminal.require(
                 !terminal.text().contains("Could not load history"),
                 "the real SDK history request failed",
             )?;
-            let replaced = match previous_start {
-                Some(start) => {
-                    visible_indices(terminal.screen())
-                        .first()
-                        .is_some_and(|first| *first < start)
-                },
-                None => terminal.text().contains("Jump to latest"),
-            };
+            // Anchoring intentionally keeps the old event in view; top controls may be offscreen.
+            let replaced = before.is_some_and(|start| {
+                visible_indices(terminal.screen())
+                    .first()
+                    .is_some_and(|first| *first < start)
+            });
             if replaced {
                 return Ok(());
             }
