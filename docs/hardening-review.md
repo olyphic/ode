@@ -59,13 +59,21 @@ interleaving is covered.
 
 ## Separate resource-limit follow-up
 
-The worker's inherited receipt channel is unbounded while a receipt HTTP request
-is pending. Its per-account `sent`/`outstanding` maps also retain receipt keys for
-visited rooms/threads. This is not evidence that Wave 3's measured memory growth
-has returned. A later change should bound admission/coalescing across this final
-worker boundary while preserving accepted reads, per-thread identity, ordering,
-retry, and shutdown ownership. Evicting pending reads without an explicit outcome
-would violate the Wave 1 contract.
+**Resolved in Wave 5 (`7527578`).** The inherited unbounded worker channel and
+receipt maps are replaced by bounded admission/coalescing: 256 outstanding scoped
+keys, one issued request, and 512 successful deduplication keys. Captured read
+observations prevent delayed reads from acknowledging unseen messages, and
+rejected admission has no local read/notification effects. Caller retries are
+also bounded. Retirement seals admission while issued refresh-capable work keeps
+its credential/profile lease ownership.
+
+Contract, slice, and integration reviews closed delayed-boundary, notification
+coverage, obstruction-close retry, and selected-room visibility findings. The
+[Wave 5 results](backend-hardening-plan.md#wave-5-results-and-review) record final
+independent re-review, 827 workspace passes, 41 macOS and 40 Linux terminal
+passes, real Tuwunel, and release smoke tests. No additional vendor patch was
+needed. This follow-up was preventative bounding of an inherited path, not proof
+that Wave 3's previously measured memory growth had returned.
 
 ## Other remaining work
 

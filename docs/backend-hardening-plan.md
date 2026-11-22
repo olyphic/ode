@@ -658,7 +658,7 @@ actually exercised.
 
 ## Waves 5 onward
 
-Status: **Wave 5 started; later waves remain proposed.** This sequence addresses the
+Status: **Wave 5 complete; Waves 6–8 remain proposed.** This sequence addresses the
 remaining [review debt](hardening-review.md#other-remaining-work). Each wave has
 its own integration and stop point. Windows validation and dependency maintenance
 are parallel lanes; a blocked Windows runner does not prevent the independent
@@ -666,7 +666,7 @@ receipt, retirement, or measurement work.
 
 ### Wave 5 Bounded receipt delivery
 
-Priority: next. Own the complete path from backend read admission through
+Status: complete on 2026-11-22. Scope covers backend read admission through
 `Requester::send_receipt` to the worker's network delivery and deduplication maps.
 Bounding only the frontend queue would leave the inherited worker queue exposed.
 
@@ -709,8 +709,9 @@ implementation therefore freezes both observation and delivery semantics:
 
 - `Snapshot.read_target` carries the exact scoped visible local marker and last
   visible non-own remote event, excluding pending sends and an inserted thread
-  root. `ReadObservation` adds a monotonic account-UI sequence assigned once at
-  observation and retained on retries. `Intent::Read` carries that observation;
+  root. `ReadObservation` adds a process-wide monotonic sequence assigned once at
+  observation and retained on retries, including across UI rebuilds around a
+  surviving account requester. `Intent::Read` carries that observation;
   processing must never resolve a newer tail. Snapshot equality includes its
   read target.
 - `BackendEvent::ReadFinished` reports `Accepted`, `Full`, `Closed`, or `Stale`
@@ -718,8 +719,8 @@ implementation therefore freezes both observation and delivery semantics:
   and scope must still be retained and valid; unknown/evicted targets are stale.
   Known local read positions do not move backwards.
 - Worker admission is synchronous and returns `Queued`, `Coalesced`, or
-  `Duplicate` (already represented/superseded), or `Full`/`Closed`. Side effects
-  follow admission. An own-only observation can update its captured local
+  `Duplicate` (already represented/superseded), or `Full`/`Closed`/`Obsolete`.
+  Side effects follow admission. An own-only observation can update its captured local
   position while the worker is open without sending a receipt for an own event.
 - Outstanding capacity is **256 distinct room/thread/privacy keys**, including
   the one globally in-flight key. Successful-send deduplication is capped at
@@ -747,9 +748,10 @@ implementation therefore freezes both observation and delivery semantics:
   cannot revive old targets. Read rejection handling must not enqueue one deferred
   callback per failure.
 - No rejected observation changes local read markers or dismisses notifications.
-  An accepted delayed observation applies only its captured IDs. Whole-room
-  notifications are dismissed only for a main-conversation observation covering
-  its current live tail; reading a thread cannot clear unrelated room notices.
+  An accepted delayed observation applies only its captured IDs. Main-conversation
+  notifications are dismissed individually only when their known scoped position
+  is covered by the captured observation. Unknown, newer, and unrelated thread
+  notices survive, including events received before timeline projection.
 - Actual retirement, receiver drop, and final session expiry seal admission and
   retire pending work with an explicit bounded disposition. Successful logout
   seals; failed remote logout keeps receipt delivery usable. Issued SDK work
@@ -762,6 +764,77 @@ writes base/backend/frontend changes. The entry reviewer provides independent
 protocol regressions before reviewing the integrated implementation. Root owns
 host Cargo; builds are scheduled explicitly rather than run concurrently in the
 shared target directory. No personal account/profile is used for validation.
+
+#### Wave 5 results and review
+
+Completed source: **`752757864b16a906f7e5fc52c4e3f745bfdb72c2`**. Three isolated
+worktrees owned delivery, admission/UI, and independent protocol regressions.
+The coordinator froze the contract before implementation, integrated sequentially,
+and owned host Cargo. No Matrix SDK/OpenTUI vendor or dependency changes were
+needed.
+
+The worker now retains at most 256 outstanding scoped keys, one issued request,
+and 512 successful deduplication keys. Pending updates coalesce while HTTP is
+held; supersession retains retry deadlines, unrelated keys progress fairly, and
+old completions cannot consume newer work. Sequence watermarks and an eviction
+floor reject observations whose ordering evidence has expired. The UI retains
+one observation and at most one retry timer rather than allocating a callback for
+every rejection. Accepted reads use exactly the observed snapshot boundary.
+
+Independent contract, slice, and final integration review found and closed these
+correctness gaps before release:
+
+| Finding | Disposition and regression |
+| --- | --- |
+| A queued view-only read could acknowledge a newer unseen tail. | Captured scoped `ReadObservation`; backend delayed-boundary regression and real PTY private/public receipt writes (`6d68179`, `0b8fdb8`). |
+| Rejected admission could mutate local markers or dismiss notifications; a notice arriving before projection lacked coverage evidence. | Admit before effects; retain notification event IDs and dismiss only known covered main-conversation notices (`6d68179`, `0f05a9b`). |
+| Closing search or a modal could leave a cancelled read retry dormant. | Reobserve through actual close paths; UI regression requires no unrelated event or manual read call (`0f05a9b`). |
+| A delayed old-room read could steal notification focus after selecting another room, including an empty/unhydrated room. | Selection establishes visibility before domain hydration; populated, empty, and absent-room cases (`2f68ce9`, `0bd6fb3`). |
+
+Final independent re-review of `7527578` reports no unresolved confirmed P1/P2
+findings across bounds, ordering, retry lifecycle, admission effects, sealing,
+and refresh ownership. Static review does not replace the runtime evidence:
+
+- **827 workspace tests pass**, zero failures, 58 intentionally ignored opt-in
+  cases. Focused receipt validation passes 56 tests, including independent held
+  HTTP, 10,000-update saturation, fair failure recovery, privacy/thread isolation,
+  logout, expiry, and refresh-durability/profile-lease regressions.
+- Strict workspace Clippy, formatting, headless and debug builds pass. Final logs:
+  `target/wave5-workspace-complete.log`, `wave5-receipt-focused-final.log`,
+  `wave5-clippy-final.log`, `wave5-headless.log`, and `wave5-debug-build.log`.
+- **41/41 macOS terminal cases pass** (`target/wave5-terminal/`), including the
+  new outgoing receipt scenario; every case exits 0 without leftover descendants.
+- **40/40 Linux terminal cases pass**, with the same exit/descendant checks. The
+  frozen-source build, headless build, and 36 driver tests also pass. Evidence:
+  `target/wave5-linux-cpuset-{run.log,host.json,proofs.json}`. Actual Linux binary
+  version is `7527578`; SHA-256 is
+  `62eaf0f7b9357397ff2557dc4b3d2f826e961d5b27f17f96ee35c930d509c561`.
+  Playback uses a private clocked PulseAudio null sink, not physical audio output.
+- Real Tuwunel integration passes in **6.027 seconds**, with successful fixture
+  cleanup (`target/wave5-tuwunel-retry/`). Only disposable synthetic accounts
+  and profiles are used throughout validation.
+- The stripped, ThinLTO release passes four focused terminal cases: outgoing
+  receipts, live permission changes, expired-session reauthentication, and gallery
+  rendering/cache (`target/wave5-release-terminal/`). It reports
+  `ode 0.14.0-alpha.1 (7527578)` and occupies **53,202,240 bytes**. SHA-256:
+  `52d31ce4515e606d439b2ed1c8beeb52f1b2d8033131702fb494b67cae1e82af`.
+  Installed with `install -m 0755 target/release/ode ~/.bin/ode`; the installed
+  checksum matches, and its outgoing-receipt terminal case passes independently
+  (`target/wave5-installed-terminal/`). The running personal client was not restarted.
+
+Retained failures are not counted as passes. The first workspace attempt reused
+setup artifacts containing a removed worktree's `CARGO_MANIFEST_DIR`; a scoped
+package clean/rebuild passes all 19 setup tests. The driver was rebuilt from the
+main checkout before native validation. The first Linux attempt was stopped
+after a Docker stall, and the first Tuwunel driver failed during cleanup despite
+its SDK test passing. Owned containers were confirmed absent; no Docker VM or
+unrelated container was restarted. The Linux retry used two eligible CPUs and
+warm artifacts, so affinity alone is not established as the fix. Interrupted
+logs and corrected runs remain separate. Native Windows remains unverified while
+hosted jobs cannot start because of the GitHub account billing/spending limit.
+
+Wave 5 is the stop point. Wave 6 responsiveness work has not begun; issued SDK
+requests still settle under their credential/profile lease owner by design.
 
 ### Wave 6 Responsive account retirement
 
