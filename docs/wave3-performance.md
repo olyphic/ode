@@ -1,5 +1,69 @@
 # Wave 3 performance validation
 
+## Final fixed results (`fe21288`)
+
+The final quiet remeasurement passes all three optimized fixtures and all three
+live scenarios: steady/startup/reconnect, diagnostics-free repeated navigation,
+and repeated navigation with native allocation summaries. The [final numeric
+dataset](baselines/2026-11-21-wave3-final.json) retains every sample and executable
+hash. Host, release settings, fixture contents, and timing boundaries are the
+same as the earlier integrated run below. Final source adds cached room/member
+sorting and the narrow SDK unchanged-cache-notification fix.
+
+| Optimized metric | Wave 2 | Initial integrated Wave 3 | Final | Budget |
+| --- | --- | --- | --- | --- |
+| Medium snapshot median | 1.372 ms | 0.444 ms | **0.281 ms** | ≤0.5 ms |
+| Large snapshot median | 11.340 ms | 3.698 ms | **1.765 ms** | ≤2 ms |
+| Large writer wait p95 | 16.856 ms | 4.704 ms | **2.428 ms** | ≤5 ms |
+| Sum of large snapshot/comparison/clone medians | 18.729 ms | 3.826 ms | **1.893 ms** | ≤5 ms |
+
+The final sum of component maxima is 2.171 ms; component sums are not a joint
+percentile. All forty saturated writer batches retain their effects. The large
+reader representation still stores 4,000 payload entries plus 200 handles while
+preserving 400,000 logical cumulative memberships. The deliberately uncapped
+four-room history-cost fixture finishes with 80,000 seeded events: final large
+200/800-card snapshot medians are 2.195/2.153 ms. That distinct stress fixture
+does not establish controller caps or extend the fixed-workload 2 ms budget to
+every possible account/history shape.
+
+Both final navigation scenarios pass sixty room visits per variant, eighty
+distinct historical IDs in each of ten rooms, oldest-event paint checks, and
+all ten PNG downloads. Each variant still makes ten `/messages` and ten
+`/context` requests, with 500/800 raw historical deliveries deduplicated into
+800 IDs, and returns to a 200-card latest view after history navigation.
+
+The CPU runaway no longer reproduces. Diagnostics-free cycle-six CPU falls from
+109.25%/109.91% to **1.704%/1.699%** of one core for text/PNG. With native
+diagnostics enabled, final cycle-six samples are **1.460%/0.729%**. Existing
+late scrollbar updates remain; the backend no longer consumes a core while
+idle. A deterministic regression fails before the SDK fix and passes after it:
+reopening unchanged durable cache contents no longer feeds synthetic generic
+notifications back into latest-event recomputation and inactive-cache release.
+Separate regressions preserve offline initial latest events and real append/edit
+notifications. The initial failing release/control/debug evidence remains below.
+
+| Final native profile checkpoint | Text RSS | Text malloc allocated | Text allocation count | PNG RSS | PNG malloc allocated | PNG allocation count |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cycle 3 | 73.78 MiB | 28.4 MiB | 51,073 | 78.23 MiB | 31.5 MiB | 51,265 |
+| Cycle 6 | 74.63 MiB | 25.6 MiB | 31,017 | 79.31 MiB | 27.3 MiB | 28,093 |
+
+The final thirty warmed visits decrease occupied malloc bytes and block counts;
+RSS increases about 0.84/1.08 MiB. This fixed workload remains bounded and does
+not show the original linear allocation growth. Malloc summaries are rounded
+to 0.1 MiB and do not identify reachable objects or separate Rust/native owners.
+The earlier isolated weak-handle fix already established a plateau before
+history caps, so this result does not attribute the widget-cycle fix to caps.
+
+The remaining numeric miss is steady idle CPU: **0.832% before activity and
+0.865% after**, above the 0.75% target. Each thirty-second sample has zero output
+bytes and 39/40 successful sync replies. This residual overhead is distinct from
+the fixed 109% loop. Restored startup is 868 ms versus 966 ms in Wave 2; reconnect
+is 881 ms versus 832 ms (+5.9%, within the 20% budget). Scripted first sign-in is
+1,988 ms versus 2,049 ms. These single observations do not establish small timing
+differences statistically. No additional tuning or experiments are included.
+
+## Initial integrated run (`cc5c716`)
+
 Measured on 2026-11-21 using Apple M4 Pro, 14 logical CPUs, 24 GiB RAM,
 ARM64 macOS 27.0, Rust 1.96.1. The application and optimized test executable
 were built from production revision `cc5c716` with opt-level 2, thin LTO,
