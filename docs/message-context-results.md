@@ -173,11 +173,14 @@ in the registered native test:
 
 ## Modal themes and message actions (2026-11-23)
 
-Auto-theme modal backgrounds now retain terminal-default color intent with the
-terminal's reported RGB snapshot, including late palette replies while a dialog
-is open. Help, message actions, attachments, verification and joining a room are
-covered across light/dark terminal backgrounds and quick-picker remounts.
-Explicit Light/Dark appearances retain their surface colors. The Members header
+Auto-theme modal backgrounds use the reported terminal RGB background when
+available, including late palette replies while a dialog is open. Without a
+reply, the opaque modal retains terminal-default background intent. Auto leaves
+the backdrop undimmed: native alpha blending over default colors otherwise
+materialized black despite correct test capture colors. Help, message actions,
+attachments, verification and joining a room are covered across light/dark
+terminal backgrounds and quick-picker remounts. Explicit Light/Dark appearances
+retain their surface colors and dim backdrop. The Members header
 button is removed; the contextual command remains and the favorite star stays.
 
 The reaction hover text no longer advertises a participant shortcut. A focused
@@ -198,3 +201,10 @@ app Clippy passed. Three registered native terminal scenarios passed, including
 plain and enhanced-key participant shortcuts from a selected message, search,
 resize, source return, and draft preservation. Native participant checks wait for
 actual dialog closure between shortcuts rather than matching stale screen text.
+
+
+The final Auto correction was visually verified in Rex on a light terminal
+(source `2f9b1d0`). The native terminal scenario also checks that both Help and
+the surrounding screen emit terminal-default backgrounds when no palette reply
+is available, rather than accepting RGB black from the compositor. This covers
+the output-layer gap missed by the initial widget capture regression.
