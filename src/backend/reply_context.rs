@@ -112,12 +112,20 @@ pub(super) fn inspection_body(event: &MessageEvent) -> Option<String> {
     {
         return Some("[Spoiler]".into());
     }
-    if content
-        .get("format")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|format| format != "org.matrix.custom.html")
-    {
-        return Some("[Formatted message]".into());
+    let format = content.get("format");
+    let formatted = content.get("formatted_body");
+    if format.is_some() || formatted.is_some() {
+        // Custom msgtypes retain arbitrary JSON fields. Missing or wrongly typed
+        // rich metadata cannot establish that the plain fallback is safe to quote.
+        if !matches!(
+            (
+                format.and_then(serde_json::Value::as_str),
+                formatted.and_then(serde_json::Value::as_str)
+            ),
+            (Some("org.matrix.custom.html"), Some(_))
+        ) {
+            return Some("[Formatted message]".into());
+        }
     }
     None
 }
@@ -283,6 +291,136 @@ mod tests {
         assert_eq!(summary(&reply, None).body, "Actual reply");
         let long = message("$long", json!({"msgtype":"m.text","body":"好".repeat(5000)}));
         assert!(summary(&long, None).body.len() <= EXCERPT_BYTES);
+    }
+
+    #[test]
+    fn malformed_custom_rich_metadata_conceals_inspection_and_loaded_reply_excerpts() {
+        const PRIVATE: &str = "PRIVATE_MALFORMED_FORMAT_FALLBACK";
+        let html = "org.matrix.custom.html";
+        let malformed = [
+            json!({"format":html}),
+            json!({"formatted_body":"<b>formatted</b>"}),
+            json!({"format":null,"formatted_body":"formatted"}),
+            json!({"format":true,"formatted_body":"formatted"}),
+            json!({"format":1,"formatted_body":"formatted"}),
+            json!({"format":{},"formatted_body":"formatted"}),
+            json!({"format":[],"formatted_body":"formatted"}),
+            json!({"format":html,"formatted_body":null}),
+            json!({"format":html,"formatted_body":true}),
+            json!({"format":html,"formatted_body":1}),
+            json!({"format":html,"formatted_body":{}}),
+            json!({"format":html,"formatted_body":[]}),
+        ];
+        let settings = crate::tests::mock_settings();
+        let reply = message(
+            "$reply",
+            json!({"msgtype":"m.text","body":"Answer","m.relates_to":{"m.in_reply_to":{"event_id":"$target"}}}),
+        );
+        for metadata in malformed {
+            let mut content = json!({"msgtype":"com.example.custom","body":PRIVATE});
+            content
+                .as_object_mut()
+                .unwrap()
+                .extend(metadata.as_object().unwrap().clone());
+            // Decode a real custom room-message shape, then exercise the same
+            // inspection and loaded-reply projections used by production snapshots.
+            let original = message("$target", content.clone());
+            assert_eq!(original.event.body(), PRIVATE, "preserve the domain fallback");
+            assert_eq!(
+                inspection_body(&original.event).as_deref(),
+                Some("[Formatted message]"),
+                "{metadata}"
+            );
+            assert_eq!(summary(&original, None).body, "[Formatted message]", "{metadata}");
+            let item = super::super::message_item(&original, &RoomInfo::default(), &settings);
+            assert!(item.body.is_empty(), "reuse the existing concealed custom-card policy");
+            assert_eq!(item.inspection_body.as_deref(), Some("[Formatted message]"));
+            assert!(item.content_notice.is_some());
+            assert_eq!(item.capabilities, Some(MessageCapabilities::default()));
+            assert!(!format!("{item:?}").contains(PRIVATE));
+            let mut info = RoomInfo::default();
+            info.insert_message(serde_json::from_value(json!({"type":"m.room.message","event_id":"$target","room_id":"!room:example.org","sender":"@alice:example.org","origin_server_ts":1,"content":content})).unwrap(), &settings);
+            let context = projection(&reply, &info).unwrap();
+            assert_eq!(context.body, "[Formatted message]", "{metadata}");
+            assert_eq!(context.availability, ReplyAvailability::Ready);
+            assert!(!format!("{context:?}").contains(PRIVATE));
+        }
+    }
+
+    #[test]
+    fn ordinary_rich_and_spoiler_metadata_keep_their_existing_safe_projection_policy() {
+        for msgtype in ["m.text", "com.example.custom"] {
+            for (metadata, expected) in [
+                (json!({}), None),
+                (
+                    json!({"format":"org.matrix.custom.html","formatted_body":"<b>Readable</b>"}),
+                    None,
+                ),
+                (json!({"format":"org.matrix.custom.html","formatted_body":""}), None),
+                (
+                    json!({"format":"com.example.unfamiliar","formatted_body":"formatted"}),
+                    Some("[Formatted message]"),
+                ),
+                (
+                    json!({"format":"org.matrix.custom.html","formatted_body":"<span DATA-MX-SPOILER>private</span>"}),
+                    Some("[Spoiler]"),
+                ),
+            ] {
+                let mut content = json!({"msgtype":msgtype,"body":"Readable fallback"});
+                content
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(metadata.as_object().unwrap().clone());
+                let original = message("$target", content);
+                assert_eq!(
+                    inspection_body(&original.event).as_deref(),
+                    expected,
+                    "{msgtype}: {metadata}"
+                );
+                assert_eq!(
+                    summary(&original, None).body,
+                    expected.unwrap_or("Readable fallback"),
+                    "{msgtype}: {metadata}"
+                );
+            }
+        }
+        // Known spoiler metadata remains authoritative even when the other field
+        // is malformed; no need to parse or render HTML to conceal that excerpt.
+        let original = message(
+            "$target",
+            json!({"msgtype":"com.example.custom","body":"private","format":{},"formatted_body":"<span data-mx-spoiler>private</span>"}),
+        );
+        assert_eq!(inspection_body(&original.event).as_deref(), Some("[Spoiler]"));
+    }
+
+    #[test]
+    fn malformed_custom_formatting_updates_after_an_edit_and_clears_on_redaction() {
+        let settings = crate::tests::mock_settings();
+        let mut info = RoomInfo::default();
+        let envelope = |id: &str, content: Value| json!({"type":"m.room.message","event_id":id,"room_id":"!room:example.org","sender":"@alice:example.org","origin_server_ts":1,"content":content});
+        info.insert_message(
+            serde_json::from_value(envelope(
+                "$target",
+                json!({"msgtype":"com.example.custom","body":"Readable original"}),
+            ))
+            .unwrap(),
+            &settings,
+        );
+        let reply = message(
+            "$reply",
+            json!({"msgtype":"m.text","body":"Answer","m.relates_to":{"m.in_reply_to":{"event_id":"$target"}}}),
+        );
+        assert_eq!(projection(&reply, &info).unwrap().body, "Readable original");
+        info.insert_message(serde_json::from_value(envelope("$edit", json!({"msgtype":"com.example.custom","body":"* PRIVATE_EDITED_FALLBACK","m.new_content":{"msgtype":"com.example.custom","body":"PRIVATE_EDITED_FALLBACK","format":"org.matrix.custom.html","formatted_body":{}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target"}}))).unwrap(), &settings);
+        let target = info.get_event("$target".try_into().unwrap()).unwrap();
+        assert_eq!(inspection_body(&target.event).as_deref(), Some("[Formatted message]"));
+        assert_eq!(projection(&reply, &info).unwrap().body, "[Formatted message]");
+        info.redact(serde_json::from_value(json!({"type":"m.room.redaction","event_id":"$redact","sender":"@alice:example.org","origin_server_ts":3,"redacts":"$target","content":{}})).unwrap());
+        let target = info.get_event("$target".try_into().unwrap()).unwrap();
+        assert!(inspection_body(&target.event).is_none());
+        let context = projection(&reply, &info).unwrap();
+        assert_eq!(context.availability, ReplyAvailability::Redacted);
+        assert!(!context.body.contains("PRIVATE_EDITED_FALLBACK"));
     }
 
     #[test]
