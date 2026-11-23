@@ -2,7 +2,9 @@
 
 Status: **proposed interaction spec**, 2026-11-22, based on source `b7e014c`.
 This document defines intended behavior for planning. New controls, panel modes,
-and shortcuts below are not implemented. Existing behavior is identified in the
+and shortcuts below describe the complete proposal. A first subset is now
+implemented; its [execution record](message-context-results.md) distinguishes
+shipped code, runtime checks and deferred portions. Existing behavior is identified in the
 shortcut tables and migration notes. See the [rendering audit](matrix-rendering-audit.md)
 for implementation gaps and evidence.
 

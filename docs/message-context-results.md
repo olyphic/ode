@@ -1,0 +1,139 @@
+# Message context: implementation and validation
+
+Milestone 1 is **implemented and validated locally** on `codex/message-context`.
+The record below distinguishes individual runs, corrective checks and scope limits. The
+[execution plan](message-implementation-plan.md), [interaction design](message-disclosure-design.md),
+and [baseline audit](matrix-rendering-audit.md) remain the planning references.
+
+## Delivered behavior
+
+- Received `m.room.message` replies and local sends carry typed reply context;
+  thread continuity fallbacks do not masquerade as explicitly selected quotes.
+- One-line author/excerpt previews use actual target content, with distinct
+  unloaded, loading, removed, undecryptable, offline, inaccessible, unavailable
+  and unsupported states. Known spoilers are concealed in new excerpts and
+  inspector content. Ordinary timeline bodies remain literal text.
+- Message-focused `i` opens an explicitly anchored inspector. `o` resolves/follows
+  the original; `b` returns to the source event and measured viewport, retaining
+  the current per-conversation draft. Menu/palette/control alternatives exist.
+- Message details work in the right panel and a compact dialog. Readers can
+  return to the originating inspector. Filter Escape clears, leaves the filter,
+  then closes the surface; it does not cancel a reply/edit draft at the same time.
+- Inspection follows pending-send transaction identity into the remote echo.
+  Other senders cannot supply matching transaction metadata to retarget it.
+- Capabilities control message actions, including original navigation; invalid,
+  self-referencing, unsupported or pending targets cannot take a loaded shortcut
+  around backend checks.
+- Explicit resolution is bounded to two active/eight queued requests with a
+  15-second deadline. Account-scoped retained summaries have count/text limits;
+  stale work is generation/request checked. Cache-only refresh preserves fetched
+  previews through unrelated updates and erases redacted content. No new plaintext
+  persistent cache or storage-format migration was introduced.
+- The receive-policy fixtures classify all 39 catalog message-like families and
+  decode all 12 room-message branches. A CI verifier compares all 114 named event
+  entries, aliases, feature gates and resolved features with pinned Ruma source.
+  Classification is not a claim of full rendering support for each event.
+
+## Implementation handoffs
+
+Shared contract and planning checkpoint: `060b475`. Additional contract commits
+retain remote-echo transaction identity and safe inspector text. Three worktrees
+then delivered backend, frontend and synthetic-fixture changes independently.
+
+Integrated production checkpoints include `5f48dec` (frontend), `c393653`
+(backend), `8678f1b` (measured viewport correction), and `0096147` (documentation,
+formatting and strict lint corrections). Protocol-race tests, catalog verification,
+and terminal fixture registrations are separate commits on the same branch.
+
+The native debug application used for final runtime checks was built from
+`009614742f43ff729e7f0085a03df3f42b1c074e`, with SHA-256:
+
+```text
+0f879d936d18a7f753046068375ee70529f03263a2ecaf8fd7b2e2cc9f755d3f
+```
+
+Worktrees remain available under `../ode-worktrees/message-{backend,frontend,fixtures}`;
+the frontend corrective branch is `codex/message-frontend-fixes`. No installed
+release executable, personal account, or personal keychain was used or replaced.
+
+## Validation record
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Workspace tests at `8678f1b` | **913 passed, zero failed, 68 ignored** | `target/message-workspace-tests-final.log`; ignored scenarios are not counted as runtime passes |
+| Additional historical same-window regression | **1 passed** | `target/message-historical-viewport-test.log`; strict forward visibility, Back offset, visible text and current-draft assertions |
+| Strict workspace/all-target Clippy | **Passed** | `target/message-clippy-check-final.log` |
+| Pinned-nightly formatting | **Passed** | `target/message-format-check-final.log` |
+| No-desktop/bundled build check | **Passed** | `target/message-headless-check.log` |
+| Fresh native debug app build | **Passed** | `target/message-integrated-app-build-final.log`; binary identity above |
+| Catalog comparison | **Passed: 114 event entries / 12 message branches** | `target/message-catalog-check-final.log`; fresh offline Cargo metadata |
+| New compiled-app terminal cases | **3 passed** | `target/message-context-final-pty/*.json`; all child exits zero with no stop/cleanup failure |
+| Registered native terminal suite | **All 44 unique cases validated on the same app** | Full run: 43 passes and one old reader-helper failure; corrected public-reader case passes in `target/message-public-reader-final-pty/`. The initial failed run is retained |
+| Disposable real Tuwunel integration | **Passed, 6.226 seconds** | `target/message-context-tuwunel/tests.json`; test exit zero and owned container absence independently checked |
+
+The sanitized [validation manifest](baselines/2026-11-22-message-context.json)
+records every successful exact terminal case and its proof path. The final three
+new cases passed both focused and full-suite runs. The three exact names,
+registered under `message_context`, are:
+
+1. `received_reply_inspection_follow_back_and_resize_preserve_current_draft`
+2. `unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed`
+3. `unavailable_reply_original_preserves_view_and_current_draft_without_navigation`
+
+Their assertions include received quotes, actual `/event` and `/context` requests,
+no implicit original HTTP fetch, current-draft edits after a jump, keyboard and
+pointer navigation, narrow layout, unrelated-update retention, and off-window
+redaction scrubbing. See [fixture coverage](../tests/terminal-harness/message-context-coverage.md).
+
+Backend protocol tests additionally hold HTTP responses across view changes and
+redaction, and prove newer focus ownership supersedes older work. The focus race
+test controls authoritative store commit explicitly; it is not presented as an
+independent real-server SDK proof. Native widget tests exercise both completion/
+snapshot orders, cross-thread staging, pending echoes, capability gating, known
+spoiler overrides, and the precise native layout/scroll contract.
+
+### Earlier failures retained
+
+These records are not replaced by later successful checks:
+
+- The initial catalog extraction missed to-device `m.secret.request` because of
+  a whitespace variation. The executable verifier exposed it; the inventory is
+  corrected to 114 and the parser has a whitespace regression.
+- First focused terminal attempt: loaded/unavailable cases passed; fetched case
+  exceeded the fixture's bounded history before app launch. The fixture was
+  corrected to a 512-event corpus and isolated 256-event window.
+- The next attempt reached preview/freshness/Follow, then failed Back viewport
+  restoration. `target/message-context-retry-pty` retains that failed proof. The
+  off-window-redaction tail was not reached in that attempt.
+- The first full app test run passed 791 tests and failed three. One was the
+  strict viewport assertion; two expected the old reader-filter Escape behavior.
+  Corrections preserve the safety assertions and explicitly test clear/leave/close.
+- Native first-layout `screen_y` omitted ancestor scroll translation. The final
+  correction uses stable content coordinates; neither the negative-offset
+  assertion nor target-visibility requirement was relaxed.
+- The full terminal run exposed an existing reader helper that assumed a single
+  Escape closes an active filter. Its replacement explicitly asserts clear,
+  leave-filter and close, preserving privacy/draft/restart checks. An intermediate
+  exact-participant assertion was corrected for compact viewport clipping; wide
+  exact sets remain checked. The two avatar cases and corrected public-reader
+  case all pass on the same application hash.
+
+## Scope still open
+
+This completes a first message-context slice, not the full Matrix feature audit.
+Broad unsupported/invalid-content rendering, a unified context-page model,
+Reactions migration, reduced media action strips, rich formatting/spoiler reveal,
+audio/voice, location controls, complete mixed-gallery details and interactive
+poll/call/live-location features remain in S4–S8.
+
+Reply-source projection in this slice covers room-message events and local sends;
+top-level sticker/poll reply-source relations are not newly projected. Their
+loaded target content can be summarized when an ordinary reply references them.
+General external Matrix event-link navigation remains separate. Existing Readers
+retains its adapter and ordinary close/reset behavior; this is not the complete
+unified context-state rewrite proposed for later work.
+
+The passing checks above are native macOS evidence. Linux/Windows execution and
+hosted CI are not claimed. Performance benchmarks and a release build/install
+were not part of this slice. Platform and future-feature limits remain visible
+in the audit instead of being marked complete by a text fallback.

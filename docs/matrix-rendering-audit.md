@@ -4,6 +4,11 @@ Audit date: **2026-11-22**. Source baseline: **`b7e014c`**. This is a planning
 audit of ode's receiving and presentation paths, not a new implementation or a
 claim that every listed case has passed a runtime test.
 
+These findings describe the baseline, not every subsequent checkout. The first
+[message-context implementation record](message-context-results.md) tracks the
+ordinary-reply previews/navigation, inspector, capabilities and catalog checks
+implemented after this audit, with exact evidence and remaining scope.
+
 The immediate reply report is explained by a confirmed projection gap: ode
 removes the plain-text quoted fallback but supplies no reply target or preview to
 the frontend. More generally, protocol handling is stronger than presentation

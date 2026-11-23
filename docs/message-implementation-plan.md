@@ -1,13 +1,14 @@
 # Message presentation implementation plan
 
-Status: **milestone 1 in progress; shared contract committed and worktrees active**.
+Status: **milestone 1 implemented and validated locally; S4 is next**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
 [event catalog](matrix-event-catalog.json), and [progressive disclosure design](message-disclosure-design.md).
 The audit describes current behavior; the design describes intended interactions;
 this plan defines ordered deliverables, worktree ownership, and completion checks.
-No planned runtime checks below are claimed to have passed.
+The [execution record](message-context-results.md) lists actual checks and results;
+planning acceptance statements below are not themselves evidence of a pass.
 
 ## Milestones
 
@@ -144,7 +145,7 @@ while compilation or stress work is active. No personal profiles or keychains.
 | Slice | Work / source handoff | Completion evidence | Mapping |
 | --- | --- | --- | --- |
 | S0: W0 contracts and baseline | Coordinator contract; backend classification; fixtures for all room-message branches, handled/skipped message-like families, unknown/invalid policy and action capabilities | Executable disposition fixture registry keyed to audit IDs; repeatable catalog drift comparison; unclassified additions fail. Account/to-device entries remain boundary inventory, not chat-card tests | P01; C01–C22; R15; fixture A |
-| S1: inspector | Frontend explicit Members/Message state, parent/return target, `i`, menu/palette actions, close/reopen and narrow-dialog parity. Preserve existing Readers while migrating its state | Real widget tests for stable identity/focus, input/selection, filters/Escape, resizing, room/account change; registered PTY inspect/draft proof | P02/P05; L10; fixture I |
+| S1: inspector | Frontend explicit Message state, parent/return target, `i`, menu/palette actions, close/reopen and narrow-dialog parity; retain the tested Readers adapter, with unified context-page refactoring deferred to S6 | Real widget tests for stable identity/focus, input/selection, filters/Escape, resizing, room/account change; registered PTY inspect/draft proof | P02/P05; L10; fixture I |
 | S2: local reply context | Backend relation extraction and safe type-aware summaries; frontend one-row quote and inspector original. Include descriptor equality and updates on edit/decrypt/redact/local echo | Model + widget assertions for loaded text/media/nested/thread cases, every unavailable state and spoiler concealment. PTY proves a **received** quoted preview | R01/R03–R05/R08; F09; fixtures B–D |
 | S3: resolve/follow/back | Backend owned cache-first explicit fetch/context focus; frontend `o`, quote activation, `b` and visible return control. Preserve current drafts, viewport/thread and failed-view state | Protocol tests for valid context/thread scope, offline/deadline/cancel and stale results after room/account changes; registered PTY pointer/keyboard follow/back; real-server probe for endpoint/token assumptions | R02/R06/R07; L02–L05; fixtures B–D |
 | S4: visible policies | Backend+frontend unsupported/invalid labels and bounded details; capability-aligned actions. Hide/aggregate signalling intentionally; avoid blank custom messages | Unknown/malformed gallery/empty-body cases have explicit outcomes; no raw debug dump; state setting and receipt anchors preserved; test canonical redaction of State/UTD despite local no-ops | P03; C12/C17–C22; R15–R16 |
@@ -196,12 +197,12 @@ installed-binary replacement or real-message sending is needed for this work.
 | --- | --- | --- |
 | Audit, catalog and interaction design | Documented | Static review; not feature validation |
 | Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
-| S0 / W0 | In progress | Contract `060b475` compiles; reply/capability snapshot regression passes; catalog gate passes against 114 events / 12 message branches. Production disposition fixtures pending |
-| S1–S3 | In progress | Three exclusive implementation lanes; no integrated feature/runtime proof yet |
+| S0 / W0 | Implemented and checked | Shared contract, snapshot/rejection identity, receive-policy fixtures, and catalog gate against 114 events / 12 message branches |
+| S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
 | S4–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Start here:** W0/S0, then launch the three exclusive lanes. This plan is ready
-to guide that work without further layout or shortcut decisions. Unexpected
+**Next implementation slice:** S4, explicit unsupported/invalid fallbacks. The
+worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
