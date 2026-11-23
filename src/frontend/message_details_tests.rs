@@ -511,3 +511,55 @@ fn failed_explicit_original_resolution_does_not_navigate_on_a_later_subscription
     );
     assert_eq!(ui.composer.text(), "Keep current draft");
 }
+
+#[test]
+fn original_capability_is_shared_by_menu_palette_and_execution() {
+    let (app, ui, mut rx) = setup(false);
+    for (event, availability, pending) in [
+        (REPLY, ReplyAvailability::Ready, false),
+        ("not-an-event-id", ReplyAvailability::Ready, false),
+        (ORIGINAL, ReplyAvailability::Unsupported, false),
+        (ORIGINAL, ReplyAvailability::Ready, true),
+    ] {
+        let mut invalid = reply(availability);
+        invalid.reply.as_mut().unwrap().event = event.into();
+        invalid.pending = pending;
+        assert!(!message_interaction::can_follow_original(&invalid));
+        assert!(
+            !message_interaction::actions(&invalid)
+                .contains(&message_interaction::Action::Original)
+        );
+        let commands = commands::commands(commands::Context {
+            view: Some(&view()),
+            selected: Some(&invalid),
+            ..Default::default()
+        });
+        assert!(!commands.iter().any(|command| command.action == Action::Original));
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![invalid])));
+        let target = message_interaction::Target {
+            view: view(),
+            event: REPLY.into(),
+            transaction_id: None,
+        };
+        ui.follow_original(&app, &target);
+        assert!(ui.message_details.borrow().history.is_empty());
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| {
+            matches!(intent, Intent::ResolveReply { .. } | Intent::FocusEvent { .. })
+        }));
+    }
+    let unloaded = reply(ReplyAvailability::NotLoaded);
+    assert!(message_interaction::can_follow_original(&unloaded));
+    assert!(
+        message_interaction::actions(&unloaded).contains(&message_interaction::Action::Original)
+    );
+    let commands = commands::commands(commands::Context {
+        view: Some(&view()),
+        selected: Some(&unloaded),
+        ..Default::default()
+    });
+    assert!(commands.iter().any(|command| command.action == Action::Original));
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![unloaded])));
+    app.press("ctrl+k");
+    app.press("i");
+    assert!(app.render().text().contains("Load original"));
+}

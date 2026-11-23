@@ -552,7 +552,11 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                     })
                 },
                 Action::Inspect => context.selected.is_some(),
-                Action::Original => context.selected.is_some_and(|message| message.reply.is_some()),
+                Action::Original => {
+                    context
+                        .selected
+                        .is_some_and(super::message_interaction::can_follow_original)
+                },
                 Action::ReferenceBack => context.view.is_some(),
                 Action::ReadBy => {
                     context.selected.is_some_and(|message| {

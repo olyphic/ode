@@ -198,6 +198,18 @@ impl ClientUi {
         } else {
             availability_label(reply.availability).into()
         };
+        if !message_interaction::can_follow_original(message) {
+            card.add(
+                &Text::new(app, format!("↳ {description}"))
+                    .height(1)
+                    .min_width(0)
+                    .wrap(WrapMode::None)
+                    .truncate(true)
+                    .fg(app.theme().muted)
+                    .shrink(0.0),
+            );
+            return;
+        }
         let ui = self.clone();
         let quote = components::action_text(
             app,
@@ -315,29 +327,33 @@ impl ClientUi {
                     .wrap(WrapMode::Word)
                     .shrink(0.0),
                 );
-                let ui = self.clone();
-                let original = target.clone();
-                let ready = matches!(
-                    reply.availability,
-                    ReplyAvailability::Ready |
-                        ReplyAvailability::Redacted |
-                        ReplyAvailability::UnableToDecrypt
-                );
-                body.add(&self.inspector_control(
-                    app,
-                    if ready {
-                        "Jump to original"
-                    } else {
-                        "Load original"
-                    },
-                    move |cx| {
+                if message_interaction::can_follow_original(&message) &&
+                    reply.availability != ReplyAvailability::Unsupported
+                {
+                    let ui = self.clone();
+                    let original = target.clone();
+                    let ready = matches!(
+                        reply.availability,
+                        ReplyAvailability::Ready |
+                            ReplyAvailability::Redacted |
+                            ReplyAvailability::UnableToDecrypt
+                    );
+                    body.add(&self.inspector_control(
+                        app,
                         if ready {
-                            ui.follow_original(cx, &original);
+                            "Jump to original"
                         } else {
-                            ui.resolve_original(cx, &original);
-                        }
-                    },
-                ));
+                            "Load original"
+                        },
+                        move |cx| {
+                            if ready {
+                                ui.follow_original(cx, &original);
+                            } else {
+                                ui.resolve_original(cx, &original);
+                            }
+                        },
+                    ));
+                }
             }
             if message.id.is_some() && !message.pending {
                 let ui = self.clone();
@@ -665,6 +681,13 @@ impl ClientUi {
     }
 
     pub(super) fn follow_original(&self, app: &App, source: &message_interaction::Target) {
+        if self
+            .resolve_message_target(source)
+            .is_none_or(|(_, message)| !message_interaction::can_follow_original(&message))
+        {
+            self.set_status("This message has no original that can be followed here.");
+            return;
+        }
         let Some(reply) = self.reply_context(source) else {
             self.set_status("This message has no original to follow.");
             return;

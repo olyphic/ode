@@ -110,6 +110,20 @@ impl Action {
     }
 }
 
+/// One predicate for discovery and execution; an event ID alone does not make a
+/// reply reference safe or meaningful to follow. An unloaded valid target is allowed
+/// because explicit resolution can establish its content and thread scope.
+pub(super) fn can_follow_original(message: &MessageItem) -> bool {
+    let Some(reply) = message.reply.as_ref() else {
+        return false;
+    };
+    !message.pending &&
+        message.send_queue.is_none() &&
+        message.id.as_deref().is_some_and(|source| source != reply.event) &&
+        reply.availability != super::model::ReplyAvailability::Unsupported &&
+        matrix_sdk::ruma::EventId::parse(&reply.event).is_ok()
+}
+
 pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     if let Some(queue) = &message.send_queue {
         return if queue.error.is_some() {
@@ -143,7 +157,7 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     }
     actions.push(Action::Copy);
     actions.push(Action::Inspect);
-    if message.reply.is_some() {
+    if can_follow_original(message) {
         actions.push(Action::Original);
     }
     if message.id.is_some() && !message.pending {
