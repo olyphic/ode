@@ -541,3 +541,38 @@ fn a_second_account_client_never_inherits_a_grant_for_the_same_view_event_and_re
     assert!(!has_href(&second_app, HREF));
     assert!(ui.spoilers_revealed(&message), "the original account's local state is independent");
 }
+
+#[test]
+fn clipped_inspector_spoiler_links_are_scrubbed_across_wide_narrow_resize_and_hide() {
+    let mut message = rich(1);
+    let body = Arc::make_mut(message.rich_body.as_mut().unwrap());
+    body.runs[0].text = (0..12).map(|i| format!("Public inspector row {i:02}\n")).collect();
+    message.body = body.visible(false).text;
+    let (app, ui, _rx) = setup(120, message);
+    app.press("ctrl+k");
+    app.press("i");
+    click(&app, &ui, "Reveal spoilers");
+    let wide: Vec<_> = ui.details_body.children().iter().map(|node| node.downgrade()).collect();
+    assert!(ui.spoilers_revealed(&rich(1)));
+    app.resize(76, 36);
+    app.render();
+    assert!(
+        wide.iter().all(|node| node.upgrade().is_none()),
+        "wide revealed nodes must not survive reparenting to the compact surface"
+    );
+    let narrow: Vec<_> = ui.modal_body.children().iter().map(|node| node.downgrade()).collect();
+    click(&app, &ui, "Hide spoilers");
+    app.render();
+    assert!(
+        narrow.iter().all(|node| node.upgrade().is_none()),
+        "Hide must replace clipped rich nodes as well as visible ones"
+    );
+    assert!(!has_href(&app, HREF));
+    app.resize(120, 38);
+    app.render();
+    assert!(!has_href(&app, HREF));
+    assert!(!app.render().text().contains(SECRET));
+    app.press("escape");
+    assert!(!ui.message_details.borrow().shown);
+    assert_eq!(ui.composer.text(), "Keep rich draft");
+}
