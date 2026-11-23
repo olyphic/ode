@@ -217,6 +217,8 @@ fn kitty_image_retry_original_pan_modal_cleanup_and_cached_restore() -> Result<(
         .require(!ids.is_empty(), "Viewer cleanup must start with an actual inline placement")?;
     let before_message_actions = terminal.kitty().unwrap().event_sequence();
     terminal.click(image_flow::BODY)?;
+    terminal.click("More")?;
+    terminal.wait_text("Message actions")?;
     terminal.wait_text("View image")?;
     let before_viewer = terminal.kitty().unwrap().event_sequence();
     terminal.click("View image")?;
