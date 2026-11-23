@@ -352,16 +352,11 @@ impl ClientUi {
                 .height(1)
                 .fg(color)
                 .shrink(0.0);
-            let (slot_width, slot_height) = if uri.is_some() { (4, 2) } else { (2, 1) };
             let fallback = Text::new(app, label).width(2).height(1).fg(color).shrink(0.0);
-            let slot = View::new(app)
-                .width(slot_width)
-                .height(slot_height)
-                .shrink(0.0)
-                .child(&fallback);
+            let slot = View::new(app).width(2).height(1).shrink(0.0).child(&fallback);
             let control = View::new(app)
                 .row()
-                .height(slot_height)
+                .height(1)
                 .shrink(0.0)
                 .focusable(true)
                 .mouse_pointer(MousePointer::POINTER)

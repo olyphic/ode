@@ -1016,8 +1016,6 @@ fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opac
     ui.close_dialog(&app);
     assert!(painted(&app.render()) > 0);
     let rect = slot.rect();
-    assert_eq!((rect.width, rect.height), (4.0, 2.0));
-    assert_eq!((picture.rect().width, picture.rect().height), (4.0, 2.0));
     let control = slot.parent().unwrap();
     control.focus();
     let frame = app.render();

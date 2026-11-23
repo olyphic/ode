@@ -55,7 +55,6 @@ struct AvatarSlot {
     slot: View,
     picture: Option<ImageView>,
     sidebar: bool,
-    preview_size: (u16, u16),
     fallback: Option<Text>,
 }
 
@@ -163,7 +162,6 @@ impl ClientUi {
                         slot,
                         picture: None,
                         sidebar: false,
-                        preview_size: (2, 1),
                         fallback: None,
                     });
                     self.request_avatar(app, uri);
@@ -236,12 +234,7 @@ impl ClientUi {
             self.rooms
                 .visible_avatars()
                 .into_iter()
-                .map(|(uri, slot, fallback)| (uri, slot, fallback, (2, 1)))
-                .chain(
-                    self.visible_space_rail_avatars()
-                        .into_iter()
-                        .map(|(uri, slot, fallback)| (uri, slot, fallback, (4, 2))),
-                )
+                .chain(self.visible_space_rail_avatars())
                 .collect()
         } else {
             Vec::new()
@@ -250,7 +243,7 @@ impl ClientUi {
             let mut avatars = self.avatars.borrow_mut();
             avatars.sidebar_protocol = protocol;
             avatars.sidebar_automatic.clear();
-            for (uri, _, _, _) in &visible {
+            for (uri, _, _) in &visible {
                 if avatars.sidebar_automatic.len() < AVATAR_AUTOMATIC_LIMIT &&
                     uri.starts_with("mxc://")
                 {
@@ -264,7 +257,7 @@ impl ClientUi {
         for binding in &mut previous {
             if !visible
                 .iter()
-                .any(|(uri, slot, _, _)| uri == &binding.uri && slot.id() == binding.slot.id())
+                .any(|(uri, slot, _)| uri == &binding.uri && slot.id() == binding.slot.id())
             {
                 if let Some(fallback) = &binding.fallback &&
                     dialog::is_attached(app, &binding.slot)
@@ -276,7 +269,7 @@ impl ClientUi {
         }
         let mut bindings = Vec::with_capacity(visible.len());
         let mut loading = HashSet::new();
-        for (uri, slot, fallback, preview_size) in visible {
+        for (uri, slot, fallback) in visible {
             if !uri.starts_with("mxc://") {
                 continue;
             }
@@ -292,7 +285,6 @@ impl ClientUi {
                     slot,
                     picture: None,
                     sidebar: true,
-                    preview_size,
                     fallback: None,
                 }
             };
@@ -364,9 +356,7 @@ impl ClientUi {
             .chain(sidebar_slots.iter_mut())
             .filter(|slot| slot.uri == uri && slot.picture.is_none())
         {
-            if let Ok(picture) =
-                media::preview(app, &bytes, binding.preview_size.0, binding.preview_size.1)
-            {
+            if let Ok(picture) = media::preview(app, &bytes, 2, 1) {
                 picture.protocol(protocol).opacity(self.inline_image_opacity());
                 binding.slot.clear().add(&picture);
                 if !binding.sidebar {
