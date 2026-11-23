@@ -562,7 +562,16 @@ fn avatar_png() -> std::sync::Arc<Vec<u8>> {
 
 fn sidebar_space(app: &TestApp, ui: &ClientUi, uri: Option<&str>) {
     let mut snapshot = ui.model.borrow().snapshot.clone();
-    snapshot.rooms.retain(|room| room.id != "!space:example.org");
+    snapshot.rooms.retain(|room| {
+        !["!space:example.org", "!avatar-navigation-root:example.org"].contains(&room.id.as_str())
+    });
+    snapshot.rooms.push(RoomItem {
+        id: "!avatar-navigation-root:example.org".into(),
+        name: "Avatar navigation root".into(),
+        kind: RoomKind::Space,
+        space_children: vec!["!space:example.org".into()],
+        ..Default::default()
+    });
     snapshot.rooms.push(RoomItem {
         id: "!space:example.org".into(),
         name: "Alpha Space".into(),
@@ -572,6 +581,12 @@ fn sidebar_space(app: &TestApp, ui: &ClientUi, uri: Option<&str>) {
         ..Default::default()
     });
     ui.receive(app, BackendEvent::Snapshot(snapshot));
+    // A selected Space is represented by the scope selector; the avatar under test
+    // belongs to its nested Space row, with an independent native widget lifetime.
+    let scope = sidebar::Scope::Space("!avatar-navigation-root:example.org".into());
+    if ui.current_navigation_scope() != scope {
+        ui.choose_navigation_scope(app, scope);
+    }
     app.render();
     ui.sync_sidebar_avatars(app);
     app.render();

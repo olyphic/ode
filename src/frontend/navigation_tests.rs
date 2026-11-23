@@ -40,6 +40,30 @@ fn row(ui: &ClientUi, target: SidebarTarget) -> usize {
         .expect("sidebar target exists")
 }
 
+// Select an outer navigation scope so the tested workspace remains a nested folder,
+// rather than relying on the former global all-Spaces tree.
+fn nested_workspace(app: &TestApp, ui: &ClientUi) {
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.rooms.extend([
+        RoomItem {
+            id: "!navigation-root".into(),
+            name: "Navigation root".into(),
+            kind: RoomKind::Space,
+            space_children: vec!["!workspace:example.org".into(), "!navigation-sibling".into()],
+            ..Default::default()
+        },
+        RoomItem {
+            id: "!navigation-sibling".into(),
+            name: "Sibling conversation".into(),
+            ..Default::default()
+        },
+    ]);
+    ui.receive(app, BackendEvent::Snapshot(snapshot));
+    ui.choose_navigation_scope(app, sidebar::Scope::Space("!navigation-root".into()));
+    ui.composer.focus();
+    app.render();
+}
+
 #[test]
 fn ctrl_space_reveals_rooms_and_returns_to_composer_without_losing_drafts_at_both_sizes() {
     for width in [120, 60] {
@@ -121,7 +145,7 @@ fn no_other_unread_room_keeps_reply_focus_and_draft_without_emitting_an_intent()
 }
 
 #[test]
-fn unread_jump_reveals_the_exact_nested_space_row_and_keeps_it_visible_after_sync() {
+fn unread_jump_selects_the_containing_space_and_keeps_the_room_visible_after_sync() {
     for width in [120, 60] {
         let (app, ui) = demo(width, 24);
         let mut snapshot = ui.model.borrow().snapshot.clone();
@@ -173,17 +197,16 @@ fn unread_jump_reveals_the_exact_nested_space_row_and_keeps_it_visible_after_syn
         assert!(ui.composer.is_focused());
         assert_eq!(ui.room_filter.value(), "");
         assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!unread");
-        let expected = sidebar::reveal_path(&ui.model.borrow().snapshot.rooms, "!unread").unwrap();
-        let selected = ui.rooms.selected();
-        assert!(selected > 45, "the Space occurrence is chosen over its Favorite duplicate");
-        assert_eq!(
-            sidebar::row_path(&ui.model.borrow().sidebar_rows, selected),
-            Some(expected.clone())
-        );
+        let expected = SidebarTarget::Room("!unread".into());
+        assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!outer".into()));
+        assert_eq!(ui.model.borrow().sidebar_rows[ui.rooms.selected()].target, expected);
         assert!(ui.model.borrow().collapsed.contains("!spacer-0:example.org"));
-        for ancestor in ["spaces", "!outer", "!inner"] {
-            assert!(!ui.model.borrow().collapsed.contains(ancestor));
-        }
+        assert!(
+            !ui.model.borrow().sidebar_rows.iter().any(|row| {
+                row.target == SidebarTarget::Space("!spacer-0:example.org".into())
+            }),
+            "unread navigation enters the containing Space rather than the global tree"
+        );
         let rect = ui.rooms.rect();
         let painted = frame
             .text()
@@ -202,10 +225,8 @@ fn unread_jump_reveals_the_exact_nested_space_row_and_keeps_it_visible_after_syn
         });
         ui.receive(&app, BackendEvent::Snapshot(refreshed));
         app.render();
-        assert_eq!(
-            sidebar::row_path(&ui.model.borrow().sidebar_rows, ui.rooms.selected()),
-            Some(expected)
-        );
+        assert_eq!(ui.model.borrow().sidebar_rows[ui.rooms.selected()].target, expected);
+        assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!outer".into()));
         ui.select_view(&app, original);
         assert_eq!(ui.composer.text(), "Original unsent draft");
     }
@@ -214,6 +235,7 @@ fn unread_jump_reveals_the_exact_nested_space_row_and_keeps_it_visible_after_syn
 #[test]
 fn folders_expand_and_collapse_with_keyboard_without_opening_a_space_as_a_chat() {
     let (app, ui) = demo(120, 36);
+    nested_workspace(&app, &ui);
     app.type_text("Keep this draft");
     let old_view = ui.model.borrow().view.clone();
     ui.focus_rooms(&app);
@@ -231,9 +253,9 @@ fn folders_expand_and_collapse_with_keyboard_without_opening_a_space_as_a_chat()
     app.press("enter");
     assert!(!ui.model.borrow().collapsed.contains(&space));
     assert_eq!(ui.model.borrow().view, old_view);
-    ui.rooms.select(row(&ui, SidebarTarget::Group("spaces".into())));
+    ui.rooms.select(row(&ui, SidebarTarget::Group("rooms".into())));
     app.press("enter");
-    assert!(ui.model.borrow().collapsed.contains("spaces"));
+    assert!(ui.model.borrow().collapsed.contains("rooms"));
     assert!(ui.rooms.is_focused());
     assert_eq!(ui.model.borrow().view, old_view);
 }
@@ -316,6 +338,7 @@ fn room_search_shortcuts_keep_literal_queries_and_preserve_reply_context() {
 #[test]
 fn room_letter_disclosure_and_scoped_paging_preserve_drafts() {
     let (app, ui) = demo(120, 24);
+    nested_workspace(&app, &ui);
     app.type_text("Draft before browsing");
     let original = ui.model.borrow().view.clone();
     ui.focus_rooms(&app);
@@ -344,6 +367,7 @@ fn room_letter_disclosure_and_scoped_paging_preserve_drafts() {
 #[test]
 fn search_reveals_rooms_inside_collapsed_spaces_without_losing_the_saved_collapse() {
     let (app, ui) = demo(120, 36);
+    nested_workspace(&app, &ui);
     ui.focus_rooms(&app);
     let space = "!workspace:example.org".to_owned();
     ui.rooms.select(row(&ui, SidebarTarget::Space(space.clone())));
