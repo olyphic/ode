@@ -125,11 +125,8 @@ fn close_inspector(terminal: &mut Terminal) -> Result<()> {
 // Read only the bordered inspector, excluding adjacent timeline/composer text.
 // Both the wide Context panel and the narrow Message dialog wrap explanations.
 fn inspector_text(screen: &vt100::Screen) -> String {
-    let rows: Vec<Vec<char>> = screen
-        .contents()
-        .lines()
-        .map(|line| line.chars().collect())
-        .collect();
+    let rows: Vec<Vec<char>> =
+        screen.contents().lines().map(|line| line.chars().collect()).collect();
     for (row, cells) in rows.iter().enumerate() {
         let borders: Vec<usize> = cells
             .iter()
@@ -139,7 +136,8 @@ fn inspector_text(screen: &vt100::Screen) -> String {
         for pair in borders.windows(2) {
             let header: String = cells[pair[0] + 1..pair[1]].iter().collect();
             let header = header.trim();
-            if header != "Message" && !header.starts_with("Message ") &&
+            if header != "Message" &&
+                !header.starts_with("Message ") &&
                 !header.starts_with("Context ")
             {
                 continue;
@@ -158,9 +156,11 @@ fn inspector_text(screen: &vt100::Screen) -> String {
 }
 
 fn wait_inspector(terminal: &mut Terminal, expected: &str) -> Result<()> {
-    terminal.wait_for(WAIT, "the inspector shows the expected text across wrapped lines", |screen| {
-        inspector_text(screen).contains(expected)
-    })
+    terminal.wait_for(
+        WAIT,
+        "the inspector shows the expected text across wrapped lines",
+        |screen| inspector_text(screen).contains(expected),
+    )
 }
 
 #[test]
@@ -324,7 +324,8 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
                 !inspector.contains(UNSUPPORTED_EXPLANATION) &&
                 !inspector.contains(UNSUPPORTED) &&
                 !text.contains(UNSUPPORTED) &&
-                text.contains("[Redacted]") && inspector.contains("[Redacted]")
+                text.contains("[Redacted]") &&
+                inspector.contains("[Redacted]")
         },
     )?;
     require_no_payload_dump(&mut terminal)?;

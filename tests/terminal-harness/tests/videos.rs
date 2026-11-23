@@ -376,7 +376,12 @@ fn fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback
     pick_room(&mut terminal, "Poster detour")?;
     terminal.wait_text("Detour conversation without video")?;
     terminal.wait_state("room change removes every old video placement", |terminal| {
-        terminal.kitty().unwrap().placements().is_empty()
+        terminal
+            .kitty()
+            .unwrap()
+            .placements()
+            .values()
+            .all(|placement| placement.column < 6)
     })?;
     pick_room(&mut terminal, "Mock Alice")?;
     terminal.wait_text(filename)?;

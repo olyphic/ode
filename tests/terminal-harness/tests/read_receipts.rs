@@ -482,18 +482,22 @@ fn avatar_ids(terminal: &Terminal) -> BTreeSet<u32> {
 
 fn real_rgba_avatar(terminal: &Terminal) -> bool {
     terminal.kitty().is_some_and(|kitty| {
-        kitty.placements().values().filter(|placement| placement.column >= 6).any(|placement| {
-            kitty.images().get(&placement.image_id).is_some_and(|image| {
-                image.dimensions() == (64, 64) &&
-                    image.format == 100 &&
-                    image.png.as_ref().is_some_and(|png| {
-                        png.starts_with(b"\x89PNG\r\n\x1a\n") && png.get(25) == Some(&6)
-                    }) &&
-                    image.pixel(0, 0).is_some_and(|rgba| rgba[3] == 0) &&
-                    image.pixel(32, 16) == Some(receipt_flow::AVATAR_RED) &&
-                    image.pixel(32, 48) == Some(receipt_flow::AVATAR_BLUE)
+        kitty
+            .placements()
+            .values()
+            .filter(|placement| placement.column >= 6)
+            .any(|placement| {
+                kitty.images().get(&placement.image_id).is_some_and(|image| {
+                    image.dimensions() == (64, 64) &&
+                        image.format == 100 &&
+                        image.png.as_ref().is_some_and(|png| {
+                            png.starts_with(b"\x89PNG\r\n\x1a\n") && png.get(25) == Some(&6)
+                        }) &&
+                        image.pixel(0, 0).is_some_and(|rgba| rgba[3] == 0) &&
+                        image.pixel(32, 16) == Some(receipt_flow::AVATAR_RED) &&
+                        image.pixel(32, 48) == Some(receipt_flow::AVATAR_BLUE)
+                })
             })
-        })
     })
 }
 
@@ -675,15 +679,17 @@ fn receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba() -> Re
         "known 8x16 cells show a real circular two-color 16x16 RGBA avatar fit copy",
         |terminal| {
             terminal.kitty().is_some_and(|kitty| {
-                kitty.placements().values().filter(|placement| placement.column >= 6).any(|placement| {
-                    kitty.images().get(&placement.image_id).is_some_and(|image| {
-                        image.dimensions() == (16, 16) &&
-                            image.format == 32 &&
-                            image.pixel(0, 0).is_some_and(|rgba| rgba[3] == 0) &&
-                            image.pixel(8, 4) == Some(receipt_flow::AVATAR_RED) &&
-                            image.pixel(8, 12) == Some(receipt_flow::AVATAR_BLUE)
-                    })
-                })
+                kitty.placements().values().filter(|placement| placement.column >= 6).any(
+                    |placement| {
+                        kitty.images().get(&placement.image_id).is_some_and(|image| {
+                            image.dimensions() == (16, 16) &&
+                                image.format == 32 &&
+                                image.pixel(0, 0).is_some_and(|rgba| rgba[3] == 0) &&
+                                image.pixel(8, 4) == Some(receipt_flow::AVATAR_RED) &&
+                                image.pixel(8, 12) == Some(receipt_flow::AVATAR_BLUE)
+                        })
+                    },
+                )
             })
         },
     )?;
