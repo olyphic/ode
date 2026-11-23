@@ -238,5 +238,20 @@
     "target": "message_fallbacks",
     "name": "malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages",
     "platform": "all"
+  },
+  {
+    "target": "rich_messages",
+    "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+    "platform": "all"
+  },
+  {
+    "target": "rich_messages",
+    "name": "spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft",
+    "platform": "all"
+  },
+  {
+    "target": "rich_messages",
+    "name": "bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images",
+    "platform": "all"
   }
 ]

@@ -66,16 +66,20 @@ fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, marker: &str) -
 
 fn finish(terminal: &mut Terminal, server: &MatrixFixture) -> Result<()> {
     account_flow::wait_draft(terminal, DRAFT)?;
-    terminal.require(server.snapshot().message_contents.is_empty(), "rich disclosure must never send the draft")?;
+    terminal.require(
+        server.snapshot().message_contents.is_empty(),
+        "rich disclosure must never send the draft",
+    )?;
     terminal.quit_cleanly()
 }
 
 fn copy(terminal: &mut Terminal, expected: &str) -> Result<()> {
     let checkpoint = terminal.output_checkpoint();
     terminal.send(b"\x0by")?;
-    terminal.wait_state("Copy emits the current visible projection, not a historical clipboard value", |terminal| {
-        terminal.clipboard_matches_since(expected, checkpoint)
-    })
+    terminal.wait_state(
+        "Copy emits the current visible projection, not a historical clipboard value",
+        |terminal| terminal.clipboard_matches_since(expected, checkpoint),
+    )
 }
 
 fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
@@ -94,18 +98,27 @@ fn close_context(terminal: &mut Terminal) -> Result<()> {
 }
 
 fn context_lines(screen: &vt100::Screen) -> Vec<String> {
-    let rows: Vec<Vec<char>> = screen.contents().lines().map(|line| line.chars().collect()).collect();
+    let rows: Vec<Vec<char>> =
+        screen.contents().lines().map(|line| line.chars().collect()).collect();
     for (row, cells) in rows.iter().enumerate() {
-        let borders: Vec<usize> = cells.iter().enumerate()
-            .filter_map(|(column, ch)| (*ch == '│').then_some(column)).collect();
+        let borders: Vec<usize> = cells
+            .iter()
+            .enumerate()
+            .filter_map(|(column, ch)| (*ch == '│').then_some(column))
+            .collect();
         for pair in borders.windows(2) {
             let header: String = cells[pair[0] + 1..pair[1]].iter().collect();
             if !header.trim().starts_with("Context ") {
                 continue;
             }
-            return rows[row..].iter()
-                .take_while(|cells| cells.get(pair[0]) == Some(&'│') && cells.get(pair[1]) == Some(&'│'))
-                .map(|cells| cells[pair[0] + 1..pair[1]].iter().collect::<String>().trim().to_owned())
+            return rows[row..]
+                .iter()
+                .take_while(|cells| {
+                    cells.get(pair[0]) == Some(&'│') && cells.get(pair[1]) == Some(&'│')
+                })
+                .map(|cells| {
+                    cells[pair[0] + 1..pair[1]].iter().collect::<String>().trim().to_owned()
+                })
                 .collect();
         }
     }
@@ -114,9 +127,8 @@ fn context_lines(screen: &vt100::Screen) -> Vec<String> {
 
 fn has_style(terminal: &Terminal, label: &str, attribute: fn(&vt100::Cell) -> bool) -> bool {
     terminal.locate_last(label).is_some_and(|(column, row)| {
-        (0..label.len() as u16).all(|offset| {
-            terminal.screen().cell(row, column + offset).is_some_and(attribute)
-        })
+        (0..label.len() as u16)
+            .all(|offset| terminal.screen().cell(row, column + offset).is_some_and(attribute))
     })
 }
 
@@ -147,28 +159,55 @@ fn find(terminal: &mut Terminal, query: &str, matched: bool) -> Result<()> {
 fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> Result<()> {
     let fixture = Fixture::new()?;
     let literal = "*literal Markdown* <b>literal HTML</b>";
-    let mut reply = event("$rich-reply", "> <@bob:example.invalid> fallback\n\nReply visible CHARLIE", Some(
-        "<mx-reply><blockquote>FALLBACK_DUPLICATE_PRIVATE</blockquote></mx-reply><p>Reply visible CHARLIE</p>"));
+    let mut reply = event(
+        "$rich-reply",
+        "> <@bob:example.invalid> fallback\n\nReply visible CHARLIE",
+        Some(
+            "<mx-reply><blockquote>FALLBACK_DUPLICATE_PRIVATE</blockquote></mx-reply><p>Reply visible CHARLIE</p>",
+        ),
+    );
     reply["content"]["m.relates_to"] = json!({"m.in_reply_to":{"event_id":"$rich-original"}});
     let server = server(vec![
         event("$rich-literal", literal, None),
-        event("$rich-styles", "PLAIN_SOURCE_MUST_NOT_RENDER", Some(
-            "<p><strong>Bold ALPHA</strong> <em>Italic BRAVO</em> <u>Underline</u> <del>Strike</del></p><pre><code>let x = 1;</code></pre><ul><li>List item</li></ul><blockquote>Quote Unicode café 雪</blockquote>")),
-        event("$rich-links", "PLAIN_LINK_FALLBACK", Some(
-            "<p><a href=\"https://destination.example.invalid/actual\">https://label.example.invalid/decoy</a> <a href=\"javascript:alert(1)\">https://blocked-label.example.invalid/</a></p>")),
+        event(
+            "$rich-styles",
+            "PLAIN_SOURCE_MUST_NOT_RENDER",
+            Some(
+                "<p><strong>Bold ALPHA</strong> <em>Italic BRAVO</em> <u>Underline</u> <del>Strike</del></p><pre><code>let x = 1;</code></pre><ul><li>List item</li></ul><blockquote>Quote Unicode café 雪</blockquote>",
+            ),
+        ),
+        event(
+            "$rich-links",
+            "PLAIN_LINK_FALLBACK",
+            Some(
+                "<p><a href=\"https://destination.example.invalid/actual\">https://label.example.invalid/decoy</a> <a href=\"javascript:alert(1)\">https://blocked-label.example.invalid/</a></p>",
+            ),
+        ),
         event("$rich-original", "Original reference ALPHA", None),
         reply,
     ])?;
     let mut terminal = launch(&fixture, &server, "received-rich", "Reply visible CHARLIE")?;
-    for marker in [literal, "Bold ALPHA", "Italic BRAVO", "let x = 1;", "List item", "Quote Unicode café 雪"] {
+    for marker in [
+        literal,
+        "Bold ALPHA",
+        "Italic BRAVO",
+        "let x = 1;",
+        "List item",
+        "Quote Unicode café 雪",
+    ] {
         terminal.wait_text(marker)?;
     }
-    terminal.wait_state("received HTML paints native bold, italic and underline cell attributes", |terminal| {
-        has_style(terminal, "Bold ALPHA", vt100::Cell::bold) &&
-            has_style(terminal, "Italic BRAVO", vt100::Cell::italic) &&
-            has_style(terminal, "Underline", vt100::Cell::underline)
+    terminal.wait_state(
+        "received HTML paints native bold, italic and underline cell attributes",
+        |terminal| {
+            has_style(terminal, "Bold ALPHA", vt100::Cell::bold) &&
+                has_style(terminal, "Italic BRAVO", vt100::Cell::italic) &&
+                has_style(terminal, "Underline", vt100::Cell::underline)
+        },
+    )?;
+    terminal.wait_state("the terminal links the actual safe destination", |terminal| {
+        terminal.osc8_matches(HREF)
     })?;
-    terminal.wait_state("the terminal links the actual safe destination", |terminal| terminal.osc8_matches(HREF))?;
     terminal.require(
         !terminal.osc8_matches("https://label.example.invalid/decoy") &&
             !terminal.osc8_matches("https://blocked-label.example.invalid/") &&
@@ -189,23 +228,37 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
 #[ignore = "prebuilt ode; spoiler Copy/search, explicit Reveal/Hide, revision reset and redaction"]
 fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> Result<()> {
     let fixture = Fixture::new()?;
-    let html = format!("Visible lead <span data-mx-spoiler><a href=\"{SECRET_HREF}\">{SECRET}</a></span>");
-    let server = server(vec![event("$rich-spoiler", "UNTRUSTED_PLAIN_SECRET", Some(&html))])?;
+    let html =
+        format!("Visible lead <span data-mx-spoiler><a href=\"{SECRET_HREF}\">{SECRET}</a></span>");
+    let server = server(vec![event(
+        "$rich-spoiler",
+        "UNTRUSTED_PLAIN_SECRET",
+        Some(&html),
+    )])?;
     let mut terminal = launch(&fixture, &server, "received-spoiler", "[Spoiler]")?;
-    terminal.require(!terminal.text().contains(SECRET) && !terminal.osc8_matches(SECRET_HREF), "concealed spoiler text and href must not be painted")?;
+    terminal.require(
+        !terminal.text().contains(SECRET) && !terminal.osc8_matches(SECRET_HREF),
+        "concealed spoiler text and href must not be painted",
+    )?;
     copy(&mut terminal, "Visible lead [Spoiler]")?;
     find(&mut terminal, SECRET, false)?;
     inspect_latest(&mut terminal)?;
     terminal.click("Reveal spoilers")?;
     terminal.wait_text(SECRET)?;
     terminal.wait_text("Hide spoilers")?;
-    server.queue_room_timeline(ROOM, vec![json!({"type":"m.reaction","event_id":"$rich-reaction",
+    server.queue_room_timeline(
+        ROOM,
+        vec![json!({"type":"m.reaction","event_id":"$rich-reaction",
         "sender":ALICE,"origin_server_ts":1_700_000_000_500u64,"content":{
             "m.relates_to":{"rel_type":"m.annotation","event_id":"$rich-spoiler","key":"👍"}
-        }})], false)?;
+        }})],
+        false,
+    )?;
     terminal.wait_text("👍")?;
-    terminal.require(terminal.text().contains(SECRET) && terminal.text().contains("Hide spoilers"),
-        "a reaction-only update must preserve the current reveal grant")?;
+    terminal.require(
+        terminal.text().contains(SECRET) && terminal.text().contains("Hide spoilers"),
+        "a reaction-only update must preserve the current reveal grant",
+    )?;
     close_context(&mut terminal)?;
     copy(&mut terminal, &format!("Visible lead {SECRET}"))?;
     find(&mut terminal, SECRET, true)?;
@@ -215,23 +268,34 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     let hidden_checkpoint = terminal.output_checkpoint();
     terminal.click("Hide spoilers")?;
     terminal.wait_text("Reveal spoilers")?;
-    terminal.require(!terminal.text().contains(SECRET), "Hide must scrub active inspector and timeline")?;
+    terminal.require(
+        !terminal.text().contains(SECRET),
+        "Hide must scrub active inspector and timeline",
+    )?;
     close_context(&mut terminal)?;
     copy(&mut terminal, "Visible lead [Spoiler]")?;
     find(&mut terminal, SECRET, false)?;
-    terminal.require(!terminal.osc8_matches_since(SECRET_HREF, hidden_checkpoint), "Hide must not re-emit the concealed OSC8 destination")?;
+    terminal.require(
+        !terminal.osc8_matches_since(SECRET_HREF, hidden_checkpoint),
+        "Hide must not re-emit the concealed OSC8 destination",
+    )?;
     inspect_latest(&mut terminal)?;
     terminal.click("Reveal spoilers")?;
     terminal.wait_text(SECRET)?;
     let changed_html = html.replace(SECRET_HREF, "https://spoiler.example.invalid/revised");
     let mut edit = event("$rich-href-edit", "* UNTRUSTED_PLAIN_SECRET", None);
-    edit["content"]["m.new_content"] = event("$unused", "UNTRUSTED_PLAIN_SECRET", Some(&changed_html))["content"].clone();
+    edit["content"]["m.new_content"] =
+        event("$unused", "UNTRUSTED_PLAIN_SECRET", Some(&changed_html))["content"].clone();
     edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$rich-spoiler"});
     server.queue_room_timeline(ROOM, vec![edit], false)?;
-    terminal.wait_for(WAIT, "href-only revision resets the existing disclosure grant", |screen| {
-        let text = screen.contents();
-        text.contains("Reveal spoilers") && !text.contains(SECRET)
-    })?;
+    terminal.wait_for(
+        WAIT,
+        "href-only revision resets the existing disclosure grant",
+        |screen| {
+            let text = screen.contents();
+            text.contains("Reveal spoilers") && !text.contains(SECRET)
+        },
+    )?;
     close_context(&mut terminal)?;
     copy(&mut terminal, "Visible lead [Spoiler]")?;
     inspect_latest(&mut terminal)?;
@@ -241,8 +305,10 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     server.queue_room_timeline(ROOM, vec![redaction], false)?;
     terminal.wait_for(WAIT, "redaction clears rich text and disclosure controls", |screen| {
         let text = screen.contents();
-        text.contains("[Redacted]") && !text.contains(SECRET) &&
-            !text.contains("Reveal spoilers") && !text.contains("Hide spoilers")
+        text.contains("[Redacted]") &&
+            !text.contains(SECRET) &&
+            !text.contains("Reveal spoilers") &&
+            !text.contains("Hide spoilers")
     })?;
     close_context(&mut terminal)?;
     finish(&mut terminal, &server)
@@ -256,14 +322,17 @@ fn bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images() -> Resul
     let oversized = format!("<p>{}</p>", "x".repeat(65_536));
     let dense = format!("{}BOUND_DENSE_PRIVATE", "<br>".repeat(4_097));
     let deep = format!("{}BOUND_DEEP_PRIVATE{}", "<div>".repeat(70), "</div>".repeat(70));
-    let mut file = event("$rich-caption", "CAPTION_PLAIN_LEAK", Some("<b>Visible file caption</b>"));
+    let mut file =
+        event("$rich-caption", "CAPTION_PLAIN_LEAK", Some("<b>Visible file caption</b>"));
     file["content"]["msgtype"] = "m.file".into();
     file["content"]["filename"] = "report.txt".into();
     file["content"]["url"] = "mxc://example.invalid/report".into();
-    let mut no_caption = event("$rich-no-caption", "literal-file.txt", Some("<b>NOT_A_CAPTION_PRIVATE</b>"));
+    let mut no_caption =
+        event("$rich-no-caption", "literal-file.txt", Some("<b>NOT_A_CAPTION_PRIVATE</b>"));
     no_caption["content"]["msgtype"] = "m.file".into();
     no_caption["content"]["url"] = "mxc://example.invalid/literal-file".into();
-    let mut same_name = event("$rich-same-name", "same-name.txt", Some("<b>SAME_NAME_NOT_CAPTION_PRIVATE</b>"));
+    let mut same_name =
+        event("$rich-same-name", "same-name.txt", Some("<b>SAME_NAME_NOT_CAPTION_PRIVATE</b>"));
     same_name["content"]["msgtype"] = "m.file".into();
     same_name["content"]["filename"] = "same-name.txt".into();
     same_name["content"]["url"] = "mxc://example.invalid/same-name".into();
@@ -271,23 +340,46 @@ fn bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images() -> Resul
         event("$rich-oversized", private, Some(&oversized)),
         event("$rich-dense", private, Some(&dense)),
         event("$rich-deep", private, Some(&deep)),
-        event("$rich-inline-image", "INLINE_PLAIN_FALLBACK", Some(
-            "Before inline image <img src=\"mxc://example.invalid/inline-private-image\" alt=\"INLINE_ALT_PRIVATE\"> After inline image")),
+        event(
+            "$rich-inline-image",
+            "INLINE_PLAIN_FALLBACK",
+            Some(
+                "Before inline image <img src=\"mxc://example.invalid/inline-private-image\" alt=\"INLINE_ALT_PRIVATE\"> After inline image",
+            ),
+        ),
         file,
         no_caption,
         same_name,
         event("$rich-bound-tail", "Rich budget READY", None),
     ])?;
     let mut terminal = launch(&fixture, &server, "received-rich-bounds", "Rich budget READY")?;
-    terminal.wait_for(WAIT, "over-budget received content becomes controlled fallback cards", |screen| {
-        screen.contents().matches("[Formatted message]").count() >= 3
-    })?;
-    for marker in ["Visible file caption", "report.txt", "literal-file.txt", "same-name.txt", "Before inline image", "After inline image"] {
+    terminal.wait_for(
+        WAIT,
+        "over-budget received content becomes controlled fallback cards",
+        |screen| screen.contents().matches("[Formatted message]").count() >= 3,
+    )?;
+    for marker in [
+        "Visible file caption",
+        "report.txt",
+        "literal-file.txt",
+        "same-name.txt",
+        "Before inline image",
+        "After inline image",
+    ] {
         terminal.wait_text(marker)?;
     }
     terminal.require(
-        ![private, "BOUND_DENSE_PRIVATE", "BOUND_DEEP_PRIVATE", "CAPTION_PLAIN_LEAK", "NOT_A_CAPTION_PRIVATE", "SAME_NAME_NOT_CAPTION_PRIVATE", "INLINE_PLAIN_FALLBACK"]
-            .iter().any(|marker| terminal.text().contains(marker)),
+        ![
+            private,
+            "BOUND_DENSE_PRIVATE",
+            "BOUND_DEEP_PRIVATE",
+            "CAPTION_PLAIN_LEAK",
+            "NOT_A_CAPTION_PRIVATE",
+            "SAME_NAME_NOT_CAPTION_PRIVATE",
+            "INLINE_PLAIN_FALLBACK",
+        ]
+        .iter()
+        .any(|marker| terminal.text().contains(marker)),
         "bounded HTML and filename-only media must not expose untrusted plain/HTML fallbacks",
     )?;
     terminal.pump(Duration::from_millis(400))?;
