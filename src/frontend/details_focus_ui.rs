@@ -131,21 +131,9 @@ impl ClientUi {
                 MEMBERS_HINT
             }
         });
-        let previous = {
-            let mut state = self.details_focus.borrow_mut();
-            std::mem::replace(&mut state.hint, hint)
-        };
-        if previous != hint {
-            if let Some(hint) = hint {
-                self.set_status(hint);
-            } else if previous.is_some_and(|old| self.status.text() == old) {
-                self.set_status(if self.demo {
-                    "Messages stay on this device"
-                } else {
-                    ""
-                });
-            }
-        }
+        // Focus help is available through ? / F1 instead of replacing useful
+        // operation/error status with a persistent shortcut sentence.
+        self.details_focus.borrow_mut().hint = hint;
     }
 
     pub(super) fn handle_details_key(&self, app: &App, key: &KeyEvent) -> bool {

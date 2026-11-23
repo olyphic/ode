@@ -222,7 +222,10 @@ unread. The existing `read_receipt_display` setting controls their display.
 
 The shared top row holds the app name, current room, and conversation controls.
 The bottom row shows a connection dot and label separately from contextual
-notices, with `Ctrl+P commands` at the right when space permits. The outlined
+notices, with a clickable `? Help` at the right when space permits. Press `?`
+outside text fields or `F1` from any field to open keyboard help; typing `?` in
+the composer or a search/filter remains literal. Focus shortcuts live in Help
+instead of a persistent footer sentence. The outlined
 room and member panels fit between these rows. Controls reduce
 at narrower widths so the room title and conversation retain space.
 Room titles use bold text, account and topic details use muted text, and the
@@ -295,6 +298,8 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+P` | Open the command palette |
+| `F1` | Open keyboard help from any field |
+| `?` | Open keyboard help outside text fields |
 | `Ctrl+Space` | Move between the room list and composer |
 | `Ctrl+F` | Search the conversation |
 | `Ctrl+O` | Open the attachment dialog |

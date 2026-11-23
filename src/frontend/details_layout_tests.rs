@@ -190,17 +190,18 @@ fn control_l_enters_members_tab_reaches_copy_and_control_h_restores_composer() {
     app.press("ctrl+l");
     assert!(ui.details_body.is_focused());
     assert_eq!(border_rgb(&app, &ui), rgb(app.theme().accent));
-    assert!(ui.status.text().contains("j/k scroll"));
-    // A routine receipt-free snapshot clears transient notices, but preserves local panel help.
+    assert!(!ui.status.text().contains("j/k scroll"));
+    assert_eq!(ui.footer_hint.text(), "? Help");
+    // A routine snapshot must not reintroduce a persistent panel shortcut sentence.
     let mut snapshot = ui.model.borrow().snapshot.clone();
     snapshot.view = view.clone();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     assert!(ui.details_body.is_focused());
-    assert!(ui.status.text().contains("Ctrl+H back"));
+    assert!(!ui.status.text().contains("Ctrl+H back"));
     app.press("tab");
     assert!(!ui.details_body.is_focused());
     assert!(app.focused().unwrap().is_focusable());
-    assert!(ui.status.text().contains("Enter activate"));
+    assert!(!ui.status.text().contains("Enter activate"));
     let frame = app.render();
     let (x, y) = find_in_details(&frame, &ui, "Copy room ID");
     let focused = app.focused().unwrap().rect();
@@ -321,7 +322,8 @@ fn readers_entry_focuses_filter_and_modal_shortcuts_cannot_escape_into_the_panel
     assert!(ui.composer.is_focused());
     app.press("ctrl+l");
     assert!(ui.read_by_filter.is_focused());
-    assert!(ui.status.text().contains("Type to filter"));
+    assert!(!ui.status.text().contains("Type to filter"));
+    assert_eq!(ui.footer_hint.text(), "? Help");
     app.type_text("Reader");
     app.press("down");
     assert!(ui.details_body.is_focused());

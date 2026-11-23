@@ -3,21 +3,9 @@ use super::*;
 
 impl ClientUi {
     pub(super) fn refresh_message_hint(&self) {
-        let (failed, queued) = {
-            let model = self.model.borrow();
-            let queue = model
-                .selected_message
-                .and_then(|index| model.snapshot.messages.get(index))
-                .and_then(|message| message.send_queue.as_ref());
-            (queue.is_some_and(|queue| queue.error.is_some()), queue.is_some())
-        };
-        self.set_status(if failed {
-            message_interaction::FAILED_HINT
-        } else if queued {
-            message_interaction::QUEUED_HINT
-        } else {
-            message_interaction::KEYBOARD_HINT
-        });
+        // Retry/cancel remain visible beside failed sends and in Help. Merely
+        // selecting a card must not overwrite persistence errors or send status.
+        self.refresh_footer_hint();
     }
 
     pub(super) fn queue_message_action(

@@ -49,7 +49,7 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     assert_eq!(ui.connection_label.rect().screen_y, 39.0);
     assert_eq!(ui.footer_hint.rect().screen_y, 39.0);
     assert!(ui.footer_hint.is_shown());
-    assert_eq!(ui.footer_hint.text(), "Ctrl+P commands");
+    assert_eq!(ui.footer_hint.text(), "? Help");
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 138.0);
     assert!(ui.brand.rect().screen_x < f64::from(sidebar.width));
     assert_eq!(ui.heading.rect().screen_x, f64::from(sidebar.width) + 2.0);
@@ -82,7 +82,7 @@ fn hidden_narrow_sidebar_leaves_no_empty_sidebar_width_in_the_header_or_footer()
         assert_eq!(ui.header_leading.rect().width, 8.0);
         assert!(ui.heading.rect().screen_x < 12.0);
         assert!(ui.heading.rect().width > 0.0);
-        assert!(!ui.footer_hint.is_shown());
+        assert!(ui.footer_hint.is_shown());
         assert_eq!(ui.connection_dot.rect().screen_x, 2.0);
         assert!(ui.connection_label.rect().screen_x > ui.connection_dot.rect().screen_x);
         assert!(ui.status.rect().screen_x < 16.0);
@@ -291,27 +291,75 @@ fn connection_changes_and_error_notices_do_not_overwrite_each_other() {
 }
 
 #[test]
-fn footer_command_hint_is_right_aligned_compact_and_never_duplicates_context() {
+fn footer_help_hint_is_right_aligned_compact_and_never_duplicates_context() {
     let (app, ui) = setup(120, 32);
     ui.set_status("Copied");
     assert_chrome(&app, &ui);
     assert!(ui.footer_hint.is_shown());
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 118.0);
-    assert_eq!(footer_text(&app).matches("Ctrl+P").count(), 1);
+    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
     ui.set_status("Use Ctrl+P to choose a command");
     app.render();
-    assert!(!ui.footer_hint.is_shown());
-    assert_eq!(footer_text(&app).matches("Ctrl+P").count(), 1);
+    assert!(ui.footer_hint.is_shown());
+    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
     ui.set_status("Copied");
     assert!(ui.footer_hint.is_shown());
     app.resize(60, 24);
     assert_chrome(&app, &ui);
-    assert!(!ui.footer_hint.is_shown());
+    assert!(ui.footer_hint.is_shown());
     assert_eq!(ui.status.text(), "Copied");
     assert!(footer_text(&app).contains("Demo"));
     assert!(footer_text(&app).contains("Copied"));
     app.resize(120, 32);
     assert_chrome(&app, &ui);
     assert!(ui.footer_hint.is_shown());
-    assert_eq!(footer_text(&app).matches("Ctrl+P").count(), 1);
+    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
+}
+
+#[test]
+fn compact_footer_preserves_meaningful_status_and_opens_full_help_by_click_or_question() {
+    for width in [44, 120] {
+        let (app, ui) = setup(width, 32);
+        app.type_text("Keep this draft");
+        ui.set_status("Could not save session");
+        app.press("ctrl+k");
+        let footer = footer_text(&app);
+        assert!(footer.contains("? Help"));
+        assert!(!footer.contains("r reply") && !footer.contains("Ctrl+P commands"));
+        assert_eq!(ui.status.text(), "Could not save session");
+        app.press("?");
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+        assert!(commands::help_text().contains("Focused message: inspect"));
+        assert!(commands::help_text().contains("Focused message: follow original"));
+        app.press("escape");
+        let rect = ui.footer_hint.rect();
+        app.click(rect.screen_x as u16, rect.screen_y as u16);
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+        app.press("escape");
+        assert_eq!(ui.composer.text(), "Keep this draft");
+        assert_eq!(ui.status.text(), "Could not save session");
+    }
+}
+
+#[test]
+fn question_is_literal_in_text_fields_and_f1_opens_help_without_changing_the_draft() {
+    let (app, ui) = setup(100, 36);
+    app.type_text("Can we ship");
+    app.press("?");
+    assert_eq!(ui.composer.text(), "Can we ship?");
+    assert!(ui.model.borrow().dialog.is_none());
+    app.press("f1");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+    assert!(commands::help_text().contains("Ctrl+Q"));
+    assert_eq!(
+        commands::shortcut_action(&KeyEvent::from_shortcut("ctrl+q").unwrap()),
+        Some(Action::Quit)
+    );
+    app.press("escape");
+    assert!(ui.composer.is_focused());
+    assert_eq!(ui.composer.text(), "Can we ship?");
+    ui.room_filter.focus();
+    app.press("?");
+    assert!(ui.model.borrow().dialog.is_none());
+    assert_eq!(ui.room_filter.value(), "?");
 }

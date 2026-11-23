@@ -378,7 +378,9 @@ const DEFINITIONS: &[Definition] = &[
         "Keyboard shortcuts",
         "Help and mouse controls",
         "Help",
-    ),
+    )
+    .shortcut("F1", &["f1"])
+    .global(),
     Definition::new(Action::Quit, "app.quit", "Quit ode", "Quit the application", "Account")
         .shortcut("Ctrl+Q", &["ctrl+q"])
         .global(),
@@ -439,6 +441,7 @@ const DEFINITIONS: &[Definition] = &[
         "See reactions and the people behind them",
         "Message",
     ),
+    Definition::widget("help.context", "Open keyboard help outside text fields", "?"),
     Definition::widget("focus.cycle", "Move between controls", "Tab / Shift+Tab"),
     Definition::new(
         Action::ReadBy,
@@ -673,7 +676,7 @@ pub fn help_text() -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "{shortcuts}\n\nClick a room to open it. Click a message for reply, thread, reaction, edit, and copy actions. Drag over text to select it.\n\nAppearance: Auto follows your terminal’s colors. When your terminal follows the operating system, ode follows it too."
+        "Press ? outside text fields, F1 anywhere, or choose Keyboard shortcuts from Ctrl+P.\n\n{shortcuts}\n\nClick a room to open it. Click a message for reply, thread, reaction, edit, and copy actions. Drag over text to select it.\n\nAppearance: Auto follows your terminal’s colors. When your terminal follows the operating system, ode follows it too."
     )
 }
 
@@ -736,6 +739,7 @@ mod tests {
     fn established_shortcuts_keep_global_and_base_scope_separate() {
         for (binding, action) in [
             ("ctrl+p", Action::Palette),
+            ("f1", Action::Help),
             ("ctrl+k", Action::Messages),
             ("ctrl+h", Action::Rooms),
             ("ctrl+j", Action::Compose),
@@ -759,7 +763,7 @@ mod tests {
             .filter(|command| command.scope == Scope::Global)
             .map(|command| command.action)
             .collect();
-        assert_eq!(global, [Action::Palette, Action::Quit]);
+        assert_eq!(global, [Action::Palette, Action::Help, Action::Quit]);
         assert_eq!(shortcut_scope(&Action::Room("!room:example.org".into())), Scope::Base);
     }
 

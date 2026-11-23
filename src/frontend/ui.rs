@@ -312,7 +312,12 @@ impl ClientUi {
             .shrink(0.0)
             .selectable(false);
         let connection_label = Text::new(app, "Connecting…").fg(theme.muted).height(1).shrink(0.0);
-        let footer_hint = Text::new(app, "Ctrl+P commands").fg(theme.muted).height(1).shrink(0.0);
+        let footer_hint = Text::new(app, "? Help")
+            .fg(theme.muted)
+            .height(1)
+            .shrink(0.0)
+            .focusable(true)
+            .mouse_pointer(MousePointer::POINTER);
         let heading = Text::new(app, "Your conversations")
             .bold()
             .height(1)
@@ -690,6 +695,8 @@ impl ClientUi {
         self.bind_details_focus();
         self.bind_attachment(app);
         let ui = self.clone();
+        components::activate(&self.footer_hint, move |cx| ui.execute_action(cx, Action::Help));
+        let ui = self.clone();
         app.on_message(move |cx, event: &BackendEvent| ui.receive(cx, event.clone()));
         let ui = self.clone();
         self.room_filter.on_change(move |cx, _| ui.render_rooms(cx));
@@ -894,6 +901,10 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if key.matches("?") &&
+                !cx.focused().is_some_and(|widget| widget.element().is_editor())
+            {
+                ui.execute_action(cx, Action::Help);
             } else if ui.handle_message_details_key(cx, key) {
                 // The inspector and its narrow dialog own local shortcuts.
             } else if ui.handle_details_key(cx, key) {
@@ -3545,11 +3556,7 @@ impl ClientUi {
 
     fn set_status(&self, text: impl Into<String>) {
         let text = text.into();
-        self.status.set_text(if text.is_empty() {
-            self.details_focus.borrow().hint.unwrap_or("").to_owned()
-        } else {
-            text
-        });
+        self.status.set_text(text);
         self.refresh_footer_hint();
     }
 
@@ -3571,9 +3578,7 @@ impl ClientUi {
     }
 
     fn refresh_footer_hint(&self) {
-        self.footer_hint.visible(
-            self.footer_width.get() >= 72 && !self.status.text().to_lowercase().contains("ctrl+p"),
-        );
+        self.footer_hint.visible(self.footer_width.get() >= 32);
     }
 
     fn render_connection(&self, app: &App) {

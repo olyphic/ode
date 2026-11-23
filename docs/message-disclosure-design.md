@@ -239,19 +239,20 @@ or sending actions still require their existing interaction and validation.
 
 ### Hints and discoverability
 
-Show a short hint for the current focus rather than the entire shortcut table:
+Keep the footer compact at both wide and narrow widths: connection state,
+meaningful operation/error status, and one clickable **? Help** hint. Selecting a
+message or entering the panel must not replace useful status with a shortcut
+sentence. The user requested this simpler footer after trying the interface.
 
-```text
-Message:  r reply · e react · i inspect · Enter more
-Reply:    o original · i inspect · Enter more
-Panel:    Tab controls · Ctrl+H chat · Esc close
-At target after jump: Back to reply · b
-```
+Press **?** outside editable text fields to open the existing keyboard-help view.
+Inside a composer, search, or filter, `?` remains literal punctuation. **F1** opens
+help from text fields as well; **Ctrl+P → Keyboard shortcuts** remains available.
+**Ctrl+Q** continues to quit. Full help lists message inspection, reply navigation,
+reactions, readers, and the existing editing and pane shortcuts.
 
-Show full context-appropriate help through the palette/help view. Menu rows show
-their applicable shortcuts. Keep `y`, `v`, and existing navigation available even
-if they are absent from the short footer. At narrow widths omit whole hint items;
-do not clip key names into misleading fragments.
+The visible **Back to reply · b** control remains beside history navigation;
+it is an action, not a persistent footer cheat sheet. At extremely narrow widths,
+hide the help hint rather than clipping its label; F1 and the palette still work.
 
 ## Interaction examples
 

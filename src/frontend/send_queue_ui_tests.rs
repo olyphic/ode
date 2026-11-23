@@ -69,7 +69,9 @@ fn failed_local_media_is_labelled_failed_and_keyboard_retry_is_explicit_and_dedu
     assert!(text.contains("Maximum upload length"));
     app.type_text("Preserve this draft");
     app.press("ctrl+k");
-    assert!(ui.status.text().contains("r retry · x cancel send"));
+    assert!(!ui.status.text().contains("r retry · x cancel send"));
+    assert!(app.render().text().contains("Retry send"));
+    assert!(app.render().text().contains("Cancel send"));
     app.press("r");
     app.press("r");
     let requests = actions(&mut rx);
