@@ -173,6 +173,56 @@ struct ProjectionCache {
     suggestions: Vec<MemberItem>,
 }
 
+enum SnapshotAttempt {
+    Stale,
+    Retry,
+    Unchanged,
+    Published,
+    Closed,
+}
+
+async fn try_snapshot(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    changes: &tokio::sync::watch::Receiver<u64>,
+    proxy: &Publisher,
+    snapshot: &Snapshot,
+    limit: usize,
+    unchanged: bool,
+) -> SnapshotAttempt {
+    // The store writer cannot commit between validity checking and the nonblocking send.
+    // Selection uses try_lock: commands may acquire selection before store ownership, so
+    // waiting for selection while holding the store would invert their lock order.
+    let _locked = store.lock_quiet().await;
+    if changes.has_changed().unwrap_or(true) {
+        return SnapshotAttempt::Stale;
+    }
+    let Ok(selected) = selection.try_lock() else {
+        return SnapshotAttempt::Retry;
+    };
+    if selected.view != snapshot.view || selected.limit != limit {
+        return SnapshotAttempt::Stale;
+    }
+    if unchanged {
+        return SnapshotAttempt::Unchanged;
+    }
+    match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
+        Ok(()) => SnapshotAttempt::Published,
+        Err(PublishError::Closed) => SnapshotAttempt::Closed,
+        Err(PublishError::Full) => SnapshotAttempt::Retry,
+    }
+}
+
+fn discard_projection(
+    previous: &mut Option<Snapshot>,
+    pending: &mut Option<Snapshot>,
+    rich_cache: &mut super::formatted::Cache,
+) {
+    *previous = None;
+    *pending = None;
+    rich_cache.clear();
+}
+
 struct CachedRoom {
     updates: futures::stream::BoxStream<'static, ()>,
     domain_name: Option<String>,
@@ -253,6 +303,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
             let mut changes = store.subscribe();
             let mut previous = None;
             let mut pending = None;
+            let mut pending_limit = PAGE_SIZE;
             let mut rebuild = true;
             let mut typing_expiry = None;
             let mut cache = ProjectionCache::default();
@@ -290,9 +341,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                     let stale = selected.view != snapshot.view || selected.limit != limit;
                     drop(selected);
                     if stale || changes.has_changed().unwrap_or(true) {
-                        rich_cache.clear();
-                        previous = None;
-                        pending = None;
+                        discard_projection(&mut previous, &mut pending, &mut rich_cache);
                         rebuild = true;
                         continue;
                     }
@@ -301,23 +350,35 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         // while the replacement snapshot waits for mailbox capacity.
                         previous = None;
                     }
+                    pending_limit = limit;
                     pending = Some(snapshot);
                 }
                 let mut retry = None;
                 if let Some(snapshot) = &pending {
-                    if previous.as_ref() == Some(snapshot) {
-                        pending = None;
-                    } else {
-                        match proxy.send(BackendEvent::Snapshot(snapshot.clone())) {
-                            Ok(()) => previous = pending.take(),
-                            Err(PublishError::Closed) => return,
-                            // Retry the already-built value, rather than reconstructing the
-                            // room while the UI mailbox is full.
-                            Err(PublishError::Full) => {
-                                retry =
-                                    Some(tokio::time::Instant::now() + Duration::from_millis(20))
-                            },
-                        }
+                    match try_snapshot(
+                        &store,
+                        &selection,
+                        &changes,
+                        &proxy,
+                        snapshot,
+                        pending_limit,
+                        previous.as_ref() == Some(snapshot),
+                    )
+                    .await
+                    {
+                        SnapshotAttempt::Stale => {
+                            discard_projection(&mut previous, &mut pending, &mut rich_cache);
+                            rebuild = true;
+                            continue;
+                        },
+                        SnapshotAttempt::Unchanged => pending = None,
+                        SnapshotAttempt::Published => previous = pending.take(),
+                        SnapshotAttempt::Closed => return,
+                        SnapshotAttempt::Retry => {
+                            // Retry the owned parsed snapshot only while its store/view/limit
+                            // evidence is still current, including if the timer beats the watch.
+                            retry = Some(tokio::time::Instant::now() + Duration::from_millis(20));
+                        },
                     }
                 }
                 tokio::select! {

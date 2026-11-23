@@ -258,3 +258,221 @@ async fn historical_focus_does_not_mark_the_absent_live_tail_read_and_latest_res
     assert_eq!(receipt_room, room);
     assert!(!store.lock().await.application.rooms[&room].user_receipts.is_empty());
 }
+
+struct OneSlotSnapshots(tokio::sync::mpsc::Sender<BackendEvent>);
+impl crate::backend::publish::EventSink for OneSlotSnapshots {
+    fn try_send(&self, event: BackendEvent) -> Result<(), PublishError> {
+        self.0.try_send(event).map_err(|error| {
+            match error {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => PublishError::Full,
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => PublishError::Closed,
+            }
+        })
+    }
+    fn bell(&self) -> Result<(), PublishError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn pending_rich_snapshot_retries_revalidate_edit_redaction_room_and_limit_before_enqueue() {
+    use serde_json::json;
+    for change in ["edit", "redact", "room", "limit"] {
+        let mut program = crate::tests::mock_store().await;
+        let settings = program.application.settings.clone();
+        let room = crate::tests::TEST_ROOM1_ID.clone();
+        program.application.get_room_info(room.clone()).insert_message(
+            serde_json::from_value(json!({"type":"m.room.message","room_id":room,"event_id":"$retry-rich","sender":settings.user_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"OLD_RETRY_PLAIN_SECRET","format":"org.matrix.custom.html","formatted_body":"Old OLD_RETRY_HTML_SECRET <span data-mx-spoiler>PRIVATE_SPOILER</span>"}})).unwrap(), &settings,
+        );
+        let store = Arc::new(crate::store::StateStore::new(program));
+        let mut changes = store.subscribe();
+        changes.borrow_and_update();
+        let view = Some(ViewKey { room: room.to_string(), thread: None });
+        let selection = Mutex::new(Selection { view: view.clone(), limit: PAGE_SIZE });
+        let mut room_cache = ProjectionCache::default();
+        let mut rich_cache = super::super::formatted::Cache::default();
+        let mut sources = PreparedRich::default();
+        let draft = {
+            let locked = store.lock().await;
+            snapshot_cached(&locked, view.clone(), PAGE_SIZE, &mut room_cache, &mut sources)
+        };
+        let mut pending = Some(sources.finish(draft, &mut rich_cache));
+        let rich = pending
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.id.as_deref() == Some("$retry-rich"))
+            .unwrap()
+            .rich_body
+            .as_ref()
+            .unwrap();
+        let weak = Arc::downgrade(rich);
+        let original_pointer = Arc::as_ptr(rich);
+        let mut previous = pending.clone();
+        previous.as_mut().unwrap().typing = "previous published state".into();
+        let (sender, mut received) = tokio::sync::mpsc::channel(1);
+        sender.try_send(BackendEvent::Notice("held capacity".into())).unwrap();
+        let proxy = Publisher::new(OneSlotSnapshots(sender));
+        for _ in 0..2 {
+            assert!(matches!(
+                try_snapshot(
+                    &store,
+                    &selection,
+                    &changes,
+                    &proxy,
+                    pending.as_ref().unwrap(),
+                    PAGE_SIZE,
+                    false
+                )
+                .await,
+                SnapshotAttempt::Retry
+            ));
+            assert_eq!(
+                Arc::as_ptr(
+                    pending
+                        .as_ref()
+                        .unwrap()
+                        .messages
+                        .iter()
+                        .find(|message| message.id.as_deref() == Some("$retry-rich"))
+                        .unwrap()
+                        .rich_body
+                        .as_ref()
+                        .unwrap()
+                ),
+                original_pointer,
+                "unchanged backpressure reuses the exact parsed snapshot"
+            );
+        }
+        match change {
+            "edit" => {
+                store.lock().await.application.get_room_info(room.clone()).insert_message(serde_json::from_value(json!({"type":"m.room.message","room_id":room,"event_id":"$edit-retry-rich","sender":settings.user_id,"origin_server_ts":3,"content":{"msgtype":"m.text","body":"* Fresh retry content","m.new_content":{"msgtype":"m.text","body":"Fresh retry content","format":"org.matrix.custom.html","formatted_body":"<b>Fresh retry content</b>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$retry-rich"}}})).unwrap(),&settings);
+            },
+            "redact" => {
+                store.lock().await.application.get_room_info(room.clone()).redact(serde_json::from_value(json!({"type":"m.room.redaction","room_id":room,"event_id":"$redact-retry-rich","sender":settings.user_id,"origin_server_ts":3,"redacts":"$retry-rich","content":{}})).unwrap());
+            },
+            "room" => {
+                selection.lock().await.view = Some(ViewKey {
+                    room: crate::tests::TEST_ROOM2_ID.to_string(),
+                    thread: None,
+                });
+                store.invalidate();
+            },
+            "limit" => {
+                selection.lock().await.limit = 1;
+                store.invalidate();
+            },
+            _ => unreachable!(),
+        }
+        // Release the only slot AFTER the known write. Force the retry path directly instead
+        // of assuming which ready branch wins a timer/watch select in the production loop.
+        assert!(matches!(received.recv().await, Some(BackendEvent::Notice(_))));
+        assert!(
+            matches!(
+                try_snapshot(
+                    &store,
+                    &selection,
+                    &changes,
+                    &proxy,
+                    pending.as_ref().unwrap(),
+                    PAGE_SIZE,
+                    false
+                )
+                .await,
+                SnapshotAttempt::Stale
+            ),
+            "{change}"
+        );
+        assert!(
+            received.try_recv().is_err(),
+            "the stale snapshot must never enter newly available capacity"
+        );
+        discard_projection(&mut previous, &mut pending, &mut rich_cache);
+        assert!(
+            weak.upgrade().is_none(),
+            "pending/cache/equality baseline must all release stale rich payloads"
+        );
+        changes.borrow_and_update();
+        let (view, limit) = {
+            let selected = selection.lock().await;
+            (selected.view.clone(), selected.limit)
+        };
+        let mut sources = PreparedRich::default();
+        let draft = {
+            let locked = store.lock().await;
+            snapshot_cached(&locked, view.clone(), limit, &mut room_cache, &mut sources)
+        };
+        let current = sources.finish(draft, &mut rich_cache);
+        assert!(matches!(
+            try_snapshot(&store, &selection, &changes, &proxy, &current, limit, false).await,
+            SnapshotAttempt::Published
+        ));
+        let Some(BackendEvent::Snapshot(published)) = received.recv().await else {
+            panic!("expected rebuilt snapshot")
+        };
+        assert_eq!(published.view, view);
+        assert!(
+            !published
+                .messages
+                .iter()
+                .any(|message| message.body.contains("OLD_RETRY_"))
+        );
+        match change {
+            "edit" => {
+                assert!(
+                    published
+                        .messages
+                        .iter()
+                        .any(|message| message.body == "Fresh retry content")
+                )
+            },
+            "redact" => {
+                assert!(
+                    published
+                        .messages
+                        .iter()
+                        .find(|message| message.id.as_deref() == Some("$retry-rich"))
+                        .unwrap()
+                        .rich_body
+                        .is_none()
+                )
+            },
+            "limit" => assert_eq!(published.messages.len(), 1),
+            _ => {},
+        }
+        assert!(received.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn snapshot_publication_never_waits_for_selection_while_owning_store() {
+    let store = Arc::new(crate::store::StateStore::new(crate::tests::mock_store().await));
+    let selection = Mutex::new(Selection::default());
+    let changes = store.subscribe();
+    let (sender, mut received) = tokio::sync::mpsc::channel(1);
+    let proxy = Publisher::new(OneSlotSnapshots(sender));
+    let selected = selection.lock().await;
+    assert!(matches!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            try_snapshot(
+                &store,
+                &selection,
+                &changes,
+                &proxy,
+                &Snapshot::default(),
+                PAGE_SIZE,
+                false
+            )
+        )
+        .await
+        .unwrap(),
+        SnapshotAttempt::Retry
+    ));
+    // The unsuccessful try_lock returned and released application ownership.
+    let writer = tokio::time::timeout(Duration::from_secs(1), store.lock()).await.unwrap();
+    drop(writer);
+    drop(selected);
+    assert!(received.try_recv().is_err());
+}
