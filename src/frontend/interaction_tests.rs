@@ -126,14 +126,19 @@ fn room_and_thread_drafts_are_independent() {
 }
 
 #[test]
-fn command_palette_searches_rooms_and_leaves_the_composer_draft_alone() {
+fn command_palette_opens_room_picker_and_leaves_the_composer_draft_alone() {
     let (app, ui) = demo_app(120, 36);
     app.type_text("Do not lose this");
-    palette_command(&app, "Maya Chen");
+    palette_command(&app, "Go to room");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+    app.type_text("Maya Chen");
+    app.press("enter");
     assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!maya:example.org");
     assert!(ui.model.borrow().dialog.is_none());
     assert!(ui.composer.is_focused());
-    palette_command(&app, "The studio");
+    app.press("ctrl+r");
+    app.type_text("The studio");
+    app.press("enter");
     assert_eq!(ui.composer.text(), "Do not lose this");
 }
 
