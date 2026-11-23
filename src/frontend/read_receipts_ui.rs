@@ -231,7 +231,11 @@ impl ClientUi {
     pub(super) fn sync_sidebar_avatars(&self, app: &App) {
         let protocol = avatar_protocol(app);
         let visible = if protocol.is_some() {
-            self.rooms.visible_avatars()
+            self.rooms
+                .visible_avatars()
+                .into_iter()
+                .chain(self.visible_space_rail_avatars())
+                .collect()
         } else {
             Vec::new()
         };

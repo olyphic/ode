@@ -57,7 +57,7 @@ fn rail_pointer_and_scope_switching_restore_independent_drafts_and_shared_rooms(
     assert_eq!(ui.current_navigation_scope(), scope("!alpha"));
     assert_eq!(current(&ui), "!a");
     assert!(ui.rooms.is_focused());
-    assert!(app.render().text().contains("•AL"), "current scope has a persistent active marker");
+    assert!(app.render().text().contains("•AS"), "current scope has a persistent active marker");
     ui.composer.focus();
     app.type_text("Alpha draft");
     ui.choose_navigation_scope(&app, scope("!beta"));
@@ -238,7 +238,7 @@ fn rail_hover_explains_initials_and_restores_meaningful_status_after_pointer_lea
     assert!(ui.status.text().contains("Alpha Space"));
     app.mouse(MouseEventKind::Moved, 70, 0);
     assert_eq!(ui.status.text(), "Saved draft status");
-    assert!(app.render().text().contains("•AL"));
+    assert!(app.render().text().contains("•AS"));
 }
 
 #[test]

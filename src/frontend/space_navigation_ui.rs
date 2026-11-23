@@ -21,11 +21,12 @@ pub(super) struct State {
     switching: bool,
     prepared: bool,
     epoch: u64,
-    rendered: Vec<(sidebar::Scope, String)>,
+    rendered: Vec<(sidebar::Scope, String, Option<String>)>,
     rendered_scope: Option<sidebar::Scope>,
     hover_restore: Option<(String, String)>,
     theme: Option<Theme>,
-    rail_controls: Vec<(sidebar::Scope, Text)>,
+    rail_controls: Vec<(sidebar::Scope, View)>,
+    rail_avatars: Vec<(String, View, Text)>,
 }
 
 impl ClientUi {
@@ -44,6 +45,14 @@ impl ClientUi {
     pub(super) fn bind_space_navigation(&self) {
         let ui = self.clone();
         components::activate(&self.scope_selector, move |cx| ui.open_space_picker(cx));
+        let ui = self.clone();
+        self.space_rail.on_scroll(move |cx, _| ui.sync_sidebar_avatars(cx));
+        let ui = self.clone();
+        self.space_rail.on_resize(move |cx, _| ui.sync_sidebar_avatars(cx));
+        let ui = self.clone();
+        self.space_rail
+            .content_view()
+            .on_resize(move |cx, _| ui.sync_sidebar_avatars(cx));
     }
 
     fn navigation_memory(&self, app: &App) -> Memory {
@@ -285,16 +294,13 @@ impl ClientUi {
         }
         let model = self.model.borrow();
         let mut choices = vec![
-            (sidebar::Scope::Home, "Home".into()),
-            (sidebar::Scope::Direct, "Direct messages".into()),
+            (sidebar::Scope::Home, "Home".into(), None),
+            (sidebar::Scope::Direct, "Direct messages".into(), None),
         ];
         choices.extend(visible.iter().filter_map(|id| {
-            model
-                .snapshot
-                .rooms
-                .iter()
-                .find(|room| &room.id == id)
-                .map(|room| (sidebar::Scope::Space(id.clone()), room.name.clone()))
+            model.snapshot.rooms.iter().find(|room| &room.id == id).map(|room| {
+                (sidebar::Scope::Space(id.clone()), room.name.clone(), room.avatar_url.clone())
+            })
         }));
         let label = match &scope {
             sidebar::Scope::Home => "Home".into(),
@@ -326,32 +332,50 @@ impl ClientUi {
         state.rendered_scope = Some(scope.clone());
         state.theme = Some(app.theme());
         state.rail_controls.clear();
+        state.rail_avatars.clear();
         drop(state);
         drop(model);
         self.space_rail.clear();
-        for (choice, name) in choices {
+        for (choice, name, uri) in choices {
             let label = match &choice {
                 sidebar::Scope::Home => "HM".into(),
                 sidebar::Scope::Direct => "DM".into(),
-                sidebar::Scope::Space(_) => {
-                    name.chars()
-                        .filter(|c| !c.is_whitespace())
-                        .take(2)
-                        .flat_map(char::to_uppercase)
-                        .take(2)
-                        .collect::<String>()
-                },
+                sidebar::Scope::Space(id) => super::read_receipts_ui::space_initials(&name, id),
             };
-            let label = format!("{}{label}", if choice == scope { "•" } else { " " });
-            let control = components::compact_action_label(app, &label).height(1).shrink(0.0);
-            control.fg(if choice == scope {
+            let color = if choice == scope {
                 app.theme().accent
             } else {
                 app.theme().muted
-            });
+            };
+            let marker = Text::new(app, if choice == scope { "•" } else { " " })
+                .width(1)
+                .height(1)
+                .fg(color)
+                .shrink(0.0);
+            let fallback = Text::new(app, label).width(2).height(1).fg(color).shrink(0.0);
+            let slot = View::new(app).width(2).height(1).shrink(0.0).child(&fallback);
+            let control = View::new(app)
+                .row()
+                .height(1)
+                .shrink(0.0)
+                .focusable(true)
+                .mouse_pointer(MousePointer::POINTER)
+                .child(&marker)
+                .child(&slot);
+            if let Some(uri) = uri {
+                self.space_navigation.borrow_mut().rail_avatars.push((
+                    uri,
+                    slot.clone(),
+                    fallback.clone(),
+                ));
+            }
+            let ui = self.clone();
+            slot.on_resize(move |cx, _| ui.sync_sidebar_avatars(cx));
             let ui = self.clone();
             let hint = format!("Navigation · {name}");
-            let colored = control.clone();
+            let hovered = control.downgrade();
+            let colored = marker.clone();
+            let initials = fallback.clone();
             let active = choice == scope;
             control.on_hover(move |cx, over| {
                 if over {
@@ -364,18 +388,32 @@ impl ClientUi {
                 {
                     ui.set_status(previous);
                 }
-                colored.fg(if active || over || colored.is_focused() {
+                let color = if active ||
+                    over ||
+                    hovered.upgrade().is_some_and(|control| control.is_focused())
+                {
                     cx.theme().accent
                 } else {
                     cx.theme().muted
-                });
+                };
+                colored.fg(color);
+                initials.fg(color);
             });
             let ui = self.clone();
-            let visible = control.clone();
-            control.on_focus(move |_, focused| {
-                if focused && visible.is_focused() {
-                    ui.space_rail.scroll_into_view(&visible);
+            let visible = control.downgrade();
+            control.on_focus(move |cx, focused| {
+                let focused =
+                    focused && visible.upgrade().is_some_and(|control| control.is_focused());
+                if focused && let Some(control) = visible.upgrade() {
+                    ui.space_rail.scroll_into_view(&control);
                 }
+                let color = if active || focused {
+                    cx.theme().accent
+                } else {
+                    cx.theme().muted
+                };
+                marker.fg(color);
+                fallback.fg(color);
             });
             let ui = self.clone();
             let target = choice.clone();
@@ -396,13 +434,42 @@ impl ClientUi {
             move |cx| ui.open_space_picker(cx)
         });
         let ui = self.clone();
-        let visible = more.clone();
+        let visible = more.downgrade();
         more.on_focus(move |_, focused| {
-            if focused && visible.is_focused() {
-                ui.space_rail.scroll_into_view(&visible);
+            if focused &&
+                let Some(control) = visible.upgrade() &&
+                control.is_focused()
+            {
+                ui.space_rail.scroll_into_view(&control);
             }
         });
         self.space_rail.add(&more);
+        self.sync_sidebar_avatars(app);
+    }
+
+    pub(super) fn visible_space_rail_avatars(&self) -> Vec<(String, View, Text)> {
+        if !self.space_rail.is_shown() {
+            return Vec::new();
+        }
+        let viewport = self.space_rail.rect();
+        self.space_navigation
+            .borrow()
+            .rail_avatars
+            .iter()
+            .filter(|(_, slot, _)| {
+                let rect = slot.rect();
+                slot.is_shown() &&
+                    rect.width > 0.0 &&
+                    rect.height > 0.0 &&
+                    rect.screen_x >= viewport.screen_x &&
+                    rect.screen_x + f64::from(rect.width) <=
+                        viewport.screen_x + f64::from(viewport.width) &&
+                    rect.screen_y >= viewport.screen_y &&
+                    rect.screen_y + f64::from(rect.height) <=
+                        viewport.screen_y + f64::from(viewport.height)
+            })
+            .cloned()
+            .collect()
     }
 
     pub(super) fn restore_navigation_view(&self, app: &App) {

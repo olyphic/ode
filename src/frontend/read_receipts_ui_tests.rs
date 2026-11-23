@@ -600,10 +600,33 @@ fn space_and_read_avatars_share_a_source_but_keep_independent_widget_lifetimes()
     change_readers(&app, &ui, vec![avatar_member("Alice Adams", "alice", Some(uri))]);
     sidebar_space(&app, &ui, Some(uri));
     assert_eq!(avatar_requests(&mut rx), [uri], "the two consumers share one source load");
-    assert_eq!(ui.avatars.borrow().sidebar_slots.len(), 1);
+    assert_eq!(
+        ui.avatars.borrow().sidebar_slots.len(),
+        2,
+        "nested row and rail own separate placements for one source URI"
+    );
     ui.receive(&app, BackendEvent::AvatarLoaded { uri: uri.into(), result: Ok(avatar_png()) });
     let reader = ui.avatars.borrow().slots[0].picture.clone().unwrap();
     let space = ui.avatars.borrow().sidebar_slots[0].picture.clone().unwrap();
+    let rail_slot = ui
+        .visible_space_rail_avatars()
+        .into_iter()
+        .find(|(source, _, _)| source == uri)
+        .unwrap()
+        .1
+        .id();
+    let rail = ui
+        .avatars
+        .borrow()
+        .sidebar_slots
+        .iter()
+        .find(|slot| slot.slot.id() == rail_slot)
+        .unwrap()
+        .picture
+        .clone()
+        .unwrap();
+    assert_ne!(space.id(), rail.id(), "rail never reparents the nested Space's image");
+    assert_ne!(reader.id(), rail.id());
     assert_ne!(space.id(), reader.id(), "native image placements belong to individual rows");
     ui.render_timeline(&app);
     app.render();
@@ -637,7 +660,13 @@ fn space_and_read_avatars_share_a_source_but_keep_independent_widget_lifetimes()
     ui.render_rooms(&app);
     app.render();
     ui.sync_sidebar_avatars(&app);
-    assert!(ui.avatars.borrow().sidebar_slots.is_empty());
+    assert_eq!(
+        ui.avatars.borrow().sidebar_slots.len(),
+        1,
+        "filtering scoped rows keeps the independent rail placement"
+    );
+    assert_eq!(ui.avatars.borrow().sidebar_slots[0].slot.id(), rail_slot);
+    assert_eq!(ui.avatars.borrow().sidebar_slots[0].picture.as_ref().unwrap().id(), rail.id());
     assert!(!ui.avatars.borrow().slots.is_empty(), "filtering the sidebar keeps read placements");
     ui.room_filter.set_value("");
     ui.render_rooms(&app);
@@ -664,7 +693,7 @@ fn sidebar_avatar_profile_changes_ignore_stale_results_and_keep_initials_on_fail
         uri: "mxc://example.org/plain".into(),
         result: Ok(avatar_png()),
     });
-    assert!(ui.avatars.borrow().sidebar_slots[0].picture.is_none());
+    assert!(ui.avatars.borrow().sidebar_slots.iter().all(|slot| slot.picture.is_none()));
     ui.receive(&app, BackendEvent::AvatarLoaded {
         uri: "mxc://example.org/updated".into(),
         result: Err("not found".into()),
@@ -672,7 +701,7 @@ fn sidebar_avatar_profile_changes_ignore_stale_results_and_keep_initials_on_fail
     ui.render_rooms(&app);
     app.render();
     ui.sync_sidebar_avatars(&app);
-    assert!(ui.avatars.borrow().sidebar_slots[0].picture.is_none());
+    assert!(ui.avatars.borrow().sidebar_slots.iter().all(|slot| slot.picture.is_none()));
     assert!(app.render().text().contains("AS"));
     assert!(avatar_requests(&mut rx).is_empty(), "failed portraits do not retry every snapshot");
     sidebar_space(&app, &ui, None);
@@ -922,5 +951,157 @@ fn a_timeline_refresh_cannot_consume_late_sidebar_graphics_detection() {
     assert!(
         avatar_requests(&mut rx).is_empty(),
         "the sidebar reuses the already loaded reader source"
+    );
+}
+
+#[test]
+fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opacity() {
+    let (app, ui, mut rx) = setup(120);
+    kitty(&app);
+    let uri = "mxc://example.org/rail-visible-image";
+    sidebar_space(&app, &ui, Some(uri));
+    ui.choose_navigation_scope(&app, sidebar::Scope::Home);
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert_eq!(
+        avatar_requests(&mut rx),
+        [uri],
+        "rail and nested Space deduplicate authenticated source requests"
+    );
+    ui.receive(&app, BackendEvent::AvatarLoaded { uri: uri.into(), result: Ok(avatar_png()) });
+    let (_, slot, _) = ui
+        .visible_space_rail_avatars()
+        .into_iter()
+        .find(|(source, _, _)| source == uri)
+        .unwrap();
+    let picture = ui
+        .avatars
+        .borrow()
+        .sidebar_slots
+        .iter()
+        .find(|binding| binding.slot.id() == slot.id())
+        .unwrap()
+        .picture
+        .clone()
+        .unwrap();
+    picture.protocol(ImageProtocol::Blocks);
+    let painted = |frame: &Capture| {
+        let rail = ui.space_rail.rect();
+        (rail.screen_y as u32..(rail.screen_y + f64::from(rail.height)) as u32)
+            .flat_map(|y| {
+                (rail.screen_x as u32..(rail.screen_x + f64::from(rail.width)) as u32)
+                    .map(move |x| (x, y))
+            })
+            .filter(|(x, y)| {
+                frame.cell(*x, *y).is_some_and(|cell| {
+                    [cell.fg, cell.bg]
+                        .iter()
+                        .any(|color| (color.r, color.g, color.b) == (40, 120, 200))
+                })
+            })
+            .count()
+    };
+    assert!(
+        painted(&app.render()) > 0,
+        "actual image pixels are painted in the rail, not just cached"
+    );
+    ui.open_dialog(&app, Dialog::Help);
+    ui.modal.visible(false);
+    ui.backdrop.visible(false);
+    assert_eq!(painted(&app.render()), 0, "rail Kitty placements are suppressed behind dialogs");
+    ui.modal.visible(true);
+    ui.backdrop.visible(true);
+    ui.close_dialog(&app);
+    assert!(painted(&app.render()) > 0);
+    let rect = slot.rect();
+    app.click(rect.screen_x as u16, rect.screen_y as u16);
+    app.render();
+    assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!space:example.org".into()));
+    let (_, slot, _) = ui
+        .visible_space_rail_avatars()
+        .into_iter()
+        .find(|(source, _, _)| source == uri)
+        .unwrap();
+    slot.parent().unwrap().focus();
+    app.press("enter");
+    assert!(ui.rooms.is_focused());
+    assert_eq!(ui.composer.text(), "Conversation draft");
+    assert!(avatar_requests(&mut rx).is_empty());
+}
+
+#[test]
+fn hidden_or_unpinned_rail_releases_placements_and_reuses_source_cache_when_restored() {
+    let (app, ui, mut rx) = setup(120);
+    kitty(&app);
+    let uri = "mxc://example.org/rail-release-image";
+    sidebar_space(&app, &ui, Some(uri));
+    ui.choose_navigation_scope(&app, sidebar::Scope::Home);
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert_eq!(avatar_requests(&mut rx), [uri]);
+    ui.receive(&app, BackendEvent::AvatarLoaded { uri: uri.into(), result: Ok(avatar_png()) });
+    let (_, slot, _) = ui
+        .visible_space_rail_avatars()
+        .into_iter()
+        .find(|(source, _, _)| source == uri)
+        .unwrap();
+    let before = ui
+        .avatars
+        .borrow()
+        .sidebar_slots
+        .iter()
+        .find(|binding| binding.slot.id() == slot.id())
+        .unwrap()
+        .picture
+        .as_ref()
+        .unwrap()
+        .downgrade();
+    drop(slot);
+    app.resize(80, 36);
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert!(ui.visible_space_rail_avatars().is_empty());
+    assert!(ui.avatars.borrow().sidebar_slots.is_empty());
+    assert!(before.upgrade().is_none(), "hidden rail releases its native placement");
+    app.resize(120, 36);
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert!(
+        ui.avatars
+            .borrow()
+            .sidebar_slots
+            .iter()
+            .any(|slot| slot.uri == uri && slot.picture.is_some())
+    );
+    let before = ui
+        .avatars
+        .borrow()
+        .sidebar_slots
+        .iter()
+        .find(|slot| slot.uri == uri)
+        .unwrap()
+        .picture
+        .as_ref()
+        .unwrap()
+        .downgrade();
+    ui.toggle_space_pin(&app, "!space:example.org");
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert!(!ui.pinned_space_ids().contains(&"!space:example.org".into()));
+    assert!(ui.avatars.borrow().sidebar_slots.is_empty());
+    assert!(before.upgrade().is_none(), "unpinning a non-current Space releases its placement");
+    ui.toggle_space_pin(&app, "!space:example.org");
+    app.render();
+    ui.sync_sidebar_avatars(&app);
+    assert!(
+        ui.avatars
+            .borrow()
+            .sidebar_slots
+            .iter()
+            .any(|slot| slot.uri == uri && slot.picture.is_some())
+    );
+    assert!(
+        avatar_requests(&mut rx).is_empty(),
+        "restoring the same source must not fetch it again"
     );
 }
