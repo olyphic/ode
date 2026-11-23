@@ -995,3 +995,24 @@ fn late_resolved_excerpt_cannot_resurrect_after_authoritative_redaction_while_cl
     assert!(!app.render().text().contains("Private fetched excerpt"));
     assert_eq!(ui.composer.text(), "Keep current draft");
 }
+
+#[test]
+fn redacted_compact_inspector_can_reopen_as_a_fresh_wide_context_panel() {
+    let (app, ui, _rx) = setup(true);
+    app.resize(76, 32);
+    app.press("ctrl+k");
+    app.press("i");
+    let hidden = non_action_nodes(&ui.modal_body);
+    ui.close_dialog(&app);
+    assert_released(&hidden);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+    app.resize(120, 36);
+    app.press("ctrl+\\");
+    app.render();
+    assert!(ui.details.is_shown());
+    assert!(ui.model.borrow().dialog.is_none());
+    assert!(inspection_area_text(&app, &ui.details_body).contains("[Redacted]"));
+    assert!(ui.modal_body.children().is_empty());
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}

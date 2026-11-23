@@ -614,6 +614,13 @@ impl ClientUi {
             self.sync_inline_image_opacity();
             self.render_message_inspector(app);
             self.details_body.scroll_to(position.0, position.1).focusable(true).focus();
+        } else if app.size().0 >= 100 && narrow {
+            // Closing/replacing a compact dialog can leave only its identity.
+            // Reopening the panel must render into the current wide surface.
+            self.message_details.borrow_mut().narrow = false;
+            if self.model.borrow().details_open {
+                self.render_message_inspector(app);
+            }
         }
     }
 
