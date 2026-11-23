@@ -331,7 +331,7 @@ impl ClientUi {
         self.space_rail.clear();
         for (choice, name) in choices {
             let label = match &choice {
-                sidebar::Scope::Home => "⌂".into(),
+                sidebar::Scope::Home => "HM".into(),
                 sidebar::Scope::Direct => "DM".into(),
                 sidebar::Scope::Space(_) => {
                     name.chars()

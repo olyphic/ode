@@ -3895,6 +3895,9 @@ impl ClientUi {
             .width(sidebar_width)
             .visible(m.sidebar_open && (width >= 72 || m.compact_sidebar_focus));
         self.space_rail.visible(self.sidebar.is_visible() && width >= 100);
+        let chrome_inset = if self.space_rail.is_visible() { 7 } else { 2 };
+        self.header_leading.padding_edge(Edge::Left, chrome_inset);
+        self.footer.padding_edge(Edge::Left, chrome_inset);
         let header_leading = if self.sidebar.is_visible() {
             sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }
         } else {

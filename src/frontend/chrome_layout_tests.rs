@@ -47,7 +47,8 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     let leading = sidebar.width + ui.space_rail.rect().width;
     assert_eq!(ui.space_rail.rect().width, 5.0);
     assert_eq!(ui.header_leading.rect().width, leading);
-    assert_eq!(ui.connection_dot.rect().screen_x, 2.0);
+    assert_eq!(ui.connection_dot.rect().screen_x, sidebar.screen_x + 2.0);
+    assert_eq!(ui.brand.rect().screen_x, sidebar.screen_x + 2.0);
     assert_eq!(ui.connection_label.rect().screen_y, 39.0);
     assert_eq!(ui.footer_hint.rect().screen_y, 39.0);
     assert!(ui.footer_hint.is_shown());
