@@ -466,7 +466,10 @@ mod tests {
         assert!(live_path.exists());
         let payload_path = input.path().to_owned();
         drop(input);
-        assert!(!payload_path.exists(), "dropping the owned input must immediately unlink plaintext");
+        assert!(
+            !payload_path.exists(),
+            "dropping the owned input must immediately unlink plaintext"
+        );
         drop(live);
         // Workspace::drop may defer directory cleanup when its nonblocking lock
         // is unavailable; payload ownership above must not depend on that lock.

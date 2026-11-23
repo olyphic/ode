@@ -139,7 +139,9 @@ fn style_diagnostics(terminal: &Terminal, label: &str) -> Option<Vec<(bool, bool
     terminal.locate_last(label).map(|(column, row)| {
         (0..label.len() as u16)
             .map(|offset| {
-                terminal.screen().cell(row, column + offset)
+                terminal
+                    .screen()
+                    .cell(row, column + offset)
                     .map(|cell| (cell.bold(), cell.italic(), cell.underline()))
                     .unwrap_or_default()
             })
@@ -223,7 +225,9 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
     if let Err(error) = style_result {
         let diagnostics = ["Bold ALPHA", "Italic BRAVO", "Underline"]
             .map(|label| (label, style_diagnostics(&terminal, label)));
-        return Err(error.context(format!("synthetic label cell (bold, italic, underline) flags: {diagnostics:?}")));
+        return Err(error.context(format!(
+            "synthetic label cell (bold, italic, underline) flags: {diagnostics:?}"
+        )));
     }
     terminal.wait_state("the terminal links the actual safe destination", |terminal| {
         terminal.osc8_matches(HREF)
