@@ -576,3 +576,85 @@ fn clipped_inspector_spoiler_links_are_scrubbed_across_wide_narrow_resize_and_hi
     assert!(!ui.message_details.borrow().shown);
     assert_eq!(ui.composer.text(), "Keep rich draft");
 }
+
+#[test]
+fn inspector_palette_disclosure_keeps_its_target_state_revision_and_parent_surface() {
+    for width in [120, 76] {
+        let message = rich(1);
+        let (app, ui, _rx) = setup(width, message.clone());
+        let mut other = rich(1);
+        other.id = Some("$other-rich".into());
+        install(&app, &ui, vec![message.clone(), other.clone()]);
+        ui.inspect_message(&app, target(&ui, &message));
+        app.render();
+        app.press("ctrl+p");
+        ui.modal_input.set_value("Inspect message");
+        ui.render_palette(&app);
+        assert!(
+            !ui.model.borrow().palette_actions.contains(&Action::Inspect),
+            "other message actions still require message focus"
+        );
+        ui.modal_input.set_value("Reveal spoilers");
+        ui.render_palette(&app);
+        let index = ui
+            .model
+            .borrow()
+            .palette_actions
+            .iter()
+            .position(|action| *action == Action::RevealSpoilers)
+            .unwrap();
+        // A changing selected card is not the inspector's action target.
+        ui.model.borrow_mut().selected_message = Some(1);
+        ui.modal_list.select(index);
+        ui.submit_dialog(&app);
+        app.render();
+        assert!(ui.spoilers_revealed(&message));
+        assert!(!ui.spoilers_revealed(&other));
+        assert!(ui.message_details.borrow().shown);
+        assert!(if width < 100 {
+            ui.model.borrow().dialog == Some(Dialog::MessageDetails)
+        } else {
+            ui.details_focused(&app)
+        });
+        app.press("ctrl+p");
+        ui.modal_input.set_value("Hide spoilers");
+        ui.render_palette(&app);
+        let index = ui
+            .model
+            .borrow()
+            .palette_actions
+            .iter()
+            .position(|action| *action == Action::HideSpoilers)
+            .unwrap();
+        ui.modal_list.select(index);
+        ui.submit_dialog(&app);
+        app.render();
+        assert!(!ui.spoilers_revealed(&message));
+        app.press("ctrl+p");
+        ui.modal_input.set_value("Reveal spoilers");
+        ui.render_palette(&app);
+        let index = ui
+            .model
+            .borrow()
+            .palette_actions
+            .iter()
+            .position(|action| *action == Action::RevealSpoilers)
+            .unwrap();
+        let mut edited = rich(2);
+        Arc::make_mut(edited.rich_body.as_mut().unwrap()).runs[2].href =
+            Some("https://example.org/href-only-edit".into());
+        install(&app, &ui, vec![edited.clone(), other.clone()]);
+        ui.modal_list.select(index);
+        ui.submit_dialog(&app);
+        app.render();
+        assert!(
+            !ui.spoilers_revealed(&edited),
+            "retained inspector palette may not reveal an edited revision"
+        );
+        assert!(!ui.spoilers_revealed(&other));
+        assert!(ui.message_details.borrow().shown);
+        app.press("escape");
+        assert!(!ui.message_details.borrow().shown);
+        assert_eq!(ui.composer.text(), "Keep rich draft");
+    }
+}

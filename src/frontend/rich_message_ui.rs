@@ -7,6 +7,9 @@ pub(super) struct State {
     pub(super) grants: HashMap<message_interaction::Target, [u8; 32]>,
     pub(super) menu_revision: Option<[u8; 32]>,
     pub(super) palette_revision: Option<[u8; 32]>,
+    pub(super) palette_target: Option<message_interaction::Target>,
+    pub(super) palette_revealed: bool,
+    pub(super) palette_inspector: bool,
     pub(super) restoring: bool,
     navigation_epoch: u64,
 }

@@ -4256,11 +4256,23 @@ impl ClientUi {
     fn open_dialog(&self, app: &App, dialog: Dialog) {
         if dialog == Dialog::Palette && self.model.borrow().dialog != Some(Dialog::Palette) {
             self.capture_palette_help_origin(app);
-            let target = self.help.borrow().palette_origin.message.clone();
-            self.rich_messages.borrow_mut().palette_revision = target
+            let inspector = self.inspector_visible() &&
+                (self.details_focused(app) ||
+                    self.model.borrow().dialog == Some(Dialog::MessageDetails));
+            let target = self.help.borrow().palette_origin.message.clone().or_else(|| {
+                inspector.then(|| self.message_details.borrow().target.clone()).flatten()
+            });
+            let message = target
                 .as_ref()
                 .and_then(|target| self.resolve_message_target(target))
-                .and_then(|(_, message)| message.rich_body.map(|rich| rich.revision));
+                .map(|(_, message)| message);
+            let revealed = message.as_ref().is_some_and(|message| self.spoilers_revealed(message));
+            let mut disclosure = self.rich_messages.borrow_mut();
+            disclosure.palette_target = target;
+            disclosure.palette_revision =
+                message.and_then(|message| message.rich_body.map(|rich| rich.revision));
+            disclosure.palette_revealed = revealed;
+            disclosure.palette_inspector = inspector;
         }
         self.cancel_read_observation(app);
         if dialog != Dialog::Upload {
@@ -4708,6 +4720,13 @@ impl ClientUi {
             .as_ref()
             .and_then(|target| self.resolve_message_target(target))
             .map(|(_, message)| message);
+        let disclosure_message = self
+            .rich_messages
+            .borrow()
+            .palette_target
+            .as_ref()
+            .and_then(|target| self.resolve_message_target(target))
+            .map(|(_, message)| message);
         let m = self.model.borrow();
         let previous = (m.palette_query == query)
             .then(|| m.palette_actions.get(self.modal_list.selected()).cloned())
@@ -4718,9 +4737,11 @@ impl ClientUi {
                 rooms: &m.snapshot.rooms,
                 view: m.view.as_ref(),
                 selected: selected_message.as_ref(),
-                selected_revealed: selected_message
+                selected_revealed: disclosure_message
                     .as_ref()
+                    .or(selected_message.as_ref())
                     .is_some_and(|message| self.spoilers_revealed(message)),
+                disclosure: disclosure_message.as_ref(),
                 can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
                 can_load_older: m.snapshot.can_load_more,
                 session_expired: m.connection_status == ConnectionStatus::SessionExpired,
@@ -4797,24 +4818,27 @@ impl ClientUi {
                 }
             },
             Action::RevealSpoilers | Action::HideSpoilers => {
-                let target = self
-                    .help
-                    .borrow()
-                    .palette_origin
-                    .message
-                    .clone()
-                    .or_else(|| self.invoking_message_target(app));
-                if let Some(target) = target {
-                    if let Some((_, message)) = self.resolve_message_target(&target) {
-                        if let Some(rich) = &message.rich_body {
-                            let expected = self.rich_messages.borrow().palette_revision;
-                            if expected == Some(rich.revision) &&
-                                (self.spoilers_revealed(&message) ==
-                                    matches!(action, Action::HideSpoilers))
-                            {
-                                self.toggle_spoilers(app, &target, rich.revision);
-                            }
-                        }
+                let (target, expected, was_revealed, inspector) = {
+                    let state = self.rich_messages.borrow();
+                    (
+                        state.palette_target.clone(),
+                        state.palette_revision,
+                        state.palette_revealed,
+                        state.palette_inspector,
+                    )
+                };
+                if let Some(target) = target &&
+                    let Some((_, message)) = self.resolve_message_target(&target)
+                {
+                    if let Some(rich) = &message.rich_body &&
+                        expected == Some(rich.revision) &&
+                        self.spoilers_revealed(&message) == was_revealed &&
+                        was_revealed == matches!(action, Action::HideSpoilers)
+                    {
+                        self.toggle_spoilers(app, &target, rich.revision);
+                    }
+                    if inspector {
+                        self.inspect_message(app, target);
                     }
                 }
             },

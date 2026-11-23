@@ -119,6 +119,8 @@ pub struct Context<'a> {
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
     pub selected_revealed: bool,
+    /// Active inspector target, available only to the disclosure commands.
+    pub disclosure: Option<&'a MessageItem>,
     pub can_load_newer: bool,
     pub can_load_older: bool,
     pub session_expired: bool,
@@ -695,7 +697,7 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                     })
                 },
                 Action::RevealSpoilers | Action::HideSpoilers => {
-                    context.selected.is_some_and(|message| {
+                    context.disclosure.or(context.selected).is_some_and(|message| {
                         message.rich_body.as_ref().is_some_and(|rich| rich.has_spoilers())
                     }) && (matches!(action, Action::HideSpoilers) == context.selected_revealed)
                 },
