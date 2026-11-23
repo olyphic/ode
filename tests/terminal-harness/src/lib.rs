@@ -29,6 +29,8 @@ pub enum ImageProtocol {
 
 #[derive(Default)]
 pub struct SpawnOptions {
+    /// Explicitly emulate a terminal with native OSC 8 hyperlink support.
+    pub hyperlinks: bool,
     /// Exercise platform config discovery instead of passing the fixture's explicit -C.
     pub discover_config: bool,
     pub image_protocol: ImageProtocol,
@@ -331,6 +333,9 @@ impl Terminal {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        if options.hyperlinks {
+            command.env("FORCE_HYPERLINK", "1");
+        }
         command.env("LANG", "C.UTF-8");
         #[cfg(target_os = "linux")]
         let virtual_audio = options

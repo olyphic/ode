@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ode_terminal_harness::matrix::{MatrixFixture, MatrixOptions, Room};
-use ode_terminal_harness::{Fixture, Terminal};
+use ode_terminal_harness::{Fixture, SpawnOptions, Terminal};
 use serde_json::{Value, json};
 
 #[path = "support/account_flow.rs"]
@@ -53,7 +53,11 @@ fn server(events: Vec<Value>) -> Result<MatrixFixture> {
 }
 
 fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, marker: &str) -> Result<Terminal> {
-    let mut terminal = Terminal::spawn(fixture, name, &["--login"], 140, 60)?;
+    let mut terminal =
+        Terminal::spawn_with_options(fixture, name, &["--login"], 140, 60, SpawnOptions {
+            hyperlinks: true,
+            ..Default::default()
+        })?;
     terminal.set_session_timeout(Duration::from_secs(180));
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, server, &credentials)?;
