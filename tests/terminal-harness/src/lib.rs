@@ -435,16 +435,55 @@ impl Terminal {
 
     /// Inspect only the expected synthetic clipboard value, never expose a raw capture.
     pub fn clipboard_matches(&self, expected: &str) -> bool {
+        self.clipboard_matches_since(expected, 0)
+    }
+
+    /// A checkpoint in the bounded, append-only capture, without exposing its content.
+    pub fn output_checkpoint(&self) -> usize {
+        self.transcript.len()
+    }
+
+    /// Require a new complete clipboard command after an observed UI transition.
+    pub fn clipboard_matches_since(&self, expected: &str, checkpoint: usize) -> bool {
+        let output = self.transcript.get(checkpoint..).unwrap_or_default();
         let value = base64::engine::general_purpose::STANDARD.encode(expected);
         [
             format!("\x1b]52;c;{value}\x07"),
             format!("\x1b]52;c;{value}\x1b\\"),
         ]
         .iter()
-        .any(|command| {
-            self.transcript
-                .windows(command.len())
-                .any(|part| part == command.as_bytes())
+        .any(|command| output.windows(command.len()).any(|part| part == command.as_bytes()))
+    }
+
+    /// Inspect an exact synthetic native hyperlink destination, never raw output.
+    pub fn osc8_matches(&self, expected: &str) -> bool {
+        self.osc8_matches_since(expected, 0)
+    }
+
+    /// This proves a new emission, not the current hyperlink state of previously painted cells.
+    pub fn osc8_matches_since(&self, expected: &str, checkpoint: usize) -> bool {
+        Self::osc8_in_output(self.transcript.get(checkpoint..).unwrap_or_default(), expected)
+    }
+
+    fn osc8_in_output(output: &[u8], expected: &str) -> bool {
+        if expected.is_empty() {
+            return false;
+        }
+        output.windows(4).enumerate().any(|(index, prefix)| {
+            if prefix != b"\x1b]8;" {
+                return false;
+            }
+            let tail = &output[index + 4..];
+            let Some(separator) = tail.iter().position(|byte| matches!(byte, b';' | 7 | 27)) else {
+                return false;
+            };
+            if tail[separator] != b';' {
+                return false;
+            }
+            let destination = &tail[separator + 1..];
+            destination
+                .strip_prefix(expected.as_bytes())
+                .is_some_and(|suffix| suffix.starts_with(b"\x07") || suffix.starts_with(b"\x1b\\"))
         })
     }
 
@@ -788,6 +827,29 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_link_queries_require_an_exact_complete_osc8_destination() {
+        let expected = "https://example.invalid/actual";
+        for output in [
+            b"\x1b]8;;https://example.invalid/actual\x07label\x1b]8;;\x07".as_slice(),
+            b"\x1b]8;id=17;https://example.invalid/actual\x1b\\label\x1b]8;;\x1b\\",
+        ] {
+            assert!(Terminal::osc8_in_output(output, expected));
+            assert!(!Terminal::osc8_in_output(output, "https://example.invalid"));
+            assert!(!Terminal::osc8_in_output(output, "label"));
+            assert!(!Terminal::osc8_in_output(output, ""));
+            let after = output.iter().position(|byte| *byte == b'l').unwrap();
+            assert!(!Terminal::osc8_in_output(&output[after..], expected));
+        }
+        for incomplete in [
+            b"\x1b]8;;https://example.invalid/actual".as_slice(),
+            b"\x1b]8;;https://example.invalid/actual\x1b",
+            b"\x1b]8;id=17\x1b\\https://example.invalid/actual\x07",
+        ] {
+            assert!(!Terminal::osc8_in_output(incomplete, expected));
+        }
+    }
 
     #[test]
     fn split_and_ansi_interrupted_credentials_are_redacted_before_artifacts_or_errors() {
