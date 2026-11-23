@@ -4020,6 +4020,7 @@ impl ClientUi {
         self.reconcile_read_by_layout(app);
         self.reconcile_message_details_layout(app);
         self.refresh_details_focus(app);
+        self.clear_hidden_message_surfaces();
     }
 
     fn chrome_button(
@@ -4508,6 +4509,7 @@ impl ClientUi {
         {
             self.focus_message_target(app, &target);
         }
+        self.clear_hidden_message_surfaces();
         let ui = self.clone();
         app.defer(move |cx| {
             ui.maybe_prompt_recovery(cx);
