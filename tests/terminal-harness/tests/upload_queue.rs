@@ -102,12 +102,11 @@ fn focus_failure(terminal: &mut Terminal) -> Result<()> {
     terminal.send(b"\x0b")?; // Messages, preserving the unsent composer draft.
     for _ in 0..16 {
         terminal.pump(Duration::from_millis(100))?;
-        if terminal
-            .text()
-            .lines()
-            .last()
-            .is_some_and(|footer| footer.contains("r retry"))
-        {
+        // The selected failed message exposes these actions in its action strip;
+        // the compact footer now points to Help instead of listing shortcuts.
+        if terminal.text().lines().any(|line| {
+            line.contains("Retry send") && line.contains("Cancel send")
+        }) {
             return Ok(());
         }
         terminal.send(b"k")?;
