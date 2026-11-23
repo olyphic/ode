@@ -86,20 +86,55 @@ fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
 
 fn close_context(terminal: &mut Terminal) -> Result<()> {
     terminal.send(b"\x1b")?;
+    terminal.pump(Duration::from_millis(100))?; // Finish a standalone Escape before the next key.
     terminal.wait("the context surface closes before refocusing messages", |screen| {
         let text = screen.contents();
-        !text.contains("More details") && !text.contains("Find loaded messages")
+        !text.contains("More details") && !text.contains("Loaded messages only")
+    })
+}
+
+fn context_lines(screen: &vt100::Screen) -> Vec<String> {
+    let rows: Vec<Vec<char>> = screen.contents().lines().map(|line| line.chars().collect()).collect();
+    for (row, cells) in rows.iter().enumerate() {
+        let borders: Vec<usize> = cells.iter().enumerate()
+            .filter_map(|(column, ch)| (*ch == '│').then_some(column)).collect();
+        for pair in borders.windows(2) {
+            let header: String = cells[pair[0] + 1..pair[1]].iter().collect();
+            if !header.trim().starts_with("Context ") {
+                continue;
+            }
+            return rows[row..].iter()
+                .take_while(|cells| cells.get(pair[0]) == Some(&'│') && cells.get(pair[1]) == Some(&'│'))
+                .map(|cells| cells[pair[0] + 1..pair[1]].iter().collect::<String>().trim().to_owned())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn has_style(terminal: &Terminal, label: &str, attribute: fn(&vt100::Cell) -> bool) -> bool {
+    terminal.locate_last(label).is_some_and(|(column, row)| {
+        (0..label.len() as u16).all(|offset| {
+            terminal.screen().cell(row, column + offset).is_some_and(attribute)
+        })
     })
 }
 
 fn find(terminal: &mut Terminal, query: &str, matched: bool) -> Result<()> {
     terminal.send(b"\x06")?;
-    terminal.wait_text("Find loaded messages")?;
+    terminal.wait_text("Loaded messages only")?;
+    terminal.send(b"\x15")?; // Finder intentionally retains its previous query; replace it.
     terminal.paste(query)?;
     terminal.wait_for(WAIT, "loaded search respects current spoiler disclosure", |screen| {
-        let text = screen.contents();
+        let lines = context_lines(screen);
+        let text = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !lines.iter().any(|line| line == query) {
+            return false;
+        }
         if matched {
-            text.contains("Visible lead") && !text.contains("No loaded messages match.")
+            text.contains("Context preview") &&
+                text.contains(&format!("Visible lead {SECRET}")) &&
+                !text.contains("No loaded messages match.")
         } else {
             text.contains("No loaded messages match.")
         }
@@ -128,6 +163,11 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
     for marker in [literal, "Bold ALPHA", "Italic BRAVO", "let x = 1;", "List item", "Quote Unicode café 雪"] {
         terminal.wait_text(marker)?;
     }
+    terminal.wait_state("received HTML paints native bold, italic and underline cell attributes", |terminal| {
+        has_style(terminal, "Bold ALPHA", vt100::Cell::bold) &&
+            has_style(terminal, "Italic BRAVO", vt100::Cell::italic) &&
+            has_style(terminal, "Underline", vt100::Cell::underline)
+    })?;
     terminal.wait_state("the terminal links the actual safe destination", |terminal| terminal.osc8_matches(HREF))?;
     terminal.require(
         !terminal.osc8_matches("https://label.example.invalid/decoy") &&

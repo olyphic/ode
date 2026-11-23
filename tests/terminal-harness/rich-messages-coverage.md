@@ -13,8 +13,8 @@ compilation and native execution. No links are opened and no Matrix messages are
 The OSC8 helper inspects exact synthetic destinations without exposing the raw transcript. Absence
 since a checkpoint proves no **new emission**; current terminal-cell link removal requires frontend
 widget evidence. OSC52 checks also start at a fresh checkpoint, avoiding stale Copy success.
-Native text markers establish readable terminal output; precise style flags and escape construction
-need renderer/widget tests. Inspector explanations that wrap must use bounded surface normalization
+Native located-cell checks establish bold, italic and underline attributes. The pinned vt100 Cell
+API has no strike attribute, so strike needs renderer/widget evidence. Inspector explanations that wrap must use bounded surface normalization
 if added; never assume a long explanation is contiguous screen text.
 
 Supplementary required unit/widget evidence: notification concealment (native fixtures do not
