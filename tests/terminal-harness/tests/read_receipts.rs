@@ -482,7 +482,7 @@ fn avatar_ids(terminal: &Terminal) -> BTreeSet<u32> {
 
 fn real_rgba_avatar(terminal: &Terminal) -> bool {
     terminal.kitty().is_some_and(|kitty| {
-        kitty.placements().values().any(|placement| {
+        kitty.placements().values().filter(|placement| placement.column >= 6).any(|placement| {
             kitty.images().get(&placement.image_id).is_some_and(|image| {
                 image.dimensions() == (64, 64) &&
                     image.format == 100 &&
@@ -542,9 +542,9 @@ fn receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_c
         ),
     )?;
     terminal.require(
-        terminal.kitty().unwrap().placements().is_empty(),
+        terminal.kitty().unwrap().placements().values().all(|placement| placement.column < 6),
         &format!(
-            "count-only large groups must not place graphics; placements={:?}; images={:?}",
+            "count-only large groups must not place receipt graphics outside the local navigation rail; placements={:?}; images={:?}",
             terminal.kitty().unwrap().placements(),
             terminal
                 .kitty()
@@ -675,7 +675,7 @@ fn receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba() -> Re
         "known 8x16 cells show a real circular two-color 16x16 RGBA avatar fit copy",
         |terminal| {
             terminal.kitty().is_some_and(|kitty| {
-                kitty.placements().values().any(|placement| {
+                kitty.placements().values().filter(|placement| placement.column >= 6).any(|placement| {
                     kitty.images().get(&placement.image_id).is_some_and(|image| {
                         image.dimensions() == (16, 16) &&
                             image.format == 32 &&
