@@ -114,6 +114,23 @@ fn server() -> Result<MatrixFixture> {
             .insert(id.into(), room(id, name, body, true, avatar, &children));
     }
     options.rooms.insert(
+        "!fixture-root:example.invalid".into(),
+        room(
+            "!fixture-root:example.invalid",
+            "Fixture root",
+            "Fixture navigation root",
+            true,
+            None,
+            &[
+                "!atlas:example.invalid".into(),
+                "!broken:example.invalid".into(),
+                "!cedar:example.invalid".into(),
+                "!gallery:example.invalid".into(),
+                "!zenith:example.invalid".into(),
+            ],
+        ),
+    );
+    options.rooms.insert(
         "!atlas-child:example.invalid".into(),
         room(
             "!atlas-child:example.invalid",
@@ -149,32 +166,49 @@ fn row_text(screen: &Screen, row: u16, left: u16, right: u16) -> String {
         .collect()
 }
 
-fn sidebar_right(screen: &Screen) -> Option<u16> {
+fn sidebar_bounds(screen: &Screen) -> Option<(u16, u16)> {
     let (rows, columns) = screen.size();
-    if rows.get() < 3 ||
-        !screen.contents().contains("+ Join a room") ||
-        screen.cell(1, 0)?.contents() != "╭"
-    {
+    if rows.get() < 3 || !screen.contents().contains("+ Join a room") {
         return None;
     }
-    (1..columns.get())
-        .find(|column| screen.cell(1, *column).is_some_and(|cell| cell.contents() == "╮"))
+    let left = (0..columns.get())
+        .find(|column| screen.cell(1, *column).is_some_and(|cell| cell.contents() == "╭"))?;
+    let right = (left + 1..columns.get())
+        .find(|column| screen.cell(1, *column).is_some_and(|cell| cell.contents() == "╮"))?;
+    Some((left, right))
+}
+fn sidebar_right(screen: &Screen) -> Option<u16> {
+    sidebar_bounds(screen).map(|(_, right)| right)
+}
+fn select_fixture_scope(terminal: &mut Terminal) -> Result<()> {
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Switch space")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Switch Space…")?;
+    terminal.paste("Fixture root")?;
+    terminal.send(b"\r")?;
+    terminal.wait_for(WAIT, "fixture Space contains nested Atlas, Cedar and Gallery", |screen| {
+        sidebar_name(screen, "Atlas").is_some() &&
+            sidebar_name(screen, "Cedar").is_some() &&
+            sidebar_name(screen, "Gallery").is_some()
+    })
 }
 
 fn sidebar_text(screen: &Screen) -> String {
-    let Some(right) = sidebar_right(screen) else {
+    let Some((left, right)) = sidebar_bounds(screen) else {
         return String::new();
     };
     (1..screen.size().0.get() - 1)
-        .map(|row| row_text(screen, row, 1, right))
+        .map(|row| row_text(screen, row, left + 1, right))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 fn sidebar_name(screen: &Screen, name: &str) -> Option<(u16, u16)> {
-    let right = sidebar_right(screen)?;
+    let (left, right) = sidebar_bounds(screen)?;
     for row in 1..screen.size().0.get() - 1 {
-        for column in 1..right {
+        for column in left + 1..right {
             if row_text(screen, row, column, right).trim_end() == name {
                 return Some((column, row));
             }
@@ -207,8 +241,9 @@ fn click_disclosure(terminal: &mut Terminal, name: &str) -> Result<()> {
 
 fn fallback_labels(screen: &Screen) -> bool {
     [("Broken", "B"), ("Cedar", "C")].into_iter().all(|(name, initial)| {
-        sidebar_name(screen, name)
-            .is_some_and(|(column, row)| row_text(screen, row, 1, column).contains(initial))
+        sidebar_name(screen, name).is_some_and(|(column, row)| {
+            row_text(screen, row, sidebar_bounds(screen).unwrap().0 + 1, column).contains(initial)
+        })
     })
 }
 
@@ -226,13 +261,43 @@ fn avatar(terminal: &Terminal, image_id: u32) -> bool {
 }
 
 fn side_placements(terminal: &Terminal) -> Vec<&Placement> {
-    let right = sidebar_right(terminal.screen()).unwrap_or(0);
+    let (left, right) = sidebar_bounds(terminal.screen()).unwrap_or((0, 0));
     terminal
         .kitty()
         .into_iter()
         .flat_map(|kitty| kitty.placements().values())
-        .filter(|placement| placement.column < right)
+        .filter(|placement| placement.column > left && placement.column < right)
         .collect()
+}
+
+fn rail_placements(terminal: &Terminal) -> Vec<&Placement> {
+    let left = sidebar_bounds(terminal.screen()).map(|(left, _)| left).unwrap_or(0);
+    terminal
+        .kitty()
+        .into_iter()
+        .flat_map(|kitty| kitty.placements().values())
+        .filter(|placement| placement.column < left)
+        .collect()
+}
+fn rail_avatar(terminal: &Terminal) -> bool {
+    rail_placements(terminal).iter().any(|placement| {
+        placement.geometry.columns == 2 &&
+            placement.geometry.rows == 1 &&
+            avatar(terminal, placement.image_id)
+    })
+}
+fn rail_initials(screen: &Screen) -> bool {
+    let Some((left, _)) = sidebar_bounds(screen) else {
+        return false;
+    };
+    if left == 0 {
+        return false;
+    }
+    let text = (1..screen.size().0.get() - 1)
+        .map(|row| row_text(screen, row, 0, left))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ["A", "B", "C"].iter().all(|initial| text.contains(initial))
 }
 
 fn avatar_on_row(terminal: &Terminal, name: &str) -> bool {
@@ -249,7 +314,7 @@ fn avatar_on_row(terminal: &Terminal, name: &str) -> bool {
 
 fn clipped(terminal: &Terminal, previous_right: u16) -> bool {
     let screen = terminal.screen();
-    let Some(right) = sidebar_right(screen) else {
+    let Some((left, right)) = sidebar_bounds(screen) else {
         return terminal.kitty().is_none_or(|kitty| {
             kitty
                 .placements()
@@ -263,13 +328,19 @@ fn clipped(terminal: &Terminal, previous_right: u16) -> bool {
     let Some((_, bottom)) = terminal.locate_last("+ Join a room") else {
         return false;
     };
-    side_placements(terminal).iter().all(|placement| {
-        placement.column >= 1 &&
-            u32::from(placement.column) + placement.geometry.columns <= u32::from(right) &&
-            placement.row >= top + 2 &&
-            u32::from(placement.row) + placement.geometry.rows <=
-                u32::from(bottom.saturating_sub(1))
-    })
+    let rail_clipped = rail_placements(terminal).iter().all(|placement| {
+        u32::from(placement.column) + placement.geometry.columns <= u32::from(left) &&
+            placement.row >= 1 &&
+            u32::from(placement.row) + placement.geometry.rows < u32::from(screen.size().0.get())
+    });
+    rail_clipped &&
+        side_placements(terminal).iter().all(|placement| {
+            placement.column > left &&
+                u32::from(placement.column) + placement.geometry.columns <= u32::from(right) &&
+                placement.row >= top + 2 &&
+                u32::from(placement.row) + placement.geometry.rows <=
+                    u32::from(bottom.saturating_sub(1))
+        })
 }
 
 fn read_avatar(terminal: &Terminal) -> bool {
@@ -361,7 +432,8 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
     let credentials = Credentials::new(ALICE, "alice");
     let mut terminal = launch(&fixture, true, false)?;
     receipt_flow::sign_in(&mut terminal, &server, &credentials)?;
-    terminal.wait_for(WAIT, "joined Spaces and children appear", |screen| {
+    select_fixture_scope(&mut terminal)?;
+    terminal.wait_for(WAIT, "joined scoped Spaces and children appear", |screen| {
         sidebar_name(screen, "Atlas chat").is_some() && sidebar_name(screen, "Cedar").is_some()
     })?;
     let right = sidebar_right(terminal.screen()).context("Missing sidebar")?;
@@ -373,6 +445,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
         "a circular Space avatar aligns with its name/disclosure and shared read marker",
         |terminal| {
             avatar_on_row(terminal, "Atlas") &&
+                rail_avatar(terminal) &&
                 read_avatar(terminal) &&
                 clipped(terminal, right) &&
                 fallback_labels(terminal.screen())
@@ -408,7 +481,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
         sidebar_name(screen, "Cedar").is_some() && !sidebar_text(screen).contains("Atlas")
     })?;
     terminal.wait_state("filter removes hidden Space graphics", |terminal| {
-        side_placements(terminal).is_empty()
+        side_placements(terminal).is_empty() && rail_avatar(terminal)
     })?;
     terminal.send(b"\x1b")?;
     terminal.wait_for(WAIT, "Escape restores filtered Space rows", |screen| {
@@ -433,17 +506,27 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
                 clipped(terminal, right)
         },
     )?;
-    click_sidebar(&mut terminal, "Spaces")?;
-    terminal.wait_state("collapsed Spaces remove all sidebar graphics", |terminal| {
-        sidebar_name(terminal.screen(), "Atlas").is_none() && side_placements(terminal).is_empty()
-    })?;
-    click_sidebar(&mut terminal, "Spaces")?;
-    terminal.wait_state("reopening Spaces restores both cached avatars", |terminal| {
-        avatar_on_row(terminal, "Atlas") &&
-            avatar_on_row(terminal, "Zenith") &&
-            side_placements(terminal).len() >= 2 &&
-            clipped(terminal, right)
-    })?;
+    terminal.send(b"\x02")?;
+    terminal.wait_state(
+        "hiding the sidebar removes both scoped and rail graphics",
+        |terminal| {
+            sidebar_right(terminal.screen()).is_none() &&
+                terminal.kitty().is_some_and(|kitty| {
+                    kitty.placements().values().all(|placement| placement.column >= right)
+                })
+        },
+    )?;
+    terminal.send(b"\x02")?;
+    terminal.wait_state(
+        "showing sidebar restores separate cached rail and nested placements",
+        |terminal| {
+            avatar_on_row(terminal, "Atlas") &&
+                avatar_on_row(terminal, "Zenith") &&
+                rail_avatar(terminal) &&
+                side_placements(terminal).len() >= 2 &&
+                clipped(terminal, right)
+        },
+    )?;
     let deletion = terminal.kitty().unwrap().stats().deletions;
     terminal.send(b"\x10")?;
     terminal.wait_text("Command palette")?;
@@ -459,6 +542,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
     terminal.wait_state("closing modal restores cached Space and reader avatars", |terminal| {
         !terminal.text().contains("Command palette") &&
             avatar_on_row(terminal, "Atlas") &&
+            rail_avatar(terminal) &&
             read_avatar(terminal)
     })?;
     wait_draft(&mut terminal, DRAFT)?;
@@ -481,9 +565,18 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
     receipt_flow::restore(&mut terminal, &server, &credentials)?;
     terminal.wait_state_for(
         WAIT,
+        "session-default Home rail and restored reader share the offline cached source",
+        |terminal| rail_avatar(terminal) && read_avatar(terminal),
+    )?;
+    select_fixture_scope(&mut terminal)?;
+    terminal.wait_state_for(
+        WAIT,
         "saved public receipts and sidebar share a persisted avatar while HTTP is unavailable",
         |terminal| {
-            avatar_on_row(terminal, "Atlas") && read_avatar(terminal) && clipped(terminal, right)
+            avatar_on_row(terminal, "Atlas") &&
+                rail_avatar(terminal) &&
+                read_avatar(terminal) &&
+                clipped(terminal, right)
         },
     )?;
     terminal.pump(Duration::from_millis(500))?;
@@ -508,8 +601,11 @@ fn text_space_rows_keep_initials_and_drafts_without_loading_avatar_media() -> Re
     let credentials = Credentials::new(ALICE, "alice");
     let mut terminal = launch(&fixture, false, false)?;
     receipt_flow::sign_in(&mut terminal, &server, &credentials)?;
+    select_fixture_scope(&mut terminal)?;
     terminal.wait_for(WAIT, "text Space initials and children remain visible", |screen| {
-        fallback_labels(screen) && sidebar_name(screen, "Atlas chat").is_some()
+        fallback_labels(screen) &&
+            rail_initials(screen) &&
+            sidebar_name(screen, "Atlas chat").is_some()
     })?;
     terminal.send(b"\x0a")?;
     terminal.paste(DRAFT)?;
