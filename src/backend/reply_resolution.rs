@@ -10,7 +10,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use super::super::model::*;
 use super::{ApplicationSettings, AsyncProgramStore, Client, Selection, reply_context};
-use crate::backend::publish::{Publisher, deliver};
+use crate::backend::publish::{PublishError, Publisher, deliver};
 use crate::prelude::{OwnedEventId, OwnedRoomId};
 
 const ACTIVE: usize = 2;
@@ -310,18 +310,12 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 for (key, request, old) in observed {
                     let mut evidence = store.subscribe();
                     evidence.borrow_and_update();
-                    let mut context = fresh_context(&client, &store, &settings, &key).await
+                    let context = fresh_context(&client, &store, &settings, &key).await
                         .unwrap_or_else(|| ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded));
-                    if context != old {
-                        let current = {
-                            let mut state = state.lock().expect("reference state");
-                            if evidence.has_changed().unwrap_or(true) {
-                                context = ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded);
-                            }
-                            if !state.current(&key) { false } else { state.remember(key.clone(), request, context.clone()); true }
-                        };
-                        if current && !deliver(&proxy, BackendEvent::ReplyResolved { view: key.view, source: key.source, request, context }).await { return; }
-                    }
+                    if context != old && matches!(deliver_reply(
+                        &proxy, &store, &state, &notify, &key, request, context,
+                        &mut evidence, false,
+                    ).await, ReplyDelivery::Closed) { return; }
                 }
             },
             completed = tasks.join_next(), if !tasks.is_empty() => {
@@ -336,26 +330,126 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 {
                     *context = fresh;
                 }
-                let waiters = {
-                    let mut state = state.lock().expect("reference state");
-                    if evidence.has_changed().unwrap_or(true) && let Completion::Reply(context) = &mut completion {
-                        *context = ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded);
+                match completion {
+                    Completion::Reply(context) => {
+                        // Retain accepted waiters until the nonblocking enqueue succeeds.
+                        // Same-view cancellation can therefore still finish blocked requests.
+                        loop {
+                            let request = state.lock().expect("reference state").waiters
+                                .get(&key).and_then(|requests| requests.first()).copied();
+                            let Some(request) = request else { break; };
+                            match deliver_reply(&proxy, &store, &state, &notify, &key, request,
+                                context.clone(), &mut evidence, true).await {
+                                ReplyDelivery::Published => {},
+                                ReplyDelivery::Closed => return,
+                                ReplyDelivery::Stale | ReplyDelivery::Obsolete => break,
+                            }
+                        }
+                    },
+                    Completion::Focus(result) => {
+                        let waiters = {
+                            let mut state = state.lock().expect("reference state");
+                            let waiters = state.waiters.remove(&key).unwrap_or_default();
+                            if state.current(&key) {
+                                if result.is_ok() { state.select(Some(key.view.clone())); }
+                                waiters
+                            } else { Vec::new() }
+                        };
+                        for request in waiters {
+                            if !deliver(&proxy, BackendEvent::EventFocused {
+                                view:key.view.clone(),event:key.target.clone(),request,result:result.clone()
+                            }).await { return; }
+                        }
+                    },
+                }
+            },
+        }
+    }
+}
+
+enum ReplyDelivery {
+    Published,
+    Stale,
+    Obsolete,
+    Closed,
+}
+
+/// Atomically validate known store evidence and try the existing bounded mailbox. Neither the
+/// application guard nor service guard survives an await. A blocked value is owned only here;
+/// a new store revision drops it and makes the ordinary resolver/refresh path run again.
+#[allow(clippy::too_many_arguments)]
+async fn deliver_reply(
+    proxy: &Publisher,
+    store: &AsyncProgramStore,
+    state: &Mutex<State>,
+    notify: &Notify,
+    key: &Key,
+    request: u64,
+    context: ReplyContext,
+    evidence: &mut tokio::sync::watch::Receiver<u64>,
+    initial: bool,
+) -> ReplyDelivery {
+    loop {
+        let attempt = {
+            // Always acquire application ownership before the short service ownership; no
+            // service path holds its mutex while acquiring/awaiting the application store.
+            let _locked = store.lock().await;
+            let mut state = state.lock().expect("reference state");
+            if !state.current(key) ||
+                (initial &&
+                    state
+                        .waiters
+                        .get(key)
+                        .is_none_or(|requests| !requests.contains(&request)))
+            {
+                return ReplyDelivery::Obsolete;
+            }
+            if evidence.has_changed().unwrap_or(true) {
+                // Erase old public/concealed excerpts before releasing the blocked value.
+                state.summaries.retain(|(cached, _, _)| cached != key);
+                if initial {
+                    if !state.queue.contains(key) {
+                        state.queue.push_back(key.clone());
                     }
-                    let waiters = state.waiters.remove(&key).unwrap_or_default();
-                    if state.current(&key) {
-                        if matches!(&completion, Completion::Focus(Ok(()))) { state.select(Some(key.view.clone())); }
-                        waiters
-                    } else { Vec::new() }
-                };
-                for request in waiters {
-                    let event = match &completion {
-                        Completion::Reply(context) => {
-                            state.lock().expect("reference state").remember(key.clone(), request, context.clone());
-                            BackendEvent::ReplyResolved { view: key.view.clone(), source: key.source.clone(), request, context: context.clone() }
-                        },
-                        Completion::Focus(result) => BackendEvent::EventFocused { view: key.view.clone(), event: key.target.clone(), request, result: result.clone() },
-                    };
-                    if !deliver(&proxy, event).await { return; }
+                } else {
+                    // Force the already-pending real store change to refresh this request,
+                    // even if its new terminal result is NotLoaded rather than Ready.
+                    state.remember(
+                        key.clone(),
+                        request,
+                        ReplyContext::unavailable(key.target.clone(), ReplyAvailability::Loading),
+                    );
+                }
+                return ReplyDelivery::Stale;
+            }
+            let attempt = proxy.send(BackendEvent::ReplyResolved {
+                view: key.view.clone(),
+                source: key.source.clone(),
+                request,
+                context: context.clone(),
+            });
+            if attempt.is_ok() {
+                state.remember(key.clone(), request, context.clone());
+                if initial && let Some(requests) = state.waiters.get_mut(key) {
+                    requests.retain(|pending| *pending != request);
+                    if requests.is_empty() {
+                        state.waiters.remove(key);
+                    }
+                }
+            }
+            attempt
+        };
+        match attempt {
+            Ok(()) => return ReplyDelivery::Published,
+            Err(PublishError::Closed) => return ReplyDelivery::Closed,
+            Err(PublishError::Full) => {
+                let mut wake = evidence.clone();
+                tokio::select! {
+                    // Do not mark the evidence seen: the next nonblocking attempt must
+                    // recognize the new write and discard this exact owned context.
+                    _ = wake.changed() => {},
+                    _ = notify.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
                 }
             },
         }
@@ -1178,5 +1272,152 @@ mod tests {
             state.remember(key, 7, current);
             assert!(!format!("{:?}", state.summaries).contains("SECRET"));
         }
+    }
+    struct ObservedSink {
+        events: tokio::sync::mpsc::Sender<BackendEvent>,
+        full: Arc<Notify>,
+    }
+    impl crate::backend::publish::EventSink for ObservedSink {
+        fn try_send(&self, event: BackendEvent) -> Result<(), PublishError> {
+            let result = self.events.try_send(event).map_err(|error| {
+                match error {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => PublishError::Full,
+                    tokio::sync::mpsc::error::TrySendError::Closed(_) => PublishError::Closed,
+                }
+            });
+            if result == Err(PublishError::Full) {
+                self.full.notify_one();
+            }
+            result
+        }
+        fn bell(&self) -> Result<(), PublishError> {
+            Ok(())
+        }
+    }
+
+    async fn blocked_rich_reply_fixture() -> (
+        super::super::tests::ReactionFixture,
+        Service,
+        tokio::sync::mpsc::Receiver<BackendEvent>,
+        Arc<Notify>,
+        ViewKey,
+    ) {
+        use serde_json::json;
+        let fixture = super::super::tests::reaction_fixture(false).await;
+        let view = ViewKey {
+            room: crate::tests::TEST_ROOM1_ID.to_string(),
+            thread: None,
+        };
+        {
+            let mut locked = fixture.store.lock().await;
+            let info = locked.application.get_room_info(crate::tests::TEST_ROOM1_ID.clone());
+            info.insert_message(
+                serde_json::from_value(insert_source(&fixture, "$blocked-rich-target")).unwrap(),
+                &fixture.settings,
+            );
+            info.insert_message(serde_json::from_value(json!({"type":"m.room.message","room_id":view.room,"event_id":"$blocked-rich-target","sender":fixture.settings.user_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"OLD_BLOCKED_PLAIN_SECRET","format":"org.matrix.custom.html","formatted_body":"Old public OLD_BLOCKED_HTML_SECRET <span data-mx-spoiler>HIDDEN_BLOCKED_SECRET</span>"}})).unwrap(), &fixture.settings);
+        }
+        let (events, receiver) = tokio::sync::mpsc::channel(1);
+        events.try_send(BackendEvent::Notice("occupies mailbox".into())).unwrap();
+        let full = Arc::new(Notify::new());
+        let (context_view, _) = tokio::sync::watch::channel(None);
+        let service = Service::start(
+            fixture.client.clone(),
+            fixture.store.clone(),
+            fixture.settings.clone(),
+            Arc::new(tokio::sync::Mutex::new(Selection::default())),
+            context_view,
+            Publisher::new(ObservedSink { events, full: full.clone() }),
+        );
+        service.select(Some(view.clone()));
+        assert!(service.request(&Intent::ResolveReply {
+            view: view.clone(),
+            source: "$held-source".into(),
+            target: "$blocked-rich-target".into(),
+            request: 81
+        }));
+        tokio::time::timeout(Duration::from_secs(5), full.notified())
+            .await
+            .unwrap();
+        (fixture, service, receiver, full, view)
+    }
+
+    #[tokio::test]
+    async fn full_mailbox_drops_old_rich_reply_after_edit_or_redaction_then_publishes_current_context()
+     {
+        use serde_json::json;
+        for redact in [false, true] {
+            let (fixture, mut service, mut events, _, view) = blocked_rich_reply_fixture().await;
+            {
+                // A completed old HTML parse is waiting for the sole mailbox slot.
+                // The actual store write must win before we release that capacity.
+                let mut locked = fixture.store.lock().await;
+                let info = locked.application.get_room_info(crate::tests::TEST_ROOM1_ID.clone());
+                if redact {
+                    info.redact(serde_json::from_value(json!({"type":"m.room.redaction","event_id":"$redact-blocked","sender":fixture.settings.user_id,"origin_server_ts":3,"redacts":"$blocked-rich-target","content":{}})).unwrap());
+                } else {
+                    info.insert_message(serde_json::from_value(json!({"type":"m.room.message","room_id":view.room,"event_id":"$edit-blocked","sender":fixture.settings.user_id,"origin_server_ts":3,"content":{"msgtype":"m.text","body":"* Fresh safe body","m.new_content":{"msgtype":"m.text","body":"Fresh safe body","format":"org.matrix.custom.html","formatted_body":"<b>Fresh safe body</b>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$blocked-rich-target"}}})).unwrap(), &fixture.settings);
+                }
+            }
+            assert!(matches!(events.recv().await, Some(BackendEvent::Notice(_))));
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let BackendEvent::ReplyResolved { request: 81, context, .. } = event else {
+                panic!("expected owned reply completion")
+            };
+            assert!(!context.body.contains("SECRET"));
+            if redact {
+                assert_eq!(context.availability, ReplyAvailability::Redacted);
+            } else {
+                assert_eq!(context.availability, ReplyAvailability::Ready);
+                assert_eq!(context.body, "Fresh safe body");
+            }
+            assert!(!format!("{:?}", service.state.lock().unwrap().summaries).contains("SECRET"));
+            service.shutdown().await;
+            assert!(
+                events.try_recv().is_err(),
+                "no stale event or forwarding task may survive shutdown"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_rich_delivery_preserves_same_view_cancellation_and_closes_without_detached_work()
+     {
+        // Accepted waiters stay owned until enqueue, so history changes can still cancel them.
+        let (_fixture, mut service, mut events, _, view) = blocked_rich_reply_fixture().await;
+        service.select(Some(view));
+        assert!(matches!(events.recv().await, Some(BackendEvent::Notice(_))));
+        let cancelled = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(cancelled,BackendEvent::ReplyResolved {request:81,context,..} if context.availability==ReplyAvailability::NotLoaded && !context.body.contains("SECRET"))
+        );
+        service.shutdown().await;
+        assert!(events.try_recv().is_err());
+
+        // Closing a full consumer ends its retry; aborting while full also joins all ownership.
+        let (_fixture, mut service, mut events, _, _) = blocked_rich_reply_fixture().await;
+        events.close();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !service.task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        service.shutdown().await;
+        assert!(matches!(events.recv().await, Some(BackendEvent::Notice(_))));
+        assert!(events.recv().await.is_none());
+        let (_fixture, mut service, mut events, _, _) = blocked_rich_reply_fixture().await;
+        tokio::time::timeout(Duration::from_secs(5), service.shutdown())
+            .await
+            .unwrap();
+        assert!(matches!(events.recv().await, Some(BackendEvent::Notice(_))));
+        assert!(events.recv().await.is_none());
     }
 }
