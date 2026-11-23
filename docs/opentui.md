@@ -124,14 +124,23 @@ encryption identity.
 
 ## Navigation and editing
 
-Click a room in the sidebar to open it. The sidebar groups Favorites, direct
-messages, Spaces, rooms, and invitations. Click a group or Space heading's
-**+ / −** control to expand or collapse it; nested Spaces retain their hierarchy.
-On Kitty-capable terminals, Spaces show their room avatar beside the disclosure
-and name. Missing or failed avatars, and other terminals, use initials. Space
-and reader avatars share the same authenticated, per-profile media cache.
-Collapsing a heading keeps the current conversation and draft open. With the
-room list focused, use Left/Right or Enter to change a heading's expansion.
+The sidebar has a navigation scope. **Home** shows favorites, unread rooms,
+recent conversations and invitations; **Direct messages** shows your DMs. A
+selected **Space** shows only its explicitly linked rooms and nested Spaces.
+Nested headings retain their expand/collapse controls. On wide terminals a
+five-column rail contains Home, DMs, pinned Spaces and **…**. At narrow widths,
+use the scope-name selector above the room list instead. Both open the compact
+**Switch space…** picker, also available in Commands.
+
+The Space picker includes Home and DMs. Select a Space and use **Ctrl+Enter** or
+its clickable star to pin/unpin it. Up to five Spaces can be pinned; an active
+unpinned Space remains visible. Initially, up to three Spaces are pinned for
+convenience. Space pins, recent rooms and each scope's last room, sidebar search
+and scroll position are session-only in this prototype. Switching scope preserves
+per-room drafts and restores the previous conversation where available. A Space
+shared room stays in the current scope when it belongs there. Global room/unread
+jumps can switch scope to keep the opened conversation represented in the list.
+
 Use the star in
 the conversation header or the command palette to add or remove a favorite.
 Favorites use your Matrix account's room tags, so they also appear in other
@@ -308,7 +317,7 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+P` | Open the command palette |
-| `Ctrl+R` | Search rooms and browse Spaces |
+| `Ctrl+R` | Find rooms, prioritizing the current navigation scope |
 | `F1` | Open keyboard help from any field |
 | `?` | Open keyboard help outside text fields |
 | `Ctrl+Space` | Move between the room list and composer |
@@ -371,16 +380,20 @@ It is a compact quick input near the top of the terminal: single-line results,
 right-aligned shortcuts, and height that follows the result count. It leaves
 the conversation undimmed and has no dialog title row or Close footer. Escape
 or a click outside dismisses it. The room picker uses the same presentation,
-with a clickable Back arrow when browsing inside a Space.
+with a clickable Back arrow when browsing all rooms.
 Attachment appears while composing; message actions appear when a message has
 focus. Type to search all available commands, including appearance settings.
 Inspection and reference keys (`i`, `o`, `b`) also work while a message’s
 Reply/React/More control has focus; Enter and Space retain the control’s action.
 Individual rooms never appear among command results. **Go to room…**
-opens the same picker as **Ctrl+R**, which searches room names and Matrix IDs.
-Enter browses a Space’s known children or opens a room. Within a Space, Escape
-or Alt+Left restores the parent query and selection; Escape at the top closes
-the picker and restores the invoking focus without changing the draft.
+opens the same picker as **Ctrl+R**. Empty input prioritizes the selected
+scope; Home starts with recent, favorite and unread conversations. **Browse all
+rooms…** expands the list. Typing searches room names and Matrix IDs across all
+Spaces: in-scope matches appear first, followed by **Other Spaces**, labeled with
+their destination. Enter opens a room and adjusts the navigation scope where
+needed. Escape/Alt+Left leaves Browse all; Escape at the top closes the picker
+and restores invoking focus without changing drafts. **Switch space…** is a
+separate action; choosing a Space changes the sidebar and restores its last room.
 The palette, shortcut dispatch, and keyboard help share the same action
 definitions; the established shortcuts above remain unchanged.
 

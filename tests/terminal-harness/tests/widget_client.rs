@@ -109,17 +109,6 @@ fn clear_composer(terminal: &mut Terminal) -> Result<()> {
     })
 }
 
-fn space_disclosure(screen: &vt100::Screen, name: &str, expanded: bool) -> bool {
-    let marker = if expanded { '−' } else { '+' };
-    sidebar_text(screen).lines().any(|line| {
-        line.contains(name) &&
-            line.trim_start_matches(|character: char| {
-                character.is_whitespace() || character == '│'
-            })
-            .starts_with(marker)
-    })
-}
-
 #[derive(Clone)]
 struct EmojiChoice {
     emoji: String,
@@ -227,7 +216,7 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     wait_draft(&mut terminal, "Rust PTY unsent canary!")?;
 
     terminal.send(b"\x12")?; // Ctrl+R invokes the shared room-picker action.
-    terminal.wait_text("Rooms and Spaces")?;
+    terminal.wait_text("Rooms ·")?;
     terminal.paste("Maya Chen")?;
     terminal.send(b"\r")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
@@ -235,7 +224,7 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.wait_text("Command palette")?;
     terminal.paste("Go to room")?;
     terminal.send(b"\r")?;
-    terminal.wait_text("Rooms and Spaces")?;
+    terminal.wait_text("Rooms ·")?;
     terminal.paste("The studio")?;
     terminal.send(b"\r")?;
     wait_conversation(&mut terminal, "Nothing leaves your machine.")?;
@@ -328,70 +317,62 @@ fn login_validation_masks_pasted_password_and_saves_no_credentials() -> Result<(
 }
 
 #[test]
-#[ignore = "prebuilt ode; offline unread navigation, native Space rows, and room drafts"]
-fn demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts() -> Result<()> {
+#[ignore = "prebuilt ode; Space scopes, cross-scope unread/picker navigation, resize and room drafts"]
+fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Result<()> {
     let fixture = Fixture::new()?;
-    let mut terminal = demo(&fixture, "demo-unread-disclosure")?;
+    let mut terminal = demo(&fixture, "demo-space-scopes")?;
     terminal.send(b"\x1b[1;4B")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
     terminal.send(b"\x1b[1;4B")?;
     wait_conversation(&mut terminal, "Welcome in.")?;
     terminal.send(b"\x1b[1;4A")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
-    click_sidebar(&mut terminal, "Design & ideas")?;
+    terminal.require(
+        !sidebar_text(terminal.screen()).contains("Engineering"),
+        "DM scope leaked a Space room",
+    )?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Switch space")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Spaces")?;
+    terminal.paste("Workspace")?;
+    terminal.send(b"\r")?;
     wait_conversation(&mut terminal, "Welcome in.")?;
-    terminal.send(b"\x0a")?;
-    terminal.paste("Sidebar disclosure draft")?;
-    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
-    for collapsed in [true, false, true, false] {
-        click_sidebar(&mut terminal, "Workspace")?;
-        terminal.wait("the clicked Space changes its own disclosure state", |screen| {
-            space_disclosure(screen, "Workspace", !collapsed)
-        })?;
-        wait_conversation(&mut terminal, "Welcome in.")?;
-        wait_draft(&mut terminal, "Sidebar disclosure draft")?;
-        let sidebar = sidebar_text(terminal.screen());
-        terminal.require(
-            sidebar.contains("Design & ideas") != collapsed,
-            "Space disclosure failed to hide/show its child room",
-        )?;
-        terminal.require(
-            !sidebar.contains('▶'),
-            "pointer disclosure enabled an unexpected selection triangle",
-        )?;
-    }
-    terminal.send(b"\x00h")?;
-    terminal.wait("keyboard h collapses the selected Space", |screen| {
-        space_disclosure(screen, "Workspace", false)
-    })?;
-    terminal.send(b"l")?;
-    terminal.wait("keyboard l expands the selected Space", |screen| {
-        space_disclosure(screen, "Workspace", true)
-    })?;
-    terminal.send(b"/")?;
-    terminal.paste("Design")?;
-    terminal.wait("slash filters actual sidebar rooms", |screen| {
+    terminal.wait("selected Space shows its own room list", |screen| {
         let sidebar = sidebar_text(screen);
-        sidebar.contains("Design & ideas") && !sidebar.contains("Maya Chen")
+        sidebar.contains("Engineering") &&
+            sidebar.contains("Design & ideas") &&
+            !sidebar.contains("Maya Chen")
     })?;
-    terminal.send(b"\rj\r")?;
-    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
-    terminal.send(b"\x00/\x1b")?;
-    terminal.wait("Escape restores all sidebar rooms", |screen| {
-        sidebar_text(screen).contains("Maya Chen")
-    })?;
-    terminal.send(b"\x00")?;
-    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
-    click_sidebar(&mut terminal, "Maya Chen")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("Scoped sidebar draft")?;
+    wait_draft(&mut terminal, "Scoped sidebar draft")?;
+    terminal.resize(82, 28)?;
+    terminal.wait_text("Workspace")?;
+    wait_draft(&mut terminal, "Scoped sidebar draft")?;
+    terminal.send(b"\x12")?;
+    terminal.wait_text("Rooms · Workspace")?;
+    terminal.paste("Maya Chen")?;
+    terminal.wait_text("Other Spaces")?;
+    terminal.send(b"\r")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
     terminal.require(
         !composer(terminal.screen())
             .unwrap_or_default()
-            .contains("Sidebar disclosure draft"),
-        "switching rooms leaked another room's draft",
+            .contains("Scoped sidebar draft"),
+        "cross-scope room jump leaked the previous room draft",
     )?;
-    click_sidebar(&mut terminal, "Design & ideas")?;
-    wait_draft(&mut terminal, "Sidebar disclosure draft")?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Switch space")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Spaces")?;
+    terminal.paste("Workspace")?;
+    terminal.send(b"\r")?;
+    wait_draft(&mut terminal, "Scoped sidebar draft")?;
+    terminal.resize(120, 40)?;
+    wait_draft(&mut terminal, "Scoped sidebar draft")?;
     terminal.quit_cleanly()
 }
 

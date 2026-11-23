@@ -8,6 +8,7 @@ use super::model::{MessageItem, RoomItem, ViewKey};
 pub enum Action {
     Palette,
     RoomPicker,
+    SpacePicker,
     Accounts,
     SignIn,
     Rooms,
@@ -202,10 +203,17 @@ const DEFINITIONS: &[Definition] = &[
         Action::RoomPicker,
         "rooms.picker",
         "Go to room…",
-        "Switch room or space; search rooms and browse Space children",
+        "Find rooms in this scope first, with matches from other Spaces",
         "Navigation",
     )
     .shortcut("Ctrl+R", &["ctrl+r"]),
+    Definition::new(
+        Action::SpacePicker,
+        "spaces.picker",
+        "Switch space…",
+        "Choose Home, direct messages, or a Space; pin Spaces to the rail",
+        "Navigation",
+    ),
     Definition::new(
         Action::Accounts,
         "account.switch",
@@ -715,6 +723,7 @@ pub fn palette(mut context: Context<'_>, query: &str) -> Vec<Command> {
                     matches!(
                         command.action,
                         Action::RoomPicker |
+                            Action::SpacePicker |
                             Action::Members |
                             Action::Search |
                             Action::Inspect |

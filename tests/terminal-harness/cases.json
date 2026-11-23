@@ -11,7 +11,7 @@
   },
   {
     "target": "widget_client",
-    "name": "demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts",
+    "name": "demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts",
     "platform": "all"
   },
   {

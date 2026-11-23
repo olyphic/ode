@@ -184,7 +184,7 @@ fn palette_defaults_follow_actual_focus_and_search_commands_never_rooms() {
 }
 
 #[test]
-fn room_picker_space_back_restores_parent_search_selection_and_original_focus() {
+fn space_picker_and_global_room_results_preserve_scopes_and_conversation_drafts() {
     for width in [44, 120] {
         let app = TestApp::with_options(width, 32, appearance::options());
         let ui = ClientUi::build(&app, "@you:example.org", None, true);
@@ -212,40 +212,55 @@ fn room_picker_space_back_restores_parent_search_selection_and_original_focus() 
         ]);
         ui.receive(&app, BackendEvent::Snapshot(snapshot));
         app.type_text("Leave my draft intact");
-        app.press("ctrl+r");
+        let original = ui.model.borrow().view.clone().unwrap();
+        ui.open_space_picker(&app);
         app.type_text("Test Space");
+        assert_eq!(ui.room_picker.borrow().entries, ["!space:test"]);
+        if ui.pinned_space_ids().contains(&"!space:test".to_string()) {
+            app.press("ctrl+enter");
+        }
+        app.press("ctrl+enter");
+        assert!(ui.pinned_space_ids().contains(&"!space:test".to_string()));
         app.press("enter");
-        assert!(ui.modal_title.text().contains("Test Space"));
-        assert_eq!(ui.room_picker.borrow().entries, ["!nested:test"]);
-        assert!(ui.quick_prompt.is_focusable());
-        assert!(!ui.modal_buttons.is_shown());
-        app.render();
-        let back = ui.quick_prompt.rect();
-        app.click(back.screen_x as u16, back.screen_y as u16);
-        assert_eq!(ui.modal_input.value(), "Test Space");
-        assert!(ui.modal_input.is_focused());
-        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!space:test");
-        app.press("enter");
-        app.type_text("Nested");
-        app.press("enter");
-        assert_eq!(ui.room_picker.borrow().entries, ["!child:test"]);
-        app.press("escape");
-        assert_eq!(ui.modal_input.value(), "Nested");
-        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!nested:test");
-        app.press("alt+left");
-        assert_eq!(ui.modal_input.value(), "Test Space");
-        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!space:test");
-        app.press("escape");
-        assert!(ui.composer.is_focused());
-        assert_eq!(ui.composer.text(), "Leave my draft intact");
-        app.press("ctrl+p");
-        app.type_text("Go to room");
-        app.press("enter");
-        assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+        assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!space:test".into()));
+        app.press("ctrl+r");
         app.type_text("Child room");
         app.press("enter");
         assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!child:test");
+        assert_eq!(
+            ui.current_navigation_scope(),
+            sidebar::Scope::Space("!space:test".into()),
+            "shared descendant keeps current scope"
+        );
+        app.type_text("Child draft");
+        app.press("ctrl+r");
+        app.type_text("Maya Chen");
+        assert!(ui.room_picker.borrow().entries.iter().any(|id| id == "group:other"));
+        app.press("enter");
+        assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Direct);
+        assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!maya:example.org");
+        ui.choose_navigation_scope(&app, sidebar::Scope::Space("!space:test".into()));
+        assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!child:test");
+        assert_eq!(ui.composer.text(), "Child draft");
+        ui.choose_navigation_scope(&app, sidebar::Scope::Home);
+        assert_eq!(ui.model.borrow().view.as_ref(), Some(&original));
+        assert_eq!(ui.composer.text(), "Leave my draft intact");
+        app.press("ctrl+r");
+        let all = ui
+            .room_picker
+            .borrow()
+            .entries
+            .iter()
+            .position(|id| id == "browse:all")
+            .unwrap();
+        ui.modal_list.select(all);
+        app.press("enter");
+        assert!(ui.room_picker.borrow().entries.iter().any(|id| id == "!child:test"));
+        app.press("escape");
+        assert!(ui.modal_title.text().contains("Home"));
+        app.press("escape");
         assert!(ui.composer.is_focused());
+        assert_eq!(ui.composer.text(), "Leave my draft intact");
     }
 }
 

@@ -329,7 +329,7 @@ impl ClientUi {
                         .collect::<String>()
                 },
             };
-            let control = components::compact_action_label(app, label).height(1).shrink(0.0);
+            let control = components::compact_action_label(app, &label).height(1).shrink(0.0);
             control.fg(if choice == scope {
                 app.theme().accent
             } else {

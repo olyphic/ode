@@ -591,7 +591,7 @@ impl ClientUi {
             modal_body,
             modal_buttons,
             chrome_buttons: Rc::new(RefCell::new(vec![])),
-            chrome_labels: Rc::new(RefCell::new(vec![(account, false)])),
+            chrome_labels: Rc::new(RefCell::new(vec![(account.clone(), false)])),
             dialog_controls: Rc::new(RefCell::new(vec![])),
             dialog_actions: Rc::new(RefCell::new(vec![])),
             dialog_return_focus: Rc::new(RefCell::new(None)),
@@ -666,7 +666,7 @@ impl ClientUi {
             .child(&ui.composer_frame);
         ui.sidebar
             .clear()
-            .add(&ui.account)
+            .add(&account)
             .add(&ui.scope_selector)
             .add(&ui.room_filter)
             .add(&ui.rooms);
