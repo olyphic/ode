@@ -199,7 +199,14 @@ impl ClientUi {
             }))
             .select(index);
         drop(model);
+        self.size_find_results(app);
         self.render_find_preview(app);
+    }
+
+    fn size_find_results(&self, app: &App) {
+        let cap = usize::from(app.size().1.saturating_sub(12).clamp(2, 8));
+        let rows = self.finder.borrow().targets.len().saturating_mul(2).min(cap) as u16;
+        self.finder_results.height(rows).min_height(0).grow(0.0).shrink(0.0);
     }
 
     fn render_find_preview(&self, app: &App) {
@@ -210,6 +217,10 @@ impl ClientUi {
             &self.details_body
         };
         body.clear().content_gap(1);
+        body.add(&button(app, "Back to source", {
+            let ui = self.clone();
+            move |cx| ui.back_from_find(cx)
+        }));
         body.add(&Text::new(app, "Loaded messages only").fg(app.theme().muted).shrink(0.0));
         let target = self.finder.borrow().selected.clone();
         if let Some((index, _)) =
@@ -247,10 +258,6 @@ impl ClientUi {
                 .shrink(0.0),
             );
         }
-        body.add(&button(app, "Back to source", {
-            let ui = self.clone();
-            move |cx| ui.back_from_find(cx)
-        }));
     }
 
     fn jump_find_result(&self, app: &App) {
@@ -378,6 +385,7 @@ impl ClientUi {
         if !self.finder.borrow().shown {
             return;
         }
+        self.size_find_results(app);
         let narrow = app.size().0 < 100;
         if narrow != self.finder.borrow().narrow {
             let focused = self.finder.borrow().previewing;

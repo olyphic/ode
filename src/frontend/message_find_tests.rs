@@ -148,7 +148,12 @@ fn narrow_back_dismisses_preview_and_keeps_query_for_reopening() {
     let source = ui.focused_message_target(&app).unwrap();
     app.press("ctrl+f");
     app.type_text("ALPHA");
-    ui.modal_body.children().last().unwrap().focus();
+    ui.modal_body
+        .children()
+        .into_iter()
+        .find(|control| control.is_focusable())
+        .unwrap()
+        .focus();
     app.press("enter");
     app.render();
     assert!(ui.model.borrow().dialog.is_none());
@@ -158,4 +163,44 @@ fn narrow_back_dismisses_preview_and_keeps_query_for_reopening() {
     app.press("ctrl+f");
     assert_eq!(ui.search.value(), "ALPHA");
     assert!(ui.search.is_focused());
+}
+
+#[test]
+fn a_single_result_keeps_back_visible_above_preview_at_wide_and_narrow_widths() {
+    for width in [120, 60] {
+        let (app, ui) = setup(width);
+        app.press("ctrl+k");
+        app.render();
+        let source = ui.focused_message_target(&app).unwrap();
+        app.press("ctrl+f");
+        app.type_text("ALPHA");
+        let frame = app.render();
+        assert_eq!(ui.finder_results.option_count(), 1);
+        assert_eq!(
+            ui.finder_results.rect().height,
+            2.0,
+            "one match gets two rows, not blank flex space"
+        );
+        let body = if width < 100 {
+            &ui.modal_body
+        } else {
+            &ui.details_body
+        };
+        let back = body.children().into_iter().find(|control| control.is_focusable()).unwrap();
+        let rect = back.rect();
+        let viewport = body.rect();
+        assert!(rect.screen_y >= viewport.screen_y);
+        assert!(
+            rect.screen_y + f64::from(rect.height) <=
+                viewport.screen_y + f64::from(viewport.height)
+        );
+        assert!(
+            frame.text().contains("Back to source"),
+            "Back is visible without scrolling at width {width}"
+        );
+        app.click(rect.screen_x as u16, rect.screen_y as u16);
+        app.render();
+        assert_eq!(ui.focused_message_target(&app), Some(source));
+        assert_eq!(ui.composer.text(), "Keep my current finder draft");
+    }
 }
