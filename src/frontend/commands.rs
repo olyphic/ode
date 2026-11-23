@@ -555,7 +555,13 @@ const DEFINITIONS: &[Definition] = &[
         "Send a multiline message",
         "Ctrl+Enter / Alt+Enter",
     ),
-    Definition::widget("overlay.cancel", "Close dialog / cancel reply or edit", "Escape"),
+    Definition::widget("composer.cancel", "Cancel reply or edit", "Escape"),
+    Definition::widget(
+        "conversation.search.close",
+        "Conversation search: clear filter and return to composer",
+        "Escape",
+    ),
+    Definition::widget("overlay.cancel", "Close dialog", "Escape"),
     Definition::widget("details.scroll", "Context panel: scroll", "j / k or Down / Up"),
     Definition::widget(
         "details.page",
@@ -722,9 +728,9 @@ fn help_group(definition: &Definition) -> &'static str {
     let id = definition.id;
     if definition.scope == Scope::Global || matches!(id, "help.context" | "focus.cycle") {
         "Always available"
-    } else if id == "rooms.search.leave" {
+    } else if id == "rooms.search.leave" || id.starts_with("conversation.search") {
         "Search"
-    } else if id.starts_with("messages.") || id.starts_with("message.") {
+    } else if id.starts_with("messages.") && id != "messages.focus" || id.starts_with("message.") {
         "Message"
     } else if id.starts_with("composer.") && id != "composer.focus" || id == "attachment.upload" {
         "Composer"
