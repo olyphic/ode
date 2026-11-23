@@ -72,7 +72,8 @@ impl ClientUi {
         }
     }
 
-    pub(super) fn reconcile_rich_messages(&self, snapshot: &Snapshot) {
+    pub(super) fn reconcile_rich_messages(&self, app: &App, snapshot: &Snapshot) {
+        let before = self.rich_messages.borrow().grants.len();
         self.rich_messages.borrow_mut().grants.retain(|target, revision| {
             target.resolve(snapshot.view.as_ref(), &snapshot.messages).is_some_and(
                 |(_, message)| {
@@ -83,6 +84,9 @@ impl ClientUi {
                 },
             )
         });
+        if self.rich_messages.borrow().grants.len() != before {
+            app.clear_selection();
+        }
     }
 
     pub(super) fn toggle_spoilers(
@@ -136,12 +140,12 @@ impl ClientUi {
                 let once = Cell::new(true);
                 let card_ref = card.downgrade();
                 card.on_resize(move |cx, _| {
-                    if once.replace(false) && ui.focused_message_target(cx).as_ref() == Some(&focus)
+                    if once.replace(false) &&
+                        ui.focused_message_target(cx).as_ref() == Some(&focus) &&
+                        let Some(card) = card_ref.upgrade()
                     {
-                        if let Some(card) = card_ref.upgrade() {
-                            let delta = card.rect().screen_y - offset;
-                            ui.timeline.scroll_by(0.0, delta);
-                        }
+                        let delta = card.rect().screen_y - offset;
+                        ui.timeline.scroll_by(0.0, delta);
                     }
                 });
             }

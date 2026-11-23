@@ -1202,6 +1202,7 @@ impl ClientUi {
         if self.model.borrow().view.as_ref() != Some(&view) {
             self.reset_message_details();
             self.rich_messages.borrow_mut().grants.clear();
+            app.clear_selection();
         }
         let close_image = {
             let m = self.model.borrow();
@@ -1814,7 +1815,7 @@ impl ClientUi {
                 if self.stage_reference_snapshot(app, &snapshot) {
                     return;
                 }
-                self.reconcile_rich_messages(&snapshot);
+                self.reconcile_rich_messages(app, &snapshot);
                 let first = self.model.borrow().view.is_none();
                 let next = snapshot
                     .rooms
