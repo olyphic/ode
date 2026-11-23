@@ -2811,6 +2811,19 @@ mod tests {
         accept_media: bool,
         encrypted_room: bool,
     ) -> ReactionFixture {
+        reaction_fixture_extended(reject_redactions, accept_media, encrypted_room, None).await
+    }
+
+    pub(super) async fn reaction_fixture_with_event_gate(gate: Arc<Semaphore>) -> ReactionFixture {
+        reaction_fixture_extended(false, false, false, Some(gate)).await
+    }
+
+    async fn reaction_fixture_extended(
+        reject_redactions: bool,
+        accept_media: bool,
+        encrypted_room: bool,
+        event_gate: Option<Arc<Semaphore>>,
+    ) -> ReactionFixture {
         use matrix_sdk::authentication::matrix::MatrixSession;
         use matrix_sdk::config::{RequestConfig, SyncSettings};
         use matrix_sdk::ruma::api::MatrixVersion;
@@ -2908,6 +2921,11 @@ mod tests {
                     let encoded =
                         first.split("/event/").nth(1).unwrap().split_whitespace().next().unwrap();
                     let id = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+                    if id == "$evicted-held" &&
+                        let Some(gate) = &event_gate
+                    {
+                        gate.acquire().await.unwrap().forget();
+                    }
                     let sender = if id == "$evicted-own" {
                         own.as_str()
                     } else {

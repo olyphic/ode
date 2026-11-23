@@ -604,6 +604,224 @@ mod tests {
         );
     }
 
+    struct Sink(tokio::sync::mpsc::Sender<BackendEvent>);
+    impl crate::backend::publish::EventSink for Sink {
+        fn try_send(
+            &self,
+            event: BackendEvent,
+        ) -> Result<(), crate::backend::publish::PublishError> {
+            self.0.try_send(event).map_err(|error| {
+                match error {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                        crate::backend::publish::PublishError::Full
+                    },
+                    _ => crate::backend::publish::PublishError::Closed,
+                }
+            })
+        }
+        fn bell(&self) -> Result<(), crate::backend::publish::PublishError> {
+            Ok(())
+        }
+    }
+
+    fn insert_source(
+        fixture: &super::super::tests::ReactionFixture,
+        target: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({"type":"m.room.message","room_id":crate::tests::TEST_ROOM1_ID.as_str(),"event_id":"$held-source","sender":fixture.settings.user_id,"origin_server_ts":2,
+            "content":{"msgtype":"m.text","body":"answer","m.relates_to":{"m.in_reply_to":{"event_id":target}}}})
+    }
+
+    async fn wait_for_event_request(fixture: &super::super::tests::ReactionFixture) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if fixture
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(path, _)| path.contains("/event/") && path.contains("evicted-held"))
+                {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("held event request did not arrive");
+    }
+
+    #[tokio::test]
+    async fn held_preview_is_cancelled_on_view_change_and_never_published_for_old_account_view() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let fixture = super::super::tests::reaction_fixture_with_event_gate(gate.clone()).await;
+        fixture.client.event_cache().subscribe().unwrap();
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .get_room_info(crate::tests::TEST_ROOM1_ID.clone())
+            .insert_message(
+                serde_json::from_value(insert_source(&fixture, "$evicted-held")).unwrap(),
+                &fixture.settings,
+            );
+        let view = ViewKey {
+            room: crate::tests::TEST_ROOM1_ID.to_string(),
+            thread: None,
+        };
+        let selection = Arc::new(tokio::sync::Mutex::new(Selection::default()));
+        let (context_view, _) = tokio::sync::watch::channel(None);
+        let (tx, mut events) = tokio::sync::mpsc::channel(16);
+        let mut service = Service::start(
+            fixture.client.clone(),
+            fixture.store.clone(),
+            fixture.settings.clone(),
+            selection,
+            context_view,
+            Publisher::new(Sink(tx)),
+        );
+        service.select(Some(view.clone()));
+        assert!(service.request(&Intent::ResolveReply {
+            view,
+            source: "$held-source".into(),
+            target: "$evicted-held".into(),
+            request: 1
+        }));
+        wait_for_event_request(&fixture).await;
+        let other = ViewKey { room: "!other:example.org".into(), thread: None };
+        service.select(Some(other.clone()));
+        assert!(service.request(&Intent::ResolveReply {
+            view: other,
+            source: "$other".into(),
+            target: "$target".into(),
+            request: 2
+        }));
+        gate.add_permits(1);
+        let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(completion, BackendEvent::ReplyResolved { request: 2, .. }));
+        service.shutdown().await;
+        assert!(
+            events.try_recv().is_err(),
+            "cancelled original must not be published after a new view completes"
+        );
+    }
+
+    #[tokio::test]
+    async fn held_http_original_cannot_overwrite_a_redaction_that_arrived_during_fetch() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let fixture = super::super::tests::reaction_fixture_with_event_gate(gate.clone()).await;
+        fixture.client.event_cache().subscribe().unwrap();
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .get_room_info(crate::tests::TEST_ROOM1_ID.clone())
+            .insert_message(
+                serde_json::from_value(insert_source(&fixture, "$evicted-held")).unwrap(),
+                &fixture.settings,
+            );
+        let key = Key {
+            generation: 0,
+            view: ViewKey {
+                room: crate::tests::TEST_ROOM1_ID.to_string(),
+                thread: None,
+            },
+            source: "$held-source".into(),
+            target: "$evicted-held".into(),
+            focus: false,
+        };
+        let (client, store, settings) =
+            (fixture.client.clone(), fixture.store.clone(), fixture.settings.clone());
+        let fetch = tokio::spawn(async move { resolve(&client, &store, &settings, &key).await });
+        wait_for_event_request(&fixture).await;
+        let redacted = serde_json::json!({"type":"m.room.message","room_id":crate::tests::TEST_ROOM1_ID.as_str(),"event_id":"$evicted-held","sender":"@other:example.org","origin_server_ts":1,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact-held","sender":fixture.settings.user_id,"origin_server_ts":3,"redacts":"$evicted-held","content":{}}}});
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .get_room_info(crate::tests::TEST_ROOM1_ID.clone())
+            .insert_message(serde_json::from_value(redacted).unwrap(), &fixture.settings);
+        gate.add_permits(1);
+        let context = tokio::time::timeout(Duration::from_secs(5), fetch).await.unwrap().unwrap();
+        assert_eq!(context.availability, ReplyAvailability::Redacted);
+        assert!(!context.body.contains("SDK target"));
+    }
+
+    async fn wait_focus_request(store: &AsyncProgramStore, target: &str) -> u64 {
+        let mut changes = store.subscribe();
+        tokio::time::timeout(Duration::from_secs(5),async {
+            loop {
+                if let Some(request)=store.lock().await.application.history.request.as_ref()
+                    && matches!(&request.action,crate::base::HistoryAction::Focus(event) if event.as_str()==target) { return request.generation; }
+                changes.changed().await.unwrap();
+            }
+        }).await.expect("focus request was not installed")
+    }
+
+    #[tokio::test]
+    async fn overlapping_focus_waits_for_latest_authoritative_commit_and_completes_latest_request()
+    {
+        let fixture = super::super::tests::reaction_fixture(false).await;
+        let view = ViewKey {
+            room: crate::tests::TEST_ROOM1_ID.to_string(),
+            thread: None,
+        };
+        let selection = Arc::new(tokio::sync::Mutex::new(Selection::default()));
+        let (context_view, _) = tokio::sync::watch::channel(None);
+        let (tx, mut events) = tokio::sync::mpsc::channel(16);
+        let mut service = Service::start(
+            fixture.client.clone(),
+            fixture.store.clone(),
+            fixture.settings.clone(),
+            selection.clone(),
+            context_view,
+            Publisher::new(Sink(tx)),
+        );
+        service.select(Some(view.clone()));
+        assert!(service.request(&Intent::FocusEvent {
+            view: view.clone(),
+            event: "$old-focus".into(),
+            request: 1
+        }));
+        wait_focus_request(&fixture.store, "$old-focus").await;
+        assert!(events.try_recv().is_err(), "request admission is not navigation success");
+        assert!(service.request(&Intent::FocusEvent {
+            view: view.clone(),
+            event: "$new-focus".into(),
+            request: 2
+        }));
+        let generation = wait_focus_request(&fixture.store, "$new-focus").await;
+        {
+            // Deliberately control the production observer's commit boundary. This test
+            // proves admission/completion races; PTY/Tuwunel prove actual SDK context I/O.
+            let mut locked = fixture.store.lock().await;
+            let event = serde_json::json!({"type":"m.room.message","room_id":crate::tests::TEST_ROOM1_ID.as_str(),"event_id":"$new-focus","sender":fixture.settings.user_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"new target"}});
+            locked
+                .application
+                .get_room_info(crate::tests::TEST_ROOM1_ID.clone())
+                .insert_message(serde_json::from_value(event).unwrap(), &fixture.settings);
+            locked.application.history.committed_generation = Some(generation);
+        }
+        let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(completion, BackendEvent::EventFocused {
+            request: 2,
+            result: Ok(()),
+            ..
+        }));
+        assert_eq!(selection.lock().await.view.as_ref(), Some(&view));
+        service.shutdown().await;
+        assert!(events.try_recv().is_err(), "older focus completion must not survive supersession");
+    }
+
     #[test]
     fn cached_summary_count_and_text_are_bounded() {
         let mut state = State::default();
