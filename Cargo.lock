@@ -3381,6 +3381,7 @@ dependencies = [
  "percent-encoding",
  "pretty_assertions",
  "rfd",
+ "ruma-html",
  "serde",
  "serde_json",
  "sha2 0.10.9",

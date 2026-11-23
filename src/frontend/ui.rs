@@ -3587,6 +3587,8 @@ impl ClientUi {
                     }
                 } else {
                     messages.push(MessageItem {
+                        rich_body: None,
+                        edit_body: None,
                         id: Some(format!("$demo-sent-{nonce}")),
                         sender: "You".into(),
                         sender_id: "@you:example.org".into(),

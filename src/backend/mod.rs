@@ -11,6 +11,7 @@ pub(crate) mod media;
 pub(crate) mod model;
 pub(crate) mod publish;
 mod recovery_backend;
+pub(crate) mod rich_text;
 pub(crate) mod runtime;
 pub(crate) mod upload_limits;
 pub(crate) mod video;

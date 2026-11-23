@@ -368,6 +368,10 @@ pub struct MessageItem {
     pub body: String,
     /// Safe display override for explicit inspection (for example a concealed spoiler).
     pub inspection_body: Option<String>,
+    /// Sanitized owned runs; body remains the concealed fallback for ordinary consumers.
+    pub rich_body: Option<std::sync::Arc<super::rich_text::RichBody>>,
+    /// Authoritative editable plaintext for explicit Edit only.
+    pub edit_body: Option<super::rich_text::EditBody>,
     pub content_notice: Option<ContentNotice>,
     pub own: bool,
     /// The composer can safely replace this message type without dropping media or poll data.
@@ -438,6 +442,8 @@ impl MessageItem {
             groupable,
             body,
             inspection_body,
+            rich_body,
+            edit_body,
             content_notice,
             own,
             can_edit,
@@ -466,6 +472,8 @@ impl MessageItem {
             groupable: b_groupable,
             body: b_body,
             inspection_body: b_inspection_body,
+            rich_body: b_rich_body,
+            edit_body: b_edit_body,
             content_notice: b_content_notice,
             own: b_own,
             can_edit: b_can_edit,
@@ -510,6 +518,7 @@ impl MessageItem {
             b_send_queue,
         ) && (reply, capabilities, transaction_id, inspection_body, content_notice) ==
             (b_reply, b_capabilities, b_transaction_id, b_inspection_body, b_content_notice) &&
+            (rich_body, edit_body) == (b_rich_body, b_edit_body) &&
             (
                 has_attachment,
                 image,

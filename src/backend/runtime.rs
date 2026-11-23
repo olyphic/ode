@@ -1468,6 +1468,8 @@ fn message_item(
     let content_notice = reply_context::content_notice(&message.event);
     let inspection_body = reply_context::inspection_body(&message.event);
     MessageItem {
+        rich_body: None,
+        edit_body: None,
         id: event.map(ToString::to_string),
         transaction_id: message_transaction_id(message, info, settings),
         sender: info
