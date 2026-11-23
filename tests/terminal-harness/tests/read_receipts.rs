@@ -364,7 +364,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     filter_readers(&mut terminal, "", "Bob")?;
     wait_readers(&mut terminal, &all)?;
     terminal.send(b"\x10")?;
-    terminal.wait_text("Search commands")?;
+    terminal.wait_text("Command palette")?;
     terminal.paste("Show members")?;
     terminal.wait_text("Show members")?;
     terminal.send(b"\r")?;
