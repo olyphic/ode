@@ -159,6 +159,45 @@ fn obstructed_and_closed_receipt_owners_stop_retrying_and_shutdown_cancels_the_t
 }
 
 #[test]
+fn searching_and_previewing_do_not_mark_read_but_explicit_jumps_restore_normal_eligibility() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (app, ui) = setup(tx.into(), target("$seen"));
+    let first = ui.read_admission.borrow().observation.clone().unwrap();
+    ui.read_finished(&app, first, ReadOutcome::Full);
+    ui.open_search(&app);
+    app.type_text("Visible");
+    app.render();
+    assert!(ui.search_browsing());
+    ui.mark_read(&app);
+    assert!(ui.read_admission.borrow().observation.is_none());
+    assert!(ui.read_admission.borrow().timer.is_none());
+    app.press("down");
+    app.render();
+    ui.mark_read(&app);
+    assert!(
+        ui.read_admission.borrow().observation.is_none(),
+        "selecting a preview is not reading the timeline"
+    );
+    app.press("enter");
+    app.render();
+    assert!(!ui.search_browsing());
+    assert!(ui.search.is_visible(), "wide search results remain available after jumping");
+    ui.mark_read(&app);
+    assert_eq!(
+        ui.read_admission
+            .borrow()
+            .observation
+            .as_ref()
+            .map(|observation| &observation.target),
+        Some(&target("$seen"))
+    );
+    assert_eq!(ui.composer.text(), "Keep my draft");
+    app.press("ctrl+f");
+    assert!(ui.search_browsing());
+    assert!(ui.read_admission.borrow().observation.is_none());
+}
+
+#[test]
 fn closing_search_or_a_modal_reobserves_without_waiting_for_an_unrelated_event() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let (app, ui) = setup(tx.into(), target("$seen"));

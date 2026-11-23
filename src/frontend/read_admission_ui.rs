@@ -28,7 +28,7 @@ impl ClientUi {
         let model = self.model.borrow();
         if !model.focused ||
             model.dialog.is_some() ||
-            self.search.is_visible() ||
+            self.search_browsing() ||
             model.snapshot.history_is_historical ||
             model.connection_status == ConnectionStatus::SessionExpired
         {

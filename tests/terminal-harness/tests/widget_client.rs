@@ -78,9 +78,8 @@ fn composer(screen: &vt100::Screen) -> Option<String> {
 }
 
 fn conversation_row(screen: &vt100::Screen, text: &str) -> Option<u16> {
-    let (left, _, top, _) = composer_bounds(screen)?;
-    let (_, columns) = screen.size();
-    (0..top).find(|row| row_text(screen, *row, left, columns.get()).contains(text))
+    let (left, right, top, _) = composer_bounds(screen)?;
+    (0..top).find(|row| row_text(screen, *row, left, right).contains(text))
 }
 
 fn wait_conversation(terminal: &mut Terminal, text: &str) -> Result<()> {
@@ -647,7 +646,8 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
 
     terminal.send(b"\x06")?;
     terminal.paste("no-match-pty-12876")?;
-    terminal.wait_text("No messages match your search.")?;
+    terminal.wait_text("No loaded messages match.")?;
+    wait_conversation(&mut terminal, "PTY demo message")?;
     terminal.send(b"\x1b")?;
     wait_conversation(&mut terminal, "PTY demo message")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
@@ -686,5 +686,43 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
         })?;
     terminal.send(b"\x15")?;
     terminal.wait_text("Half-page fixture line 000")?;
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "prebuilt ode; native message find, context jumps, responsive finder and draft preservation"]
+fn demo_message_search_finds_without_filtering_jumps_and_restores_context() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-message-find")?;
+    terminal.send(b"\x0a")?;
+    terminal.paste("Search canary draft")?;
+    wait_draft(&mut terminal, "Search canary draft")?;
+    terminal.send(b"\x06")?;
+    terminal.wait_text("Loaded messages only")?;
+    terminal.paste("no-match-search-7391")?;
+    terminal.wait_text("No loaded messages match.")?;
+    wait_conversation(&mut terminal, "This is the offline demo.")?;
+    terminal.send(b"\x15")?;
+    terminal.paste("Love the direction")?;
+    terminal.wait_text("Context preview")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Love the direction")?;
+    wait_conversation(&mut terminal, "And it should feel")?;
+    terminal.wait_text("Back to source")?;
+    wait_draft(&mut terminal, "Search canary draft")?;
+    terminal.click("Back to source")?;
+    wait_conversation(&mut terminal, "This is the offline demo.")?;
+    terminal.send(b"\x06")?;
+    terminal.resize(82, 28)?;
+    terminal.wait_text("Find · Loaded messages")?;
+    terminal.wait_text("Love the direction")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Love the direction")?;
+    wait_draft(&mut terminal, "Search canary draft")?;
+    terminal.send(b"\x06")?;
+    terminal.wait_text("Find · Loaded messages")?;
+    terminal.wait_text("Love the direction")?;
+    terminal.send(b"\x1b")?;
+    wait_draft(&mut terminal, "Search canary draft")?;
     terminal.quit_cleanly()
 }

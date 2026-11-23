@@ -30,6 +30,11 @@
     "platform": "all"
   },
   {
+    "target": "widget_client",
+    "name": "demo_message_search_finds_without_filtering_jumps_and_restores_context",
+    "platform": "all"
+  },
+  {
     "target": "config_layers",
     "name": "xdg_discovery_preserves_location_and_restores_saved_session",
     "platform": "linux-macos"

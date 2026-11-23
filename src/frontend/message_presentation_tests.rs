@@ -90,7 +90,7 @@ fn consecutive_known_messages_share_one_sender_header_and_compact_dated_metadata
 }
 
 #[test]
-fn filtering_out_intervening_context_does_not_merge_sender_headers() {
+fn search_query_preserves_intervening_context_and_sender_headers() {
     let (app, ui, _rx) = setup(
         vec![
             message(
@@ -121,8 +121,8 @@ fn filtering_out_intervening_context_does_not_merge_sender_headers() {
     ui.render_timeline(&app);
     let frame = app.render().text();
     assert_eq!(frame.matches("Alice Sender").count(), 2);
-    assert!(!frame.contains("hidden conversation"));
-    assert!(!frame.contains("Bob Sender"));
+    assert!(frame.contains("hidden conversation"));
+    assert!(frame.contains("Bob Sender"));
 }
 
 #[test]
