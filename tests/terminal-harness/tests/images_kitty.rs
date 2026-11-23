@@ -14,25 +14,35 @@ mod image_flow;
 
 fn has_pixels(terminal: &Terminal, dimensions: (u32, u32)) -> bool {
     terminal.kitty().is_some_and(|kitty| {
-        kitty.placements().values().any(|placement| {
-            kitty.images().get(&placement.image_id).is_some_and(|image| {
-                image.dimensions() == dimensions &&
-                    image.pixel(0, 0) == Some(image_flow::RED) &&
-                    image.pixel(dimensions.0 - 1, dimensions.1 - 1) == Some(image_flow::BLUE)
+        kitty
+            .placements()
+            .values()
+            .filter(|placement| placement.column >= 6)
+            .any(|placement| {
+                kitty.images().get(&placement.image_id).is_some_and(|image| {
+                    image.dimensions() == dimensions &&
+                        image.pixel(0, 0) == Some(image_flow::RED) &&
+                        image.pixel(dimensions.0 - 1, dimensions.1 - 1) == Some(image_flow::BLUE)
+                })
             })
-        })
     })
 }
 
 fn only_pixels(terminal: &Terminal, dimensions: (u32, u32)) -> bool {
     has_pixels(terminal, dimensions) &&
         terminal.kitty().is_some_and(|kitty| {
-            kitty.placements().values().all(|placement| {
-                kitty
-                    .images()
-                    .get(&placement.image_id)
-                    .is_some_and(|image| image.dimensions() == dimensions)
-            })
+            // The rail has its own local icon images. Only conversation placements belong
+            // to this authenticated media lifecycle; modal cleanup below still checks all IDs.
+            kitty
+                .placements()
+                .values()
+                .filter(|placement| placement.column >= 6)
+                .all(|placement| {
+                    kitty
+                        .images()
+                        .get(&placement.image_id)
+                        .is_some_and(|image| image.dimensions() == dimensions)
+                })
         })
 }
 
@@ -164,8 +174,13 @@ fn kitty_image_retry_original_pan_modal_cleanup_and_cached_restore() -> Result<(
         "Initial corrupt thumbnail request was not authenticated and isolated",
     )?;
     terminal.require(
-        terminal.kitty().unwrap().placements().is_empty(),
-        "Corrupt PNG became a native placement",
+        terminal
+            .kitty()
+            .unwrap()
+            .placements()
+            .values()
+            .all(|placement| placement.column < 6),
+        "Corrupt PNG became a native conversation placement",
     )?;
     terminal.click("Retry image")?;
     terminal.wait_state("retry places real thumbnail pixels", |t| {
