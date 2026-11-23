@@ -624,6 +624,14 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
         terminal.wait_text("Who reacted")?;
         terminal.wait_text("@you:example.org")?;
         terminal.send(b"\x1b")?;
+        terminal.wait(
+            "Escape closes reaction participants before the next shortcut",
+            |screen| {
+                !screen.contents().contains("Who reacted") &&
+                    !screen.contents().contains("@you:example.org")
+            },
+        )?;
+        terminal.wait_text("More")?;
         wait_draft(&mut terminal, "Unsent reaction draft")?;
     }
     terminal.click("More")?;

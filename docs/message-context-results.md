@@ -169,3 +169,32 @@ in the registered native test:
   so preview text cannot stand in for a real timeline jump.
 - Checks use synthetic messages and offline demo profiles. No live account data
   or server-wide search behavior was exercised.
+
+
+## Modal themes and message actions (2026-11-23)
+
+Auto-theme modal backgrounds now retain terminal-default color intent with the
+terminal's reported RGB snapshot, including late palette replies while a dialog
+is open. Help, message actions, attachments, verification and joining a room are
+covered across light/dark terminal backgrounds and quick-picker remounts.
+Explicit Light/Dark appearances retain their surface colors. The Members header
+button is removed; the contextual command remains and the favorite star stays.
+
+The reaction hover text no longer advertises a participant shortcut. A focused
+message supports **a** and **Alt+Enter** for Who reacted; a focused reaction chip
+keeps its emoji-specific Alt+Enter action. These controls preserve the composer.
+
+Reference-service cancellation now completes accepted requests instead of leaving
+Loading indefinitely when Load more/newer/latest changes history during a fetch.
+Cancellation delivery shares the existing bounded admission budget. An explicit
+retry can resolve normally. This fixes a concrete stuck-loading case; the user's
+reported general quote/menu no-op has not been reproduced. Direct pointer tests
+cover loaded/unloaded quote and More → Jump to original, including resolution,
+focused-history completion, and current-draft preservation. Further diagnosis
+needs the observed status/error or a reproducible failing target.
+
+Validation: 445 frontend tests and all 10 reference-service tests passed. Strict
+app Clippy passed. Three registered native terminal scenarios passed, including
+plain and enhanced-key participant shortcuts from a selected message, search,
+resize, source return, and draft preservation. Native participant checks wait for
+actual dialog closure between shortcuts rather than matching stale screen text.
