@@ -510,6 +510,7 @@ fn decode_timeline_events(
                     Ok(event) => event,
                     Err(err) => {
                         warn!(
+                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
                             err = %err,
                             room_id = room.room_id().as_str(),
                             ?event_id,
@@ -536,6 +537,7 @@ fn decode_timeline_events(
                     },
                     Err(err) => {
                         warn!(
+                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
                             ?utd_info,
                             err = %err,
                             room_id = room.room_id().as_str(),
@@ -552,6 +554,7 @@ fn decode_timeline_events(
                     Ok(event) => event,
                     Err(err) => {
                         warn!(
+                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
                             err = %err,
                             room_id = room.room_id().as_str(),
                             ?event_id,
@@ -732,6 +735,8 @@ fn insert_msgs_and_receipts(
     settings: &ApplicationSettings,
 ) {
     for (msg, receipts, provenance) in msgs {
+        let disposition =
+            crate::backend::event_policy::classify(&msg, settings.tunables.state_event_display);
         let was_encrypted = provenance.was_encrypted;
         let event_id = msg.event_id().to_owned();
         let sender = msg.sender().to_owned();
@@ -820,6 +825,7 @@ fn insert_msgs_and_receipts(
                 AnyTimelineEvent::MessageLike(ev) => {
                     tracing::trace!(
                         event_id = ev.event_id().as_str(),
+                        ?disposition,
                         "Ignoring unimplemented event type {}",
                         ev.event_type()
                     );

@@ -4,6 +4,7 @@
 //! pictures belong to the frontend; domain state and worker ownership remain shared below it.
 pub(crate) mod command_queue;
 mod context;
+pub(crate) mod event_policy;
 mod image_cache;
 pub(crate) mod logout_backend;
 pub(crate) mod media;
