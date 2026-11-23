@@ -253,7 +253,10 @@ fn historical_same_window_back_preserves_tall_reply_viewport_despite_history_anc
         .unwrap();
 
     app.press("o");
-    app.render();
+    assert!(
+        app.render().text().contains("Original above the long conversation"),
+        "following a reference must reveal its target, not just assign focus"
+    );
     assert_eq!(focused(&ui, &app), ORIGINAL);
     assert!(ui.model.borrow().snapshot.history_is_historical);
     assert!(
