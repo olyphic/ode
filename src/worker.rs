@@ -274,7 +274,7 @@ type MessageFetchResult = OdeResult<bool>;
 
 /// Application decode results preserve SDK identity without inventing a Matrix event type.
 enum DecodedTimelineEntry {
-    Event(AnyTimelineEvent),
+    Event(Box<AnyTimelineEvent>),
     Fallback {
         message: Message,
         hidden: bool,
@@ -667,7 +667,7 @@ fn decode_timeline_events(
             {
                 fallback_entry(room, &event, false)
             },
-            Ok(decoded) => DecodedTimelineEntry::Event(decoded),
+            Ok(decoded) => DecodedTimelineEntry::Event(Box::new(decoded)),
             Err(_) => {
                 warn!(
                     disposition = ?crate::backend::event_policy::Disposition::Invalid,
@@ -811,7 +811,7 @@ async fn get_receipts_for_timeline_events(
         .into_iter()
         .filter_map(|(entry, receipts, provenance)| {
             match entry {
-                DecodedTimelineEntry::Event(event) => Some((event, receipts, provenance)),
+                DecodedTimelineEntry::Event(event) => Some((*event, receipts, provenance)),
                 _ => None,
             }
         })
@@ -866,7 +866,7 @@ fn insert_decoded_msgs_and_receipts(
     for (entry, receipts, provenance) in entries {
         match entry {
             DecodedTimelineEntry::Event(event) => {
-                insert_typed_message((event, receipts, provenance), info, presences, settings)
+                insert_typed_message((*event, receipts, provenance), info, presences, settings)
             },
             DecodedTimelineEntry::InvalidEnvelope => info.content_warning = true,
             DecodedTimelineEntry::Fallback { mut message, hidden, thread, is_state } => {
