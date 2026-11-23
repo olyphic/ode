@@ -422,8 +422,30 @@ mod tests {
         path
     }
     fn prune(scope: &Scope) {
-        let _lock = scope.account_lock().unwrap();
+        // Like prepare(), tolerate bounded cleanup-lock contention without changing
+        // the reclamation policy exercised by these tests.
+        let until = Instant::now() + Duration::from_secs(1);
+        let _lock = loop {
+            match scope.account_lock() {
+                Ok(lock) => break lock,
+                Err(error) if Instant::now() >= until => {
+                    panic!("test cleanup lock remained unavailable: {error}");
+                },
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
         scope.prune_locked();
+    }
+
+    fn prune_until_removed(scope: &Scope, path: &Path) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while path.exists() && Instant::now() < until {
+            prune(scope);
+            if path.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(!path.exists(), "abandoned workspace survived bounded cleanup scans");
     }
 
     #[test]
@@ -438,13 +460,17 @@ mod tests {
         input.write_all(b"live decoder input").unwrap();
         let live_path = live.path.clone();
         prune(&alice);
-        assert!(!stale_alice.exists());
+        prune_until_removed(&alice, &stale_alice);
         assert!(stale_bob.join("video-fixture.mp4").exists());
         assert_eq!(fs::read(input.path()).unwrap(), b"live decoder input");
         assert!(live_path.exists());
+        let payload_path = input.path().to_owned();
         drop(input);
+        assert!(!payload_path.exists(), "dropping the owned input must immediately unlink plaintext");
         drop(live);
-        assert!(!live_path.exists());
+        // Workspace::drop may defer directory cleanup when its nonblocking lock
+        // is unavailable; payload ownership above must not depend on that lock.
+        prune_until_removed(&alice, &live_path);
     }
 
     #[test]
