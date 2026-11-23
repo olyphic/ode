@@ -88,6 +88,8 @@ fn scope_selector_and_rail_visibility_keep_unpinned_spaces_reachable_and_handle_
     ui.choose_navigation_scope(&app, scope("!zeta"));
     app.render();
     assert!(ui.scope_selector.text().contains("Zeta"));
+    assert!(ui.scope_empty.is_shown());
+    assert_eq!(ui.scope_empty.text(), "No rooms in this Space.");
     assert_eq!(
         ui.space_rail.children().len(),
         7,

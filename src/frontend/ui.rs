@@ -265,6 +265,7 @@ pub(super) struct ClientUi {
     space_navigation: Rc<RefCell<space_navigation_ui::State>>,
     space_rail: ScrollBox,
     scope_selector: Text,
+    scope_empty: Text,
     finder: Rc<RefCell<message_find_ui::State>>,
     finder_results: Select,
     finder_heading: Text,
@@ -564,6 +565,11 @@ impl ClientUi {
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
             space_rail: ScrollBox::new(app).width(5).shrink(0.0).min_height(0).content_gap(1),
+            scope_empty: Text::new(app, "No rooms in this scope.")
+                .fg(theme.muted)
+                .wrap(WrapMode::Word)
+                .shrink(0.0)
+                .visible(false),
             scope_selector: components::compact_action_label(app, "Home")
                 .height(1)
                 .shrink(0.0)
@@ -669,6 +675,7 @@ impl ClientUi {
             .add(&account)
             .add(&ui.scope_selector)
             .add(&ui.room_filter)
+            .add(&ui.scope_empty)
             .add(&ui.rooms);
         ui.sidebar.add(&ui.chrome_button(app, "+ Join a room", {
             let ui = ui.clone();
@@ -1279,6 +1286,7 @@ impl ClientUi {
             )
         };
         if let Some(room) = next {
+            self.prepare_scope_for_room(app, &room);
             let path = sidebar::reveal_path(&self.model.borrow().snapshot.rooms, &room);
             if let Some(path) = &path {
                 let mut m = self.model.borrow_mut();
@@ -1287,11 +1295,14 @@ impl ClientUi {
                 }
             }
             self.room_filter.set_value("");
-            self.select_view(app, ViewKey { room, thread: None });
+            self.select_view(app, ViewKey { room: room.clone(), thread: None });
             self.render_rooms(app);
-            if let Some(index) = path
-                .as_ref()
-                .and_then(|path| sidebar::reveal_index(&self.model.borrow().sidebar_rows, path))
+            if let Some(index) = self
+                .model
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .position(|row| matches!(&row.target, SidebarTarget::Room(id) if id == &room))
             {
                 // Native Select scrolls its selected row into view without changing focus.
                 self.rooms.select(index);
@@ -1948,6 +1959,15 @@ impl ClientUi {
         let scope = self.current_navigation_scope();
         let recent = self.recent_room_ids();
         let rows = sidebar::scoped_rows(&m.snapshot.rooms, &m.collapsed, &query, &scope, &recent);
+        self.scope_empty.visible(rows.is_empty()).set_text(if !query.is_empty() {
+            "No rooms match in this scope."
+        } else {
+            match scope {
+                sidebar::Scope::Home => "No rooms in Home yet.",
+                sidebar::Scope::Direct => "No direct messages yet.",
+                sidebar::Scope::Space(_) => "No rooms in this Space.",
+            }
+        });
         let previous_index = self.rooms.selected();
         let previous = m.sidebar_rows.get(previous_index).map(|row| row.target.clone());
         let previous_path = sidebar::row_path(&m.sidebar_rows, previous_index);
@@ -5143,6 +5163,7 @@ impl ClientUi {
             viewer.retheme(app);
         }
         self.sidebar.border_color(theme.border).bg(theme.background);
+        self.scope_empty.fg(theme.muted);
         self.refresh_space_navigation(app);
         self.details.border_color(theme.border).bg(theme.background);
         self.modal.bg(overlay_color(app)).border_color(theme.border);
