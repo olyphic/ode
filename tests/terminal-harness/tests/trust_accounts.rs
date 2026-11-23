@@ -63,6 +63,17 @@ fn command(terminal: &mut Terminal, query: &str) -> Result<()> {
     })
 }
 
+fn open_room(terminal: &mut Terminal, name: &str) -> Result<()> {
+    terminal.send(b"\x12")?;
+    terminal.wait_text("Rooms ·")?;
+    terminal.paste(name)?;
+    terminal.send(b"\r")?;
+    terminal.wait_for(WAIT, "the room picker opens the requested conversation", |screen| {
+        let text = screen.contents();
+        !text.contains("Rooms ·") && text.lines().next().is_some_and(|line| line.contains(name))
+    })
+}
+
 fn readonly(text: &str) -> bool {
     // A preserved draft may itself contain "read-only". Observe the actual composer title.
     text.lines().any(|line| line.contains("Message · read only"))
@@ -84,7 +95,7 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
     let mut terminal = Terminal::spawn(&fixture, "readonly-room", &["--login"], 120, 48)?;
     terminal.set_session_timeout(Duration::from_secs(180));
     account_flow::sign_in(&mut terminal, &server, &credentials)?;
-    command(&mut terminal, "Open Bulletins")?;
+    open_room(&mut terminal, "Bulletins")?;
     terminal
         .wait_for(WAIT, "read-only composer is explained", |screen| readonly(&screen.contents()))?;
     terminal.send(b"\x0a")?;
@@ -109,7 +120,7 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
         "read-only composer sent a typing request",
     )?;
 
-    command(&mut terminal, "Open Chat")?;
+    open_room(&mut terminal, "Chat")?;
     terminal.send(b"\x0a")?;
     terminal.paste("Writable control message")?;
     terminal.send(b"\r")?;
@@ -120,7 +131,7 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
             .iter()
             .any(|event| event.content["body"] == "Writable control message")
     })?;
-    command(&mut terminal, "Open Bulletins")?;
+    open_room(&mut terminal, "Bulletins")?;
     terminal.wait_text("Preserve this read-only draft")?;
     server.set_room_state(BULLETINS, room("Bulletins", true).state)?;
     terminal.wait_for(WAIT, "live power-level change restores the composer", |screen| {
