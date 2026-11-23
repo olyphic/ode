@@ -98,27 +98,29 @@ fn close_context(terminal: &mut Terminal) -> Result<()> {
 }
 
 fn context_lines(screen: &vt100::Screen) -> Vec<String> {
-    let rows: Vec<Vec<char>> =
-        screen.contents().lines().map(|line| line.chars().collect()).collect();
-    for (row, cells) in rows.iter().enumerate() {
-        let borders: Vec<usize> = cells
-            .iter()
-            .enumerate()
-            .filter_map(|(column, ch)| (*ch == '│').then_some(column))
+    let (rows, columns) = screen.size();
+    for row in 0..rows.get() {
+        let borders: Vec<u16> = (0..columns.get())
+            .filter(|column| screen.cell(row, *column).is_some_and(|cell| cell.contents() == "│"))
             .collect();
         for pair in borders.windows(2) {
-            let header: String = cells[pair[0] + 1..pair[1]].iter().collect();
+            let line = |row| {
+                (pair[0] + 1..pair[1])
+                    .filter_map(|column| screen.cell(row, column))
+                    .map(|cell| cell.contents())
+                    .collect::<String>()
+            };
+            let header = line(row);
             if !header.trim().starts_with("Context ") {
                 continue;
             }
-            return rows[row..]
-                .iter()
-                .take_while(|cells| {
-                    cells.get(pair[0]) == Some(&'│') && cells.get(pair[1]) == Some(&'│')
+            return (row..rows.get())
+                .take_while(|row| {
+                    [pair[0], pair[1]].into_iter().all(|column| {
+                        screen.cell(*row, column).is_some_and(|cell| cell.contents() == "│")
+                    })
                 })
-                .map(|cells| {
-                    cells[pair[0] + 1..pair[1]].iter().collect::<String>().trim().to_owned()
-                })
+                .map(|row| line(row).trim().to_owned())
                 .collect();
         }
     }
@@ -128,7 +130,20 @@ fn context_lines(screen: &vt100::Screen) -> Vec<String> {
 fn has_style(terminal: &Terminal, label: &str, attribute: fn(&vt100::Cell) -> bool) -> bool {
     terminal.locate_last(label).is_some_and(|(column, row)| {
         (0..label.len() as u16)
+            .filter(|offset| !label.as_bytes()[usize::from(*offset)].is_ascii_whitespace())
             .all(|offset| terminal.screen().cell(row, column + offset).is_some_and(attribute))
+    })
+}
+
+fn style_diagnostics(terminal: &Terminal, label: &str) -> Option<Vec<(bool, bool, bool)>> {
+    terminal.locate_last(label).map(|(column, row)| {
+        (0..label.len() as u16)
+            .map(|offset| {
+                terminal.screen().cell(row, column + offset)
+                    .map(|cell| (cell.bold(), cell.italic(), cell.underline()))
+                    .unwrap_or_default()
+            })
+            .collect()
     })
 }
 
@@ -197,14 +212,19 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
     ] {
         terminal.wait_text(marker)?;
     }
-    terminal.wait_state(
+    let style_result = terminal.wait_state(
         "received HTML paints native bold, italic and underline cell attributes",
         |terminal| {
             has_style(terminal, "Bold ALPHA", vt100::Cell::bold) &&
                 has_style(terminal, "Italic BRAVO", vt100::Cell::italic) &&
                 has_style(terminal, "Underline", vt100::Cell::underline)
         },
-    )?;
+    );
+    if let Err(error) = style_result {
+        let diagnostics = ["Bold ALPHA", "Italic BRAVO", "Underline"]
+            .map(|label| (label, style_diagnostics(&terminal, label)));
+        return Err(error.context(format!("synthetic label cell (bold, italic, underline) flags: {diagnostics:?}")));
+    }
     terminal.wait_state("the terminal links the actual safe destination", |terminal| {
         terminal.osc8_matches(HREF)
     })?;
