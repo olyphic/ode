@@ -241,6 +241,11 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
     app.type_text("Retain my modal draft");
     for background in [Color::rgb(249, 247, 243), Color::rgb(24, 26, 30)] {
         ui.open_dialog(&app, Dialog::Help);
+        assert_eq!(
+            backdrop_color(&app),
+            Color::TRANSPARENT,
+            "Auto never alpha-blends the terminal's default canvas"
+        );
         app.refresh_palette();
         for index in 0..16 {
             app.event(Event::Color(OscColor::Palette(index, Color::indexed(index))));
@@ -259,6 +264,11 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
             (cell.bg.r, cell.bg.g, cell.bg.b),
             (background.r, background.g, background.b),
             "a late terminal palette reply updates the already-open modal"
+        );
+        assert_eq!(
+            overlay_color(&app).intent(),
+            opentui::style::Intent::Rgb,
+            "opaque modal output must not rely on terminal Default intent"
         );
         ui.close_dialog(&app);
         for kind in [

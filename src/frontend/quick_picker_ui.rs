@@ -75,7 +75,7 @@ impl ClientUi {
         } else {
             self.modal.add(&self.modal_title);
             self.modal_input_row.add(&self.modal_input).add(&self.upload_browse);
-            self.backdrop.bg(Color::rgba(0, 0, 0, 100));
+            self.backdrop.bg(backdrop_color(app));
         }
         self.modal
             .add(&self.modal_input_row)

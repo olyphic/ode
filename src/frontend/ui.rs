@@ -445,7 +445,7 @@ impl ClientUi {
             .position(Edge::Top, 0)
             .position(Edge::Bottom, 0)
             .z_index(9)
-            .bg(Color::rgba(0, 0, 0, 100))
+            .bg(backdrop_color(app))
             .visible(false);
         let recovery_enabled = Rc::new(Cell::new(true));
         let recovery_field = Custom::new(
@@ -5118,6 +5118,13 @@ impl ClientUi {
         self.sidebar.border_color(theme.border).bg(theme.background);
         self.details.border_color(theme.border).bg(theme.background);
         self.modal.bg(overlay_color(app)).border_color(theme.border);
+        self.backdrop.bg(
+            if matches!(self.model.borrow().dialog, Some(Dialog::Palette | Dialog::RoomPicker)) {
+                Color::TRANSPARENT
+            } else {
+                backdrop_color(app)
+            },
+        );
         self.composer_frame
             .border_color(theme.border)
             .focus_border_color(theme.accent);
@@ -5179,8 +5186,8 @@ fn overlay_color(app: &App) -> Color {
     if theme.surface.a != 0 {
         return theme.surface;
     }
-    // Default intent still follows the terminal, but compositing also needs its
-    // actual RGB snapshot rather than Color::DEFAULT_BACKGROUND's black fallback.
+    // Opaque overlays need RGB here: native composition/output can materialize a
+    // terminal-default background as black even with a correct fallback snapshot.
     let background = app.palette().and_then(|palette| palette.background).unwrap_or_else(|| {
         if app.theme_mode() == Some(opentui::prelude::ThemeMode::Light) {
             Theme::light().background
@@ -5188,7 +5195,17 @@ fn overlay_color(app: &App) -> Color {
             Color::DEFAULT_BACKGROUND
         }
     });
-    Color::default_with(background.r, background.g, background.b)
+    Color::rgb(background.r, background.g, background.b)
+}
+
+fn backdrop_color(app: &App) -> Color {
+    // Default terminal colors cannot safely participate in native alpha blending.
+    // Preserve the terminal canvas in Auto; explicit themes have known RGB colors.
+    if app.theme().surface.a == 0 {
+        Color::TRANSPARENT
+    } else {
+        Color::rgba(0, 0, 0, 100)
+    }
 }
 
 fn reaction_items(message: &MessageItem) -> Vec<ReactionItem> {
