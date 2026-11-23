@@ -918,9 +918,16 @@ impl ClientUi {
                     {
                         return;
                     }
-                    let delta = rect.screen_y - ui.timeline.rect().screen_y - point.offset;
+                    // A newly inserted child's screen_y is reported before its parent's
+                    // translation is applied. Its parent-relative top is already solved.
+                    // Compute the absolute scroll from that stable content coordinate,
+                    // not the transient screen_y or a relative pending scroll request.
+                    let (x, y) = ui.timeline.scroll_position();
+                    let content_origin = ui.timeline.content_view().rect().screen_y + y -
+                        ui.timeline.rect().screen_y;
+                    let desired = f64::from(rect.top) + content_origin - point.offset;
                     ui.message_paging.set(true);
-                    ui.timeline.scroll_by(0.0, delta);
+                    ui.timeline.scroll_to(x, desired);
                 });
             }
         }

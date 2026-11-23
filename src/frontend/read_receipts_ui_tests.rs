@@ -269,6 +269,9 @@ fn removal_closes_the_reader_dialog_and_composer_origin_keeps_its_focus_after_li
     snapshot.messages[1].read_by = vec![member("Updated", "updated")].into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
     app.press("escape");
+    assert!(ui.modal_body.is_focused(), "empty filter Escape first returns to results");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReadBy));
+    app.press("escape");
     assert!(ui.composer.is_focused());
     ui.open_read_by(&app, target());
     snapshot.messages.retain(|message| message.id.as_deref() != Some(EVENT));
@@ -352,6 +355,11 @@ fn reader_search_and_message_focus_survive_narrow_and_wide_resize() {
     assert!(ui.modal_body.children().is_empty());
     app.resize(80, 30);
     app.render();
+    app.press("escape");
+    assert!(ui.read_by_filter.value().is_empty());
+    assert!(ui.read_by_filter.is_focused());
+    app.press("escape");
+    assert!(ui.modal_body.is_focused());
     app.press("escape");
     assert_eq!(ui.focused_message_target(&app), Some(target()));
     assert!(
