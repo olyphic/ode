@@ -12,15 +12,13 @@ fn setup(width: u16, height: u16) -> (TestApp, ClientUi) {
 }
 
 #[test]
-fn simple_forms_and_confirmations_fit_their_content_instead_of_using_the_palette_height() {
+fn simple_forms_and_confirmations_fit_their_content_independently_of_quick_input() {
     let (app, ui) = setup(120, 40);
     ui.open_dialog(&app, Dialog::Palette);
     app.render();
-    let palette_height = ui.modal.rect().height;
     for kind in [Dialog::Join, Dialog::Upload, Dialog::Logout] {
         ui.open_dialog(&app, kind);
         app.render();
-        assert!(ui.modal.rect().height < palette_height);
         assert!(ui.modal.rect().height <= 12.0);
         assert!(ui.modal.rect().width <= f32::from(kind.max_width()));
         assert_eq!(ui.modal_buttons.rect().height, 1.0);

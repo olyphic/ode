@@ -25,13 +25,14 @@ impl ClientUi {
         self.open_dialog(app, Dialog::RoomPicker);
     }
 
-    pub(super) fn render_room_picker(&self, _app: &App) {
+    pub(super) fn render_room_picker(&self, app: &App) {
         let query = self.modal_input.value();
         let mut picker = self.room_picker.borrow_mut();
         if picker.levels.is_empty() {
             picker.levels.push(Level::default());
         }
         let selected = picker.entries.get(self.modal_list.selected()).cloned();
+        let nested = picker.levels.len() > 1;
         let level = picker.levels.last_mut().unwrap();
         let previous = if level.query == query {
             selected.or_else(|| level.selected.clone())
@@ -48,6 +49,13 @@ impl ClientUi {
             space
                 .map_or_else(|| "Rooms and Spaces".into(), |room| format!("Space · {}", room.name)),
         );
+        self.quick_prompt.set_text(if nested { "‹" } else { "#" });
+        self.quick_prompt.focusable(nested);
+        self.quick_prompt.mouse_pointer(if nested {
+            MousePointer::POINTER
+        } else {
+            MousePointer::DEFAULT
+        });
         let missing_space = level.space.is_some() && space.is_none();
         let needle = query.trim().to_lowercase();
         let rooms: Vec<_> = model
@@ -69,18 +77,19 @@ impl ClientUi {
         self.modal_list
             .options(rooms.iter().map(|room| {
                 (
-                    room.name.clone(),
-                    if room.kind == RoomKind::Space {
-                        "Space · Enter to browse".into()
-                    } else {
-                        room.id.clone()
-                    },
+                    quick_picker_ui::option_label(
+                        &room.name,
+                        (room.kind == RoomKind::Space).then_some("›"),
+                        app.size().0,
+                    ),
+                    String::new(),
                 )
             }))
             .select(index);
         if rooms.is_empty() {
             self.modal_title.set_text("No matching rooms or Spaces");
         }
+        self.finish_quick_picker(app, "No matching rooms or Spaces");
     }
 
     pub(super) fn submit_room_picker(&self, app: &App) {

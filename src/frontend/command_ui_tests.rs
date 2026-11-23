@@ -96,6 +96,46 @@ fn raw_ctrl_p_and_ctrl_space_have_the_same_effect_in_legacy_and_enhanced_termina
 }
 
 #[test]
+fn command_palette_is_a_top_anchored_single_line_quick_pick_that_shrinks_with_results() {
+    for (width, height) in [(120, 36), (44, 18), (28, 8)] {
+        let (app, ui) = setup();
+        app.resize(width, height);
+        app.type_text("Preserved quick-pick draft");
+        app.press("ctrl+p");
+        app.render();
+        let full_height = ui.modal.rect().height;
+        assert!(!ui.modal_buttons.is_shown());
+        assert_eq!(ui.modal_title.parent().unwrap().id(), ui.modal_input_row.id());
+        assert_eq!(ui.modal_input.rect().screen_y, ui.modal_title.rect().screen_y);
+        assert!(full_height <= 10.0);
+        assert!(ui.modal.rect().screen_y <= 2.0);
+        assert!(ui.modal.rect().screen_y + f64::from(full_height) <= f64::from(height));
+        assert!(ui.modal_list.option(0).unwrap().name.starts_with("Go to ro"));
+        assert_eq!(ui.modal_input.rect().height, 1.0);
+        if width >= 44 {
+            assert!(ui.modal_list.option(0).unwrap().name.ends_with("Ctrl+R"));
+        }
+        app.type_text("Appearance: Auto");
+        app.render();
+        assert_eq!(ui.modal_list.option_count(), 1);
+        assert!(ui.modal.rect().height <= full_height);
+        app.press("ctrl+u");
+        app.type_text("nothing-matches-quick-input");
+        app.render();
+        assert!(ui.modal_body.is_shown());
+        assert!(app.render().text().contains("No matching") || width < 44);
+        assert!(ui.modal.rect().height <= 4.0);
+        app.press("escape");
+        assert!(ui.composer.is_focused());
+        assert_eq!(ui.composer.text(), "Preserved quick-pick draft");
+        app.press("f1");
+        app.render();
+        assert!(ui.modal_buttons.is_shown(), "ordinary dialogs retain their footer");
+        assert_eq!(ui.modal_title.parent().unwrap().id(), ui.modal.id());
+    }
+}
+
+#[test]
 fn palette_defaults_follow_actual_focus_and_search_commands_never_rooms() {
     let (app, ui) = setup();
     app.type_text("My current draft");
@@ -177,6 +217,15 @@ fn room_picker_space_back_restores_parent_search_selection_and_original_focus() 
         app.press("enter");
         assert!(ui.modal_title.text().contains("Test Space"));
         assert_eq!(ui.room_picker.borrow().entries, ["!nested:test"]);
+        assert!(ui.quick_prompt.is_focusable());
+        assert!(!ui.modal_buttons.is_shown());
+        app.render();
+        let back = ui.quick_prompt.rect();
+        app.click(back.screen_x as u16, back.screen_y as u16);
+        assert_eq!(ui.modal_input.value(), "Test Space");
+        assert!(ui.modal_input.is_focused());
+        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!space:test");
+        app.press("enter");
         app.type_text("Nested");
         app.press("enter");
         assert_eq!(ui.room_picker.borrow().entries, ["!child:test"]);

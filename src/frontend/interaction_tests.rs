@@ -594,7 +594,7 @@ fn palette_is_narrow_on_wide_terminals_and_clamps_to_small_viewports() {
     let (app, ui) = demo_app(160, 40);
     app.press("ctrl+p");
     app.render();
-    assert!(ui.modal.rect().width <= 60.0);
+    assert!(ui.modal.rect().width <= 74.0);
     assert!(ui.modal.rect().screen_x > 40.0);
     for width in [44, 28] {
         app.resize(width, 20);

@@ -36,6 +36,8 @@ mod emoji_completion_ui;
 mod help_ui;
 #[path = "message_details_ui.rs"]
 mod message_details_ui;
+#[path = "quick_picker_ui.rs"]
+mod quick_picker_ui;
 #[path = "read_admission_ui.rs"]
 mod read_admission_ui;
 #[path = "read_receipts_ui.rs"]
@@ -105,6 +107,7 @@ enum Dialog {
 impl Dialog {
     fn max_width(self) -> u16 {
         match self {
+            Self::Palette | Self::RoomPicker => 74,
             Self::Logout |
             Self::Reaction |
             Self::ReactionInfo |
@@ -260,6 +263,7 @@ pub(super) struct ClientUi {
     modal_title: Text,
     modal_input: Input,
     modal_input_row: View,
+    quick_prompt: Text,
     upload_browse: Text,
     attachment: Rc<RefCell<AttachmentState>>,
     modal_list: Select,
@@ -427,6 +431,7 @@ impl ClientUi {
         let upload_browse =
             components::action_label(app, "Browse… · Ctrl+B", ActionRole::Secondary).visible(false);
         modal_input_row.add(&upload_browse);
+        let quick_prompt = components::compact_action_label(app, ">").width(1).focusable(false);
         let backdrop = View::new(app)
             .absolute()
             .position(Edge::Left, 0)
@@ -552,6 +557,7 @@ impl ClientUi {
             modal_title,
             modal_input,
             modal_input_row,
+            quick_prompt,
             upload_browse,
             attachment: Rc::new(RefCell::new(AttachmentState::default())),
             modal_list,
@@ -725,6 +731,10 @@ impl ClientUi {
         self.bind_help_origin();
         let ui = self.clone();
         components::activate(&self.footer_hint, move |cx| ui.execute_action(cx, Action::Help));
+        let ui = self.clone();
+        components::activate(&self.quick_prompt, move |cx| {
+            ui.handle_room_picker_key(cx, &KeyEvent::from_shortcut("alt+left").unwrap());
+        });
         let ui = self.clone();
         app.on_message(move |cx, event: &BackendEvent| ui.receive(cx, event.clone()));
         let ui = self.clone();
@@ -1071,6 +1081,12 @@ impl ClientUi {
         app.on_resize(move |cx, _, _| {
             ui.message_paging.set(false);
             ui.responsive(cx);
+            let dialog = ui.model.borrow().dialog;
+            match dialog {
+                Some(Dialog::Palette) => ui.render_palette(cx),
+                Some(Dialog::RoomPicker) => ui.render_room_picker(cx),
+                _ => {},
+            }
         });
         let ui = self.clone();
         app.on_theme_mode(move |cx, _| ui.retheme(cx));
@@ -3848,6 +3864,9 @@ impl ClientUi {
             layout.sections = if preview_rows > 0 { 4 } else { 3 };
         }
         dialog::apply_geometry(&self.modal, width, layout.geometry(width, height));
+        if matches!(m.dialog, Some(Dialog::Palette | Dialog::RoomPicker)) {
+            self.layout_quick_picker(app);
+        }
         if m.dialog == Some(Dialog::Help) && height <= 12 {
             // Keep both search and scrollable results usable on short terminals.
             self.modal.gap(0);
@@ -4154,6 +4173,7 @@ impl ClientUi {
             return;
         }
         self.modal.visible(true).bg(overlay_color(app.theme()));
+        self.mount_quick_picker(app, matches!(dialog, Dialog::Palette | Dialog::RoomPicker));
         self.dialog_controls.borrow_mut().clear();
         self.modal_input.set_value("").visible(matches!(
             dialog,
@@ -4175,7 +4195,9 @@ impl ClientUi {
                     Dialog::MessageActions |
                     Dialog::Gallery
             ))
-            .show_description(matches!(dialog, Dialog::Palette | Dialog::RoomPicker));
+            .show_description(false)
+            .show_indicator(!matches!(dialog, Dialog::Palette | Dialog::RoomPicker))
+            .item_spacing(0);
         self.modal_body.visible(matches!(
             dialog,
             Dialog::Help |
@@ -4202,7 +4224,14 @@ impl ClientUi {
         ) {
             self.dialog_controls.borrow_mut().push(self.modal_list.as_any());
         }
-        if !matches!(dialog, Dialog::Recovery | Dialog::Logout | Dialog::Upload) {
+        if !matches!(
+            dialog,
+            Dialog::Recovery |
+                Dialog::Logout |
+                Dialog::Upload |
+                Dialog::Palette |
+                Dialog::RoomPicker
+        ) {
             self.modal_buttons.add(&self.dialog_button(app, "Close · Esc", {
                 let ui = self.clone();
                 move |cx| ui.close_dialog(cx)
@@ -4500,11 +4529,10 @@ impl ClientUi {
         }
     }
 
-    fn render_palette(&self, _app: &App) {
+    fn render_palette(&self, app: &App) {
         let query = self.modal_input.value().to_lowercase();
         let origin = self.help.borrow().palette_origin.clone();
-        self.modal_title
-            .set_text(format!("Command palette · {}", origin.context.label()));
+        self.modal_title.set_text("Command palette");
         let selected_message = origin
             .message
             .as_ref()
@@ -4536,10 +4564,10 @@ impl ClientUi {
         drop(m);
         self.modal_list
             .options(entries.into_iter().map(|entry| {
-                let description = entry.display_description();
-                (entry.title, description)
+                quick_picker_ui::option_label(&entry.title, entry.shortcut, app.size().0)
             }))
             .select(selected);
+        self.finish_quick_picker(app, "No matching commands");
     }
 
     fn execute_action(&self, app: &App, action: Action) {
@@ -5086,6 +5114,7 @@ impl ClientUi {
         self.heading.fg(theme.foreground);
         self.brand.fg(theme.accent);
         components::restyle_compact_action(app, &self.footer_hint);
+        components::restyle_compact_action(app, &self.quick_prompt);
         self.render_connection(app);
         self.topic.fg(theme.muted);
         self.typing.fg(theme.muted);

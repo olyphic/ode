@@ -108,15 +108,6 @@ pub struct Command {
     pub scope: Scope,
 }
 
-impl Command {
-    pub fn display_description(&self) -> String {
-        match self.shortcut {
-            Some(shortcut) => format!("{shortcut} · {}", self.description),
-            None => self.description.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context<'a> {
     /// Invoking focus captured before modal controls take focus.
@@ -1080,6 +1071,7 @@ mod tests {
         }));
         let compose = palette(Context::default(), "Write a message").remove(0);
         assert_eq!(compose.shortcut, Some("Ctrl+J"));
-        assert_eq!(compose.display_description(), "Ctrl+J · Focus message composer");
+        assert_eq!(compose.shortcut, Some("Ctrl+J"));
+        assert_eq!(compose.description, "Focus message composer");
     }
 }

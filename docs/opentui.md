@@ -366,6 +366,11 @@ depends on the terminal. Bracketed paste preserves pasted text as a single
 editing operation.
 
 The command palette starts with a short list for the pane that opened it.
+It is a compact quick input near the top of the terminal: single-line results,
+right-aligned shortcuts, and height that follows the result count. It leaves
+the conversation undimmed and has no dialog title row or Close footer. Escape
+or a click outside dismisses it. The room picker uses the same presentation,
+with a clickable Back arrow when browsing inside a Space.
 Attachment appears while composing; message actions appear when a message has
 focus. Type to search all available commands, including appearance settings.
 Inspection and reference keys (`i`, `o`, `b`) also work while a message’s
