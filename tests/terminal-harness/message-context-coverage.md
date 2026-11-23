@@ -62,3 +62,17 @@ the original outside the source-focused corridor after Back, preserving the
 intended explicit-fetch and off-window-redaction assertions. The initial failed
 record remains separate from subsequent retries; a corrected fixture is not
 retroactive evidence that the first run passed.
+
+
+## Readers Escape migration
+
+The full terminal pass on production `0096147` found that the older public-reader
+scenario still assumed Escape in its filter immediately closed the surface.
+The progressive-disclosure contract intentionally makes this clear query, leave
+empty filter, then close results. The existing helper now declares its focused
+filter state at each call site and asserts those transitions, including exact
+unfiltered public participants, before requiring full closure. A body-focused
+caller can explicitly skip the filter steps. Existing draft, privacy, receipt,
+clipboard and restart checks remain in place. This is an expected-behavior test
+migration, not permission to ignore a failed native scenario; the original full
+run's failure record remains separate from the corrected focused rerun.

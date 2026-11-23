@@ -221,11 +221,33 @@ fn filter_readers(terminal: &mut Terminal, value: &str, previous: &str) -> Resul
     Ok(())
 }
 
-fn close_readers(terminal: &mut Terminal) -> Result<()> {
+fn close_readers(
+    terminal: &mut Terminal,
+    active_filter: Option<&str>,
+    unfiltered_users: &[&str],
+) -> Result<()> {
+    // Call sites state whether they are editing a filter. A body-focused caller uses None;
+    // it must not assume an extra Escape before the actual surface-close action.
+    if let Some(query) = active_filter {
+        if !query.is_empty() {
+            terminal.send(b"\x1b")?;
+            terminal.wait("first Escape clears the query without closing Readers", |screen| {
+                readers_are(screen, unfiltered_users) &&
+                    screen.contents().contains("Filter name or Matrix ID")
+            })?;
+        }
+        terminal.send(b"\x1b")?;
+        terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
+            readers_are(screen, unfiltered_users) &&
+                screen.contents().contains("Filter name or Matrix ID") &&
+                (screen.size().1.get() < 100 || screen.contents().contains("j/k scroll"))
+        })?;
+    }
     terminal.send(b"\x1b")?;
-    terminal.wait("Escape closes the reader context before subsequent input", |screen| {
-        !screen.contents().contains("Who has read")
-    })
+    terminal
+        .wait("Escape from results closes the reader context before subsequent input", |screen| {
+            !screen.contents().contains("Who has read")
+        })
 }
 
 fn copy_room_id(terminal: &mut Terminal, draft: &str) -> Result<()> {
@@ -318,7 +340,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     copy_room_id(&mut terminal, draft)?;
     terminal.send(b"\x0bkkv")?;
     wait_readers(&mut terminal, &all)?;
-    close_readers(&mut terminal)?;
+    close_readers(&mut terminal, Some(""), &all)?;
     account_flow::wait_draft(&mut terminal, draft)?;
     terminal.pump(Duration::from_millis(300))?;
     terminal.require(
@@ -360,11 +382,11 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
                 reader_text(screen).is_some_and(|text| text.contains("Further ahead · 2"))
         },
     )?;
-    close_readers(&mut terminal)?;
+    close_readers(&mut terminal, Some(""), &all)?;
     account_flow::wait_draft(&mut terminal, draft)?;
     terminal.send(b"\x0bv")?;
     wait_readers(&mut terminal, &[receipt_flow::BOB, receipt_flow::CAROL])?;
-    close_readers(&mut terminal)?;
+    close_readers(&mut terminal, Some(""), &[receipt_flow::BOB, receipt_flow::CAROL])?;
     account_flow::wait_draft(&mut terminal, draft)?;
     terminal.pump(Duration::from_millis(300))?;
     terminal.require(
@@ -387,7 +409,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     )?;
     filter_readers(&mut terminal, "Carol", "")?;
     wait_readers(&mut terminal, &[receipt_flow::CAROL])?;
-    close_readers(&mut terminal)?;
+    close_readers(&mut terminal, Some("Carol"), &[receipt_flow::BOB, receipt_flow::CAROL])?;
     account_flow::wait_draft(&mut terminal, draft)?;
     terminal.resize(120, 44)?;
     terminal.quit_cleanly()?;
@@ -400,7 +422,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     wait_markers(&mut terminal, &[(0, "✓ DD EE"), (2, "✓ BB CC")])?;
     terminal.send(b"\x0bv")?;
     wait_readers(&mut terminal, &[receipt_flow::BOB, receipt_flow::CAROL])?;
-    close_readers(&mut terminal)?;
+    close_readers(&mut terminal, Some(""), &[receipt_flow::BOB, receipt_flow::CAROL])?;
     terminal.require(
         server.snapshot().logins == logins &&
             server.snapshot().message_sends.is_empty() &&
