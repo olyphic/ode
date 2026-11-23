@@ -46,6 +46,32 @@ pub(crate) fn reply_fallback(event: &MessageEvent) -> bool {
         matches!(relation, Some(Relation::Thread(thread)) if thread.in_reply_to.is_some())
 }
 
+pub(crate) fn spoiler_hint(kind: &MessageType) -> bool {
+    let html = match kind {
+        MessageType::Text(value) => value.formatted.as_ref(),
+        MessageType::Notice(value) => value.formatted.as_ref(),
+        MessageType::Emote(value) => value.formatted.as_ref(),
+        MessageType::Image(value) => value.formatted_caption(),
+        MessageType::File(value) => value.formatted_caption(),
+        MessageType::Audio(value) => value.formatted_caption(),
+        MessageType::Video(value) => value.formatted_caption(),
+        MessageType::Gallery(value) => value.formatted.as_ref(),
+        MessageType::_Custom(_) => {
+            return kind
+                .data()
+                .get("formatted_body")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|html| {
+                    html.len() <= MAX_INPUT && html.to_ascii_lowercase().contains("data-mx-spoiler")
+                });
+        },
+        _ => None,
+    };
+    html.is_some_and(|value| {
+        value.body.len() <= MAX_INPUT && value.body.to_ascii_lowercase().contains("data-mx-spoiler")
+    })
+}
+
 pub(crate) fn source(event: &MessageEvent, remaining: &mut usize) -> Option<Source> {
     capture(event.msgtype()?, reply_fallback(event), remaining)
 }
@@ -335,9 +361,19 @@ impl Writer {
             } else {
                 if self.space &&
                     (!normalized.is_empty() ||
-                        self.runs.last().is_some_and(|run| !run.text.ends_with('\n')))
+                        self.runs.last().is_some_and(|run| {
+                            !run.text.ends_with('\n') || (run.spoiler && !context.spoiler)
+                        }))
                 {
-                    normalized.push(' ');
+                    if normalized.is_empty() {
+                        // A separator across DOM/style/spoiler boundaries is not the next
+                        // node's secret text or hyperlink. Hide it only between two secrets.
+                        let spoiler =
+                            self.runs.last().is_some_and(|run| run.spoiler) && context.spoiler;
+                        self.push(" ", &Context { spoiler, ..Default::default() })?;
+                    } else {
+                        normalized.push(' ');
+                    }
                 }
                 self.space = false;
                 normalized.push(ch);
@@ -629,6 +665,7 @@ mod tests {
             "Public <span data-mx-spoiler><b>PRIVATE</b><a href='https://private.example/secret'>hidden</a><p>also hidden</p></span> end",
         );
         let concealed = body.visible(false);
+        assert_eq!(concealed.text, "Public [Spoiler] end");
         assert_eq!(concealed.text.matches("[Spoiler]").count(), 1);
         assert!(!concealed.text.contains("PRIVATE"));
         assert!(concealed.links.is_empty());

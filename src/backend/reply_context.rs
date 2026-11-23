@@ -104,7 +104,11 @@ pub(super) fn inspection_body(event: &MessageEvent) -> Option<String> {
     let mut remaining = crate::backend::formatted::MAX_INPUT;
     match crate::backend::formatted::source(event, &mut remaining)? {
         crate::backend::formatted::Source::Rejected => {
-            Some(crate::backend::rich_text::FORMATTED_FALLBACK.into())
+            Some(if event.msgtype().is_some_and(crate::backend::formatted::spoiler_hint) {
+                "[Spoiler]".into()
+            } else {
+                crate::backend::rich_text::FORMATTED_FALLBACK.into()
+            })
         },
         crate::backend::formatted::Source::Html { html, .. }
             if html.to_ascii_lowercase().contains("data-mx-spoiler") =>

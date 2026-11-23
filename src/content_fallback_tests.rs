@@ -236,7 +236,8 @@ async fn unsupported_known_spoilers_and_technical_identifiers_are_bounded_withou
         200,
     );
     let message = &snapshot.messages[0];
-    assert!(message.body.is_empty());
+    assert_eq!(message.body, "[Spoiler]");
+    assert!(message.rich_body.as_ref().unwrap().has_spoilers());
     assert_eq!(message.inspection_body.as_deref(), Some("[Spoiler]"));
     let identifier = message.content_notice.as_ref().unwrap().message_type.as_ref().unwrap();
     assert!(identifier.len() <= 256);
