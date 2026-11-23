@@ -344,6 +344,7 @@ impl ClientUi {
                 let ui = self.clone();
                 let target = target.clone();
                 let revision = rich.revision;
+                let was_revealed = self.spoilers_revealed(&message);
                 body.add(&self.inspector_control(
                     app,
                     if self.spoilers_revealed(&message) {
@@ -351,7 +352,13 @@ impl ClientUi {
                     } else {
                         "Reveal spoilers"
                     },
-                    move |cx| ui.toggle_spoilers(cx, &target, revision),
+                    move |cx| {
+                        if ui.resolve_message_target(&target).is_some_and(|(_, message)| {
+                            ui.spoilers_revealed(&message) == was_revealed
+                        }) {
+                            ui.toggle_spoilers(cx, &target, revision);
+                        }
+                    },
                 ));
             }
             if let Some(reply) = self.reply_context(&target) {

@@ -86,12 +86,25 @@ fn has_href(app: &TestApp, href: &str) -> bool {
     })
 }
 
-fn click(app: &TestApp, label: &str) {
+fn click(app: &TestApp, ui: &ClientUi, label: &str) {
     let frame = app.render();
+    let area = if ui.model.borrow().dialog == Some(Dialog::MessageDetails) {
+        ui.modal_body.rect()
+    } else {
+        ui.details_body.rect()
+    };
     for y in 0..frame.height {
+        if f64::from(y) < area.screen_y || f64::from(y) >= area.screen_y + f64::from(area.height) {
+            continue;
+        }
         let row: Vec<_> = frame.row(y).chars().collect();
         let label: Vec<_> = label.chars().collect();
-        if let Some(x) = row.windows(label.len()).position(|part| part == label) {
+        if let Some(x) = row.windows(label.len()).enumerate().find_map(|(x, part)| {
+            (part == label &&
+                x as f64 >= area.screen_x &&
+                (x as f64) < area.screen_x + f64::from(area.width))
+            .then_some(x)
+        }) {
             app.click(x as u16, y as u16);
             return;
         }
@@ -159,11 +172,11 @@ fn reveal_hide_share_copy_links_and_inspector_projection_at_wide_and_narrow_widt
         );
         app.press("ctrl+k");
         app.press("i");
-        click(&app, "Reveal spoilers");
+        click(&app, &ui, "Reveal spoilers");
         assert!(ui.visible_message(&message).text.contains(SECRET));
         assert_eq!(message_interaction::first_link_visible(&message, true).unwrap().as_str(), HREF);
         assert!(has_href(&app, HREF));
-        click(&app, "Hide spoilers");
+        click(&app, &ui, "Hide spoilers");
         assert_eq!(ui.visible_message(&message).text, "Visible lead [Spoiler]");
         assert!(!app.render().text().contains(SECRET));
         assert!(!has_href(&app, HREF));
@@ -295,6 +308,93 @@ fn pending_to_remote_identity_and_redaction_clear_disclosure() {
     };
     install(&app, &ui, vec![redacted]);
     assert!(ui.rich_messages.borrow().grants.is_empty());
+    assert!(!app.render().text().contains(SECRET));
+    assert!(!has_href(&app, HREF));
+    assert_eq!(ui.composer.text(), "Keep rich draft");
+}
+
+#[test]
+fn changing_disclosure_keeps_a_scrolled_tall_message_at_the_same_measured_viewport_offset() {
+    let mut message = rich(1);
+    let body = Arc::make_mut(message.rich_body.as_mut().unwrap());
+    body.runs[0].text = (0..25).map(|i| format!("Public row {i:02}\n")).collect();
+    body.runs[1].text = (0..65).map(|i| format!("Secret row {i:02}\n")).collect();
+    message.body = body.visible(false).text;
+    let (app, ui, _rx) = setup(120, message.clone());
+    let mut messages: Vec<_> = (0..35)
+        .map(|i| {
+            MessageItem {
+                id: Some(format!("$before{i}")),
+                body: format!("Filler before {i:02}"),
+                ..Default::default()
+            }
+        })
+        .collect();
+    messages.push(message.clone());
+    messages.extend((0..35).map(|i| {
+        MessageItem {
+            id: Some(format!("$after{i}")),
+            body: format!("Filler after {i:02}"),
+            ..Default::default()
+        }
+    }));
+    install(&app, &ui, messages);
+    app.render();
+    let target = target(&ui, &message);
+    ui.focus_message_target(&app, &target);
+    app.render();
+    ui.timeline.scroll_by(0.0, 6.0);
+    app.render();
+    let offset = || {
+        ui.message_cards
+            .borrow()
+            .get(&target)
+            .and_then(WeakWidget::upgrade)
+            .unwrap()
+            .rect()
+            .screen_y -
+            ui.timeline.rect().screen_y
+    };
+    let before = offset();
+    assert!(before < 0.0, "fixture must start partway through a tall message: {before}");
+    ui.toggle_spoilers(&app, &target, [1; 32]);
+    app.render();
+    app.render();
+    assert!(
+        (offset() - before).abs() < 0.5,
+        "Reveal moved viewport: before={before}, after={}",
+        offset()
+    );
+    ui.toggle_spoilers(&app, &target, [1; 32]);
+    app.render();
+    app.render();
+    assert!(
+        (offset() - before).abs() < 0.5,
+        "Hide moved viewport: before={before}, after={}",
+        offset()
+    );
+    assert_eq!(ui.composer.text(), "Keep rich draft");
+}
+
+#[test]
+fn hiding_a_closed_inspector_releases_revealed_nodes_and_reopens_concealed() {
+    let message = rich(1);
+    let (app, ui, _rx) = setup(120, message.clone());
+    let target = target(&ui, &message);
+    app.press("ctrl+k");
+    app.press("i");
+    click(&app, &ui, "Reveal spoilers");
+    let old: Vec<_> = ui.details_body.children().iter().map(|node| node.downgrade()).collect();
+    assert!(app.render().text().contains(SECRET));
+    ui.close_message_inspector(&app);
+    ui.toggle_spoilers(&app, &target, [1; 32]);
+    app.render();
+    assert!(
+        old.iter().all(|node| node.upgrade().is_none()),
+        "closed revealed text and controls must be detached and released"
+    );
+    app.press("ctrl+k");
+    app.press("i");
     assert!(!app.render().text().contains(SECRET));
     assert!(!has_href(&app, HREF));
     assert_eq!(ui.composer.text(), "Keep rich draft");

@@ -163,6 +163,7 @@ impl ClientUi {
             return;
         };
         let revision = rich.revision;
+        let was_revealed = self.spoilers_revealed(message);
         let ui = self.clone();
         card.add(&components::action_text(
             app,
@@ -172,7 +173,14 @@ impl ClientUi {
                 "Reveal spoilers"
             },
             ActionRole::Secondary,
-            move |cx| ui.toggle_spoilers(cx, &target, revision),
+            move |cx| {
+                if ui
+                    .resolve_message_target(&target)
+                    .is_some_and(|(_, message)| ui.spoilers_revealed(&message) == was_revealed)
+                {
+                    ui.toggle_spoilers(cx, &target, revision);
+                }
+            },
         ));
     }
 }

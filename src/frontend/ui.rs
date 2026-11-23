@@ -4805,7 +4805,10 @@ impl ClientUi {
                     if let Some((_, message)) = self.resolve_message_target(&target) {
                         if let Some(rich) = &message.rich_body {
                             let expected = self.rich_messages.borrow().palette_revision;
-                            if expected == Some(rich.revision) {
+                            if expected == Some(rich.revision) &&
+                                (self.spoilers_revealed(&message) ==
+                                    matches!(action, Action::HideSpoilers))
+                            {
                                 self.toggle_spoilers(app, &target, rich.revision);
                             }
                         }
