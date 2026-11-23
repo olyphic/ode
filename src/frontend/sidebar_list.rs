@@ -292,12 +292,12 @@ impl SidebarList {
             self.0.scroll.add(&row.view);
         }
         *self.0.rows.borrow_mut() = rows;
-        if selected_visible && preserved_index.is_some() && selected != old_index {
+        if selected_visible && preserved_index.is_some() {
             let offset = selected_offset.unwrap();
-            let anchor = self.0.rows.borrow()[selected].view.clone();
+            let anchor = self.0.rows.borrow()[selected].view.downgrade();
             let weak = Rc::downgrade(&self.0);
             let once = Cell::new(true);
-            anchor.on_resize(move |_, rect| {
+            self.0.scroll.content_view().on_resize(move |_, _| {
                 if !once.replace(false) {
                     return;
                 }
@@ -312,9 +312,11 @@ impl SidebarList {
                         .get(list.selected())
                         .is_some_and(|row| Some(&row.option.key) == selected_key.as_ref())
                     {
-                        // Row top is a measured content coordinate; screen_y during
-                        // resize may precede the scroll parent's translation.
-                        list.scroll_to(scroll_x, f64::from(rect.top) - offset);
+                        // Content height changes can move a bottom-aligned viewport
+                        // even when this row's index and size stay unchanged.
+                        if let Some(anchor) = anchor.upgrade() {
+                            list.scroll_to(scroll_x, f64::from(anchor.rect().top) - offset);
+                        }
                     }
                 }
             });
