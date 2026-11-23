@@ -5524,3 +5524,7 @@ fn composer_reply_context(message: &MessageItem) -> String {
     let body = message.inspection_body.as_deref().unwrap_or(&message.body);
     format!("↳ {}: {}", message.sender, body.lines().next().unwrap_or(""))
 }
+
+#[cfg(test)]
+#[path = "rich_message_tests.rs"]
+mod rich_message_tests;
