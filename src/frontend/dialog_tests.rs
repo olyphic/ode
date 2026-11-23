@@ -239,6 +239,15 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
     use opentui::input::{Event, OscColor};
     let (app, ui) = setup(120, 36);
     app.type_text("Retain my modal draft");
+    assert!(app.palette().and_then(|palette| palette.background).is_none());
+    ui.open_dialog(&app, Dialog::Help);
+    assert_eq!(
+        overlay_color(&app).intent(),
+        opentui::style::Intent::Default,
+        "an unknown terminal background must remain its own default color"
+    );
+    assert_eq!(backdrop_color(&app), Color::TRANSPARENT);
+    ui.close_dialog(&app);
     for background in [Color::rgb(249, 247, 243), Color::rgb(24, 26, 30)] {
         ui.open_dialog(&app, Dialog::Help);
         assert_eq!(

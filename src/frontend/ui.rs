@@ -5188,14 +5188,10 @@ fn overlay_color(app: &App) -> Color {
     }
     // Opaque overlays need RGB here: native composition/output can materialize a
     // terminal-default background as black even with a correct fallback snapshot.
-    let background = app.palette().and_then(|palette| palette.background).unwrap_or_else(|| {
-        if app.theme_mode() == Some(opentui::prelude::ThemeMode::Light) {
-            Theme::light().background
-        } else {
-            Color::DEFAULT_BACKGROUND
-        }
-    });
-    Color::rgb(background.r, background.g, background.b)
+    app.palette()
+        .and_then(|palette| palette.background)
+        .map(|background| Color::rgb(background.r, background.g, background.b))
+        .unwrap_or(Color::DEFAULT_BACKGROUND)
 }
 
 fn backdrop_color(app: &App) -> Color {
