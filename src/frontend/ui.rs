@@ -321,7 +321,11 @@ impl ClientUi {
             .gap(1)
             .border(BorderStyle::Rounded)
             .border_color(theme.border);
-        let brand = Text::new(app, "ode").bold().fg(theme.accent);
+        let brand = Text::new(app, "ode")
+            .width(4)
+            .align(Alignment::Center)
+            .bold()
+            .fg(theme.accent);
         let account = Text::new(app, if demo { "OFFLINE DEMO" } else { user })
             .fg(theme.muted)
             .height(1)
@@ -564,7 +568,7 @@ impl ClientUi {
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
-            space_rail: ScrollBox::new(app).width(5).shrink(0.0).min_height(0).content_gap(0),
+            space_rail: ScrollBox::new(app).width(6).shrink(0.0).min_height(0).content_gap(0),
             scope_empty: Text::new(app, "No rooms in this scope.")
                 .fg(theme.muted)
                 .wrap(WrapMode::Word)
@@ -3901,12 +3905,12 @@ impl ClientUi {
             .width(sidebar_width)
             .visible(m.sidebar_open && (width >= 72 || m.compact_sidebar_focus));
         self.space_rail.visible(self.sidebar.is_visible() && width >= 100);
-        let chrome_inset = if self.space_rail.is_visible() { 6 } else { 1 };
+        let chrome_inset = if self.space_rail.is_visible() { 7 } else { 1 };
         self.header_leading
             .padding_edge(Edge::Left, if self.space_rail.is_visible() { 1 } else { 2 });
         self.footer.padding_edge(Edge::Left, chrome_inset);
         let header_leading = if self.sidebar.is_visible() {
-            sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }
+            sidebar_width + if self.space_rail.is_visible() { 6 } else { 0 }
         } else {
             8
         };
@@ -3963,7 +3967,7 @@ impl ClientUi {
         let header_width = width.saturating_sub(header_leading).saturating_sub(2);
         let chat_width = width
             .saturating_sub(if self.sidebar.is_visible() {
-                sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }
+                sidebar_width + if self.space_rail.is_visible() { 6 } else { 0 }
             } else {
                 0
             })

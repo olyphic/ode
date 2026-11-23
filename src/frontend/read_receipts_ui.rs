@@ -240,7 +240,7 @@ impl ClientUi {
                 .chain(
                     self.visible_space_rail_avatars()
                         .into_iter()
-                        .map(|(uri, slot, fallback)| (uri, slot, fallback, (5, 3))),
+                        .map(|(uri, slot, fallback)| (uri, slot, fallback, (4, 3))),
                 )
                 .collect()
         } else {
@@ -311,14 +311,15 @@ impl ClientUi {
 
     pub(super) fn sync_sidebar_avatar_opacity(&self, opacity: f32) {
         self.sync_rail_icon_opacity(opacity);
-        for picture in self
-            .avatars
-            .borrow()
-            .sidebar_slots
-            .iter()
-            .filter_map(|slot| slot.picture.as_ref())
-        {
-            picture.opacity(opacity);
+        let rail_opacity = self.rail_image_opacity();
+        for slot in &self.avatars.borrow().sidebar_slots {
+            if let Some(picture) = &slot.picture {
+                picture.opacity(if slot.preview_size == (4, 3) {
+                    rail_opacity
+                } else {
+                    opacity
+                });
+            }
         }
     }
 
@@ -365,10 +366,18 @@ impl ClientUi {
             .chain(sidebar_slots.iter_mut())
             .filter(|slot| slot.uri == uri && slot.picture.is_none())
         {
-            if let Ok(picture) =
+            let preview = if binding.preview_size == (4, 3) {
+                media::rail_preview(app, &bytes, 4, 3)
+            } else {
                 media::preview(app, &bytes, binding.preview_size.0, binding.preview_size.1)
-            {
-                picture.protocol(protocol).opacity(self.inline_image_opacity());
+            };
+            if let Ok(picture) = preview {
+                let opacity = if binding.preview_size == (4, 3) {
+                    self.rail_image_opacity()
+                } else {
+                    self.inline_image_opacity()
+                };
+                picture.protocol(protocol).opacity(opacity);
                 binding.slot.clear().add(&picture);
                 if !binding.sidebar {
                     self.inline_images.borrow_mut().push(picture.clone());
@@ -415,8 +424,8 @@ impl ClientUi {
         if read_changed {
             self.render_timeline(app);
         }
+        self.refresh_space_navigation(app);
         if sidebar_changed {
-            self.refresh_space_navigation(app);
             self.sync_sidebar_avatars(app);
         }
     }

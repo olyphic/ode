@@ -250,12 +250,17 @@ fn fallback_labels(screen: &Screen) -> bool {
 fn avatar(terminal: &Terminal, image_id: u32) -> bool {
     terminal.kitty().is_some_and(|kitty| {
         kitty.images().get(&image_id).is_some_and(|image| {
-            image.dimensions() == receipt_flow::AVATAR_SIZE &&
-                image.png.is_some() &&
+            let (width, height) = image.dimensions();
+            let diameter = width.min(height);
+            image.png.is_some() &&
+                width <= 512 &&
+                height <= 512 &&
                 image.pixel(0, 0).is_some_and(|pixel| pixel[3] == 0) &&
-                image.pixel(63, 63).is_some_and(|pixel| pixel[3] == 0) &&
-                image.pixel(32, 16) == Some(receipt_flow::AVATAR_RED) &&
-                image.pixel(32, 48) == Some(receipt_flow::AVATAR_BLUE)
+                image.pixel(width - 1, height - 1).is_some_and(|pixel| pixel[3] == 0) &&
+                image.pixel(width / 2, height / 2 - diameter / 4) ==
+                    Some(receipt_flow::AVATAR_RED) &&
+                image.pixel(width / 2, height / 2 + diameter / 4) ==
+                    Some(receipt_flow::AVATAR_BLUE)
         })
     })
 }
@@ -281,7 +286,7 @@ fn rail_placements(terminal: &Terminal) -> Vec<&Placement> {
 }
 fn rail_avatar(terminal: &Terminal) -> bool {
     rail_placements(terminal).iter().any(|placement| {
-        placement.geometry.columns == 5 &&
+        placement.geometry.columns == 4 &&
             (2..=3).contains(&placement.geometry.rows) &&
             avatar(terminal, placement.image_id)
     })
@@ -545,6 +550,21 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
             rail_avatar(terminal) &&
             read_avatar(terminal)
     })?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Switch space")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Switch Space…")?;
+    terminal.wait_state(
+        "Space picker retains rail icons and avatars outside its bounds",
+        |terminal| {
+            rail_avatar(terminal) &&
+                rail_placements(terminal).len() >= 4 &&
+                side_placements(terminal).is_empty() &&
+                !read_avatar(terminal)
+        },
+    )?;
+    terminal.send(b"\x1b")?;
     wait_draft(&mut terminal, DRAFT)?;
     terminal.require(
         counts(&server) == (1, 1),

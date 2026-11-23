@@ -35,6 +35,11 @@ fn destination_label(rooms: &[RoomItem], room: &RoomItem) -> String {
 }
 
 impl ClientUi {
+    pub(super) fn space_picker_is_open(&self) -> bool {
+        self.model.borrow().dialog == Some(Dialog::RoomPicker) &&
+            self.room_picker.borrow().mode == Mode::Spaces
+    }
+
     pub(super) fn bind_room_picker(&self) {
         let ui = self.clone();
         self.modal_list.on_change(move |cx, _, _| {

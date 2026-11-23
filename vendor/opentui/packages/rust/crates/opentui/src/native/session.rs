@@ -562,6 +562,7 @@ pub struct Session(Rc<SessionInner>);
 struct SessionInner {
     context: Context,
     handle: sys::ot_handle,
+    image_resolution: std::cell::Cell<Option<(u32, u32, u32, u32)>>,
 }
 
 impl Drop for SessionInner {
@@ -614,7 +615,11 @@ impl Session {
         };
         let mut handle = sys::ot_handle::default();
         check("ot_session_create", unsafe { sys::ot_session_create(context.as_raw(), &raw, &mut handle) })?;
-        Ok(Self(Rc::new(SessionInner { context: context.clone(), handle })))
+        Ok(Self(Rc::new(SessionInner {
+            context: context.clone(),
+            handle,
+            image_resolution: std::cell::Cell::new(None),
+        })))
     }
 
     pub fn context(&self) -> &Context {
@@ -1025,7 +1030,15 @@ impl Session {
         let (context, session) = self.raw();
         check("ot_session_set_image_resolution", unsafe {
             sys::ot_session_set_image_resolution(context, session, columns, rows, pixel_width, pixel_height)
-        })
+        })?;
+        self.0.image_resolution.set(if columns == 0 { None } else { Some((columns, rows, pixel_width, pixel_height)) });
+        Ok(())
+    }
+
+    /// Last accepted terminal image resolution: columns, rows, pixel width, pixel height.
+    /// Shared by clones and cleared when the host invalidates it on resize.
+    pub fn image_resolution(&self) -> Option<(u32, u32, u32, u32)> {
+        self.0.image_resolution.get()
     }
 
     pub fn renderer_state(&self) -> Result<RendererState> {

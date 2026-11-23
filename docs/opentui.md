@@ -18,7 +18,7 @@ cargo run -- --demo
 Rustup uses this checkout's `rust-toolchain.toml`. The Rust setup tool downloads
 the pinned OpenTUI **0.9.2** native library. The Rust bindings are vendored at
 the exact upstream revision recorded in `vendor/opentui-pin.json`; their small
-weak-handle patch preserves the native ABI. It verifies the archive against the official
+weak-handle and image-resolution snapshot patches preserve the native ABI. It verifies the archive against the official
 release's SHA256 digest and checks the native header against the Rust bindings.
 It preserves the release's license and attribution files. Bun and Zig are not
 needed to build this application with the release artifacts.

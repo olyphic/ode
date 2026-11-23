@@ -18,7 +18,8 @@
   "patched_files": [
     "packages/rust/crates/opentui/src/widget/mod.rs",
     "packages/rust/crates/opentui/src/widget/text.rs",
-    "packages/rust/crates/opentui/src/widget/view.rs"
+    "packages/rust/crates/opentui/src/widget/view.rs",
+    "packages/rust/crates/opentui/src/native/session.rs"
   ],
   "omitted_files": {
     "packages/rust/crates/opentui/tests/fixtures/markdown/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",

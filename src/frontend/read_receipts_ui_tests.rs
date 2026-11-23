@@ -1018,16 +1018,26 @@ fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opac
     ui.backdrop.visible(true);
     ui.close_dialog(&app);
     assert!(painted(&app.render()) > 0);
+    ui.open_space_picker(&app);
+    assert!(painted(&app.render()) > 0, "rail avatars remain visible beside the Space picker");
+    ui.close_dialog(&app);
     let rect = slot.rect();
-    assert_eq!((rect.width, rect.height), (5.0, 3.0));
-    assert_eq!((picture.rect().width, picture.rect().height), (5.0, 3.0));
+    assert_eq!((rect.width, rect.height), (4.0, 3.0));
+    assert_eq!((picture.rect().width, picture.rect().height), (4.0, 3.0));
     let control = slot.parent().unwrap();
-    assert_eq!(rect.screen_x, control.rect().screen_x, "marker must not offset the image");
+    assert_eq!(
+        rect.screen_x,
+        control.rect().screen_x + 1.0,
+        "image is centered between equal gutters"
+    );
     control.focus();
     let frame = app.render();
     let bounds = control.rect();
     assert_eq!(
-        frame.cell(bounds.screen_x as u32, bounds.screen_y as u32).unwrap().symbol,
+        frame
+            .cell(bounds.screen_x as u32, bounds.screen_y as u32 + 1)
+            .unwrap()
+            .symbol,
         "›",
         "image controls keep visible keyboard focus after initials are replaced"
     );

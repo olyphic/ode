@@ -268,7 +268,7 @@ fn assert_active_space_tile(app: &TestApp, ui: &ClientUi, index: usize) {
     let frame = app.render();
     let tile = ui.space_rail.children()[index].clone();
     let rect = tile.rect();
-    assert_eq!((rect.width, rect.height), (5.0, 3.0));
-    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32).unwrap().symbol, "•");
+    assert_eq!((rect.width, rect.height), (6.0, 3.0));
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().symbol, "•");
     assert!(frame.text().contains("AS"));
 }

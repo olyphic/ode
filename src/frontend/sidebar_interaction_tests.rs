@@ -256,7 +256,7 @@ fn assert_sidebar_edge_pixels(app: &TestApp, ui: &ClientUi) {
     let frame = app.render();
     let rect = ui.sidebar.rect();
     assert!(ui.sidebar.is_visible());
-    assert_eq!(rect.screen_x, if ui.space_rail.is_shown() { 5.0 } else { 0.0 });
+    assert_eq!(rect.screen_x, if ui.space_rail.is_shown() { 6.0 } else { 0.0 });
     assert_eq!(rect.screen_y, 1.0);
     assert_eq!(rect.height, frame.height as f32 - 2.0);
     let expected = app.theme().background;
