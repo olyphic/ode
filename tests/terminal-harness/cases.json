@@ -213,5 +213,10 @@
     "target": "message_context",
     "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
     "platform": "all"
+  },
+  {
+    "target": "message_context",
+    "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
+    "platform": "all"
   }
 ]
