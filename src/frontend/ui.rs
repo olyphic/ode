@@ -670,7 +670,7 @@ impl ClientUi {
             .child(&ui.mention_list)
             .child(&ui.latest_bar)
             .child(&ui.composer_frame);
-        ui.space_rail.content_view().padding_edge(Edge::Top, 2);
+        ui.space_rail.content_view().padding_edge(Edge::Top, 1);
         ui.sidebar
             .clear()
             .add(&account)
