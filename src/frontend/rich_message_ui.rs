@@ -107,7 +107,7 @@ impl ClientUi {
             .and_then(|target| {
                 self.message_cards.borrow().get(target).and_then(WeakWidget::upgrade)
             })
-            .map(|card| card.rect().screen_y - self.timeline.rect().screen_y);
+            .map(|card| card.rect().screen_y);
         let revealed = self.spoilers_revealed(&message);
         if revealed {
             app.clear_selection();
@@ -134,11 +134,14 @@ impl ClientUi {
             {
                 let ui = self.clone();
                 let once = Cell::new(true);
-                card.on_resize(move |cx, rect| {
+                let card_ref = card.downgrade();
+                card.on_resize(move |cx, _| {
                     if once.replace(false) && ui.focused_message_target(cx).as_ref() == Some(&focus)
                     {
-                        let x = ui.timeline.scroll_position().0;
-                        ui.timeline.scroll_to(x, (rect.top - offset).max(0.0));
+                        if let Some(card) = card_ref.upgrade() {
+                            let delta = card.rect().screen_y - offset;
+                            ui.timeline.scroll_by(0.0, delta);
+                        }
                     }
                 });
             }
