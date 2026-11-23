@@ -898,18 +898,31 @@ impl ClientUi {
         self.render_timeline(app);
         self.focus_message_target(app, &target);
         if let Some(point) = pending.returning {
-            let ui = self.clone();
-            app.defer(move |_| {
-                if let Some(card) =
-                    ui.message_cards.borrow().get(&point.target).and_then(WeakWidget::upgrade)
-                {
+            // A rebuilt card has no measured geometry until native layout. A deferred
+            // task can run before that layout and turn a negative saved row into a
+            // large positive offset. Restore from the new card's first real rectangle.
+            self.message_paging.set(true);
+            if let Some(card) = self
+                .message_cards
+                .borrow()
+                .get(&point.target)
+                .and_then(WeakWidget::upgrade)
+            {
+                let ui = self.clone();
+                let once = Cell::new(true);
+                let generation = self.message_details.borrow().next_request;
+                card.on_resize(move |_, rect| {
+                    if !once.replace(false) ||
+                        ui.message_details.borrow().next_request != generation ||
+                        ui.model.borrow().view.as_ref() != Some(&point.target.view)
+                    {
+                        return;
+                    }
+                    let delta = rect.screen_y - ui.timeline.rect().screen_y - point.offset;
                     ui.message_paging.set(true);
-                    ui.timeline.scroll_by(
-                        0.0,
-                        card.rect().screen_y - ui.timeline.rect().screen_y - point.offset,
-                    );
-                }
-            });
+                    ui.timeline.scroll_by(0.0, delta);
+                });
+            }
         }
     }
 }

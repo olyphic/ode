@@ -2643,7 +2643,9 @@ impl ClientUi {
                 {
                     ui.select_message_target(cx, &focused_target, Some(card.clone()), false);
                 }
-                ui.reveal_message_card(&card);
+                if !ui.message_paging.get() {
+                    ui.reveal_message_card(&card);
+                }
             }
         });
         let ui = self.clone();
