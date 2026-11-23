@@ -294,7 +294,7 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
         .iter()
         .any(|label| {
             menu.lines().any(|line| {
-                line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '›'))
+                line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '›' | '▶'))
                     .eq(*label)
             })
         }),
