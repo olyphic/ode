@@ -837,6 +837,8 @@ fn inspector_resize_releases_inactive_copy_and_redaction_cannot_repopulate_it() 
     let narrow_redacted = non_action_nodes(&ui.modal_body);
     ui.close_dialog(&app);
     assert_released(&narrow_redacted);
+    assert_eq!(ui.composer.text(), "Keep current draft");
+    app.press("ctrl+k");
     app.press("i");
     app.render();
     assert!(app.render().text().contains("[Redacted]"));
@@ -845,6 +847,25 @@ fn inspector_resize_releases_inactive_copy_and_redaction_cannot_repopulate_it() 
     app.render();
     assert!(ui.modal_body.children().is_empty());
     assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+fn inspection_area_text(app: &TestApp, body: &ScrollBox) -> String {
+    let frame = app.render();
+    let rect = body.rect();
+    let mut text = String::new();
+    for y in rect.screen_y.max(0.0) as u32..
+        ((rect.screen_y + f64::from(rect.height)).max(0.0) as u32).min(frame.height)
+    {
+        for x in rect.screen_x.max(0.0) as u32..
+            ((rect.screen_x + f64::from(rect.width)).max(0.0) as u32).min(frame.width)
+        {
+            if let Some(cell) = frame.cell(x, y) {
+                text.push_str(&cell.symbol);
+            }
+        }
+        text.push('\n');
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]
@@ -876,13 +897,25 @@ fn hidden_inspector_cleanup_never_erases_help_members_or_reader_panels() {
     app.press("i");
     let target = ui.message_details.borrow().target.clone().unwrap();
     ui.open_read_by(&app, target);
+    assert!(ui.model.borrow().read_by_in_panel);
+    let reader_nodes: Vec<_> = ui.details_body.children().iter().map(|node| node.id()).collect();
     ui.clear_hidden_message_surfaces();
-    assert!(app.render().text().contains("No shared read receipts available."));
+    assert_eq!(
+        ui.details_body.children().iter().map(|node| node.id()).collect::<Vec<_>>(),
+        reader_nodes,
+        "cleanup must leave current Readers widgets intact"
+    );
+    let readers = inspection_area_text(&app, &ui.details_body);
+    assert!(
+        readers.contains("No shared read receipts available."),
+        "expected wrapped Readers text in the panel: {readers:?}\n{}",
+        app.render().text()
+    );
     app.press("down");
     app.press("b");
     click_inspector_label(&app, "Members");
     ui.clear_hidden_message_surfaces();
-    assert!(app.render().text().contains("Context room"));
+    assert!(inspection_area_text(&app, &ui.details_body).contains("Context room"));
     assert!(!ui.details_body.children().is_empty());
     assert_eq!(ui.composer.text(), "Keep current draft");
 }
