@@ -221,6 +221,20 @@ fn filter_readers(terminal: &mut Terminal, value: &str, previous: &str) -> Resul
     Ok(())
 }
 
+fn open_readers_from_keyboard(terminal: &mut Terminal, navigation: &[u8]) -> Result<()> {
+    terminal.send(b"\x0b")?;
+    terminal.pump(Duration::from_millis(100))?;
+    terminal.wait("Ctrl+K focuses a real message card before reader shortcuts", |screen| {
+        let text = chat_text(screen);
+        text.contains("Reply") && text.contains("React") && text.contains("More")
+    })?;
+    if !navigation.is_empty() {
+        terminal.send(navigation)?;
+        terminal.pump(Duration::from_millis(100))?;
+    }
+    terminal.send(b"v")
+}
+
 fn close_readers(
     terminal: &mut Terminal,
     active_filter: Option<&str>,
@@ -242,14 +256,18 @@ fn close_readers(
             .all(|(user, _)| unfiltered_users.contains(user) || !text.contains(user)) &&
             unfiltered_users.iter().any(|user| text.contains(user))
     };
+    // Let each standalone Escape cross the terminal's ambiguity timeout before sending
+    // another key; otherwise ESC + slash/ESC can become an Alt chord. Then assert each phase.
     if let Some(query) = active_filter {
         if !query.is_empty() {
             terminal.send(b"\x1b")?;
+            terminal.pump(Duration::from_millis(100))?;
             terminal.wait("first Escape clears the query without closing Readers", |screen| {
                 unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
             })?;
         }
         terminal.send(b"\x1b")?;
+        terminal.pump(Duration::from_millis(100))?;
         terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
             unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
         })?;
@@ -257,6 +275,7 @@ fn close_readers(
             // Prove focus left the editable filter without relying on a persistent shortcut hint:
             // from results slash focuses the empty filter; inside the filter it would become a query.
             terminal.send(b"/")?;
+            terminal.pump(Duration::from_millis(100))?;
             terminal.wait(
                 "slash from results refocuses the empty filter without filtering readers",
                 |screen| {
@@ -265,9 +284,11 @@ fn close_readers(
                 },
             )?;
             terminal.send(b"\x1b")?;
+            terminal.pump(Duration::from_millis(100))?;
         }
     }
     terminal.send(b"\x1b")?;
+    terminal.pump(Duration::from_millis(100))?;
     terminal
         .wait("Escape from results closes the reader context before subsequent input", |screen| {
             !screen.contents().contains("Who has read")
@@ -374,7 +395,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
             .all(|(user, _)| members_text(screen).contains(user))
     })?;
     copy_room_id(&mut terminal, draft)?;
-    terminal.send(b"\x0bkkv")?;
+    open_readers_from_keyboard(&mut terminal, b"kk")?;
     wait_readers(&mut terminal, &all)?;
     close_readers(&mut terminal, Some(""), &all)?;
     account_flow::wait_draft(&mut terminal, draft)?;
@@ -393,7 +414,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     wait_markers(&mut terminal, &[(0, "✓ CC DD EE"), (2, "✓ BB")])?;
     terminal.pump(Duration::from_millis(300))?;
     let own_reads = server.snapshot().receipt_posts.len();
-    terminal.send(b"\x0bkkv")?;
+    open_readers_from_keyboard(&mut terminal, b"kk")?;
     wait_readers(&mut terminal, &all)?;
     terminal.require(reader_text(terminal.screen()).is_some_and(|text| {
         matches!((text.find("Here"), text.find("Carol Chen"), text.find("Further ahead"), text.find("Bob Baker")), (Some(here), Some(carol), Some(ahead), Some(bob)) if here < carol && carol < ahead && ahead < bob)
@@ -420,7 +441,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     )?;
     close_readers(&mut terminal, Some(""), &all)?;
     account_flow::wait_draft(&mut terminal, draft)?;
-    terminal.send(b"\x0bv")?;
+    open_readers_from_keyboard(&mut terminal, b"")?;
     wait_readers(&mut terminal, &[receipt_flow::BOB, receipt_flow::CAROL])?;
     close_readers(&mut terminal, Some(""), &[receipt_flow::BOB, receipt_flow::CAROL])?;
     account_flow::wait_draft(&mut terminal, draft)?;
@@ -432,7 +453,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     )?;
 
     terminal.resize(80, 36)?;
-    terminal.send(b"\x0bv")?;
+    open_readers_from_keyboard(&mut terminal, b"")?;
     terminal.wait_for(
         RECEIPT_WAIT,
         "narrow Readers uses a bounded central fallback",
@@ -456,7 +477,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     let mut terminal = launch(&fixture, "public-receipts-restart", true, false, false)?;
     receipt_flow::restore(&mut terminal, &server, &credentials)?;
     wait_markers(&mut terminal, &[(0, "✓ DD EE"), (2, "✓ BB CC")])?;
-    terminal.send(b"\x0bv")?;
+    open_readers_from_keyboard(&mut terminal, b"")?;
     wait_readers(&mut terminal, &[receipt_flow::BOB, receipt_flow::CAROL])?;
     close_readers(&mut terminal, Some(""), &[receipt_flow::BOB, receipt_flow::CAROL])?;
     terminal.require(
