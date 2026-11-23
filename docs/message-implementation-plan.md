@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **milestone 1 implemented and validated locally; S4 is next**.
+Status: **milestone 1 implemented and validated locally; S4 is in progress**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -199,10 +199,15 @@ installed-binary replacement or real-message sending is needed for this work.
 | Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
 | S0 / W0 | Implemented and checked | Shared contract, snapshot/rejection identity, receive-policy fixtures, and catalog gate against 114 events / 12 message branches |
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
-| S4–S7 | Not started | No implementation/runtime evidence yet |
+| S4 | In progress across three worktrees | Backend production-pipeline tests and six initial frontend tests pass in their worktrees; further action-capability regressions, integration and native acceptance remain. Three native scenarios are registered but have not run yet |
+| S5–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Next implementation slice:** S4, explicit unsupported/invalid fallbacks. The
+**Current implementation slice:** S4, explicit unsupported/invalid fallbacks. The
 worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
+
+Overall core-plan effort is estimated at roughly **35% complete**, with S0–S3
+validated and S4 under development. This is a planning estimate, not measured
+Matrix protocol coverage. S8 remains optional and is excluded from the estimate.

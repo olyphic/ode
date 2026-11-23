@@ -218,5 +218,20 @@
     "target": "message_context",
     "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
     "platform": "all"
+  },
+  {
+    "target": "message_fallbacks",
+    "name": "mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet",
+    "platform": "all"
+  },
+  {
+    "target": "message_fallbacks",
+    "name": "fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft",
+    "platform": "all"
+  },
+  {
+    "target": "message_fallbacks",
+    "name": "malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages",
+    "platform": "all"
   }
 ]
