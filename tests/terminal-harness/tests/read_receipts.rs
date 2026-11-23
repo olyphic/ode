@@ -228,17 +228,30 @@ fn close_readers(
 ) -> Result<()> {
     // Call sites state whether they are editing a filter. A body-focused caller uses None;
     // it must not assume an extra Escape before the actual surface-close action.
+    let unfiltered_visible = |screen: &Screen| {
+        if screen.size().1.get() >= 100 {
+            return readers_are(screen, unfiltered_users);
+        }
+        // A compact dialog can show only part of its scrollable results. Still reject any
+        // visible unexpected/private participant, and require a known public participant.
+        let Some(text) = reader_text(screen) else {
+            return false;
+        };
+        receipt_flow::MEMBERS
+            .iter()
+            .all(|(user, _)| unfiltered_users.contains(user) || !text.contains(user)) &&
+            unfiltered_users.iter().any(|user| text.contains(user))
+    };
     if let Some(query) = active_filter {
         if !query.is_empty() {
             terminal.send(b"\x1b")?;
             terminal.wait("first Escape clears the query without closing Readers", |screen| {
-                readers_are(screen, unfiltered_users) &&
-                    screen.contents().contains("Filter name or Matrix ID")
+                unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
             })?;
         }
         terminal.send(b"\x1b")?;
         terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
-            readers_are(screen, unfiltered_users) &&
+            unfiltered_visible(screen) &&
                 screen.contents().contains("Filter name or Matrix ID") &&
                 (screen.size().1.get() < 100 || screen.contents().contains("j/k scroll"))
         })?;

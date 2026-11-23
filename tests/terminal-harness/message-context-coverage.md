@@ -76,3 +76,13 @@ caller can explicitly skip the filter steps. Existing draft, privacy, receipt,
 clipboard and restart checks remain in place. This is an expected-behavior test
 migration, not permission to ignore a failed native scenario; the original full
 run's failure record remains separate from the corrected focused rerun.
+
+
+The first corrected-reader retry reached the narrow Carol filter, then exposed
+an overstrict new helper assertion: the compact dialog's scroll viewport could
+show Bob while Carol remained below the visible region. The helper now retains
+exact whole-set assertions in the wide panel and checks that every visible
+narrow participant belongs to the expected public set, with at least one expected
+participant present. The original narrow Here-count, Bob visibility, Carol-only
+filter, closure, draft and privacy checks remain. This viewport correction does
+not change the application or excuse the failed retry record.
