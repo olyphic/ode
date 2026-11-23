@@ -61,6 +61,10 @@ pub(super) fn primary_foreground(app: &App) -> Color {
 }
 
 fn paint_action(app: &App, text: &Text, role: ActionRole, hovered: bool) {
+    paint_action_label(app, text, role, hovered, true);
+}
+
+fn paint_action_label(app: &App, text: &Text, role: ActionRole, hovered: bool, decorated: bool) {
     let theme = app.theme();
     let label = text.text();
     let label = label
@@ -69,11 +73,13 @@ fn paint_action(app: &App, text: &Text, role: ActionRole, hovered: bool) {
         .unwrap_or(&label);
     let enabled = text.is_focusable();
     let focused = enabled && text.is_focused();
-    text.set_text(if focused {
-        format!("› {label}")
-    } else {
-        format!("  {label}")
-    });
+    if decorated {
+        text.set_text(if focused {
+            format!("› {label}")
+        } else {
+            format!("  {label}")
+        });
+    }
     let (fg, bg) = if !enabled {
         (theme.muted, Color::TRANSPARENT)
     } else if focused && role != ActionRole::Secondary {
@@ -112,6 +118,19 @@ pub(super) fn set_action_enabled(app: &App, text: &Text, role: ActionRole, enabl
 }
 
 pub(super) fn action_label(app: &App, label: &str, role: ActionRole) -> Text {
+    action_label_with_decoration(app, label, role, true)
+}
+
+/// A tight footer action with the same hover/focus colors, without a leading selection marker.
+pub(super) fn compact_action_label(app: &App, label: &str) -> Text {
+    action_label_with_decoration(app, label, ActionRole::Secondary, false)
+}
+
+pub(super) fn restyle_compact_action(app: &App, text: &Text) {
+    paint_action_label(app, text, ActionRole::Secondary, false, false);
+}
+
+fn action_label_with_decoration(app: &App, label: &str, role: ActionRole, decorated: bool) -> Text {
     let text = Text::new(app, label.to_owned())
         .height(1)
         .shrink(0.0)
@@ -119,19 +138,19 @@ pub(super) fn action_label(app: &App, label: &str, role: ActionRole) -> Text {
         .focusable(true)
         .mouse_pointer(MousePointer::POINTER);
     let hover_state = Rc::new(Cell::new(false));
-    restyle_action(app, &text, role);
+    paint_action_label(app, &text, role, false, decorated);
     let focused = text.downgrade_typed();
     let focused_hover = hover_state.clone();
     text.on_focus(move |cx, _| {
         if let Some(focused) = focused.upgrade() {
-            paint_action(cx, &focused, role, focused_hover.get());
+            paint_action_label(cx, &focused, role, focused_hover.get(), decorated);
         }
     });
     let hovered = text.downgrade_typed();
     text.on_hover(move |cx, over| {
         hover_state.set(over);
         if let Some(hovered) = hovered.upgrade() {
-            paint_action(cx, &hovered, role, over);
+            paint_action_label(cx, &hovered, role, over, decorated);
         }
     });
     text

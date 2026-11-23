@@ -195,23 +195,6 @@ impl ClientUi {
             marker.as_any()
         };
         self.avatars.borrow_mut().badges.insert(target, marker.downgrade());
-        let hover = if message.read_markers.len() > 3 {
-            format!("{} readers here · Click for details", message.read_markers.len())
-        } else {
-            let names = message
-                .read_markers
-                .iter()
-                .map(|member| format!("{} ({})", member.display_name, member.user_id))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            format!("Read up to here: {names}")
-        };
-        let ui = self.clone();
-        marker.on_hover(move |_, hovered| {
-            if hovered {
-                ui.set_status(&hover);
-            }
-        });
         card.add(
             &View::new(app)
                 .row()

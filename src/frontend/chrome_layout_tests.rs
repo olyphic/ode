@@ -49,7 +49,7 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     assert_eq!(ui.connection_label.rect().screen_y, 39.0);
     assert_eq!(ui.footer_hint.rect().screen_y, 39.0);
     assert!(ui.footer_hint.is_shown());
-    assert_eq!(ui.footer_hint.text(), "? Help");
+    assert_eq!(ui.footer_hint.text(), "F1 Help");
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 138.0);
     assert!(ui.brand.rect().screen_x < f64::from(sidebar.width));
     assert_eq!(ui.heading.rect().screen_x, f64::from(sidebar.width) + 2.0);
@@ -297,11 +297,11 @@ fn footer_help_hint_is_right_aligned_compact_and_never_duplicates_context() {
     assert_chrome(&app, &ui);
     assert!(ui.footer_hint.is_shown());
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 118.0);
-    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
+    assert_eq!(footer_text(&app).matches("F1 Help").count(), 1);
     ui.set_status("Use Ctrl+P to choose a command");
     app.render();
     assert!(ui.footer_hint.is_shown());
-    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
+    assert_eq!(footer_text(&app).matches("F1 Help").count(), 1);
     ui.set_status("Copied");
     assert!(ui.footer_hint.is_shown());
     app.resize(60, 24);
@@ -313,7 +313,36 @@ fn footer_help_hint_is_right_aligned_compact_and_never_duplicates_context() {
     app.resize(120, 32);
     assert_chrome(&app, &ui);
     assert!(ui.footer_hint.is_shown());
-    assert_eq!(footer_text(&app).matches("? Help").count(), 1);
+    assert_eq!(footer_text(&app).matches("F1 Help").count(), 1);
+}
+
+#[test]
+fn composer_discovery_is_quiet_and_help_uses_visible_hover_feedback() {
+    let (app, ui) = setup(120, 32);
+    app.type_text("Keep this draft");
+    assert_eq!(ui.compose_hint.text(), "");
+    assert_eq!(ui.footer_hint.text(), "F1 Help");
+    let rect = ui.footer_hint.rect();
+    let x = rect.screen_x as u16;
+    let y = rect.screen_y as u16;
+    let before = app.render().cell(u32::from(x), u32::from(y)).unwrap().bg;
+    app.hover(x, y);
+    let after = app.render().cell(u32::from(x), u32::from(y)).unwrap().bg;
+    assert_eq!(after, app.theme().highlight_bg);
+    assert_ne!(before, after);
+    app.hover(0, 0);
+    app.press("ctrl+k");
+    assert_eq!(ui.footer_hint.text(), "? Help");
+    app.press("ctrl+j");
+    assert_eq!(ui.footer_hint.text(), "F1 Help");
+    app.press("ctrl+o");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::Upload));
+    app.press("escape");
+    assert!(ui.composer.is_focused());
+    app.press("f1");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+    app.press("escape");
+    assert_eq!(ui.composer.text(), "Keep this draft");
 }
 
 #[test]

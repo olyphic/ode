@@ -318,12 +318,7 @@ impl ClientUi {
             .shrink(0.0)
             .selectable(false);
         let connection_label = Text::new(app, "Connecting…").fg(theme.muted).height(1).shrink(0.0);
-        let footer_hint = Text::new(app, "? Help")
-            .fg(theme.muted)
-            .height(1)
-            .shrink(0.0)
-            .focusable(true)
-            .mouse_pointer(MousePointer::POINTER);
+        let footer_hint = components::compact_action_label(app, "? Help");
         let heading = Text::new(app, "Your conversations")
             .bold()
             .height(1)
@@ -360,11 +355,7 @@ impl ClientUi {
             .bind("alt+enter", EditorAction::Submit);
         let context = Text::new(app, "").fg(theme.muted).height(1).visible(false);
         let composer_title = Text::new(app, "Message").fg(theme.muted).height(1);
-        let compose_hint = Text::new(app, "Enter send · Shift+Enter newline")
-            .fg(theme.muted)
-            .height(1)
-            .min_width(0)
-            .grow(1.0);
+        let compose_hint = Text::new(app, "").fg(theme.muted).height(1).min_width(0).grow(1.0);
         let compose_footer = View::new(app)
             .row()
             .gap(3)
@@ -814,6 +805,7 @@ impl ClientUi {
                 ui.mention_list.visible(false);
                 ui.mention_hint(false);
             }
+            ui.refresh_footer_hint();
         });
         let ui = self.clone();
         self.composer.on_change(move |cx, text| {
@@ -1389,8 +1381,7 @@ impl ClientUi {
         self.compose_hint.set_text(match (open, compact) {
             (true, true) => "Tab insert",
             (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
-            (false, true) => "Enter send",
-            (false, false) => "Enter send · Shift+Enter newline",
+            (false, _) => "",
         });
     }
 
@@ -3692,6 +3683,11 @@ impl ClientUi {
     }
 
     fn refresh_footer_hint(&self) {
+        self.footer_hint.set_text(if self.composer.is_focused() {
+            "F1 Help"
+        } else {
+            "? Help"
+        });
         self.footer_hint.visible(self.footer_width.get() >= 32);
     }
 
@@ -3844,8 +3840,7 @@ impl ClientUi {
                 .set_text(match (self.mention_list.is_visible(), chat_width < 64) {
                     (true, true) => "Tab insert",
                     (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
-                    (false, true) => "Enter send",
-                    (false, false) => "Enter send · Shift+Enter newline",
+                    (false, _) => "",
                 });
         }
         drop(m);
@@ -4997,7 +4992,7 @@ impl ClientUi {
         components::restyle_action(app, &self.latest_button, ActionRole::Secondary);
         self.heading.fg(theme.foreground);
         self.brand.fg(theme.accent);
-        self.footer_hint.fg(theme.muted);
+        components::restyle_compact_action(app, &self.footer_hint);
         self.render_connection(app);
         self.topic.fg(theme.muted);
         self.typing.fg(theme.muted);

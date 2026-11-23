@@ -162,8 +162,13 @@ fn latest_markers_are_compact_right_aligned_once_and_click_opens_names_without_n
     assert!(rect.screen_x >= card.screen_x);
     assert!(rect.screen_x + f64::from(rect.width) <= card.screen_x + f64::from(card.width));
     assert!(rect.screen_x + f64::from(rect.width) <= 60.0);
+    ui.set_status("Could not save session");
     app.hover(rect.screen_x as u16 + 2, rect.screen_y as u16);
-    assert_eq!(ui.status.text(), "5 readers here · Click for details");
+    assert_eq!(
+        ui.status.text(),
+        "Could not save session",
+        "reader hover must not replace useful status with names"
+    );
     app.click(rect.screen_x as u16 + 2, rect.screen_y as u16);
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));
     assert_eq!(ui.modal_title.text(), "Who has read");

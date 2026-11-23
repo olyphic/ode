@@ -226,7 +226,8 @@ When browsing history or scrolling away from the live bottom, a compact
 badge is the room's unread count, not a count of messages after the current
 history window; threads omit that room-wide badge. It hides at the live bottom.
 The bottom row shows a connection dot and label separately from contextual
-notices, with a clickable `? Help` at the right when space permits. Press `?`
+notices, with a clickable Help action at the right when space permits. It shows
+`F1 Help` while composing and `? Help` elsewhere, with hover/focus highlighting. Press `?`
 outside text fields or `F1` from any field to open keyboard help; typing `?` in
 the composer or a search/filter remains literal. Focus shortcuts live in Help
 instead of a persistent footer sentence. Help opens with the invoking pane’s
