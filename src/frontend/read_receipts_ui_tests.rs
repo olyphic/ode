@@ -957,6 +957,8 @@ fn a_timeline_refresh_cannot_consume_late_sidebar_graphics_detection() {
 #[test]
 fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opacity() {
     let (app, ui, mut rx) = setup(120);
+    ui.composer.focus();
+    app.type_text("Conversation draft");
     kitty(&app);
     let uri = "mxc://example.org/rail-visible-image";
     sidebar_space(&app, &ui, Some(uri));

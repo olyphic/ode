@@ -3483,7 +3483,12 @@ impl ClientUi {
         // The offline preview exercises the same UI and intent paths without a server.
         match intent {
             Intent::LoadAvatar { uri } => {
-                self.receive_avatar(app, uri, Err("Avatar needs a Matrix account".into()))
+                let result = if self.demo && uri == super::demo::SPACE_AVATAR_URI {
+                    Ok(super::demo::space_avatar())
+                } else {
+                    Err("Avatar needs a Matrix account".into())
+                };
+                self.receive_avatar(app, uri, result)
             },
             Intent::LoadVideoPoster { room, event, video, allow_download } => {
                 if allow_download {
@@ -3896,7 +3901,8 @@ impl ClientUi {
             .visible(m.sidebar_open && (width >= 72 || m.compact_sidebar_focus));
         self.space_rail.visible(self.sidebar.is_visible() && width >= 100);
         let chrome_inset = if self.space_rail.is_visible() { 7 } else { 2 };
-        self.header_leading.padding_edge(Edge::Left, chrome_inset);
+        self.header_leading
+            .padding_edge(Edge::Left, if self.space_rail.is_visible() { 1 } else { 2 });
         self.footer.padding_edge(Edge::Left, chrome_inset);
         let header_leading = if self.sidebar.is_visible() {
             sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }

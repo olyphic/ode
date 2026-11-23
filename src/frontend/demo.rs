@@ -1,5 +1,32 @@
 use super::model::*;
 
+pub(super) const SPACE_AVATAR_URI: &str = "mxc://demo.ode/workspace";
+
+/// A local fixture lets the offline demo exercise real terminal image placements.
+pub(super) fn space_avatar() -> std::sync::Arc<Vec<u8>> {
+    let mut picture = image::RgbaImage::from_pixel(64, 64, image::Rgba([42, 121, 143, 255]));
+    for (row, bits) in [0b10001_u8, 0b10001, 0b10101, 0b10101, 0b01010].iter().enumerate() {
+        for column in 0..5 {
+            if bits & (1 << (4 - column)) != 0 {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        picture.put_pixel(
+                            12 + column * 8 + x,
+                            12 + row as u32 * 8 + y,
+                            image::Rgba([255, 255, 255, 255]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode offline Space avatar");
+    std::sync::Arc::new(bytes.into_inner())
+}
+
 pub fn snapshot() -> Snapshot {
     Snapshot {
         content_warning: false,
@@ -63,6 +90,7 @@ pub fn snapshot() -> Snapshot {
                 id: "!workspace:example.org".into(),
                 name: "Workspace".into(),
                 kind: RoomKind::Space,
+                avatar_url: Some(SPACE_AVATAR_URI.into()),
                 space_children: vec![
                     "!design:example.org".into(),
                     "!engineering:example.org".into(),
