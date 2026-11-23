@@ -286,12 +286,17 @@ fn canonical_redacted_duplicates_replace_state_and_encrypted_placeholders_at_sam
         } else {
             event("m.room.topic", id, json!({"topic":PRIVATE}))
         };
+        // RoomEncryptedEvent is the full event form; its canonical redaction fixture
+        // must carry room scope (the state branch tolerates this extra sync field).
+        original["room_id"] = json!(crate::tests::TEST_ROOM1_ID.as_str());
         if !encrypted {
             original["state_key"] = json!("");
         }
         let mut redacted = original.clone();
         redacted["content"] = json!({});
         redacted["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$canonical-redact","sender":"@alice:example.org","origin_server_ts":8,"redacts":id,"content":{}}});
+        redacted["unsigned"]["redacted_because"]["room_id"] =
+            json!(crate::tests::TEST_ROOM1_ID.as_str());
         let decode = |raw: Value| -> Message {
             if encrypted {
                 Message::from(serde_json::from_value::<RoomEncryptedEvent>(raw).unwrap())
