@@ -251,8 +251,7 @@ fn close_readers(
         }
         terminal.send(b"\x1b")?;
         terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
-            unfiltered_visible(screen) &&
-                screen.contents().contains("Filter name or Matrix ID")
+            unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
         })?;
         if terminal.screen().size().1.get() >= 100 {
             // Prove focus left the editable filter without relying on a persistent shortcut hint:
@@ -261,7 +260,8 @@ fn close_readers(
             terminal.wait(
                 "slash from results refocuses the empty filter without filtering readers",
                 |screen| {
-                    unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
+                    unfiltered_visible(screen) &&
+                        screen.contents().contains("Filter name or Matrix ID")
                 },
             )?;
             terminal.send(b"\x1b")?;
