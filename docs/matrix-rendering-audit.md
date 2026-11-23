@@ -37,14 +37,14 @@ Evidence labels used below:
 - **V — validation needed:** the behavior depends on SDK/server/platform details,
   or a combined regression was not found. This is not a confirmed failure.
 
-The baseline uses Matrix SDK `0.19.0`, SQLite backend `0.19.1`, Ruma `0.17.1`,
+The baseline resolves Matrix SDK `0.19.1`, SQLite backend `0.19.1`, Ruma `0.17.1`,
 and `ruma-events 0.35.1`, with vendored SDK patches. The checked specification
 baseline is [Matrix v1.19 Client-Server API](https://spec.matrix.org/v1.19/client-server-api/).
 Protocol extension names and feature gates come from the pinned Ruma source;
 being available behind a feature does not imply a stable specification feature.
 
-The companion [event catalog](matrix-event-catalog.json) enumerates **113 named
-event entries**: 39 message-like, 29 state, 2 ephemeral, 23 account-data, and 20
+The companion [event catalog](matrix-event-catalog.json) enumerates **114 named
+event entries**: 39 message-like, 29 state, 2 ephemeral, 23 account-data, and 21
 to-device entries; it also enumerates **12 room-message type branches**, including
 the custom fallback. Aliases are recorded on their canonical catalog entry.
 These are catalog counts, not support percentages. Of the message-like entries,
@@ -297,9 +297,16 @@ Reproduce dependency resolution with
 `ruma-events` node and its published `src/enums.rs` and `src/room/message.rs`.
 Compare every named entry, alias and feature gate with the JSON snapshot, then
 trace changed cases through the source functions listed above. Update the
-snapshot manually or with a reviewed extraction script; it is not an automatic
-CI drift gate today. A future gate should fail on unclassified additions rather
-than silently accepting a catch-all as full support.
+snapshot deliberately when the protocol baseline changes. The executable drift
+gate now checks names, aliases, feature gates, enabled features, message branches
+and classified dispositions in CI. This is inventory validation, not proof of
+rendering support:
+
+```sh
+cargo metadata --locked --offline --format-version 1 > target/message-catalog-metadata.json
+cargo run -p ode-test-driver --locked --bin verify-message-catalog -- \
+  --metadata target/message-catalog-metadata.json
+```
 
 For each implementation slice, attach precise fixture/test names and execution
 results to its audit IDs, including unsupported states and platform limitations.
@@ -310,7 +317,7 @@ it does not substitute for runtime feature validation.
 
 ### Validation of this audit
 
-The documentation pass compared all 113 catalog entries against the pinned Ruma
+The documentation pass compared all 114 catalog entries against the pinned Ruma
 source, including aliases and feature gates, and checked the resolved features
 against offline Cargo metadata. All 12 room-message branches match the pinned
 `MessageType`. The 26 typed state entries resolve to 24 explicit summaries and
@@ -318,3 +325,8 @@ two generic summaries. Local Markdown links and catalog source references resolv
 whitespace checks pass. No application code changed, and no application tests,
 personal-profile checks, terminal runs, or new real-server experiments were
 performed. The V items remain open validation work for implementation planning.
+
+The executable catalog comparison caught a whitespace-sensitive omission in the
+initial extraction: to-device `m.secret.request`. The corrected total is 114
+named entries (21 to-device); this changes the boundary inventory, not the chat
+rendering assessment. The parser regression covers whitespace variation.

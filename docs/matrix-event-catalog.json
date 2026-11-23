@@ -42,7 +42,7 @@
     "EphemeralRoom": 2,
     "MessageLike": 39,
     "State": 29,
-    "ToDevice": 20
+    "ToDevice": 21
   },
   "event_types": [
     {
@@ -1125,6 +1125,15 @@
     {
       "family": "ToDevice",
       "event_type": "m.room.encrypted",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.secret.request",
       "aliases": [],
       "requires_features": [],
       "typed_in_workspace": true,

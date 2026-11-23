@@ -81,6 +81,13 @@ jobs:
       run: cargo run -p ode-opentui-setup --locked --
     - name: Check formatting and imports
       run: cargo +nightly-2026-11-20 fmt --all -- --check
+    - name: Verify Matrix event catalog against resolved dependency source
+      if: matrix.platform == 'ubuntu-latest'
+      shell: bash
+      run: |
+        mkdir -p target
+        cargo metadata --locked --format-version 1 > target/message-catalog-metadata.json
+        cargo run -p ode-test-driver --locked --bin verify-message-catalog -- --metadata target/message-catalog-metadata.json
     - name: Check Clippy
       if: matrix.platform == 'ubuntu-latest'
       run: cargo clippy --workspace --all-targets --locked -- -D warnings

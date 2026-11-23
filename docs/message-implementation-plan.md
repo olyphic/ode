@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **ready to start the shared-contract slice; implementation not started**.
+Status: **milestone 1 in progress; shared contract committed and worktrees active**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -61,8 +61,8 @@ the inspector and timeline between workers that both edit `ui.rs`.
 ### W0: coordinator establishes the common base
 
 1. Inspect the current tree and preserve unrelated work. The audit/design/catalog
-   are currently uncommitted; record these planning files in the common base
-   before creating worktrees so every lane receives them. Stage only intended files.
+   were checkpointed with the shared contract in `060b475`; future lanes must
+   receive the reviewed checkpoint, not an uncommitted working-tree copy.
 2. Define renderer-independent reply identity/kind/availability/summary and action
    capabilities in `src/backend/model.rs`; include snapshot equality, local-echo
    identity, typed resolve/focus requests/results and generation ownership.
@@ -104,8 +104,8 @@ base, and three worktrees from that same commit:
 
 Use `git worktree add -b BRANCH PATH COMMON_BASE` with the exact reviewed commit.
 Do not start from three moving copies of `main`. Check for existing branches and
-paths first; do not overwrite them. Worktree creation is an execution step, not
-something performed by this planning pass.
+paths first; do not overwrite them. All three listed worktrees were created from `060b475` for this execution.
+They use the existing native library and coordinated build cache.
 
 First wave: backend implements local summaries while frontend implements inspector
 and synthetic preview rendering; fixtures build the received-event scenarios.
@@ -195,9 +195,10 @@ installed-binary replacement or real-message sending is needed for this work.
 | Work | Status | Evidence / next action |
 | --- | --- | --- |
 | Audit, catalog and interaction design | Documented | Static review; not feature validation |
-| Worktree execution plan | Documented | Read-only parallel review of ownership and acceptance; no worktrees created |
-| S0 / W0 | Not started | Capture intended docs, freeze shared contract, then create implementation worktrees |
-| S1–S7 | Not started | No implementation/runtime evidence yet |
+| Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
+| S0 / W0 | In progress | Contract `060b475` compiles; reply/capability snapshot regression passes; catalog gate passes against 114 events / 12 message branches. Production disposition fixtures pending |
+| S1–S3 | In progress | Three exclusive implementation lanes; no integrated feature/runtime proof yet |
+| S4–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
 **Start here:** W0/S0, then launch the three exclusive lanes. This plan is ready

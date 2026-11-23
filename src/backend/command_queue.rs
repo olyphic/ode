@@ -261,6 +261,43 @@ pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
 mod tests {
     use super::*;
 
+    #[test]
+    fn rejected_reference_requests_complete_the_exact_pending_operation() {
+        let origin = view(1);
+        let event = rejection(
+            Intent::ResolveReply {
+                view: origin.clone(),
+                source: "$reply".into(),
+                target: "$original".into(),
+                request: 42,
+            },
+            BUSY,
+        );
+        let BackendEvent::ReplyResolved { view, source, request, context } = event else {
+            panic!("missing resolution completion")
+        };
+        assert_eq!(view, origin);
+        assert_eq!(source, "$reply");
+        assert_eq!(request, 42);
+        assert_eq!(context.event, "$original");
+        assert_eq!(context.availability, super::super::model::ReplyAvailability::Unavailable);
+        let event = rejection(
+            Intent::FocusEvent {
+                view: origin.clone(),
+                event: "$original".into(),
+                request: 43,
+            },
+            CLOSED,
+        );
+        let BackendEvent::EventFocused { view, event, request, result } = event else {
+            panic!("missing focus completion")
+        };
+        assert_eq!(view, origin);
+        assert_eq!(event, "$original");
+        assert_eq!(request, 43);
+        assert_eq!(result, Err(CLOSED.to_owned()));
+    }
+
     fn view(index: usize) -> ViewKey {
         ViewKey {
             room: format!("!room-{index}:example.org"),
