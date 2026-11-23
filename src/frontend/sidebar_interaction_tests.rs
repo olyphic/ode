@@ -210,13 +210,13 @@ fn backend_room_updates_keep_a_distant_folder_in_view_instead_of_scrolling_to_cu
 }
 
 #[test]
-fn an_unfocused_room_cursor_follows_an_external_palette_room_switch() {
+fn an_unfocused_room_cursor_follows_an_external_picker_room_switch() {
     let (app, ui) = setup();
     ui.rooms
         .select(index(&ui, SidebarTarget::Room("!current:example.org".into())));
     assert!(ui.composer.is_focused());
-    app.press("ctrl+p");
-    app.type_text("Open Beta chat");
+    app.press("ctrl+r");
+    app.type_text("Beta chat");
     app.press("enter");
     assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!beta-chat:example.org");
     assert_eq!(selected(&ui), SidebarTarget::Room("!beta-chat:example.org".into()));

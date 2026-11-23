@@ -40,6 +40,8 @@ mod message_details_ui;
 mod read_admission_ui;
 #[path = "read_receipts_ui.rs"]
 mod read_receipts_ui;
+#[path = "room_picker_ui.rs"]
+mod room_picker_ui;
 use read_admission_ui::ReadAdmissionUi;
 
 #[path = "send_queue_ui.rs"]
@@ -83,6 +85,7 @@ pub(super) struct SavedDrafts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
     Palette,
+    RoomPicker,
     Join,
     Upload,
     Help,
@@ -125,7 +128,7 @@ impl Dialog {
             Self::MessageDetails |
             Self::MessageActions |
             Self::Gallery => (8, 3),
-            Self::Palette | Self::Reaction => (9, 4),
+            Self::Palette | Self::RoomPicker | Self::Reaction => (9, 4),
             Self::Help => (11, 4),
             Self::Image | Self::Video => (8, 3),
         };
@@ -250,6 +253,7 @@ pub(super) struct ClientUi {
     read_by_return_focus: Rc<RefCell<Option<WeakWidget>>>,
     details_focus: Rc<RefCell<details_focus_ui::State>>,
     help: Rc<RefCell<help_ui::State>>,
+    room_picker: Rc<RefCell<room_picker_ui::State>>,
     message_details: Rc<RefCell<message_details_ui::State>>,
     modal: View,
     backdrop: View,
@@ -541,6 +545,7 @@ impl ClientUi {
             read_by_return_focus: Rc::new(RefCell::new(None)),
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
             help: Rc::new(RefCell::new(help_ui::State::default())),
+            room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             message_details: Rc::new(RefCell::new(message_details_ui::State::default())),
             modal,
             backdrop,
@@ -846,6 +851,8 @@ impl ClientUi {
         self.modal_input.on_change(move |cx, _| {
             if ui.model.borrow().dialog == Some(Dialog::Palette) {
                 ui.render_palette(cx);
+            } else if ui.model.borrow().dialog == Some(Dialog::RoomPicker) {
+                ui.render_room_picker(cx);
             } else if ui.model.borrow().dialog == Some(Dialog::Reaction) {
                 ui.render_reactions();
             } else if ui.model.borrow().dialog == Some(Dialog::Help) {
@@ -896,7 +903,13 @@ impl ClientUi {
             }
             if matches!(
                 ui.model.borrow().dialog,
-                Some(Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery)
+                Some(
+                    Dialog::Palette |
+                        Dialog::RoomPicker |
+                        Dialog::Reaction |
+                        Dialog::MessageActions |
+                        Dialog::Gallery
+                )
             ) {
                 ui.submit_dialog(cx);
             }
@@ -934,6 +947,8 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if ui.handle_room_picker_key(cx, key) {
+                // Space navigation restores the parent search and selection.
             } else if ui.handle_help_key(cx, key) {
                 // Search is local to Help; Escape clears it before closing.
             } else if key.matches("?") &&
@@ -1805,6 +1820,9 @@ impl ClientUi {
                 self.finish_reference_focus(app);
                 if self.model.borrow().dialog == Some(Dialog::Palette) {
                     self.render_palette(app);
+                }
+                if self.model.borrow().dialog == Some(Dialog::RoomPicker) {
+                    self.render_room_picker(app);
                 }
                 if self.model.borrow().dialog == Some(Dialog::MessageActions) {
                     self.render_message_menu(app);
@@ -2800,6 +2818,27 @@ impl ClientUi {
         })
     }
 
+    /// Find the card containing an invoking action control without changing native key ownership.
+    fn invoking_message_target(&self, app: &App) -> Option<message_interaction::Target> {
+        if self.model.borrow().dialog.is_some() {
+            return None;
+        }
+        let view = self.model.borrow().view.clone();
+        let cards = self.message_cards.borrow();
+        let mut parent = app.focused();
+        while let Some(control) = parent {
+            if let Some(target) = cards.iter().find_map(|(target, weak)| {
+                (view.as_ref() == Some(&target.view) &&
+                    weak.upgrade().is_some_and(|card| card.id() == control.id()))
+                .then(|| target.clone())
+            }) {
+                return Some(target);
+            }
+            parent = control.parent();
+        }
+        None
+    }
+
     fn visible_message_targets(&self) -> Vec<message_interaction::Target> {
         let m = self.model.borrow();
         let Some(view) = m.view.as_ref() else {
@@ -2861,6 +2900,20 @@ impl ClientUi {
             return false;
         }
         let Some(target) = self.focused_message_target(app) else {
+            if key.modifiers == Modifiers::NONE &&
+                !app.focused().is_some_and(|control| control.element().is_editor()) &&
+                (key.matches("o") || key.matches("i") || key.matches("b")) &&
+                let Some(target) = self.invoking_message_target(app)
+            {
+                if key.matches("o") {
+                    self.follow_original(app, &target);
+                } else if key.matches("i") {
+                    self.inspect_message(app, target);
+                } else {
+                    self.back_to_reference(app);
+                }
+                return true;
+            }
             return false;
         };
         if key.matches("shift+g") || key.matches("G") {
@@ -4104,16 +4157,25 @@ impl ClientUi {
         self.dialog_controls.borrow_mut().clear();
         self.modal_input.set_value("").visible(matches!(
             dialog,
-            Dialog::Palette | Dialog::Reaction | Dialog::Join | Dialog::Upload | Dialog::Help
+            Dialog::Palette |
+                Dialog::RoomPicker |
+                Dialog::Reaction |
+                Dialog::Join |
+                Dialog::Upload |
+                Dialog::Help
         ));
         self.modal_input_row.visible(self.modal_input.is_visible());
         self.upload_browse.visible(dialog == Dialog::Upload);
         self.modal_list
             .visible(matches!(
                 dialog,
-                Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery
+                Dialog::Palette |
+                    Dialog::RoomPicker |
+                    Dialog::Reaction |
+                    Dialog::MessageActions |
+                    Dialog::Gallery
             ))
-            .show_description(dialog == Dialog::Palette);
+            .show_description(matches!(dialog, Dialog::Palette | Dialog::RoomPicker));
         self.modal_body.visible(matches!(
             dialog,
             Dialog::Help |
@@ -4132,7 +4194,11 @@ impl ClientUi {
         }
         if matches!(
             dialog,
-            Dialog::Palette | Dialog::Reaction | Dialog::MessageActions | Dialog::Gallery
+            Dialog::Palette |
+                Dialog::RoomPicker |
+                Dialog::Reaction |
+                Dialog::MessageActions |
+                Dialog::Gallery
         ) {
             self.dialog_controls.borrow_mut().push(self.modal_list.as_any());
         }
@@ -4144,6 +4210,7 @@ impl ClientUi {
         }
         let title = match dialog {
             Dialog::Palette => "Command palette",
+            Dialog::RoomPicker => "Rooms and Spaces",
             Dialog::Join => "Join a room",
             Dialog::Upload => "Attach a file",
             Dialog::Help => "Keyboard shortcuts",
@@ -4162,8 +4229,12 @@ impl ClientUi {
         self.modal_title.set_text(title);
         match dialog {
             Dialog::Palette => {
-                self.modal_input.placeholder("Search commands and rooms…");
+                self.modal_input.placeholder("Search commands…");
                 self.render_palette(app);
+            },
+            Dialog::RoomPicker => {
+                self.modal_input.placeholder("Search rooms and Spaces…");
+                self.render_room_picker(app);
             },
             Dialog::Reaction => {
                 self.modal_input.placeholder("Search emoji or paste one…");
@@ -4219,9 +4290,12 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
-        let help_return = (self.model.borrow().dialog == Some(Dialog::Help))
-            .then(|| self.help.borrow().origin.message.clone())
-            .flatten();
+        let help_return = match self.model.borrow().dialog {
+            Some(Dialog::Help) => self.help.borrow().origin.message.clone(),
+            Some(Dialog::Palette) => self.help.borrow().palette_origin.message.clone(),
+            Some(Dialog::RoomPicker) => self.room_picker.borrow().origin.clone(),
+            _ => None,
+        };
         if matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy)) &&
             self.message_details.borrow().target.is_some()
         {
@@ -4428,15 +4502,23 @@ impl ClientUi {
 
     fn render_palette(&self, _app: &App) {
         let query = self.modal_input.value().to_lowercase();
+        let origin = self.help.borrow().palette_origin.clone();
+        self.modal_title.set_text(format!("Actions · {}", origin.context.label()));
+        let selected_message = origin
+            .message
+            .as_ref()
+            .and_then(|target| self.resolve_message_target(target))
+            .map(|(_, message)| message);
         let m = self.model.borrow();
         let previous = (m.palette_query == query)
             .then(|| m.palette_actions.get(self.modal_list.selected()).cloned())
             .flatten();
         let entries = commands::palette(
             commands::Context {
+                focus: origin.context,
                 rooms: &m.snapshot.rooms,
                 view: m.view.as_ref(),
-                selected: m.selected_message.and_then(|index| m.snapshot.messages.get(index)),
+                selected: selected_message.as_ref(),
                 can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
                 can_load_older: m.snapshot.can_load_more,
                 session_expired: m.connection_status == ConnectionStatus::SessionExpired,
@@ -4462,6 +4544,7 @@ impl ClientUi {
     fn execute_action(&self, app: &App, action: Action) {
         match action {
             Action::Palette => self.open_dialog(app, Dialog::Palette),
+            Action::RoomPicker => self.open_room_picker(app),
             Action::FocusToggle => {
                 if self.rooms.is_focused() || self.room_filter.is_focused() {
                     self.composer.focus();
@@ -4542,7 +4625,15 @@ impl ClientUi {
             },
             Action::FocusRight => self.focus_details(app),
             Action::Search => self.open_search(app),
-            Action::Members => self.toggle_details(app),
+            Action::Members => {
+                if !self.model.borrow().details_open ||
+                    self.model.borrow().read_by_in_panel ||
+                    self.message_details.borrow().target.is_some()
+                {
+                    self.toggle_details(app);
+                }
+                self.focus_details(app);
+            },
             Action::Join => self.open_dialog(app, Dialog::Join),
             Action::Upload => {
                 if let Some(problem) = self.attachment_target_problem() {
@@ -4589,6 +4680,7 @@ impl ClientUi {
                     self.execute_action(app, action);
                 }
             },
+            Some(Dialog::RoomPicker) => self.submit_room_picker(app),
             Some(Dialog::Gallery) => {
                 let selected = self
                     .model

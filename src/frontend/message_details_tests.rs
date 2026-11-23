@@ -640,3 +640,39 @@ fn original_capability_is_shared_by_menu_palette_and_execution() {
     app.press("i");
     assert!(app.render().text().contains("Load original"));
 }
+
+#[test]
+fn message_action_children_keep_context_and_reference_keys_without_stealing_enter() {
+    let (app, ui, mut rx) = setup(true);
+    app.press("ctrl+k");
+    let source = ui.focused_message_target(&app).unwrap();
+    let more = ui.message_actions.children().last().unwrap().clone();
+    more.focus();
+    assert!(ui.focused_message_target(&app).is_none(), "native control remains focused");
+    app.press("f1");
+    assert_eq!(ui.help.borrow().origin.context, commands::HelpContext::Message);
+    app.press("escape");
+    assert!(more.is_focused());
+    app.press("ctrl+p");
+    assert!(ui.model.borrow().palette_actions.contains(&Action::Original));
+    assert!(ui.model.borrow().palette_actions.contains(&Action::Inspect));
+    app.press("escape");
+    assert!(more.is_focused());
+    app.press("o");
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    ui.message_actions.children().last().unwrap().focus();
+    app.press("b");
+    assert_eq!(focused(&ui, &app), REPLY);
+    ui.message_actions.children().last().unwrap().focus();
+    app.press("i");
+    assert_eq!(ui.message_details.borrow().target.as_ref(), Some(&source));
+    app.press("escape");
+    ui.message_actions.children().last().unwrap().focus();
+    app.press("enter");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::MessageActions));
+    assert_eq!(ui.composer.text(), "Keep current draft");
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::Send { .. }))
+    );
+}

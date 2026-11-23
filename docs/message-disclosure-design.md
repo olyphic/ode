@@ -183,7 +183,8 @@ New actions also appear in More and `Ctrl+P`; no shortcut is the only route.
 | `Ctrl+H` | Focus rooms from chat; return to prior chat focus from panel | Existing; no change; visible Back/Return controls cover terminals without distinct Ctrl+H |
 | `Ctrl+L` | Focus an already visible right panel; otherwise existing composer fallback | Existing; Inspect opens a hidden panel explicitly |
 | `Ctrl+\` | Show/hide context panel, retaining its current content; reopening does not steal chat focus | Existing convention; extend preservation to Message/Reactions |
-| `Ctrl+P` | Command palette | Existing; add named context actions |
+| `Ctrl+P` | Command palette | Short contextual defaults; type to search all available commands |
+| `Ctrl+R` | Room/Space picker | Separate destinations from command discovery |
 | `Tab` / `Shift+Tab` | Traverse controls in active surface | Existing; preserve logical order |
 | `↑` / `↓`, `k` / `j` | Move message selection; scroll when panel body is focused | Existing convention; do not move selection while editing a filter |
 | `Ctrl+U` / `Ctrl+D` | Half-viewport movement in messages; existing page movement in panel | Existing; scope unchanged |
@@ -319,3 +320,23 @@ Decisions for first visual review: one-row reply truncation, inspector width and
 narrow breakpoint, collapsed reaction limit, and whether Message shows its body
 in full or initially bounded with Expand. These affect layout, not the proposed
 shortcut meanings. No UI, shortcut, or runtime behavior changed in this draft.
+
+
+### Progressive command discovery
+
+Keep the empty command palette short and tied to actual invoking focus. A
+lingering selected message must not add message actions while composing.
+Attachment is offered in composer context, and room details when a room is open.
+Typing searches all available command metadata, including appearance settings;
+rooms are destinations in a dedicated picker rather than command entries.
+The shared Go to room… action and Ctrl+R open that picker. Space
+navigation uses known children, with Escape/Alt+Left restoring the parent query
+and selection. Closing either surface restores focus and leaves current drafts
+intact. Existing direct shortcuts remain available in their established scope.
+
+
+This picker is a small action-boundary experiment: `rooms.picker` supplies a
+stable ID, label, availability metadata, and shortcut; both Ctrl+R and the
+palette dispatch `Action::RoomPicker`. Destinations are revalidated against the
+live room list when activated. A future scripting adapter could call the same
+dispatcher; this change adds no Lua runtime or general handler rewrite.

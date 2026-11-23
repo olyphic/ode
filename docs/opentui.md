@@ -308,6 +308,7 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+P` | Open the command palette |
+| `Ctrl+R` | Search rooms and browse Spaces |
 | `F1` | Open keyboard help from any field |
 | `?` | Open keyboard help outside text fields |
 | `Ctrl+Space` | Move between the room list and composer |
@@ -364,8 +365,16 @@ terminals cannot distinguish modified Enter keys; keyboard enhancement support
 depends on the terminal. Bracketed paste preserves pasted text as a single
 editing operation.
 
-The command palette provides room switching and discoverable application
-actions. It can also change the appearance without editing a config file.
+The command palette starts with a short list for the pane that opened it.
+Attachment appears while composing; message actions appear when a message has
+focus. Type to search all available commands, including appearance settings.
+Inspection and reference keys (`i`, `o`, `b`) also work while a message’s
+Reply/React/More control has focus; Enter and Space retain the control’s action.
+Individual rooms never appear among command results. **Go to room…**
+opens the same picker as **Ctrl+R**, which searches room names and Matrix IDs.
+Enter browses a Space’s known children or opens a room. Within a Space, Escape
+or Alt+Left restores the parent query and selection; Escape at the top closes
+the picker and restores the invoking focus without changing the draft.
 The palette, shortcut dispatch, and keyboard help share the same action
 definitions; the established shortcuts above remain unchanged.
 

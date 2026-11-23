@@ -12,18 +12,17 @@ fn setup() -> (TestApp, ClientUi) {
 }
 
 #[test]
-fn palette_refresh_preserves_a_room_target_by_id_when_other_rooms_are_inserted() {
+fn room_picker_refresh_preserves_a_room_target_by_id_when_other_rooms_are_inserted() {
     let (app, ui) = setup();
     app.type_text("Keep my draft");
-    app.press("ctrl+p");
-    app.type_text("Open ");
-    let target = Action::Room("!maya:example.org".into());
+    app.press("ctrl+r");
+    let target = "!maya:example.org".to_string();
     let index = ui
-        .model
+        .room_picker
         .borrow()
-        .palette_actions
+        .entries
         .iter()
-        .position(|action| *action == target)
+        .position(|id| id == &target)
         .unwrap();
     ui.modal_list.select(index);
     let mut snapshot = ui.model.borrow().snapshot.clone();
@@ -34,10 +33,10 @@ fn palette_refresh_preserves_a_room_target_by_id_when_other_rooms_are_inserted()
         ..Default::default()
     });
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
-    assert_eq!(ui.model.borrow().palette_actions[ui.modal_list.selected()], target);
+    assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], target);
     app.press("enter");
     assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!maya:example.org");
-    app.press("ctrl+p");
+    app.press("ctrl+r");
     app.type_text("The studio");
     app.press("enter");
     assert_eq!(ui.composer.text(), "Keep my draft");
@@ -94,4 +93,123 @@ fn raw_ctrl_p_and_ctrl_space_have_the_same_effect_in_legacy_and_enhanced_termina
     }
     app.press("f6");
     assert!(ui.composer.is_focused(), "F6 is no longer bound to application focus switching");
+}
+
+#[test]
+fn palette_defaults_follow_actual_focus_and_search_commands_never_rooms() {
+    let (app, ui) = setup();
+    app.type_text("My current draft");
+    app.press("ctrl+k");
+    app.press("ctrl+j"); // Keep a selected message, while composing.
+    app.press("ctrl+p");
+    let actions = ui.model.borrow().palette_actions.clone();
+    assert!(actions.len() <= 6);
+    assert!(actions.contains(&Action::RoomPicker));
+    assert!(actions.contains(&Action::Upload));
+    assert!(actions.contains(&Action::Members));
+    assert!(!actions.contains(&Action::Inspect));
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Appearance(_) | Action::Room(_)))
+    );
+    app.type_text("Appearance");
+    assert_eq!(ui.model.borrow().palette_actions.len(), 3);
+    ui.modal_input.set_value("");
+    app.type_text("The studio");
+    assert!(
+        !ui.model
+            .borrow()
+            .palette_actions
+            .iter()
+            .any(|action| matches!(action, Action::Room(_)))
+    );
+    app.press("escape");
+    assert!(ui.composer.is_focused());
+    assert_eq!(ui.composer.text(), "My current draft");
+    app.press("ctrl+k");
+    let target = ui.focused_message_target(&app).unwrap();
+    app.press("ctrl+p");
+    assert!(ui.model.borrow().palette_actions.contains(&Action::Inspect));
+    assert!(!ui.model.borrow().palette_actions.contains(&Action::React));
+    assert!(!ui.model.borrow().palette_actions.contains(&Action::ReadBy));
+    assert!(!ui.model.borrow().palette_actions.contains(&Action::Upload));
+    app.type_text("Who has read");
+    assert!(ui.model.borrow().palette_actions.contains(&Action::ReadBy));
+    ui.modal_input.set_value("");
+    app.type_text("Attach a file");
+    assert!(ui.model.borrow().palette_actions.contains(&Action::Upload));
+    app.press("escape");
+    assert_eq!(ui.focused_message_target(&app), Some(target));
+}
+
+#[test]
+fn room_picker_space_back_restores_parent_search_selection_and_original_focus() {
+    for width in [44, 120] {
+        let app = TestApp::with_options(width, 32, appearance::options());
+        let ui = ClientUi::build(&app, "@you:example.org", None, true);
+        let mut snapshot = super::super::demo::snapshot();
+        snapshot.rooms.extend([
+            RoomItem {
+                id: "!space:test".into(),
+                name: "Test Space".into(),
+                kind: RoomKind::Space,
+                space_children: vec!["!nested:test".into()],
+                ..Default::default()
+            },
+            RoomItem {
+                id: "!nested:test".into(),
+                name: "Nested Space".into(),
+                kind: RoomKind::Space,
+                space_children: vec!["!child:test".into()],
+                ..Default::default()
+            },
+            RoomItem {
+                id: "!child:test".into(),
+                name: "Child room".into(),
+                ..Default::default()
+            },
+        ]);
+        ui.receive(&app, BackendEvent::Snapshot(snapshot));
+        app.type_text("Leave my draft intact");
+        app.press("ctrl+r");
+        app.type_text("Test Space");
+        app.press("enter");
+        assert!(ui.modal_title.text().contains("Test Space"));
+        assert_eq!(ui.room_picker.borrow().entries, ["!nested:test"]);
+        app.type_text("Nested");
+        app.press("enter");
+        assert_eq!(ui.room_picker.borrow().entries, ["!child:test"]);
+        app.press("escape");
+        assert_eq!(ui.modal_input.value(), "Nested");
+        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!nested:test");
+        app.press("alt+left");
+        assert_eq!(ui.modal_input.value(), "Test Space");
+        assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], "!space:test");
+        app.press("escape");
+        assert!(ui.composer.is_focused());
+        assert_eq!(ui.composer.text(), "Leave my draft intact");
+        app.press("ctrl+p");
+        app.type_text("Go to room");
+        app.press("enter");
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+        app.type_text("Child room");
+        app.press("enter");
+        assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!child:test");
+        assert!(ui.composer.is_focused());
+    }
+}
+
+#[test]
+fn show_members_is_idempotent_and_focuses_the_existing_panel() {
+    let (app, ui) = setup();
+    app.type_text("Keep the members draft");
+    for _ in 0..2 {
+        app.press("ctrl+p");
+        app.type_text("Show members");
+        app.press("enter");
+        assert!(ui.model.borrow().details_open);
+        assert!(ui.details_focused(&app));
+        assert_eq!(ui.composer.text(), "Keep the members draft");
+    }
 }

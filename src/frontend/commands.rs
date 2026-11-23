@@ -7,6 +7,7 @@ use super::model::{MessageItem, RoomItem, ViewKey};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Palette,
+    RoomPicker,
     Accounts,
     SignIn,
     Rooms,
@@ -118,6 +119,8 @@ impl Command {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context<'a> {
+    /// Invoking focus captured before modal controls take focus.
+    pub focus: HelpContext,
     pub rooms: &'a [RoomItem],
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
@@ -198,12 +201,20 @@ const DEFINITIONS: &[Definition] = &[
         Action::Palette,
         "command.palette.show",
         "Command palette",
-        "Search commands and rooms",
+        "Search available commands",
         "Navigation",
     )
     .shortcut("Ctrl+P", &["ctrl+p"])
     .global()
     .hidden(),
+    Definition::new(
+        Action::RoomPicker,
+        "rooms.picker",
+        "Go to room…",
+        "Switch room or space; search rooms and browse Space children",
+        "Navigation",
+    )
+    .shortcut("Ctrl+R", &["ctrl+r"]),
     Definition::new(
         Action::Accounts,
         "account.switch",
@@ -359,8 +370,8 @@ const DEFINITIONS: &[Definition] = &[
     Definition::new(
         Action::Members,
         "room.details",
+        "Show members",
         "Room details and members",
-        "Toggle details panel",
         "Conversation",
     ),
     Definition::new(
@@ -504,6 +515,11 @@ const DEFINITIONS: &[Definition] = &[
         "Room list: collapse / expand folders",
         "h / l or Left / Right",
     ),
+    Definition::widget(
+        "rooms.picker.back",
+        "Room picker: parent Space (restore search and selection)",
+        "Escape / Alt+Left",
+    ),
     Definition::widget("rooms.search", "Room list: focus room search", "/"),
     Definition::widget(
         "rooms.page",
@@ -602,16 +618,16 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
     let current_room = context
         .view
         .and_then(|view| context.rooms.iter().find(|room| room.id == view.room));
-    let mut commands: Vec<_> = DEFINITIONS
+    DEFINITIONS
         .iter()
         .filter_map(|definition| {
             let action = definition.action.as_ref()?;
             let available = match action {
                 Action::SignIn => context.session_expired,
-                Action::Latest => context.view.is_some(),
+                Action::Latest | Action::Search | Action::Upload => context.view.is_some(),
                 Action::LoadNewer => context.view.is_some() && context.can_load_newer,
                 Action::LoadOlder => context.view.is_some() && context.can_load_older,
-                Action::Favorite => current_room.is_some(),
+                Action::Favorite | Action::Members => current_room.is_some(),
                 Action::Image => context.selected.is_some_and(|message| message.has_images()),
                 Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
                 Action::React => {
@@ -679,28 +695,32 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
             }
             Some(command)
         })
-        .collect();
-    commands.extend(context.rooms.iter().map(|room| {
-        Command {
-            action: Action::Room(room.id.clone()),
-            id: format!("room.open:{}", room.id),
-            title: format!("Open {}", room.name),
-            description: room.id.clone(),
-            group: "Rooms",
-            shortcut: None,
-            palette: true,
-            scope: Scope::Base,
-        }
-    }));
-    commands
+        .collect()
 }
 
-pub fn palette(context: Context<'_>, query: &str) -> Vec<Command> {
+pub fn palette(mut context: Context<'_>, query: &str) -> Vec<Command> {
+    if context.focus != HelpContext::Message {
+        context.selected = None;
+    }
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = commands(context)
         .into_iter()
         .filter(|command| {
             command.palette &&
+                (!query.is_empty() ||
+                    (command.action == Action::Upload &&
+                        context.focus == HelpContext::Composer) ||
+                    matches!(
+                        command.action,
+                        Action::RoomPicker |
+                            Action::Members |
+                            Action::Search |
+                            Action::Inspect |
+                            Action::Original |
+                            Action::MessageActions |
+                            Action::Help |
+                            Action::SignIn
+                    )) &&
                 (command.title.to_lowercase().contains(&query) ||
                     command.description.to_lowercase().contains(&query) ||
                     command.id.to_lowercase().contains(&query) ||
@@ -883,7 +903,14 @@ mod tests {
     #[test]
     fn palette_prefers_named_actions_over_keywords_in_navigation_descriptions() {
         let selected = MessageItem { id: Some("$message".into()), ..Default::default() };
-        let entries = palette(Context { selected: Some(&selected), ..Default::default() }, "React");
+        let entries = palette(
+            Context {
+                selected: Some(&selected),
+                focus: HelpContext::Message,
+                ..Default::default()
+            },
+            "React",
+        );
         assert_eq!(entries.first().unwrap().action, Action::React);
         assert!(entries.iter().any(|entry| entry.action == Action::Messages));
     }
@@ -935,6 +962,7 @@ mod tests {
     fn established_shortcuts_keep_global_and_base_scope_separate() {
         for (binding, action) in [
             ("ctrl+p", Action::Palette),
+            ("ctrl+r", Action::RoomPicker),
             ("f1", Action::Help),
             ("ctrl+k", Action::Messages),
             ("ctrl+h", Action::Rooms),
@@ -987,6 +1015,7 @@ mod tests {
             can_load_newer: false,
             can_load_older: false,
             session_expired: false,
+            ..Default::default()
         });
         assert!(before.iter().any(|command| command.action == Action::React));
         assert!(before.iter().any(|command| command.action == Action::ReactionInfo));
@@ -1002,31 +1031,37 @@ mod tests {
             can_load_newer: false,
             can_load_older: false,
             session_expired: false,
+            ..Default::default()
         });
         let changed = after.iter().find(|command| command.action == Action::Favorite).unwrap();
         assert_eq!(changed.id, favorite.id);
         assert_eq!(changed.title, "Remove favorite");
-        let before_ids: Vec<_> = before
-            .iter()
-            .filter(|command| matches!(command.action, Action::Room(_)))
-            .map(|command| command.id.clone())
-            .collect();
-        let after_ids: Vec<_> = after
-            .iter()
-            .filter(|command| matches!(command.action, Action::Room(_)))
-            .map(|command| command.id.clone())
-            .collect();
-        assert_eq!(before_ids, after_ids);
-        assert_ne!(before_ids[0], before_ids[1]);
-        assert!(after.iter().any(|command| {
-            command.action == Action::Room("!a:example.org".into()) &&
-                command.title == "Open Renamed room"
-        }));
+        assert!(
+            before
+                .iter()
+                .chain(&after)
+                .all(|command| !matches!(command.action, Action::Room(_)))
+        );
+        assert!(after.iter().any(|command| command.action == Action::RoomPicker));
     }
 
     #[test]
     fn palette_search_includes_shortcuts_and_preserves_existing_workflows() {
         assert_eq!(palette(Context::default(), "Appearance").len(), 3);
+        assert!(palette(Context::default(), "Attach").is_empty());
+        assert!(palette(Context::default(), "Find in conversation").is_empty());
+        let view = ViewKey { room: "!room:test".into(), thread: None };
+        let context = Context { view: Some(&view), ..Default::default() };
+        assert!(
+            palette(context, "Attach")
+                .iter()
+                .any(|entry| entry.action == Action::Upload)
+        );
+        assert!(
+            palette(context, "Find in conversation")
+                .iter()
+                .any(|entry| entry.action == Action::Search)
+        );
         assert_eq!(palette(Context::default(), "Ctrl+L")[0].action, Action::FocusRight);
         assert!(
             !palette(Context::default(), "")

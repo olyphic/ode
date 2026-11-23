@@ -34,7 +34,8 @@ fn setup_mode(demo: bool) -> (TestApp, ClientUi) {
     app.press("enter");
     app.render();
     assert!(ui.details.is_visible());
-    assert!(ui.composer.is_focused());
+    assert!(ui.details_focused(&app));
+    ui.composer.focus();
     (app, ui)
 }
 
@@ -147,7 +148,7 @@ fn responsive_hiding_and_keyboard_toggle_preserve_the_draft_and_reveal_the_same_
     assert_eq!(ui.model.borrow().view, view);
     for expected in [false, true] {
         app.press("ctrl+p");
-        app.type_text("Room details and members");
+        app.type_text("Toggle context panel");
         app.press("enter");
         app.render();
         assert_eq!(ui.details.is_visible(), expected);

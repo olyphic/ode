@@ -24,7 +24,7 @@ impl ClientUi {
             HelpContext::Search
         } else if self.rooms.is_focused() {
             HelpContext::Rooms
-        } else if self.focused_message_target(app).is_some() {
+        } else if self.invoking_message_target(app).is_some() {
             HelpContext::Message
         } else if self.details_focused(app) ||
             matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy))
@@ -38,7 +38,7 @@ impl ClientUi {
         Origin {
             context,
             focus: app.focused().map(|control| control.downgrade()),
-            message: self.focused_message_target(app),
+            message: self.invoking_message_target(app),
         }
     }
 
