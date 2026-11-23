@@ -22,6 +22,8 @@ pub(super) struct State {
     prepared: bool,
     epoch: u64,
     rendered: Vec<(sidebar::Scope, String)>,
+    rendered_scope: Option<sidebar::Scope>,
+    hover_restore: Option<(String, String)>,
     theme: Option<Theme>,
     rail_controls: Vec<(sidebar::Scope, Text)>,
 }
@@ -302,7 +304,10 @@ impl ClientUi {
             },
         };
         self.scope_selector.set_text(format!("{label} ▾"));
-        if state.rendered == choices && state.theme == Some(app.theme()) {
+        if state.rendered == choices &&
+            state.rendered_scope.as_ref() == Some(&scope) &&
+            state.theme == Some(app.theme())
+        {
             return;
         }
         let focused = state
@@ -311,6 +316,7 @@ impl ClientUi {
             .find(|(_, control)| control.is_focused())
             .map(|(scope, _)| scope.clone());
         state.rendered = choices.clone();
+        state.rendered_scope = Some(scope.clone());
         state.theme = Some(app.theme());
         state.rail_controls.clear();
         drop(state);
@@ -329,11 +335,33 @@ impl ClientUi {
                         .collect::<String>()
                 },
             };
+            let label = format!("{}{label}", if choice == scope { "•" } else { " " });
             let control = components::compact_action_label(app, &label).height(1).shrink(0.0);
             control.fg(if choice == scope {
                 app.theme().accent
             } else {
                 app.theme().muted
+            });
+            let ui = self.clone();
+            let hint = format!("Navigation · {name}");
+            let colored = control.clone();
+            let active = choice == scope;
+            control.on_hover(move |cx, over| {
+                if over {
+                    let previous = ui.status.text();
+                    ui.space_navigation.borrow_mut().hover_restore = Some((hint.clone(), previous));
+                    ui.set_status(&hint);
+                } else if let Some((shown, previous)) =
+                    ui.space_navigation.borrow_mut().hover_restore.take() &&
+                    ui.status.text() == shown
+                {
+                    ui.set_status(previous);
+                }
+                colored.fg(if active || over || colored.is_focused() {
+                    cx.theme().accent
+                } else {
+                    cx.theme().muted
+                });
             });
             let ui = self.clone();
             let target = choice.clone();
@@ -374,7 +402,11 @@ impl ClientUi {
         {
             self.rooms.select(index);
         }
-        self.rooms.scroll_to(memory.scroll.0, memory.scroll.1);
+        let ui = self.clone();
+        let sidebar_epoch = self.space_navigation.borrow().epoch;
+        self.rooms.restore_scroll(memory.scroll.0, memory.scroll.1, move || {
+            ui.space_navigation.borrow().epoch == sidebar_epoch
+        });
         if let Some(point) = memory.point {
             if self.resolve_message_target(&point.target).is_none() {
                 return;
@@ -394,7 +426,10 @@ impl ClientUi {
                 let epoch = self.space_navigation.borrow().epoch;
                 let once = Cell::new(true);
                 card.on_resize(move |_, rect| {
-                    if !once.replace(false) || ui.space_navigation.borrow().epoch != epoch {
+                    if !once.replace(false) ||
+                        ui.space_navigation.borrow().epoch != epoch ||
+                        ui.model.borrow().view.as_ref() != Some(&point.target.view)
+                    {
                         return;
                     }
                     let (x, y) = ui.timeline.scroll_position();

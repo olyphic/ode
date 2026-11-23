@@ -41,6 +41,15 @@ fn setup() -> (TestApp, ClientUi) {
             ..Default::default()
         }),
     );
+    let mut scoped = ui.model.borrow().snapshot.clone();
+    scoped
+        .rooms
+        .push(room("!workspace:test", "Workspace scope", RoomKind::Space, &[
+            "!alpha:example.org",
+            "!beta:example.org",
+        ]));
+    ui.receive(&app, BackendEvent::Snapshot(scoped));
+    ui.choose_navigation_scope(&app, sidebar::Scope::Space("!workspace:test".into()));
     ui.composer.focus();
     app.type_text("Keep this conversation draft");
     app.render();
@@ -194,6 +203,12 @@ fn backend_room_updates_keep_a_distant_folder_in_view_instead_of_scrolling_to_cu
             &[],
         ));
     }
+    next.rooms
+        .iter_mut()
+        .find(|room| room.id == "!workspace:test")
+        .unwrap()
+        .space_children
+        .extend((0..40).map(|number| format!("!extra-{number}:example.org")));
     ui.receive(&app, BackendEvent::Snapshot(next));
     let target = SidebarTarget::Space("!extra-30:example.org".into());
     ui.rooms.select(index(&ui, target.clone()));
@@ -201,6 +216,12 @@ fn backend_room_updates_keep_a_distant_folder_in_view_instead_of_scrolling_to_cu
     let mut next = ui.model.borrow().snapshot.clone();
     next.rooms
         .push(room("!first:example.org", "000 new space", RoomKind::Space, &[]));
+    next.rooms
+        .iter_mut()
+        .find(|room| room.id == "!workspace:test")
+        .unwrap()
+        .space_children
+        .push("!first:example.org".into());
     ui.receive(&app, BackendEvent::Snapshot(next));
     assert_eq!(selected(&ui), target);
     let (_, after_y) = find(&app, &ui, "Extra 30");
@@ -227,7 +248,7 @@ fn assert_sidebar_edge_pixels(app: &TestApp, ui: &ClientUi) {
     let frame = app.render();
     let rect = ui.sidebar.rect();
     assert!(ui.sidebar.is_visible());
-    assert_eq!(rect.screen_x, 0.0);
+    assert_eq!(rect.screen_x, if ui.space_rail.is_shown() { 5.0 } else { 0.0 });
     assert_eq!(rect.screen_y, 1.0);
     assert_eq!(rect.height, frame.height as f32 - 2.0);
     let expected = app.theme().background;
@@ -238,7 +259,7 @@ fn assert_sidebar_edge_pixels(app: &TestApp, ui: &ClientUi) {
     ] {
         for x in 0..rect.width as u32 {
             assert_eq!(
-                rgb(frame.cell(x, y).unwrap().bg),
+                rgb(frame.cell(rect.screen_x as u32 + x, y).unwrap().bg),
                 rgb(expected),
                 "sidebar edge cell ({x}, {y}) in {}×{} differs from its surface",
                 frame.width,

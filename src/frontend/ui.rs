@@ -5381,3 +5381,7 @@ mod help_ui_tests;
 #[cfg(test)]
 #[path = "message_find_tests.rs"]
 mod message_find_tests;
+
+#[cfg(test)]
+#[path = "space_navigation_tests.rs"]
+mod space_navigation_tests;

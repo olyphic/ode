@@ -44,7 +44,9 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     assert_chrome(&app, &ui);
     let sidebar = ui.sidebar.rect();
     assert_eq!((sidebar.screen_y, sidebar.height), (1.0, 38.0));
-    assert_eq!(ui.header_leading.rect().width, sidebar.width);
+    let leading = sidebar.width + ui.space_rail.rect().width;
+    assert_eq!(ui.space_rail.rect().width, 5.0);
+    assert_eq!(ui.header_leading.rect().width, leading);
     assert_eq!(ui.connection_dot.rect().screen_x, 2.0);
     assert_eq!(ui.connection_label.rect().screen_y, 39.0);
     assert_eq!(ui.footer_hint.rect().screen_y, 39.0);
@@ -52,7 +54,7 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     assert_eq!(ui.footer_hint.text(), "F1 Help");
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 138.0);
     assert!(ui.brand.rect().screen_x < f64::from(sidebar.width));
-    assert_eq!(ui.heading.rect().screen_x, f64::from(sidebar.width) + 2.0);
+    assert_eq!(ui.heading.rect().screen_x, f64::from(leading) + 2.0);
     assert!(ui.status.rect().screen_x < f64::from(sidebar.width));
     assert!(
         !ui.chrome_buttons.borrow().first().unwrap().is_shown(),

@@ -373,6 +373,16 @@ impl SidebarList {
     pub(super) fn scroll_to(&self, x: f64, y: f64) {
         self.0.scroll.scroll_to(x, y);
     }
+    pub(super) fn restore_scroll(&self, x: f64, y: f64, valid: impl Fn() -> bool + 'static) {
+        self.scroll_to(x, y);
+        let list = self.clone();
+        let once = Cell::new(true);
+        self.0.scroll.content_view().on_resize(move |_, _| {
+            if once.replace(false) && valid() {
+                list.scroll_to(x, y);
+            }
+        });
+    }
 
     pub fn selected(&self) -> usize {
         self.0.selected.get()
