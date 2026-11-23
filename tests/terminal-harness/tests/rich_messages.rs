@@ -80,6 +80,7 @@ fn copy(terminal: &mut Terminal, expected: &str) -> Result<()> {
 
 fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
     terminal.send(b"\x0bi")?;
+    terminal.wait_text("More details")?;
     terminal.wait_text("Reveal spoilers")
 }
 
@@ -169,6 +170,7 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     copy(&mut terminal, &format!("Visible lead {SECRET}"))?;
     find(&mut terminal, SECRET, true)?;
     terminal.send(b"\x0bi")?;
+    terminal.wait_text("More details")?;
     terminal.wait_text("Hide spoilers")?;
     let hidden_checkpoint = terminal.output_checkpoint();
     terminal.click("Hide spoilers")?;
