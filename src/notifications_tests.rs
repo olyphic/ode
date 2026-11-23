@@ -178,6 +178,34 @@ fn thread_messages_are_identified_in_notifications() {
     assert_eq!(thread_notification_body("hello".into(), false), "hello");
 }
 
+#[test]
+fn unsupported_notification_is_a_controlled_summary_not_a_debug_dump() {
+    let event: AnySyncTimelineEvent = serde_json::from_value(json!({
+        "type":"m.room.message", "event_id":"$unsupported-notification", "sender":"@sender:example.org",
+        "origin_server_ts":1, "content":{"msgtype":"org.example.unknown", "body":"custom fallback",
+            "private_extension":{"credential":"do-not-display-extension"},
+            "m.relates_to":{"rel_type":"m.thread","event_id":"$thread","is_falling_back":true}}
+    })).unwrap();
+    let preview = event_notification_body(&event, "Sender").unwrap();
+    assert_eq!(preview, "Thread: Sender sent an unsupported message.");
+    assert!(!preview.contains("do-not-display-extension"));
+    assert!(!preview.contains("private_extension"));
+    assert!(!preview.contains("org.example.unknown"));
+}
+
+#[test]
+fn gallery_notification_describes_content_without_exposing_its_payload() {
+    let event: AnySyncTimelineEvent = serde_json::from_value(json!({
+        "type":"m.room.message", "event_id":"$gallery-notification", "sender":"@sender:example.org",
+        "origin_server_ts":1, "content":{"msgtype":"dm.filament.gallery", "body":"private gallery caption",
+            "itemtypes":[{"itemtype":"m.image","body":"private filename","url":"mxc://example.org/private-media"}]}
+    })).unwrap();
+    let preview = event_notification_body(&event, "Sender").unwrap();
+    assert_eq!(preview, "Sender sent a gallery.");
+    assert!(!preview.contains("private"));
+    assert!(!preview.contains("mxc://"));
+}
+
 #[tokio::test]
 async fn structured_mentions_use_full_account_identity_and_room_flag() {
     let fixture = Fixture::new().await;

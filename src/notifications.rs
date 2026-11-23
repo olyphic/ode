@@ -382,6 +382,9 @@ pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) 
                 MessageType::File(_) => {
                     format!("{sender_name} sent a file.")
                 },
+                MessageType::Gallery(_) => {
+                    format!("{sender_name} sent a gallery.")
+                },
                 MessageType::Image(_) => {
                     format!("{sender_name} sent an image.")
                 },
@@ -398,7 +401,7 @@ pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) 
                     format!("{sender_name} sent a verification request.")
                 },
                 _ => {
-                    format!("[Unknown message type: {:?}]", &message.msgtype)
+                    format!("{sender_name} sent an unsupported message.")
                 },
             };
             Some(thread_notification_body(body, is_thread))
