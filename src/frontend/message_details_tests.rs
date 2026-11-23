@@ -216,6 +216,80 @@ fn back_restores_the_measured_viewport_inside_a_tall_reply_after_native_layout()
 }
 
 #[test]
+fn historical_same_window_back_preserves_tall_reply_viewport_despite_history_anchor() {
+    let (app, ui, _rx) = setup(true);
+    let mut messages = vec![message(ORIGINAL, "Original above the long conversation")];
+    messages.extend((0..40).map(|index| {
+        message(&format!("$filler-{index}"), &format!("Intervening message {index:02}"))
+    }));
+    let mut tall_reply = reply(ReplyAvailability::Ready);
+    tall_reply.body = (0..80).map(|index| format!("Tall reply line {index:02}\n")).collect();
+    messages.push(tall_reply);
+    let mut historical = snapshot(&ui, messages);
+    historical.history_is_historical = true;
+    historical.history_has_newer = true;
+    ui.receive(&app, BackendEvent::Snapshot(historical));
+    assert!(app.render().text().contains("Jump to latest"));
+    app.press("ctrl+k");
+    app.press("ctrl+d");
+    app.press("ctrl+d");
+    let before = app.render();
+    let target = ui.focused_message_target(&app).unwrap();
+    assert_eq!(target.event, REPLY);
+    let source_offset = ui
+        .message_cards
+        .borrow()
+        .get(&target)
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .rect()
+        .screen_y -
+        ui.timeline.rect().screen_y;
+    assert!(source_offset < -3.0, "fixture must scroll inside the tall reply");
+    let visible_line = (0..80)
+        .map(|index| format!("Tall reply line {index:02}"))
+        .find(|line| before.text().contains(line))
+        .unwrap();
+
+    app.press("o");
+    app.render();
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    assert!(ui.model.borrow().snapshot.history_is_historical);
+    assert!(
+        ui.model
+            .borrow()
+            .snapshot
+            .messages
+            .iter()
+            .any(|message| message.id.as_deref() == Some(REPLY))
+    );
+    app.press("b");
+    let after = app.render();
+    assert_eq!(focused(&ui, &app), REPLY);
+    let restored_offset = ui
+        .message_cards
+        .borrow()
+        .get(&target)
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .rect()
+        .screen_y -
+        ui.timeline.rect().screen_y;
+    assert!(
+        (restored_offset - source_offset).abs() < 1.0,
+        "native layout changed the source anchor: before={source_offset}, after={restored_offset}"
+    );
+    assert!(after.text().contains(&visible_line), "return must restore the source's visible text");
+    assert!(
+        ui.model.borrow().snapshot.history_is_historical,
+        "reference return must not choose Latest"
+    );
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
 fn explicit_preview_accepts_live_invalidation_and_ignores_stale_request_ids() {
     let (app, ui, mut rx) = setup(false);
     app.press("ctrl+k");
