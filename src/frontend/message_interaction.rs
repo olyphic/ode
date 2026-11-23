@@ -72,6 +72,8 @@ impl Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
+    RevealSpoilers,
+    HideSpoilers,
     Inspect,
     Original,
     Reply,
@@ -91,6 +93,8 @@ pub(super) enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
+            Self::RevealSpoilers => "Reveal spoilers",
+            Self::HideSpoilers => "Hide spoilers",
             Self::Inspect => "Inspect message",
             Self::Original => "Jump to original",
             Self::Reply => "Reply",
@@ -125,8 +129,12 @@ pub(super) fn can_follow_original(message: &MessageItem) -> bool {
 }
 
 pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
+    actions_visible(message, false)
+}
+
+pub(super) fn actions_visible(message: &MessageItem, reveal: bool) -> Vec<Action> {
     if let Some(queue) = &message.send_queue {
-        return if queue.error.is_some() {
+        let mut queued = if queue.error.is_some() {
             vec![
                 Action::RetryQueued,
                 Action::CancelQueued,
@@ -136,8 +144,23 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
         } else {
             vec![Action::Copy, Action::Inspect]
         };
+        if message.rich_body.as_ref().is_some_and(|rich| rich.has_spoilers()) {
+            queued.push(if reveal {
+                Action::HideSpoilers
+            } else {
+                Action::RevealSpoilers
+            });
+        }
+        return queued;
     }
     let mut actions = Vec::new();
+    if message.rich_body.as_ref().is_some_and(|rich| rich.has_spoilers()) {
+        actions.push(if reveal {
+            Action::HideSpoilers
+        } else {
+            Action::RevealSpoilers
+        });
+    }
     if message.video.is_some() {
         actions.push(Action::PlayVideo);
     }
@@ -160,7 +183,11 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
         {
             actions.push(Action::Thread);
         }
-        if message.own && message.can_edit && message.content_notice.is_none() {
+        if message.own &&
+            message.can_edit &&
+            message.content_notice.is_none() &&
+            (message.rich_body.is_none() || message.edit_body.is_some())
+        {
             actions.push(Action::Edit);
         }
     }
@@ -192,7 +219,7 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     {
         actions.push(Action::Download);
     }
-    if first_link(message).is_some() {
+    if first_link_visible(message, reveal).is_some() {
         actions.push(Action::OpenLink);
     }
     actions
@@ -206,20 +233,17 @@ pub(super) fn contextual(action: Action) -> bool {
     matches!(action, Action::Reply | Action::React | Action::RetryQueued | Action::CancelQueued)
 }
 
+#[cfg(test)]
 pub(super) fn first_link(message: &MessageItem) -> Option<url::Url> {
-    linkify::LinkFinder::new()
-        .links(&message.body)
-        .filter(|link| link.kind() == &linkify::LinkKind::Url)
-        .filter_map(|link| {
-            let text = link.as_str();
-            url::Url::parse(&if text.starts_with("www.") {
-                format!("https://{text}")
-            } else {
-                text.to_owned()
-            })
-            .ok()
-        })
-        .find(|url| matches!(url.scheme(), "http" | "https"))
+    first_link_visible(message, false)
+}
+pub(super) fn first_link_visible(message: &MessageItem, reveal: bool) -> Option<url::Url> {
+    let links = if let Some(rich) = &message.rich_body {
+        rich.visible(reveal).links
+    } else {
+        super::links::destinations(message.inspection_body.as_deref().unwrap_or(&message.body))
+    };
+    links.first().and_then(|link| url::Url::parse(link).ok())
 }
 
 #[cfg(test)]

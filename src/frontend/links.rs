@@ -6,12 +6,9 @@ pub fn spans(body: &str, theme: Theme) -> Vec<Span<'static>> {
     let mut cursor = 0;
     for link in linkify::LinkFinder::new().links(body) {
         let url = link.as_str();
-        let web = url.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://")) ||
-            url.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+        let target = normalized(url);
         if link.kind() != &linkify::LinkKind::Url ||
-            !web ||
-            url.len() > 512 ||
-            url.chars().any(char::is_control)
+            !crate::backend::rich_text::allowed_link(&target)
         {
             continue;
         }
@@ -19,8 +16,7 @@ pub fn spans(body: &str, theme: Theme) -> Vec<Span<'static>> {
             spans.push(Span::raw(body[cursor..link.start()].to_owned()));
         }
         spans.push(
-            Span::styled(url.to_owned(), Style::new().fg(theme.accent).underline())
-                .link(url.to_owned()),
+            Span::styled(url.to_owned(), Style::new().fg(theme.accent).underline()).link(target),
         );
         cursor = link.end();
     }
@@ -28,6 +24,22 @@ pub fn spans(body: &str, theme: Theme) -> Vec<Span<'static>> {
         spans.push(Span::raw(body[cursor..].to_owned()));
     }
     spans
+}
+
+fn normalized(value: &str) -> String {
+    if value.starts_with("www.") {
+        format!("https://{value}")
+    } else {
+        value.to_owned()
+    }
+}
+pub(super) fn destinations(body: &str) -> Vec<String> {
+    linkify::LinkFinder::new()
+        .links(body)
+        .filter(|link| link.kind() == &linkify::LinkKind::Url)
+        .map(|link| normalized(link.as_str()))
+        .filter(|link| crate::backend::rich_text::allowed_link(link))
+        .collect()
 }
 
 #[cfg(test)]

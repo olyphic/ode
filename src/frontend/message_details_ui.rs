@@ -308,8 +308,10 @@ impl ClientUi {
                         .shrink(0.0),
                 );
             }
-            if let Some(body_text) = super::super::message_presentation::body_text(&message, true) {
-                let text = Text::new(app, super::super::links::spans(body_text, app.theme()))
+            if super::super::message_presentation::body_text(&message, true).is_some() {
+                let visible = self.visible_message(&message);
+                let body_text = visible.text.as_str();
+                let text = Text::new(app, self.message_spans(&message, app.theme()))
                     .wrap(WrapMode::Word)
                     .selectable(true)
                     .shrink(0.0);
@@ -337,6 +339,20 @@ impl ClientUi {
                         },
                     ));
                 }
+            }
+            if let Some(rich) = message.rich_body.as_ref().filter(|rich| rich.has_spoilers()) {
+                let ui = self.clone();
+                let target = target.clone();
+                let revision = rich.revision;
+                body.add(&self.inspector_control(
+                    app,
+                    if self.spoilers_revealed(&message) {
+                        "Hide spoilers"
+                    } else {
+                        "Reveal spoilers"
+                    },
+                    move |cx| ui.toggle_spoilers(cx, &target, revision),
+                ));
             }
             if let Some(reply) = self.reply_context(&target) {
                 body.add(

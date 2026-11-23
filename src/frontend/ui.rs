@@ -44,6 +44,8 @@ mod quick_picker_ui;
 mod read_admission_ui;
 #[path = "read_receipts_ui.rs"]
 mod read_receipts_ui;
+#[path = "rich_message_ui.rs"]
+mod rich_message_ui;
 #[path = "room_picker_ui.rs"]
 mod room_picker_ui;
 #[path = "space_navigation_ui.rs"]
@@ -270,6 +272,7 @@ pub(super) struct ClientUi {
     finder_results: Select,
     finder_heading: Text,
     message_details: Rc<RefCell<message_details_ui::State>>,
+    rich_messages: Rc<RefCell<rich_message_ui::State>>,
     modal: View,
     backdrop: View,
     modal_title: Text,
@@ -592,6 +595,7 @@ impl ClientUi {
                 .show_description(true)
                 .visible(false),
             message_details: Rc::new(RefCell::new(message_details_ui::State::default())),
+            rich_messages: Rc::new(RefCell::new(rich_message_ui::State::default())),
             modal,
             backdrop,
             modal_title,
@@ -1197,6 +1201,7 @@ impl ClientUi {
         }
         if self.model.borrow().view.as_ref() != Some(&view) {
             self.reset_message_details();
+            self.rich_messages.borrow_mut().grants.clear();
         }
         let close_image = {
             let m = self.model.borrow();
@@ -1809,6 +1814,7 @@ impl ClientUi {
                 if self.stage_reference_snapshot(app, &snapshot) {
                     return;
                 }
+                self.reconcile_rich_messages(&snapshot);
                 let first = self.model.borrow().view.is_none();
                 let next = snapshot
                     .rooms
@@ -2380,8 +2386,8 @@ impl ClientUi {
             if let Some(label) = super::message_presentation::content_label(message) {
                 card.add(&Text::new(app, label).fg(theme.muted).wrap(WrapMode::Word).shrink(0.0));
             }
-            if let Some(body_text) = super::message_presentation::body_text(message, false) {
-                let body = Text::new(app, super::links::spans(body_text, theme))
+            if super::message_presentation::body_text(message, false).is_some() {
+                let body = Text::new(app, self.message_spans(message, theme))
                     .fg(theme.foreground)
                     .selectable(true)
                     .wrap(WrapMode::Word);
@@ -2398,6 +2404,7 @@ impl ClientUi {
                     card.add(&body);
                 }
             }
+            self.add_spoiler_control(app, &card, view.as_ref(), message);
             if let (Some(view), Some(event), Some(image)) = (&view, &message.id, &message.image) {
                 self.render_image(
                     app,
@@ -3254,9 +3261,10 @@ impl ClientUi {
         let Some((_, message)) = self.resolve_message_target(&target) else {
             return;
         };
-        for action in message_interaction::actions(&message)
-            .into_iter()
-            .filter(|action| message_interaction::contextual(*action))
+        for action in
+            message_interaction::actions_visible(&message, self.spoilers_revealed(&message))
+                .into_iter()
+                .filter(|action| message_interaction::contextual(*action))
         {
             let ui = self.clone();
             let target = target.clone();
@@ -3287,6 +3295,9 @@ impl ClientUi {
         if self.resolve_message_target(&target).is_none() {
             return;
         }
+        self.rich_messages.borrow_mut().menu_revision = self
+            .resolve_message_target(&target)
+            .and_then(|(_, message)| message.rich_body.map(|rich| rich.revision));
         self.model.borrow_mut().message_action_target = Some(target);
         self.open_dialog(app, Dialog::MessageActions);
     }
@@ -3305,7 +3316,8 @@ impl ClientUi {
             self.set_status("That message is no longer available.");
             return;
         };
-        let choices = message_interaction::actions(&message);
+        let choices =
+            message_interaction::actions_visible(&message, self.spoilers_revealed(&message));
         if previous.is_some_and(|action| !choices.contains(&action)) {
             self.close_dialog(app);
             self.set_status("That action is no longer available for this message.");
@@ -3334,6 +3346,14 @@ impl ClientUi {
         let Some((target, action)) = choice else {
             return;
         };
+        let revision = self
+            .resolve_message_target(&target)
+            .and_then(|(_, message)| message.rich_body.map(|rich| rich.revision));
+        if revision != self.rich_messages.borrow().menu_revision {
+            self.close_dialog(app);
+            self.set_status("That message changed. Open its actions again.");
+            return;
+        }
         self.close_dialog(app);
         self.execute_message_action(app, &target, action);
     }
@@ -3348,7 +3368,9 @@ impl ClientUi {
             self.set_status("That message is no longer available.");
             return;
         };
-        if !message_interaction::actions(&message).contains(&action) {
+        if !message_interaction::actions_visible(&message, self.spoilers_revealed(&message))
+            .contains(&action)
+        {
             self.set_status("That action is no longer available for this message.");
             return;
         }
@@ -3390,15 +3412,24 @@ impl ClientUi {
                     event: target.event.clone(),
                 })
             },
+            message_interaction::Action::RevealSpoilers |
+            message_interaction::Action::HideSpoilers => {
+                if let Some(rich) = &message.rich_body {
+                    self.toggle_spoilers(app, target, rich.revision);
+                }
+            },
             message_interaction::Action::Copy => {
-                self.set_status(if app.copy_to_clipboard(&message.body) {
+                self.set_status(if app.copy_to_clipboard(&self.visible_message(&message).text) {
                     "Copied message"
                 } else {
                     "Clipboard is unavailable in this terminal"
                 });
             },
             message_interaction::Action::OpenLink => {
-                if let Some(url) = message_interaction::first_link(&message) {
+                if let Some(url) = message_interaction::first_link_visible(
+                    &message,
+                    self.spoilers_revealed(&message),
+                ) {
                     std::thread::spawn(move || {
                         let _ = open::that(url.as_str());
                     });
@@ -3408,7 +3439,12 @@ impl ClientUi {
     }
 
     fn reply(&self, _app: &App, message: &MessageItem, edit: bool) {
-        if edit && (!message.can_edit || !message.own || message.pending) {
+        if edit &&
+            (!message.can_edit ||
+                !message.own ||
+                message.pending ||
+                (message.rich_body.is_some() && message.edit_body.is_none()))
+        {
             self.set_status(
                 "This message cannot be edited here. Its contents were kept unchanged.",
             );
@@ -3421,7 +3457,11 @@ impl ClientUi {
             }
             m.draft.edit = message.id.clone();
             m.draft.reply = None;
-            m.draft.text = message.body.clone();
+            m.draft.text = message
+                .edit_body
+                .as_deref()
+                .map(str::to_owned)
+                .unwrap_or_else(|| message.body.clone());
             m.draft.context = format!("Editing your message from {}", message.time);
             self.composer.set_text(&m.draft.text);
         } else {
@@ -3584,6 +3624,9 @@ impl ClientUi {
                         messages.iter_mut().find(|message| message.id.as_ref() == Some(&event))
                     {
                         message.body = text;
+                        message.rich_body = None;
+                        message.edit_body = None;
+                        message.inspection_body = None;
                     }
                 } else {
                     messages.push(MessageItem {
@@ -4210,6 +4253,11 @@ impl ClientUi {
     fn open_dialog(&self, app: &App, dialog: Dialog) {
         if dialog == Dialog::Palette && self.model.borrow().dialog != Some(Dialog::Palette) {
             self.capture_palette_help_origin(app);
+            let target = self.help.borrow().palette_origin.message.clone();
+            self.rich_messages.borrow_mut().palette_revision = target
+                .as_ref()
+                .and_then(|target| self.resolve_message_target(target))
+                .and_then(|(_, message)| message.rich_body.map(|rich| rich.revision));
         }
         self.cancel_read_observation(app);
         if dialog != Dialog::Upload {
@@ -4667,6 +4715,9 @@ impl ClientUi {
                 rooms: &m.snapshot.rooms,
                 view: m.view.as_ref(),
                 selected: selected_message.as_ref(),
+                selected_revealed: selected_message
+                    .as_ref()
+                    .is_some_and(|message| self.spoilers_revealed(message)),
                 can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
                 can_load_older: m.snapshot.can_load_more,
                 session_expired: m.connection_status == ConnectionStatus::SessionExpired,
@@ -4740,6 +4791,25 @@ impl ClientUi {
                 };
                 if let Some((view, message)) = selected {
                     self.queue_message_action(app, &view, &message, action == Action::RetryQueued);
+                }
+            },
+            Action::RevealSpoilers | Action::HideSpoilers => {
+                let target = self
+                    .help
+                    .borrow()
+                    .palette_origin
+                    .message
+                    .clone()
+                    .or_else(|| self.invoking_message_target(app));
+                if let Some(target) = target {
+                    if let Some((_, message)) = self.resolve_message_target(&target) {
+                        if let Some(rich) = &message.rich_body {
+                            let expected = self.rich_messages.borrow().palette_revision;
+                            if expected == Some(rich.revision) {
+                                self.toggle_spoilers(app, &target, rich.revision);
+                            }
+                        }
+                    }
                 }
             },
             Action::Inspect => self.inspect_selected_message(app),

@@ -42,6 +42,8 @@ pub enum Action {
     ReactionInfo,
     ReadBy,
     MessageActions,
+    RevealSpoilers,
+    HideSpoilers,
     Inspect,
     Original,
     ReferenceBack,
@@ -116,6 +118,7 @@ pub struct Context<'a> {
     pub rooms: &'a [RoomItem],
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
+    pub selected_revealed: bool,
     pub can_load_newer: bool,
     pub can_load_older: bool,
     pub session_expired: bool,
@@ -544,6 +547,20 @@ const DEFINITIONS: &[Definition] = &[
         "Ctrl+U / Ctrl+D",
     ),
     Definition::new(
+        Action::RevealSpoilers,
+        "message.spoilers.reveal",
+        "Reveal spoilers",
+        "Reveal concealed text for this message",
+        "Message",
+    ),
+    Definition::new(
+        Action::HideSpoilers,
+        "message.spoilers.hide",
+        "Hide spoilers",
+        "Conceal this message again",
+        "Message",
+    ),
+    Definition::new(
         Action::Inspect,
         "message.inspect",
         "Inspect message",
@@ -676,6 +693,11 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                             (!message.reaction_details.is_empty() ||
                                 !message.reactions.is_empty())
                     })
+                },
+                Action::RevealSpoilers | Action::HideSpoilers => {
+                    context.selected.is_some_and(|message| {
+                        message.rich_body.as_ref().is_some_and(|rich| rich.has_spoilers())
+                    }) && (matches!(action, Action::HideSpoilers) == context.selected_revealed)
                 },
                 Action::Inspect => context.selected.is_some(),
                 Action::Original => {

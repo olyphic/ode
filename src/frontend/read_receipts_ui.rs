@@ -737,7 +737,7 @@ impl ClientUi {
         }
         if panel {
             body.add(
-                &Text::new(app, message.body.lines().next().unwrap_or(""))
+                &Text::new(app, self.visible_message(&message).text.lines().next().unwrap_or(""))
                     .fg(app.theme().muted)
                     .wrap(WrapMode::Word)
                     .max_height(2)

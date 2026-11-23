@@ -17,31 +17,27 @@ pub(super) struct State {
     modal_nodes: Vec<WeakWidget>,
 }
 
-fn safe_body(message: &MessageItem) -> &str {
-    if let Some(body) = &message.inspection_body {
-        return body;
-    }
-    if message.body.is_empty() &&
-        let Some(notice) = &message.content_notice
-    {
-        return match notice.kind {
-            ContentNoticeKind::Unsupported => "Unsupported message",
-            ContentNoticeKind::Invalid => "Message could not be read",
-        };
-    }
-    &message.body
-}
-fn excerpt(message: &MessageItem) -> String {
-    safe_body(message)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
-        .collect()
-}
-
 impl ClientUi {
+    fn find_body(&self, message: &MessageItem) -> String {
+        let visible = self.visible_message(message).text;
+        if visible.is_empty() {
+            super::super::message_presentation::content_label(message)
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            visible
+        }
+    }
+    fn find_excerpt(&self, message: &MessageItem) -> String {
+        self.find_body(message)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect()
+    }
+
     pub(super) fn search_browsing(&self) -> bool {
         let state = self.finder.borrow();
         state.shown && state.previewing
@@ -172,7 +168,7 @@ impl ClientUi {
             .filter(|message| {
                 !query.is_empty() &&
                     message_interaction::navigable(message) &&
-                    (safe_body(message).to_lowercase().contains(&query) ||
+                    (self.find_body(message).to_lowercase().contains(&query) ||
                         message.sender.to_lowercase().contains(&query) ||
                         message.sender_id.to_lowercase().contains(&query))
             })
@@ -199,7 +195,7 @@ impl ClientUi {
         }
         self.finder_results
             .options(matches.iter().map(|(_, message)| {
-                (format!("{} · {}", message.sender, message.time), excerpt(message))
+                (format!("{} · {}", message.sender, message.time), self.find_excerpt(message))
             }))
             .select(index);
         drop(model);
@@ -247,7 +243,12 @@ impl ClientUi {
                 body.add(
                     &Text::new(
                         app,
-                        format!("{} · {}\n{}", message.sender, message.time, excerpt(message)),
+                        format!(
+                            "{} · {}\n{}",
+                            message.sender,
+                            message.time,
+                            self.find_excerpt(message)
+                        ),
                     )
                     .wrap(WrapMode::Word)
                     .shrink(0.0),
