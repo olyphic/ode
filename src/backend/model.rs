@@ -351,6 +351,8 @@ pub struct MessageItem {
     /// Only ordinary message events may share a sender header. Unknown/system events stay separate.
     pub groupable: bool,
     pub body: String,
+    /// Safe display override for explicit inspection (for example a concealed spoiler).
+    pub inspection_body: Option<String>,
     pub own: bool,
     /// The composer can safely replace this message type without dropping media or poll data.
     pub can_edit: bool,
@@ -419,6 +421,7 @@ impl MessageItem {
             timestamp_ms,
             groupable,
             body,
+            inspection_body,
             own,
             can_edit,
             reply,
@@ -445,6 +448,7 @@ impl MessageItem {
             timestamp_ms: b_timestamp_ms,
             groupable: b_groupable,
             body: b_body,
+            inspection_body: b_inspection_body,
             own: b_own,
             can_edit: b_can_edit,
             reply: b_reply,
@@ -486,7 +490,8 @@ impl MessageItem {
             b_can_edit,
             b_pending,
             b_send_queue,
-        ) && (reply, capabilities, transaction_id) == (b_reply, b_capabilities, b_transaction_id) &&
+        ) && (reply, capabilities, transaction_id, inspection_body) ==
+            (b_reply, b_capabilities, b_transaction_id, b_inspection_body) &&
             (
                 has_attachment,
                 image,
