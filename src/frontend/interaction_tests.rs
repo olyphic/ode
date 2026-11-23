@@ -150,7 +150,7 @@ fn appearance_changes_recolor_existing_buttons_and_preserve_the_draft() {
     assert_eq!(app.theme(), Theme::light());
     assert_eq!(ui.composer.text(), "A draft across appearance changes");
     let frame = app.render();
-    let (x, y) = find_text(&frame, "Members");
+    let (x, y) = find_text(&frame, "Commands");
     assert_eq!(frame.cell(u32::from(x), u32::from(y)).unwrap().fg, Theme::light().muted);
 
     // A terminal appearance event must not override the user's explicit choice.

@@ -269,7 +269,20 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
             Dialog::Join,
         ] {
             ui.open_dialog(&app, Dialog::Palette);
-            ui.open_dialog(&app, kind);
+            if kind == Dialog::MessageActions {
+                let target = {
+                    let model = ui.model.borrow();
+                    message_interaction::Target::new(
+                        model.view.as_ref().unwrap(),
+                        model.snapshot.messages.last().unwrap(),
+                    )
+                    .unwrap()
+                };
+                ui.open_message_actions(&app, target);
+            } else {
+                ui.open_dialog(&app, kind);
+            }
+            assert!(ui.modal.is_shown(), "{kind:?} fixture must exercise an open modal");
             let frame = app.render();
             let rect = ui.modal.rect();
             let cell = frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32 + 1).unwrap();
