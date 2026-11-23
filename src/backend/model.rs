@@ -965,4 +965,42 @@ mod tests {
         assert!(!debug.contains("fixture-recovery-secret"));
         assert!(debug.contains("REDACTED"));
     }
+
+    #[test]
+    fn rich_only_changes_invalidate_snapshots_without_exposing_hidden_payloads_in_debug() {
+        use super::super::rich_text::{EditBody, RichBody, RichRun};
+
+        let original = Snapshot {
+            messages: vec![MessageItem {
+                body: "[Spoiler]".into(),
+                inspection_body: Some("[Spoiler]".into()),
+                rich_body: Some(std::sync::Arc::new(RichBody {
+                    revision: [1; 32],
+                    runs: vec![RichRun {
+                        text: "PRIVATE_RICH_TEXT".into(),
+                        href: Some("https://example.invalid/PRIVATE_DESTINATION".into()),
+                        spoiler: true,
+                        ..Default::default()
+                    }],
+                })),
+                edit_body: Some(EditBody::new("PRIVATE_EDIT_SOURCE".into())),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!format!("{original:?}").contains("PRIVATE_"));
+        assert_eq!(original, original.clone());
+        let mut href_edit = original.clone();
+        let rich = std::sync::Arc::make_mut(href_edit.messages[0].rich_body.as_mut().unwrap());
+        rich.runs[0].href = Some("https://example.invalid/changed".into());
+        assert_eq!(original.messages[0].body, href_edit.messages[0].body);
+        assert_ne!(original, href_edit);
+        let mut revision_edit = original.clone();
+        std::sync::Arc::make_mut(revision_edit.messages[0].rich_body.as_mut().unwrap()).revision =
+            [2; 32];
+        assert_ne!(original, revision_edit);
+        let mut plain_edit = original.clone();
+        plain_edit.messages[0].edit_body = Some(EditBody::new("PRIVATE_NEW_EDIT_SOURCE".into()));
+        assert_ne!(original, plain_edit);
+    }
 }
