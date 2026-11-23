@@ -122,6 +122,47 @@ fn close_inspector(terminal: &mut Terminal) -> Result<()> {
     })
 }
 
+// Read only the bordered inspector, excluding adjacent timeline/composer text.
+// Both the wide Context panel and the narrow Message dialog wrap explanations.
+fn inspector_text(screen: &vt100::Screen) -> String {
+    let rows: Vec<Vec<char>> = screen
+        .contents()
+        .lines()
+        .map(|line| line.chars().collect())
+        .collect();
+    for (row, cells) in rows.iter().enumerate() {
+        let borders: Vec<usize> = cells
+            .iter()
+            .enumerate()
+            .filter_map(|(column, ch)| (*ch == '│').then_some(column))
+            .collect();
+        for pair in borders.windows(2) {
+            let header: String = cells[pair[0] + 1..pair[1]].iter().collect();
+            let header = header.trim();
+            if header != "Message" && !header.starts_with("Message ") &&
+                !header.starts_with("Context ")
+            {
+                continue;
+            }
+            let mut lines = Vec::new();
+            for cells in &rows[row..] {
+                if cells.get(pair[0]) != Some(&'│') || cells.get(pair[1]) != Some(&'│') {
+                    break;
+                }
+                lines.push(cells[pair[0] + 1..pair[1]].iter().collect::<String>());
+            }
+            return lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
+    String::new()
+}
+
+fn wait_inspector(terminal: &mut Terminal, expected: &str) -> Result<()> {
+    terminal.wait_for(WAIT, "the inspector shows the expected text across wrapped lines", |screen| {
+        inspector_text(screen).contains(expected)
+    })
+}
+
 #[test]
 #[ignore = "prebuilt ode; unsupported and invalid Matrix events remain visible without protocol spam"]
 fn mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet() -> Result<()> {
@@ -220,23 +261,23 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
     let mut terminal = launch(&fixture, &server, "fallback-details", "After fallback inspection")?;
     terminal.send(b"\x0bk")?; // Latest supported tail, then the invalid image immediately above it.
     terminal.send(b"i")?;
-    terminal.wait_text_for(WAIT, INVALID_EXPLANATION)?;
+    wait_inspector(&mut terminal, INVALID_EXPLANATION)?;
     terminal.require(
         !terminal.text().contains("m.image"),
         "technical type must stay behind More details",
     )?;
     require_no_payload_dump(&mut terminal)?;
     terminal.click("More details")?;
-    terminal.wait_text_for(WAIT, "$fallback-invalid-image")?;
-    terminal.wait_text_for(WAIT, "m.image")?;
+    wait_inspector(&mut terminal, "$fallback-invalid-image")?;
+    wait_inspector(&mut terminal, "m.image")?;
     terminal.resize(76, 32)?;
-    terminal.wait_text_for(WAIT, INVALID_EXPLANATION)?;
+    wait_inspector(&mut terminal, INVALID_EXPLANATION)?;
     require_no_payload_dump(&mut terminal)?;
     close_inspector(&mut terminal)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.resize(120, 48)?;
 
-    terminal.send(b"\r")?;
+    terminal.send(b"\x0b\r")?; // Closing the narrow inspector restored composer focus.
     terminal.wait_text_for(WAIT, "Message actions")?;
     let menu = terminal.text();
     terminal.require(
@@ -262,11 +303,11 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
     terminal.wait("fallback action menu closes before selecting a different event", |screen| {
         !screen.contents().contains("Message actions")
     })?;
-    terminal.send(b"ki")?; // The readable custom message immediately before the invalid image.
-    terminal.wait_text_for(WAIT, UNSUPPORTED_EXPLANATION)?;
-    terminal.wait_text_for(WAIT, READABLE)?;
+    terminal.send(b"\x0bki")?; // Refocus messages, then select the preceding readable custom event.
+    wait_inspector(&mut terminal, UNSUPPORTED_EXPLANATION)?;
+    wait_inspector(&mut terminal, READABLE)?;
     terminal.click("More details")?;
-    terminal.wait_text_for(WAIT, "$fallback-readable")?;
+    wait_inspector(&mut terminal, "$fallback-readable")?;
     require_no_payload_dump(&mut terminal)?;
     let mut redaction = raw("m.room.redaction", "$fallback-redaction", 500, json!({}));
     redaction["redacts"] = "$fallback-readable".into();
@@ -276,10 +317,14 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
         "redaction scrubs the fallback body and notice from an already open inspector",
         |screen| {
             let text = screen.contents();
+            let inspector = inspector_text(screen);
             !text.contains(READABLE) &&
-                !text.contains(UNSUPPORTED_EXPLANATION) &&
+                !inspector.is_empty() &&
+                !inspector.contains(READABLE) &&
+                !inspector.contains(UNSUPPORTED_EXPLANATION) &&
+                !inspector.contains(UNSUPPORTED) &&
                 !text.contains(UNSUPPORTED) &&
-                text.contains("[Redacted]")
+                text.contains("[Redacted]") && inspector.contains("[Redacted]")
         },
     )?;
     require_no_payload_dump(&mut terminal)?;
