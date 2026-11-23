@@ -109,7 +109,17 @@ impl State {
         while self.summaries.len() > SUMMARIES ||
             self.summaries
                 .iter()
-                .map(|(_, _, context)| context.body.len())
+                .map(|(key, _, context)| {
+                    key.view.room.len() +
+                        key.view.thread.as_ref().map_or(0, String::len) +
+                        key.source.len() +
+                        key.target.len() +
+                        context.body.len() +
+                        context.sender.len() +
+                        context.sender_id.len() +
+                        context.event.len() +
+                        context.thread.as_ref().map_or(0, String::len)
+                })
                 .sum::<usize>() >
                 SUMMARY_BYTES
         {
@@ -823,6 +833,26 @@ mod tests {
     }
 
     #[test]
+    fn cached_summary_byte_budget_includes_sender_and_reference_metadata() {
+        let mut state = State::default();
+        let key = Key {
+            generation: 0,
+            view: ViewKey::default(),
+            source: "$source".into(),
+            target: "$target".into(),
+            focus: false,
+        };
+        let mut context = ReplyContext::unavailable(key.target.clone(), ReplyAvailability::Ready);
+        context.body = "small body".into();
+        context.sender = "x".repeat(SUMMARY_BYTES);
+        state.remember(key, 1, context);
+        assert!(
+            state.summaries.is_empty(),
+            "a short body must not bypass the byte budget through oversized metadata"
+        );
+    }
+
+    #[test]
     fn cached_summary_count_and_text_are_bounded() {
         let mut state = State::default();
         for index in 0..200 {
@@ -835,7 +865,7 @@ mod tests {
             };
             let mut context =
                 ReplyContext::unavailable(key.target.clone(), ReplyAvailability::Ready);
-            context.body = "x".repeat(4096);
+            context.body = "x".repeat(2048);
             state.remember(key, index, context);
         }
         assert_eq!(state.summaries.len(), SUMMARIES);
