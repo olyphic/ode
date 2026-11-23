@@ -1,0 +1,393 @@
+//! Received reply context, inspector identity and reference navigation through native widgets.
+use opentui::testing::TestApp;
+
+use super::*;
+
+const ROOM: &str = "!context:example.org";
+const ORIGINAL: &str = "$original";
+const REPLY: &str = "$reply";
+
+fn view() -> ViewKey {
+    ViewKey { room: ROOM.into(), thread: None }
+}
+
+fn message(id: &str, body: &str) -> MessageItem {
+    MessageItem {
+        id: Some(id.into()),
+        sender: "Bob".into(),
+        sender_id: "@bob:example.org".into(),
+        body: body.into(),
+        time: "2026-11-22 10:42".into(),
+        ..Default::default()
+    }
+}
+
+fn reply(availability: ReplyAvailability) -> MessageItem {
+    MessageItem {
+        reply: Some(ReplyContext {
+            event: ORIGINAL.into(),
+            sender: "Bob".into(),
+            sender_id: "@bob:example.org".into(),
+            body: if availability == ReplyAvailability::Ready {
+                "Original received ALPHA".into()
+            } else {
+                String::new()
+            },
+            availability,
+            thread: None,
+        }),
+        ..message(REPLY, "Received answer BRAVO")
+    }
+}
+
+fn snapshot(ui: &ClientUi, messages: Vec<MessageItem>) -> Snapshot {
+    Snapshot {
+        view: Some(view()),
+        messages,
+        ..ui.model.borrow().snapshot.clone()
+    }
+}
+
+fn setup(loaded: bool) -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Intent>) {
+    let app = TestApp::with_options(120, 40, appearance::options());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let ui = ClientUi::build(&app, "@you:example.org", Some(tx.into()), false);
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(Snapshot {
+            rooms: vec![RoomItem {
+                id: ROOM.into(),
+                name: "Context room".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    );
+    let mut messages = vec![];
+    if loaded {
+        messages.push(message(ORIGINAL, "Original received ALPHA"));
+    }
+    messages.push(reply(if loaded {
+        ReplyAvailability::Ready
+    } else {
+        ReplyAvailability::NotLoaded
+    }));
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, messages)));
+    app.type_text("Keep current draft");
+    app.render();
+    while rx.try_recv().is_ok() {}
+    (app, ui, rx)
+}
+
+fn resolve_for_follow(
+    app: &App,
+    ui: &ClientUi,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Intent>,
+    thread: Option<String>,
+) {
+    let (request, source) = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::ResolveReply { request, source, .. } = intent {
+                Some((request, source))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let context = ReplyContext {
+        thread,
+        ..reply(ReplyAvailability::Ready).reply.unwrap()
+    };
+    ui.receive(app, BackendEvent::ReplyResolved { view: view(), source, request, context });
+}
+
+fn focused(ui: &ClientUi, app: &App) -> String {
+    ui.focused_message_target(app).unwrap().event
+}
+
+#[test]
+fn received_quote_inspection_stays_anchored_and_redaction_erases_the_original_everywhere() {
+    let (app, ui, mut rx) = setup(true);
+    assert!(app.render().text().contains("↳ Bob: Original received ALPHA"));
+    app.press("ctrl+k");
+    app.press("i");
+    assert!(ui.inspector_visible());
+    assert!(ui.details_body.is_focused());
+    assert!(app.render().text().contains("Jump to original"));
+    app.press("ctrl+h");
+    app.press("up");
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+    let mut removed = reply(ReplyAvailability::Redacted);
+    removed.reply.as_mut().unwrap().body.clear();
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![message(ORIGINAL, "[Redacted]"), removed])),
+    );
+    let screen = app.render().text();
+    assert!(!screen.contains("Original received ALPHA"));
+    assert!(screen.contains("Message removed"));
+    assert_eq!(ui.composer.text(), "Keep current draft");
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::Send { .. }))
+    );
+}
+
+#[test]
+fn following_loaded_original_and_back_preserves_draft_changes_made_after_the_jump() {
+    let (app, ui, mut rx) = setup(true);
+    app.press("ctrl+k");
+    app.press("o");
+    assert_eq!(focused(&ui, &app), ORIGINAL, "focus immediately after o");
+    app.render();
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    assert!(app.render().text().contains("Back to reply · b"));
+    app.press("ctrl+j");
+    app.type_text(" with a new edit");
+    app.press("ctrl+k");
+    app.press("b");
+    app.render();
+    assert_eq!(focused(&ui, &app), REPLY);
+    assert_eq!(ui.composer.text(), "Keep current draft with a new edit");
+    assert!(ui.message_details.borrow().history.is_empty());
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::Send { .. } | Intent::FocusEvent { .. }))
+    );
+}
+
+#[test]
+fn explicit_preview_accepts_live_invalidation_and_ignores_stale_request_ids() {
+    let (app, ui, mut rx) = setup(false);
+    app.press("ctrl+k");
+    app.press("i");
+    let (request, source, target) = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::ResolveReply { request, source, target, .. } = intent {
+                Some((request, source, target))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let ready = reply(ReplyAvailability::Ready).reply.unwrap();
+    ui.receive(&app, BackendEvent::ReplyResolved {
+        view: view(),
+        source: source.clone(),
+        request,
+        context: ready.clone(),
+    });
+    assert!(app.render().text().contains("Original received ALPHA"));
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![reply(ReplyAvailability::NotLoaded)])),
+    );
+    assert!(
+        app.render().text().contains("Original received ALPHA"),
+        "unrelated snapshot must not discard explicit preview"
+    );
+    ui.receive(&app, BackendEvent::ReplyResolved {
+        view: view(),
+        source: source.clone(),
+        request: request + 1,
+        context: ReplyContext::unavailable(target.clone(), ReplyAvailability::Unavailable),
+    });
+    assert!(app.render().text().contains("Original received ALPHA"));
+    ui.receive(&app, BackendEvent::ReplyResolved {
+        view: view(),
+        source,
+        request,
+        context: ReplyContext::unavailable(target, ReplyAvailability::Redacted),
+    });
+    assert!(!app.render().text().contains("Original received ALPHA"));
+    assert!(app.render().text().contains("Message removed"));
+}
+
+#[test]
+fn focused_event_completion_before_snapshot_waits_for_the_actual_target() {
+    let (app, ui, mut rx) = setup(false);
+    app.press("ctrl+k");
+    app.press("o");
+    resolve_for_follow(&app, &ui, &mut rx, None);
+    let request = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::FocusEvent { request, .. } = intent {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    ui.receive(&app, BackendEvent::EventFocused {
+        view: view(),
+        event: ORIGINAL.into(),
+        request,
+        result: Ok(()),
+    });
+    assert_eq!(focused(&ui, &app), REPLY);
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![message(ORIGINAL, "Fetched original")])),
+    );
+    app.render();
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn cross_thread_snapshot_before_completion_is_staged_without_overwriting_source_draft() {
+    let (app, ui, mut rx) = setup(false);
+    let destination = ViewKey { room: ROOM.into(), thread: Some("$thread".into()) };
+    let mut threaded = reply(ReplyAvailability::NotLoaded);
+    threaded.reply.as_mut().unwrap().thread = destination.thread.clone();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![threaded])));
+    app.press("ctrl+k");
+    app.press("o");
+    resolve_for_follow(&app, &ui, &mut rx, destination.thread.clone());
+    let request = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::FocusEvent { request, .. } = intent {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let focused_snapshot = Snapshot {
+        view: Some(destination.clone()),
+        messages: vec![message(ORIGINAL, "Thread original")],
+        ..Default::default()
+    };
+    ui.receive(&app, BackendEvent::Snapshot(focused_snapshot));
+    assert_eq!(ui.model.borrow().view.as_ref(), Some(&view()));
+    assert_eq!(ui.composer.text(), "Keep current draft");
+    ui.receive(&app, BackendEvent::EventFocused {
+        view: destination.clone(),
+        event: ORIGINAL.into(),
+        request,
+        result: Ok(()),
+    });
+    app.render();
+    assert_eq!(ui.model.borrow().view.as_ref(), Some(&destination));
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    assert_eq!(ui.model.borrow().drafts.get(&view()).unwrap().text, "Keep current draft");
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::View(_) | Intent::Send { .. }))
+    );
+}
+
+#[test]
+fn inspector_migrates_between_narrow_dialog_and_panel_without_cancelling_reply_draft() {
+    let (app, ui, _rx) = setup(true);
+    ui.model.borrow_mut().draft.reply = Some(ORIGINAL.into());
+    app.resize(70, 24);
+    app.render();
+    app.press("ctrl+k");
+    app.press("i");
+    app.render();
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::MessageDetails));
+    assert!(app.render().text().contains("Jump to original"));
+    app.resize(120, 40);
+    app.render();
+    assert!(ui.model.borrow().dialog.is_none());
+    assert!(ui.details_body.is_focused());
+    app.resize(70, 24);
+    app.render();
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::MessageDetails));
+    app.press("escape");
+    assert!(ui.model.borrow().dialog.is_none());
+    assert_eq!(ui.composer.text(), "Keep current draft");
+    assert_eq!(ui.model.borrow().draft.reply.as_deref(), Some(ORIGINAL));
+}
+
+#[test]
+fn unsupported_self_reference_cannot_bypass_backend_checks_through_loaded_shortcut() {
+    let (app, ui, mut rx) = setup(true);
+    let mut self_reply = reply(ReplyAvailability::Unsupported);
+    self_reply.reply.as_mut().unwrap().event = REPLY.into();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![self_reply])));
+    app.press("ctrl+k");
+    app.press("o");
+    assert_eq!(focused(&ui, &app), REPLY);
+    assert!(ui.message_details.borrow().history.is_empty());
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::FocusEvent { .. }))
+    );
+}
+
+#[test]
+fn capability_gates_and_pending_inspection_follow_remote_transaction_identity() {
+    let (app, ui, _rx) = setup(true);
+    let blocked = MessageItem {
+        capabilities: Some(MessageCapabilities::default()),
+        ..message("$state", "Room changed")
+    };
+    let actions = message_interaction::actions(&blocked);
+    assert!(!actions.contains(&message_interaction::Action::Reply));
+    assert!(!actions.contains(&message_interaction::Action::React));
+    assert!(actions.contains(&message_interaction::Action::Inspect));
+    let pending = MessageItem {
+        id: None,
+        transaction_id: Some("txn".into()),
+        pending: true,
+        send_queue: Some(SendQueueItem { transaction_id: "txn".into(), ..Default::default() }),
+        ..message("$unused", "Pending content")
+    };
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![pending])));
+    app.press("ctrl+k");
+    app.press("i");
+    let remote = MessageItem {
+        transaction_id: Some("txn".into()),
+        ..message("$ack", "Pending content")
+    };
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![remote])));
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, "$ack");
+    assert!(
+        ui.message_details
+            .borrow()
+            .target
+            .as_ref()
+            .unwrap()
+            .transaction_id
+            .is_none()
+    );
+    assert!(app.render().text().contains("Pending content"));
+}
+
+#[test]
+fn inspector_uses_safe_body_and_readers_back_returns_to_the_inspected_message() {
+    let (app, ui, _rx) = setup(true);
+    let safe = MessageItem {
+        inspection_body: Some("Spoiler concealed".into()),
+        ..message(REPLY, "Hidden secret raw body")
+    };
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![safe])));
+    app.press("ctrl+k");
+    app.press("i");
+    let frame = app.render();
+    let rect = ui.details.rect();
+    let panel = (rect.screen_y.max(0.0) as u32..
+        (rect.screen_y.max(0.0) as u32 + rect.height as u32).min(frame.height))
+        .map(|y| {
+            frame
+                .row(y)
+                .chars()
+                .skip(rect.screen_x.max(0.0) as usize)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(panel.contains("Spoiler concealed"));
+    assert!(!panel.contains("Hidden secret raw body"));
+    let target = ui.message_details.borrow().target.clone().unwrap();
+    ui.open_read_by(&app, target);
+    ui.details_body.focus();
+    app.press("b");
+    assert!(!ui.model.borrow().read_by_in_panel);
+    assert!(ui.inspector_visible());
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+    assert!(ui.details_body.is_focused());
+}

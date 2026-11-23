@@ -1,0 +1,864 @@
+//! Explicit message inspection, safe reply quotes, and identity-based reference navigation.
+use super::*;
+
+#[derive(Clone)]
+pub(super) struct ReturnPoint {
+    target: message_interaction::Target,
+    offset: f64,
+}
+
+struct PendingFocus {
+    request: u64,
+    view: ViewKey,
+    event: String,
+    completed: bool,
+    origin: Option<ReturnPoint>,
+    returning: Option<ReturnPoint>,
+    snapshot: Option<Snapshot>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) target: Option<message_interaction::Target>,
+    pub(super) shown: bool,
+    narrow: bool,
+    expanded: bool,
+    technical: bool,
+    return_focus: Option<WeakWidget>,
+    return_message: Option<message_interaction::Target>,
+    resolved: Option<(message_interaction::Target, ReplyContext)>,
+    resolving: Option<(u64, message_interaction::Target, String)>,
+    following: Option<message_interaction::Target>,
+    next_request: u64,
+    pub(super) history: VecDeque<ReturnPoint>,
+    pending_focus: Option<PendingFocus>,
+    navigating: bool,
+}
+
+fn availability_label(state: ReplyAvailability) -> &'static str {
+    match state {
+        ReplyAvailability::NotLoaded => "Original message not loaded",
+        ReplyAvailability::Loading => "Loading original message…",
+        ReplyAvailability::Ready => "Original message",
+        ReplyAvailability::Redacted => "Message removed",
+        ReplyAvailability::UnableToDecrypt => "Unable to decrypt original message",
+        ReplyAvailability::Offline => "Original unavailable while offline",
+        ReplyAvailability::Inaccessible => "Original message is not accessible",
+        ReplyAvailability::Unavailable => "Original message unavailable",
+        ReplyAvailability::Unsupported => "Original message type is not supported",
+    }
+}
+
+impl ClientUi {
+    pub(super) fn selected_message_target(&self) -> Option<message_interaction::Target> {
+        let model = self.model.borrow();
+        message_interaction::Target::new(
+            model.view.as_ref()?,
+            model.snapshot.messages.get(model.selected_message?)?,
+        )
+    }
+
+    pub(super) fn inspect_selected_message(&self, app: &App) {
+        if let Some(target) = self.selected_message_target() {
+            self.inspect_message(app, target);
+        }
+    }
+
+    pub(super) fn inspector_visible(&self) -> bool {
+        let state = self.message_details.borrow();
+        state.shown && state.target.is_some()
+    }
+
+    pub(super) fn reset_message_details(&self) {
+        let mut state = self.message_details.borrow_mut();
+        state.target = None;
+        state.resolved = None;
+        state.resolving = None;
+        state.following = None;
+        state.shown = false;
+        if !state.navigating {
+            state.pending_focus = None;
+            // Explicit room navigation invalidates pending reference completions.
+            state.history.clear();
+        }
+    }
+
+    pub(super) fn inspect_message(&self, app: &App, target: message_interaction::Target) {
+        if self.resolve_message_target(&target).is_none() {
+            return;
+        }
+        let changed = self.message_details.borrow().target.as_ref() != Some(&target);
+        if changed {
+            let mut state = self.message_details.borrow_mut();
+            state.target = Some(target.clone());
+            state.expanded = false;
+            state.technical = false;
+            state.resolved = None;
+            state.resolving = None;
+            state.return_focus = app.focused().map(|control| control.downgrade());
+            state.return_message = Some(target.clone());
+        }
+        self.message_details.borrow_mut().shown = true;
+        {
+            let mut model = self.model.borrow_mut();
+            model.read_by_in_panel = false;
+            model.read_by_target = None;
+            model.details_open = true;
+        }
+        self.read_by_header.visible(false);
+        self.read_by_filter.visible(false);
+        if app.size().0 < 100 {
+            self.message_details.borrow_mut().narrow = true;
+            self.open_dialog(app, Dialog::MessageDetails);
+        } else {
+            self.message_details.borrow_mut().narrow = false;
+            self.responsive(app);
+            self.render_message_inspector(app);
+            self.focus_details(app);
+            if changed {
+                self.details_body.scroll_to(0.0, 0.0);
+            }
+        }
+        let reply = self.reply_context(&target);
+        if reply
+            .as_ref()
+            .is_some_and(|reply| reply.availability == ReplyAvailability::NotLoaded)
+        {
+            self.resolve_original(app, &target);
+        }
+    }
+
+    pub(super) fn reconcile_inspector_message(&self) {
+        let mut state = self.message_details.borrow_mut();
+        // The backend owns bounded summary subscriptions and reuses the request ID for
+        // invalidation. Prefer current loaded projection in reply_context; do not erase a
+        // just-delivered off-window preview on an unrelated typing/receipt snapshot.
+        let replacement = state.target.as_ref().and_then(|target| {
+            let transaction = target.transaction_id.as_ref()?;
+            let event = self
+                .model
+                .borrow()
+                .snapshot
+                .messages
+                .iter()
+                .find(|message| {
+                    message.transaction_id.as_ref() == Some(transaction) && message.id.is_some()
+                })
+                .and_then(|message| message.id.clone())?;
+            Some(message_interaction::Target {
+                view: target.view.clone(),
+                event,
+                transaction_id: None,
+            })
+        });
+        if let Some(replacement) = replacement {
+            state.target = Some(replacement.clone());
+            state.return_message = Some(replacement);
+        }
+    }
+
+    fn reply_context(&self, target: &message_interaction::Target) -> Option<ReplyContext> {
+        let (_, message) = self.resolve_message_target(target)?;
+        let original = message.reply?;
+        if !matches!(
+            original.availability,
+            ReplyAvailability::NotLoaded | ReplyAvailability::Loading
+        ) {
+            return Some(original);
+        }
+        self.message_details
+            .borrow()
+            .resolved
+            .as_ref()
+            .filter(|(source, resolved)| source == target && resolved.event == original.event)
+            .map(|(_, reply)| reply.clone())
+            .or(Some(original))
+    }
+
+    pub(super) fn add_reply_quote(
+        &self,
+        app: &App,
+        card: &View,
+        view: Option<&ViewKey>,
+        message: &MessageItem,
+    ) {
+        let Some(target) = view.and_then(|view| message_interaction::Target::new(view, message))
+        else {
+            return;
+        };
+        let Some(reply) = self.reply_context(&target) else {
+            return;
+        };
+        let description = if reply.availability == ReplyAvailability::Ready {
+            format!(
+                "{}: {}",
+                reply.sender,
+                reply.body.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        } else {
+            availability_label(reply.availability).into()
+        };
+        let ui = self.clone();
+        let quote = components::action_text(
+            app,
+            &format!("↳ {description}"),
+            ActionRole::Secondary,
+            move |cx| {
+                if cx.selected_text().is_none() {
+                    ui.follow_original(cx, &target);
+                }
+            },
+        )
+        .height(1)
+        .min_width(0)
+        .wrap(WrapMode::None)
+        .truncate(true)
+        .fg(app.theme().muted)
+        .shrink(0.0);
+        card.add(&quote);
+    }
+
+    pub(super) fn render_message_inspector(&self, app: &App) {
+        let (target, expanded, technical, narrow) = {
+            let state = self.message_details.borrow();
+            (state.target.clone(), state.expanded, state.technical, state.narrow)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let body = if narrow {
+            &self.modal_body
+        } else {
+            &self.details_body
+        };
+        let position = body.scroll_position();
+        let focus_index = body.children().iter().position(|control| control.is_focused());
+        body.clear().content_gap(0);
+        self.read_by_header.visible(false);
+        self.read_by_filter.visible(false);
+        if !narrow {
+            body.add(&Text::new(app, "Message").bold().shrink(0.0));
+        }
+        let ui = self.clone();
+        let members =
+            self.inspector_control(app, "Members", move |cx| ui.show_inspector_members(cx));
+        body.add(&members);
+        if !narrow {
+            let ui = self.clone();
+            body.add(
+                &self.inspector_control(app, "Close", move |cx| ui.close_message_inspector(cx)),
+            );
+        }
+        if let Some((_, message)) = self.resolve_message_target(&target) {
+            body.add(
+                &Text::new(app, format!("{} · {}", message.sender, message.time))
+                    .bold()
+                    .wrap(WrapMode::Word)
+                    .shrink(0.0),
+            );
+            let text = Text::new(
+                app,
+                super::super::links::spans(
+                    message.inspection_body.as_deref().unwrap_or(&message.body),
+                    app.theme(),
+                ),
+            )
+            .wrap(WrapMode::Word)
+            .selectable(true)
+            .shrink(0.0);
+            if !expanded {
+                text.max_height(8);
+            }
+            body.add(&text);
+            if expanded ||
+                message.body.lines().count() > 8 ||
+                unicode_width::UnicodeWidthStr::width(message.body.as_str()) >
+                    8 * body.rect().width.max(20.0) as usize
+            {
+                let ui = self.clone();
+                body.add(&self.inspector_control(
+                    app,
+                    if expanded {
+                        "Collapse message"
+                    } else {
+                        "Expand message"
+                    },
+                    move |cx| {
+                        let expanded = ui.message_details.borrow().expanded;
+                        ui.message_details.borrow_mut().expanded = !expanded;
+                        ui.render_message_inspector(cx);
+                    },
+                ));
+            }
+            if let Some(reply) = self.reply_context(&target) {
+                body.add(
+                    &Text::new(
+                        app,
+                        if reply.sender.is_empty() {
+                            "In reply to".into()
+                        } else {
+                            format!("In reply to {}", reply.sender)
+                        },
+                    )
+                    .fg(app.theme().muted)
+                    .shrink(0.0),
+                );
+                body.add(
+                    &Text::new(
+                        app,
+                        if reply.availability == ReplyAvailability::Ready {
+                            reply.body
+                        } else {
+                            availability_label(reply.availability).into()
+                        },
+                    )
+                    .wrap(WrapMode::Word)
+                    .shrink(0.0),
+                );
+                let ui = self.clone();
+                let original = target.clone();
+                let ready = matches!(
+                    reply.availability,
+                    ReplyAvailability::Ready |
+                        ReplyAvailability::Redacted |
+                        ReplyAvailability::UnableToDecrypt
+                );
+                body.add(&self.inspector_control(
+                    app,
+                    if ready {
+                        "Jump to original"
+                    } else {
+                        "Load original"
+                    },
+                    move |cx| {
+                        if ready {
+                            ui.follow_original(cx, &original);
+                        } else {
+                            ui.resolve_original(cx, &original);
+                        }
+                    },
+                ));
+            }
+            if message.id.is_some() && !message.pending {
+                let ui = self.clone();
+                let readers = target.clone();
+                body.add(&self.inspector_control(app, "Readers", move |cx| {
+                    ui.open_read_by(cx, readers.clone())
+                }));
+            }
+            let ui = self.clone();
+            body.add(&self.inspector_control(app, "More details", move |cx| {
+                let technical = ui.message_details.borrow().technical;
+                ui.message_details.borrow_mut().technical = !technical;
+                ui.render_message_inspector(cx);
+            }));
+            if technical {
+                body.add(
+                    &Text::new(app, message.sender_id)
+                        .fg(app.theme().muted)
+                        .wrap(WrapMode::Word)
+                        .shrink(0.0),
+                );
+                if let Some(event) = message.id {
+                    body.add(
+                        &Text::new(app, event.clone())
+                            .fg(app.theme().muted)
+                            .wrap(WrapMode::Word)
+                            .shrink(0.0),
+                    );
+                    body.add(&self.inspector_control(app, "Copy event ID", move |cx| {
+                        cx.copy_to_clipboard(&event);
+                    }));
+                }
+            }
+        } else {
+            body.add(
+                &Text::new(app, "This message is no longer available in the current history.")
+                    .wrap(WrapMode::Word)
+                    .fg(app.theme().muted),
+            );
+        }
+        if narrow {
+            let mut controls = vec![body.as_any()];
+            controls.extend(body.children().into_iter().filter(|control| control.is_focusable()));
+            controls.extend(
+                self.modal_buttons
+                    .children()
+                    .into_iter()
+                    .filter(|control| control.is_focusable()),
+            );
+            *self.dialog_controls.borrow_mut() = controls;
+        }
+        body.scroll_to(position.0, position.1);
+        if let Some(index) = focus_index &&
+            let Some(control) = body.children().get(index) &&
+            control.is_focusable()
+        {
+            control.focus();
+        }
+    }
+
+    fn inspector_control(
+        &self,
+        app: &App,
+        label: &str,
+        action: impl Fn(&mut Cx<'_>) + 'static,
+    ) -> Text {
+        let result = components::action_text(app, label, ActionRole::Secondary, action);
+        self.bind_details_control(&result);
+        result
+    }
+
+    pub(super) fn refresh_message_details(&self, app: &App) {
+        if self.inspector_visible() &&
+            !self.model.borrow().read_by_in_panel &&
+            (self.model.borrow().details_open ||
+                self.model.borrow().dialog == Some(Dialog::MessageDetails))
+        {
+            self.render_message_inspector(app);
+        }
+    }
+
+    pub(super) fn close_message_inspector(&self, app: &App) {
+        self.message_details.borrow_mut().shown = false;
+        self.model.borrow_mut().details_open = false;
+        if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+            self.close_dialog(app);
+        }
+        let (saved, target) = {
+            let state = self.message_details.borrow();
+            (state.return_focus.clone(), state.return_message.clone())
+        };
+        dialog::restore_focus(app, saved, &self.composer);
+        if let Some(target) = target {
+            self.focus_message_target(app, &target);
+        }
+        self.responsive(app);
+    }
+
+    fn show_inspector_members(&self, app: &App) {
+        self.message_details.borrow_mut().target = None;
+        self.message_details.borrow_mut().shown = false;
+        if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+            self.close_dialog(app);
+        }
+        self.model.borrow_mut().read_by_in_panel = false;
+        self.model.borrow_mut().details_open = app.size().0 >= 100;
+        self.responsive(app);
+        self.render_details(app);
+        self.focus_details(app);
+    }
+
+    pub(super) fn reconcile_message_details_layout(&self, app: &App) {
+        if !self.inspector_visible() || self.model.borrow().read_by_in_panel {
+            return;
+        }
+        let narrow = self.message_details.borrow().narrow;
+        if app.size().0 < 100 &&
+            !narrow &&
+            self.model.borrow().details_open &&
+            self.model.borrow().dialog.is_none()
+        {
+            let position = self.details_body.scroll_position();
+            self.message_details.borrow_mut().narrow = true;
+            self.open_dialog(app, Dialog::MessageDetails);
+            self.modal_body.scroll_to(position.0, position.1);
+        } else if app.size().0 >= 100 &&
+            narrow &&
+            self.model.borrow().dialog == Some(Dialog::MessageDetails)
+        {
+            let position = self.modal_body.scroll_position();
+            self.message_details.borrow_mut().narrow = false;
+            self.model.borrow_mut().dialog = None;
+            self.modal.visible(false);
+            self.backdrop.visible(false);
+            self.modal_body.clear();
+            self.dialog_controls.borrow_mut().clear();
+            self.dialog_actions.borrow_mut().clear();
+            self.sync_inline_image_opacity();
+            self.render_message_inspector(app);
+            self.details_body.scroll_to(position.0, position.1).focusable(true).focus();
+        }
+    }
+
+    pub(super) fn handle_message_details_key(&self, app: &App, key: &KeyEvent) -> bool {
+        let modal = self.model.borrow().dialog == Some(Dialog::MessageDetails);
+        if self.model.borrow().read_by_in_panel && self.details_focused(app) {
+            if self.read_by_filter.is_focused() && key.matches("escape") {
+                if self.read_by_filter.value().is_empty() {
+                    self.details_body.focus();
+                } else {
+                    self.read_by_filter.set_value("");
+                    self.render_read_by(app);
+                }
+                return true;
+            }
+            if self.details_body.is_focused() && key.matches("b") {
+                self.model.borrow_mut().read_by_in_panel = false;
+                self.model.borrow_mut().read_by_target = None;
+                self.render_details(app);
+                self.details_body.focus();
+                return true;
+            }
+            return false;
+        }
+        let panel = self.inspector_visible() && self.details_focused(app);
+        if (!modal && !panel) || app.selected_text().is_some() {
+            return false;
+        }
+        if key.matches("escape") {
+            self.close_message_inspector(app);
+            return true;
+        }
+        let body = if modal {
+            &self.modal_body
+        } else {
+            &self.details_body
+        };
+        if body.is_focused() {
+            if key.matches("b") {
+                self.show_inspector_members(app);
+                return true;
+            }
+            if key.matches("o") {
+                let target = self.message_details.borrow().target.clone();
+                if let Some(target) = target {
+                    self.follow_original(app, &target);
+                }
+                return true;
+            }
+            let scroll = if key.matches("j") || key.matches("down") {
+                Some(ScrollAction::Down)
+            } else if key.matches("k") || key.matches("up") {
+                Some(ScrollAction::Up)
+            } else if key.matches("ctrl+d") || key.matches("pagedown") {
+                Some(ScrollAction::PageDown)
+            } else if key.matches("ctrl+u") || key.matches("pageup") {
+                Some(ScrollAction::PageUp)
+            } else {
+                None
+            };
+            if let Some(scroll) = scroll {
+                body.perform(scroll);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn resolve_original(&self, app: &App, target: &message_interaction::Target) {
+        let Some(reply) = self.reply_context(target) else {
+            return;
+        };
+        if target.event.is_empty() {
+            return;
+        }
+        let request = {
+            let mut state = self.message_details.borrow_mut();
+            if state
+                .resolving
+                .as_ref()
+                .is_some_and(|(_, source, event)| source == target && event == &reply.event) &&
+                reply.availability == ReplyAvailability::Loading
+            {
+                return;
+            }
+            state.next_request = state.next_request.wrapping_add(1);
+            let request = state.next_request;
+            state.resolving = Some((request, target.clone(), reply.event.clone()));
+            state.resolved = Some((target.clone(), ReplyContext {
+                availability: ReplyAvailability::Loading,
+                ..reply.clone()
+            }));
+            request
+        };
+        self.refresh_message_details(app);
+        self.emit(app, Intent::ResolveReply {
+            view: target.view.clone(),
+            source: target.event.clone(),
+            target: reply.event,
+            request,
+        });
+    }
+
+    pub(super) fn reply_resolved(
+        &self,
+        app: &App,
+        view: ViewKey,
+        source: String,
+        request: u64,
+        context: ReplyContext,
+    ) {
+        let valid = {
+            let state = self.message_details.borrow();
+            state.resolving.as_ref().is_some_and(|(pending, target, event)| {
+                *pending == request &&
+                    target.view == view &&
+                    target.event == source &&
+                    event == &context.event &&
+                    self.model.borrow().view.as_ref() == Some(&view)
+            })
+        };
+        if !valid {
+            return;
+        }
+        let mut state = self.message_details.borrow_mut();
+        let (_, target, _) = state.resolving.as_ref().unwrap().clone();
+        let follow = state.following.take().filter(|source| source == &target);
+        let available = matches!(
+            context.availability,
+            ReplyAvailability::Ready |
+                ReplyAvailability::Redacted |
+                ReplyAvailability::UnableToDecrypt
+        );
+        let failure = availability_label(context.availability);
+        state.resolved = Some((target, context));
+        drop(state);
+        self.render_timeline(app);
+        self.refresh_message_details(app);
+        if let Some(source) = follow {
+            if available {
+                self.follow_original(app, &source);
+            } else {
+                self.set_status(failure);
+            }
+        }
+    }
+
+    fn capture_return_point(&self, target: message_interaction::Target) -> ReturnPoint {
+        let offset = self
+            .message_cards
+            .borrow()
+            .get(&target)
+            .and_then(WeakWidget::upgrade)
+            .map(|card| card.rect().screen_y - self.timeline.rect().screen_y)
+            .unwrap_or(0.0);
+        ReturnPoint { target, offset }
+    }
+
+    pub(super) fn follow_original(&self, app: &App, source: &message_interaction::Target) {
+        let Some(reply) = self.reply_context(source) else {
+            self.set_status("This message has no original to follow.");
+            return;
+        };
+        if source.event == reply.event || reply.availability == ReplyAvailability::Unsupported {
+            self.set_status("This original message cannot be followed here.");
+            return;
+        }
+        if source.transaction_id.is_some() {
+            self.set_status("Wait for this message to be sent before following its original.");
+            return;
+        }
+        if !matches!(
+            reply.availability,
+            ReplyAvailability::Ready |
+                ReplyAvailability::Redacted |
+                ReplyAvailability::UnableToDecrypt
+        ) {
+            self.message_details.borrow_mut().following = Some(source.clone());
+            self.resolve_original(app, source);
+            return;
+        }
+        let view = ViewKey {
+            room: source.view.room.clone(),
+            thread: reply.thread.clone(),
+        };
+        let origin = self.capture_return_point(source.clone());
+        self.start_reference_focus(app, view, reply.event, Some(origin), None);
+    }
+
+    pub(super) fn back_to_reference(&self, app: &App) {
+        let point = self.message_details.borrow_mut().history.pop_back();
+        let Some(point) = point else {
+            self.set_status("No message jump to return from.");
+            return;
+        };
+        self.start_reference_focus(
+            app,
+            point.target.view.clone(),
+            point.target.event.clone(),
+            None,
+            Some(point),
+        );
+    }
+
+    fn start_reference_focus(
+        &self,
+        app: &App,
+        view: ViewKey,
+        event: String,
+        origin: Option<ReturnPoint>,
+        returning: Option<ReturnPoint>,
+    ) {
+        if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+            self.close_message_inspector(app);
+        }
+        self.search.set_value("").visible(false);
+        let request = {
+            let mut state = self.message_details.borrow_mut();
+            state.next_request = state.next_request.wrapping_add(1);
+            state.next_request
+        };
+        let target = message_interaction::Target {
+            view: view.clone(),
+            event: event.clone(),
+            transaction_id: None,
+        };
+        let loaded = self.resolve_message_target(&target).is_some();
+        self.message_details.borrow_mut().pending_focus = Some(PendingFocus {
+            request,
+            view: view.clone(),
+            event: event.clone(),
+            completed: loaded,
+            origin,
+            returning,
+            snapshot: None,
+        });
+        if loaded {
+            self.finish_reference_focus(app);
+        } else {
+            self.set_status("Loading original message…");
+            self.emit(app, Intent::FocusEvent { view, event, request });
+        }
+    }
+
+    pub(super) fn event_focused(
+        &self,
+        app: &App,
+        view: ViewKey,
+        event: String,
+        request: u64,
+        result: Result<(), String>,
+    ) {
+        let valid = self
+            .message_details
+            .borrow()
+            .pending_focus
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.request == request &&
+                    pending.view == view &&
+                    pending.event == event &&
+                    self.model
+                        .borrow()
+                        .view
+                        .as_ref()
+                        .is_some_and(|current| current.room == view.room)
+            });
+        if !valid {
+            return;
+        }
+        if let Err(error) = result {
+            let failed = self.message_details.borrow_mut().pending_focus.take().unwrap();
+            if let Some(point) = failed.returning {
+                self.message_details.borrow_mut().history.push_back(point);
+            }
+            self.set_status(error);
+            return;
+        }
+        let snapshot = {
+            let mut state = self.message_details.borrow_mut();
+            let pending = state.pending_focus.as_mut().unwrap();
+            pending.completed = true;
+            pending.snapshot.take()
+        };
+        if let Some(snapshot) = snapshot {
+            self.receive(app, BackendEvent::Snapshot(snapshot));
+        }
+        self.finish_reference_focus(app);
+    }
+
+    pub(super) fn stage_reference_snapshot(&self, app: &App, snapshot: &Snapshot) -> bool {
+        let destination = {
+            let state = self.message_details.borrow();
+            let Some(pending) = state.pending_focus.as_ref() else {
+                return false;
+            };
+            if snapshot.view.as_ref() != Some(&pending.view) ||
+                !snapshot
+                    .messages
+                    .iter()
+                    .any(|message| message.id.as_deref() == Some(&pending.event)) ||
+                self.model.borrow().view.as_ref() == Some(&pending.view)
+            {
+                return false;
+            }
+            (pending.view.clone(), pending.completed)
+        };
+        if !destination.1 {
+            self.message_details.borrow_mut().pending_focus.as_mut().unwrap().snapshot =
+                Some(snapshot.clone());
+            return true;
+        }
+        self.cancel_read_observation(app);
+        {
+            let mut model = self.model.borrow_mut();
+            if let Some(old) = model.view.clone() {
+                let draft = std::mem::take(&mut model.draft);
+                if draft.is_empty() {
+                    model.drafts.remove(&old);
+                } else {
+                    model.drafts.insert(old, draft);
+                }
+            }
+            model.draft = model.drafts.remove(&destination.0).unwrap_or_default();
+            model.view = Some(destination.0);
+            model.selected_message = None;
+        }
+        {
+            let mut state = self.message_details.borrow_mut();
+            state.target = None;
+            state.shown = false;
+            state.resolving = None;
+            state.resolved = None;
+        }
+        self.composer.set_text(&self.model.borrow().draft.text);
+        self.render_context();
+        false
+    }
+
+    pub(super) fn finish_reference_focus(&self, app: &App) {
+        let target = {
+            let state = self.message_details.borrow();
+            let Some(pending) = state.pending_focus.as_ref().filter(|pending| pending.completed)
+            else {
+                return;
+            };
+            message_interaction::Target {
+                view: pending.view.clone(),
+                event: pending.event.clone(),
+                transaction_id: None,
+            }
+        };
+        if self.resolve_message_target(&target).is_none() {
+            return;
+        }
+        let pending = self.message_details.borrow_mut().pending_focus.take().unwrap();
+        if let Some(origin) = pending.origin {
+            let mut state = self.message_details.borrow_mut();
+            state.history.push_back(origin);
+            if state.history.len() > 20 {
+                state.history.pop_front();
+            }
+        }
+        // Move the native focus anchor before rebuilding. Otherwise render_timeline
+        // restores the source card and its queued focus event can override the jump.
+        self.focus_message_target(app, &target);
+        self.render_timeline(app);
+        self.focus_message_target(app, &target);
+        if let Some(point) = pending.returning {
+            let ui = self.clone();
+            app.defer(move |_| {
+                if let Some(card) =
+                    ui.message_cards.borrow().get(&point.target).and_then(WeakWidget::upgrade)
+                {
+                    ui.message_paging.set(true);
+                    ui.timeline.scroll_by(
+                        0.0,
+                        card.rect().screen_y - ui.timeline.rect().screen_y - point.offset,
+                    );
+                }
+            });
+        }
+    }
+}

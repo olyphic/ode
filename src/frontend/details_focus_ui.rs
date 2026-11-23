@@ -16,6 +16,9 @@ pub(super) struct State {
 impl ClientUi {
     pub(super) fn toggle_context_panel(&self, app: &App) {
         let opening = !self.model.borrow().details_open;
+        if opening && self.message_details.borrow().target.is_some() {
+            self.message_details.borrow_mut().shown = true;
+        }
         if !opening && self.details_focused(app) {
             self.leave_details(app);
         }
@@ -29,7 +32,7 @@ impl ClientUi {
         }
     }
 
-    fn details_focused(&self, app: &App) -> bool {
+    pub(super) fn details_focused(&self, app: &App) -> bool {
         if !self.details.is_shown() {
             return false;
         }

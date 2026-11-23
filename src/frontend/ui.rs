@@ -32,6 +32,8 @@ use video_ui::VideoUi;
 mod details_focus_ui;
 #[path = "emoji_completion_ui.rs"]
 mod emoji_completion_ui;
+#[path = "message_details_ui.rs"]
+mod message_details_ui;
 #[path = "read_admission_ui.rs"]
 mod read_admission_ui;
 #[path = "read_receipts_ui.rs"]
@@ -76,7 +78,7 @@ pub(super) struct SavedDrafts {
     view: Option<ViewKey>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
     Palette,
     Join,
@@ -92,6 +94,7 @@ enum Dialog {
     ReactionInfo,
     ReadBy,
     MessageActions,
+    MessageDetails,
 }
 
 impl Dialog {
@@ -101,6 +104,7 @@ impl Dialog {
             Self::Reaction |
             Self::ReactionInfo |
             Self::ReadBy |
+            Self::MessageDetails |
             Self::MessageActions |
             Self::Gallery => 50,
             _ => 58,
@@ -116,6 +120,7 @@ impl Dialog {
             Self::Verification |
             Self::ReactionInfo |
             Self::ReadBy |
+            Self::MessageDetails |
             Self::MessageActions |
             Self::Gallery => (8, 3),
             Self::Palette | Self::Reaction => (9, 4),
@@ -239,6 +244,7 @@ pub(super) struct ClientUi {
     read_by_close: Text,
     read_by_return_focus: Rc<RefCell<Option<WeakWidget>>>,
     details_focus: Rc<RefCell<details_focus_ui::State>>,
+    message_details: Rc<RefCell<message_details_ui::State>>,
     modal: View,
     backdrop: View,
     modal_title: Text,
@@ -521,6 +527,7 @@ impl ClientUi {
             read_by_close,
             read_by_return_focus: Rc::new(RefCell::new(None)),
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
+            message_details: Rc::new(RefCell::new(message_details_ui::State::default())),
             modal,
             backdrop,
             modal_title,
@@ -885,6 +892,8 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if ui.handle_message_details_key(cx, key) {
+                // The inspector and its narrow dialog own local shortcuts.
             } else if ui.handle_details_key(cx, key) {
                 // The right panel owns scrolling and spatial focus while active.
             } else if ui.handle_read_by_panel_key(cx, key) {
@@ -1045,6 +1054,9 @@ impl ClientUi {
         if self.model.borrow().view.as_ref() != Some(&view) {
             self.cancel_read_observation(app);
         }
+        if self.model.borrow().view.as_ref() != Some(&view) {
+            self.reset_message_details();
+        }
         let close_image = {
             let m = self.model.borrow();
             matches!(
@@ -1056,6 +1068,7 @@ impl ClientUi {
                         Dialog::Reaction |
                         Dialog::ReactionInfo |
                         Dialog::ReadBy |
+                        Dialog::MessageDetails |
                         Dialog::MessageActions
                 )
             ) && m.view.as_ref() != Some(&view)
@@ -1641,13 +1654,16 @@ impl ClientUi {
                     self.render_logout(app);
                 }
             },
-            BackendEvent::ReplyResolved { .. } => {},
-            BackendEvent::EventFocused { result, .. } => {
-                if let Err(error) = result {
-                    self.set_status(error);
-                }
+            BackendEvent::ReplyResolved { view, source, request, context } => {
+                self.reply_resolved(app, view, source, request, context);
+            },
+            BackendEvent::EventFocused { view, event, request, result } => {
+                self.event_focused(app, view, event, request, result);
             },
             BackendEvent::Snapshot(snapshot) => {
+                if self.stage_reference_snapshot(app, &snapshot) {
+                    return;
+                }
                 let first = self.model.borrow().view.is_none();
                 let next = snapshot
                     .rooms
@@ -1684,6 +1700,7 @@ impl ClientUi {
                     }
                 }
                 self.reconcile_gallery_media(app);
+                self.reconcile_inspector_message();
                 self.render_rooms(app);
                 self.render_header(app);
                 self.update_mentions(app);
@@ -1721,6 +1738,8 @@ impl ClientUi {
                     });
                     self.mark_read(app);
                 }
+                self.refresh_message_details(app);
+                self.finish_reference_focus(app);
                 if self.model.borrow().dialog == Some(Dialog::Palette) {
                     self.render_palette(app);
                 }
@@ -1993,6 +2012,11 @@ impl ClientUi {
         self.inline_images.borrow_mut().clear();
         self.begin_avatar_render(app, &messages);
         self.clear_inline_videos();
+        if !self.message_details.borrow().history.is_empty() {
+            let ui = self.clone();
+            self.timeline
+                .add(&button(app, "Back to reply · b", move |cx| ui.back_to_reference(cx)));
+        }
         if historical {
             let navigation = View::new(app).row().gap(2).padding_x(2).height(1).shrink(0.0);
             if newer {
@@ -2156,6 +2180,7 @@ impl ClientUi {
                         ),
                 );
             }
+            self.add_reply_quote(app, &card, view.as_ref(), message);
             let body = Text::new(app, super::links::spans(&message.body, theme))
                 .fg(theme.foreground)
                 .selectable(true)
@@ -2738,6 +2763,18 @@ impl ClientUi {
         let failed = self.resolve_message_target(&target).is_some_and(|(_, message)| {
             message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
         });
+        if key.matches("i") {
+            self.inspect_message(app, target);
+            return true;
+        }
+        if key.matches("o") {
+            self.follow_original(app, &target);
+            return true;
+        }
+        if key.matches("b") {
+            self.back_to_reference(app);
+            return true;
+        }
         let action = if key.matches("r") {
             Some(if failed {
                 message_interaction::Action::RetryQueued
@@ -2990,6 +3027,8 @@ impl ClientUi {
                     action == message_interaction::Action::RetryQueued,
                 );
             },
+            message_interaction::Action::Inspect => self.inspect_message(app, target.clone()),
+            message_interaction::Action::Original => self.follow_original(app, target),
             message_interaction::Action::Reply => self.reply(app, &message, false),
             message_interaction::Action::Edit => self.reply(app, &message, true),
             message_interaction::Action::Thread => {
@@ -3217,6 +3256,8 @@ impl ClientUi {
                         body: text,
                         own: true,
                         can_edit: true,
+                        transaction_id: None,
+                        inspection_body: None,
                         reply: None,
                         capabilities: None,
                         pending: false,
@@ -3505,7 +3546,10 @@ impl ClientUi {
     }
     fn toggle_details(&self, app: &App) {
         let mut m = self.model.borrow_mut();
-        let was_readers = m.read_by_in_panel;
+        let was_inspector = self.message_details.borrow().target.is_some();
+        self.message_details.borrow_mut().target = None;
+        self.message_details.borrow_mut().shown = false;
+        let was_readers = m.read_by_in_panel || was_inspector;
         if was_readers {
             m.read_by_in_panel = false;
             m.read_by_target = None;
@@ -3625,6 +3669,7 @@ impl ClientUi {
         }
         drop(m);
         self.reconcile_read_by_layout(app);
+        self.reconcile_message_details_layout(app);
         self.refresh_details_focus(app);
     }
 
@@ -3692,6 +3737,10 @@ impl ClientUi {
     }
 
     fn render_details(&self, app: &App) {
+        if self.inspector_visible() && !self.model.borrow().read_by_in_panel {
+            self.render_message_inspector(app);
+            return;
+        }
         if self.model.borrow().read_by_in_panel {
             self.render_read_by(app);
             return;
@@ -3893,7 +3942,8 @@ impl ClientUi {
                 Dialog::Recovery |
                 Dialog::Logout |
                 Dialog::ReactionInfo |
-                Dialog::ReadBy
+                Dialog::ReadBy |
+                Dialog::MessageDetails
         ));
         self.modal_body.content_padding(0).scroll_to(0.0, 0.0);
         self.modal_buttons.height(1);
@@ -3928,6 +3978,7 @@ impl ClientUi {
             Dialog::ReactionInfo => "Who reacted",
             Dialog::ReadBy => "Who has read",
             Dialog::MessageActions => "Message actions",
+            Dialog::MessageDetails => "Message",
         };
         self.modal_title.set_text(title);
         match dialog {
@@ -3941,6 +3992,7 @@ impl ClientUi {
             },
             Dialog::ReactionInfo => self.render_reaction_info(app),
             Dialog::ReadBy => self.render_read_by(app),
+            Dialog::MessageDetails => self.render_message_inspector(app),
             Dialog::MessageActions => self.render_message_menu(app),
             Dialog::Gallery => {
                 let choices = self
@@ -3988,6 +4040,9 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
+        if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+            self.message_details.borrow_mut().shown = false;
+        }
         let read_modal = self.model.borrow().dialog == Some(Dialog::ReadBy);
         let (read_target, restore_message) = {
             let model = self.model.borrow();
@@ -4268,6 +4323,13 @@ impl ClientUi {
                     self.queue_message_action(app, &view, &message, action == Action::RetryQueued);
                 }
             },
+            Action::Inspect => self.inspect_selected_message(app),
+            Action::Original => {
+                if let Some(target) = self.selected_message_target() {
+                    self.follow_original(app, &target);
+                }
+            },
+            Action::ReferenceBack => self.back_to_reference(app),
             Action::React => self.open_reactions(app),
             Action::MessageActions => self.open_selected_message_actions(app),
             Action::ReactionInfo => {
@@ -4903,3 +4965,7 @@ mod gallery_tests;
 #[cfg(test)]
 #[path = "read_admission_ui_tests.rs"]
 mod read_admission_ui_tests;
+
+#[cfg(test)]
+#[path = "message_details_tests.rs"]
+mod message_details_tests;

@@ -39,6 +39,9 @@ pub enum Action {
     ReactionInfo,
     ReadBy,
     MessageActions,
+    Inspect,
+    Original,
+    ReferenceBack,
     RetryQueued,
     CancelQueued,
     Appearance(Appearance),
@@ -467,6 +470,30 @@ const DEFINITIONS: &[Definition] = &[
         "Focused message: jump half a page up / down",
         "Ctrl+U / Ctrl+D",
     ),
+    Definition::new(
+        Action::Inspect,
+        "message.inspect",
+        "Inspect message",
+        "Open the selected message in context",
+        "Message",
+    ),
+    Definition::new(
+        Action::Original,
+        "message.original",
+        "Jump to original",
+        "Follow the selected reply to its original message",
+        "Message",
+    ),
+    Definition::new(
+        Action::ReferenceBack,
+        "message.reference.back",
+        "Back to reply",
+        "Return to the source of the last message jump",
+        "Message",
+    ),
+    Definition::widget("messages.inspect", "Focused message: inspect", "i"),
+    Definition::widget("messages.original", "Focused message: follow original", "o"),
+    Definition::widget("messages.back", "Focused message: back to reply", "b"),
     Definition::widget("messages.reply", "Focused message: reply", "r"),
     Definition::widget("messages.react", "Focused message: choose an emoji reaction", "e"),
     Definition::widget("messages.copy", "Focused message: copy text", "y"),
@@ -524,6 +551,9 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                                 !message.reactions.is_empty())
                     })
                 },
+                Action::Inspect => context.selected.is_some(),
+                Action::Original => context.selected.is_some_and(|message| message.reply.is_some()),
+                Action::ReferenceBack => context.view.is_some(),
                 Action::ReadBy => {
                     context.selected.is_some_and(|message| {
                         message.id.is_some() && !message.pending && message.send_queue.is_none()

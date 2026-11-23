@@ -168,6 +168,8 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                 body: body.into(),
                 own,
                 can_edit: true,
+                transaction_id: None,
+                inspection_body: None,
                 reply: None,
                 capabilities: None,
                 pending: false,

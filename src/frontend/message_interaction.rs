@@ -2,7 +2,7 @@
 use super::model::{MessageItem, ViewKey};
 
 pub(super) const KEYBOARD_HINT: &str =
-    "↑/↓ select · r reply · e react · y copy · v readers · Enter actions · Esc compose";
+    "↑/↓ select · r reply · e react · i inspect · o original · Enter actions · Esc compose";
 pub(super) const FAILED_HINT: &str =
     "↑/↓ select · r retry · x cancel send · y copy · Enter actions · Esc compose";
 
@@ -70,6 +70,8 @@ impl Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
+    Inspect,
+    Original,
     Reply,
     Thread,
     React,
@@ -87,6 +89,8 @@ pub(super) enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Inspect => "Inspect message",
+            Self::Original => "Jump to original",
             Self::Reply => "Reply",
             Self::Thread => "Thread",
             Self::React => "React",
@@ -107,9 +111,14 @@ impl Action {
 pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     if let Some(queue) = &message.send_queue {
         return if queue.error.is_some() {
-            vec![Action::RetryQueued, Action::CancelQueued, Action::Copy]
+            vec![
+                Action::RetryQueued,
+                Action::CancelQueued,
+                Action::Copy,
+                Action::Inspect,
+            ]
         } else {
-            vec![Action::Copy]
+            vec![Action::Copy, Action::Inspect]
         };
     }
     let mut actions = Vec::new();
@@ -117,12 +126,24 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
         actions.push(Action::PlayVideo);
     }
     if message.id.is_some() && !message.pending {
-        actions.extend([Action::Reply, Action::React, Action::Thread]);
+        if message.capabilities.is_none_or(|capabilities| capabilities.reply) {
+            actions.push(Action::Reply);
+        }
+        if message.capabilities.is_none_or(|capabilities| capabilities.react) {
+            actions.push(Action::React);
+        }
+        if message.capabilities.is_none_or(|capabilities| capabilities.thread) {
+            actions.push(Action::Thread);
+        }
         if message.own && message.can_edit {
             actions.push(Action::Edit);
         }
     }
     actions.push(Action::Copy);
+    actions.push(Action::Inspect);
+    if message.reply.is_some() {
+        actions.push(Action::Original);
+    }
     if message.id.is_some() && !message.pending {
         actions.push(Action::ReadBy);
     }
@@ -132,7 +153,11 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     if !message.reactions.is_empty() || !message.reaction_details.is_empty() {
         actions.push(Action::ReactionInfo);
     }
-    if message.has_attachment && message.id.is_some() && !message.pending {
+    if message.has_attachment &&
+        message.id.is_some() &&
+        !message.pending &&
+        message.capabilities.is_none_or(|capabilities| capabilities.download)
+    {
         actions.push(Action::Download);
     }
     if first_link(message).is_some() {
@@ -142,8 +167,7 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
 }
 
 pub(super) fn navigable(message: &MessageItem) -> bool {
-    (message.id.is_some() && !message.pending) ||
-        message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
+    (message.id.is_some() && !message.pending) || message.send_queue.is_some()
 }
 
 pub(super) fn contextual(action: Action) -> bool {
@@ -266,6 +290,7 @@ mod tests {
             Action::React,
             Action::Thread,
             Action::Copy,
+            Action::Inspect,
             Action::ReadBy,
             Action::Download,
             Action::OpenLink,
