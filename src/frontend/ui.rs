@@ -3262,6 +3262,7 @@ impl ClientUi {
                         can_edit: true,
                         transaction_id: None,
                         inspection_body: None,
+                        content_notice: None,
                         reply: None,
                         capabilities: None,
                         pending: false,

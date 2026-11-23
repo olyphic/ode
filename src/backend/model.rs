@@ -339,6 +339,21 @@ pub struct MessageCapabilities {
     pub download: bool,
 }
 
+/// A visible fallback whose explanation is controlled by the frontend, not server JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentNoticeKind {
+    Unsupported,
+    Invalid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentNotice {
+    pub kind: ContentNoticeKind,
+    /// Bounded technical identifiers; shown only under explicit message details.
+    pub event_type: String,
+    pub message_type: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageItem {
     pub id: Option<String>,
@@ -353,6 +368,7 @@ pub struct MessageItem {
     pub body: String,
     /// Safe display override for explicit inspection (for example a concealed spoiler).
     pub inspection_body: Option<String>,
+    pub content_notice: Option<ContentNotice>,
     pub own: bool,
     /// The composer can safely replace this message type without dropping media or poll data.
     pub can_edit: bool,
@@ -422,6 +438,7 @@ impl MessageItem {
             groupable,
             body,
             inspection_body,
+            content_notice,
             own,
             can_edit,
             reply,
@@ -449,6 +466,7 @@ impl MessageItem {
             groupable: b_groupable,
             body: b_body,
             inspection_body: b_inspection_body,
+            content_notice: b_content_notice,
             own: b_own,
             can_edit: b_can_edit,
             reply: b_reply,
@@ -490,8 +508,8 @@ impl MessageItem {
             b_can_edit,
             b_pending,
             b_send_queue,
-        ) && (reply, capabilities, transaction_id, inspection_body) ==
-            (b_reply, b_capabilities, b_transaction_id, b_inspection_body) &&
+        ) && (reply, capabilities, transaction_id, inspection_body, content_notice) ==
+            (b_reply, b_capabilities, b_transaction_id, b_inspection_body, b_content_notice) &&
             (
                 has_attachment,
                 image,

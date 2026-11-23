@@ -1478,6 +1478,7 @@ fn message_item(
         groupable: matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
         body: message_body(&message.event),
         inspection_body: reply_context::inspection_body(&message.event),
+        content_notice: None,
         own: message.sender == settings.user_id,
         can_edit: message.event.msgtype().is_some_and(text_edit_supported),
         reply: reply_context::projection(message, info),
