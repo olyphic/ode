@@ -233,6 +233,7 @@ pub(super) struct ClientUi {
     message_actions: View,
     message_cards: Rc<RefCell<HashMap<message_interaction::Target, WeakWidget>>>,
     message_paging: Rc<Cell<bool>>,
+    message_top_pending: Rc<Cell<bool>>,
     search: Input,
     typing: Text,
     safety_notice: Text,
@@ -522,6 +523,7 @@ impl ClientUi {
             message_actions,
             message_cards: Rc::new(RefCell::new(HashMap::new())),
             message_paging: Rc::new(Cell::new(false)),
+            message_top_pending: Rc::new(Cell::new(false)),
             search,
             typing,
             safety_notice,
@@ -904,6 +906,9 @@ impl ClientUi {
         });
         let ui = self.clone();
         app.on_key_capture(move |cx, key| {
+            if key.kind != opentui::input::KeyEventKind::Release && !key.matches("g") {
+                ui.message_top_pending.set(false);
+            }
             let shortcut = commands::shortcut_action(key);
             let dialog = ui.model.borrow().dialog;
             if let Some(action) = shortcut
@@ -2085,10 +2090,7 @@ impl ClientUi {
         if more {
             let ui = self.clone();
             self.timeline.add(&button(app, "↑ Load earlier messages", move |cx| {
-                let view = ui.model.borrow().view.clone();
-                if let Some(view) = view {
-                    ui.emit(cx, Intent::LoadMore(view));
-                }
+                ui.load_earlier_messages(cx);
             }));
         }
         if self.model.borrow().snapshot.content_warning {
@@ -2702,6 +2704,9 @@ impl ClientUi {
         let focused_target = target.clone();
         let focus_card = card.downgrade();
         card.on_focus(move |cx, focused| {
+            if !focused {
+                ui.message_top_pending.set(false);
+            }
             if !focused ||
                 cx.is_selecting() ||
                 cx.selected_text().is_some() ||
@@ -2807,18 +2812,33 @@ impl ClientUi {
     }
 
     fn handle_message_key(&self, app: &App, key: &KeyEvent) -> bool {
-        if app.selected_text().is_some() {
+        if key.kind == opentui::input::KeyEventKind::Release || app.selected_text().is_some() {
             return false;
         }
         let Some(target) = self.focused_message_target(app) else {
             return false;
         };
+        if key.matches("shift+g") || key.matches("G") {
+            self.jump_message_edge(app, true);
+            return true;
+        }
         if key.matches("ctrl+u") || key.matches("ctrl+d") {
             self.jump_message_half_page(app, &target, key.matches("ctrl+d"));
             return true;
         }
         if key.modifiers != Modifiers::NONE {
             return false;
+        }
+        if key.matches("g") {
+            if self.message_top_pending.replace(!self.message_top_pending.get()) {
+                self.jump_message_edge(app, false);
+            }
+            return true;
+        }
+        self.message_top_pending.set(false);
+        if key.matches("p") {
+            self.load_earlier_messages(app);
+            return true;
         }
         if key.matches("escape") {
             self.model.borrow_mut().selected_message = None;
@@ -2886,6 +2906,34 @@ impl ClientUi {
             return true;
         }
         false
+    }
+
+    fn load_earlier_messages(&self, app: &App) {
+        let view = {
+            let model = self.model.borrow();
+            model.view.clone().filter(|_| model.snapshot.can_load_more)
+        };
+        if let Some(view) = view {
+            self.emit(app, Intent::LoadMore(view));
+        }
+    }
+
+    fn jump_message_edge(&self, app: &App, bottom: bool) {
+        self.message_top_pending.set(false);
+        let targets = self.visible_message_targets();
+        if let Some(target) = if bottom {
+            targets.last()
+        } else {
+            targets.first()
+        } {
+            self.focus_message_target(app, target);
+            self.message_paging.set(true);
+            self.timeline.perform(if bottom {
+                ScrollAction::Bottom
+            } else {
+                ScrollAction::Top
+            });
+        }
     }
 
     fn jump_message_half_page(&self, app: &App, current: &message_interaction::Target, down: bool) {
@@ -4341,6 +4389,7 @@ impl ClientUi {
                 view: m.view.as_ref(),
                 selected: m.selected_message.and_then(|index| m.snapshot.messages.get(index)),
                 can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
+                can_load_older: m.snapshot.can_load_more,
                 session_expired: m.connection_status == ConnectionStatus::SessionExpired,
             },
             &query,
@@ -4388,6 +4437,7 @@ impl ClientUi {
                 self.timeline.perform(ScrollAction::PageDown);
             },
             Action::Latest => self.jump_to_latest(app),
+            Action::LoadOlder => self.load_earlier_messages(app),
             Action::LoadNewer => {
                 let view = self.model.borrow().view.clone();
                 if let Some(view) = view {

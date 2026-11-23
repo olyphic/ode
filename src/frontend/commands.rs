@@ -20,6 +20,7 @@ pub enum Action {
     PageUp,
     PageDown,
     LoadNewer,
+    LoadOlder,
     Latest,
     Favorite,
     Room(String),
@@ -121,6 +122,7 @@ pub struct Context<'a> {
     pub view: Option<&'a ViewKey>,
     pub selected: Option<&'a MessageItem>,
     pub can_load_newer: bool,
+    pub can_load_older: bool,
     pub session_expired: bool,
 }
 
@@ -277,6 +279,13 @@ const DEFINITIONS: &[Definition] = &[
         "conversation.newer",
         "Show newer messages",
         "Load a newer window of conversation history",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::LoadOlder,
+        "conversation.older",
+        "Load earlier messages",
+        "Load another window of older conversation history",
         "Conversation",
     ),
     Definition::new(
@@ -507,6 +516,13 @@ const DEFINITIONS: &[Definition] = &[
         "Escape",
     ),
     Definition::widget("messages.move", "Focused message: move selection", "j / k or Down / Up"),
+    Definition::widget("messages.first", "Focused message: first loaded message", "gg"),
+    Definition::widget("messages.last", "Focused message: last loaded message", "G"),
+    Definition::widget(
+        "messages.older",
+        "Focused message: load earlier messages when available",
+        "p",
+    ),
     Definition::widget(
         "messages.half_page",
         "Focused message: jump half a page up / down",
@@ -594,6 +610,7 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                 Action::SignIn => context.session_expired,
                 Action::Latest => context.view.is_some(),
                 Action::LoadNewer => context.view.is_some() && context.can_load_newer,
+                Action::LoadOlder => context.view.is_some() && context.can_load_older,
                 Action::Favorite => current_room.is_some(),
                 Action::Image => context.selected.is_some_and(|message| message.has_images()),
                 Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
@@ -968,6 +985,7 @@ mod tests {
             view: Some(&view),
             selected: Some(&selected),
             can_load_newer: false,
+            can_load_older: false,
             session_expired: false,
         });
         assert!(before.iter().any(|command| command.action == Action::React));
@@ -982,6 +1000,7 @@ mod tests {
             view: Some(&view),
             selected: Some(&selected),
             can_load_newer: false,
+            can_load_older: false,
             session_expired: false,
         });
         let changed = after.iter().find(|command| command.action == Action::Favorite).unwrap();

@@ -316,6 +316,8 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `Alt+Up` / `Alt+Down` | Switch rooms |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next unread room |
 | `Ctrl+K` | Focus messages |
+| `gg` / `G` with a message focused | Jump to the first / last loaded message |
+| `p` with a message focused | Load earlier messages when available (also in the command palette) |
 | `i` with a message focused | Inspect message |
 | `o` with a reply focused | Resolve and jump to its original |
 | `b` with a message focused | Return from the last explicit message-reference jump |

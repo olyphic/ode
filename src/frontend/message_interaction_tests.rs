@@ -697,6 +697,92 @@ fn keyboard_traversal_reveals_each_focused_message_after_layout() {
 }
 
 #[test]
+fn message_edges_use_gg_and_uppercase_g_without_loading_history_or_changing_drafts() {
+    let (app, ui, mut rx) = setup();
+    show(
+        &ui,
+        &app,
+        (0..60)
+            .map(|index| message(&format!("$edge-{index}"), &format!("Edge message {index:02}")))
+            .collect(),
+    );
+    app.resize(90, 28);
+    app.render();
+    app.press("ctrl+k");
+    let last = ui.focused_message_target(&app).unwrap();
+    app.press("g");
+    assert_eq!(ui.focused_message_target(&app), Some(last));
+    app.feed(b"\x1b[103;1:3u"); // Enhanced g release must not cancel the sequence.
+    app.press("g");
+    app.render();
+    assert_eq!(ui.focused_message_target(&app).unwrap().event, "$edge-0");
+    assert_eq!(ui.timeline.scroll_position().1, 0.0);
+    app.feed(b"G"); // Legacy uppercase, without enhanced modifier information.
+    app.render();
+    assert_eq!(ui.focused_message_target(&app).unwrap().event, "$edge-59");
+    assert!(app.render().text().contains("Edge message 59"));
+    app.press("g");
+    app.press("k"); // A different key cancels the pending sequence.
+    let previous = ui.focused_message_target(&app).unwrap();
+    app.press("g");
+    assert_eq!(ui.focused_message_target(&app), Some(previous));
+    app.press("ctrl+j");
+    app.type_text("gGp");
+    assert_eq!(ui.composer.text(), format!("{DRAFT}gGp"));
+    app.press("ctrl+k");
+    let last = ui.focused_message_target(&app).unwrap();
+    app.press("g"); // Focus changes also cancel a pending sequence.
+    assert_eq!(ui.focused_message_target(&app), Some(last));
+    app.press("g");
+    app.render();
+    app.press("shift+g");
+    app.render();
+    assert_eq!(ui.focused_message_target(&app).unwrap().event, "$edge-59");
+    let intents: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(!intents.iter().any(|intent| {
+        matches!(intent, Intent::LoadMore(_) | Intent::Latest(_) | Intent::Send { .. })
+    }));
+}
+
+#[test]
+fn earlier_history_has_a_message_key_and_searchable_command_guarded_by_live_availability() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.can_load_more = true;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.press("ctrl+k");
+    let target = ui.focused_message_target(&app).unwrap();
+    app.press("p");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::LoadMore(current) if current == view()))
+    );
+    assert_eq!(ui.focused_message_target(&app), Some(target.clone()));
+    assert_eq!(ui.composer.text(), DRAFT);
+    app.press("ctrl+p");
+    app.type_text("Load earlier messages");
+    app.press("enter");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::LoadMore(current) if current == view()))
+    );
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.can_load_more = false;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    ui.focus_message_target(&app, &target);
+    app.press("p");
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::LoadMore(_)))
+    );
+    app.press("ctrl+p");
+    app.type_text("Load earlier messages");
+    assert!(!ui.model.borrow().palette_actions.contains(&Action::LoadOlder));
+    app.press("escape");
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
 fn control_u_and_d_jump_by_viewport_rows_keep_the_target_visible_and_clamp_at_the_ends() {
     let (app, ui, mut rx) = setup();
     show(
