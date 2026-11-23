@@ -368,6 +368,13 @@ impl ClientUi {
                 });
             });
             let ui = self.clone();
+            let visible = control.clone();
+            control.on_focus(move |_, focused| {
+                if focused && visible.is_focused() {
+                    ui.space_rail.scroll_into_view(&visible);
+                }
+            });
+            let ui = self.clone();
             let target = choice.clone();
             components::activate(&control, move |cx| {
                 ui.choose_navigation_scope(cx, target.clone())
@@ -381,10 +388,18 @@ impl ClientUi {
                 control.focus();
             }
         }
-        self.space_rail.add(&button(app, "…", {
+        let more = button(app, "…", {
             let ui = self.clone();
             move |cx| ui.open_space_picker(cx)
-        }));
+        });
+        let ui = self.clone();
+        let visible = more.clone();
+        more.on_focus(move |_, focused| {
+            if focused && visible.is_focused() {
+                ui.space_rail.scroll_into_view(&visible);
+            }
+        });
+        self.space_rail.add(&more);
     }
 
     pub(super) fn restore_navigation_view(&self, app: &App) {

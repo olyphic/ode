@@ -240,3 +240,26 @@ fn rail_hover_explains_initials_and_restores_meaningful_status_after_pointer_lea
     assert_eq!(ui.status.text(), "Saved draft status");
     assert!(app.render().text().contains("•AL"));
 }
+
+#[test]
+fn keyboard_focus_reveals_more_in_a_short_rail_with_all_pin_slots_used() {
+    let (app, ui) = setup(120);
+    for id in ["!epsilon", "!gamma"] {
+        if !ui.pinned_space_ids().contains(&id.into()) {
+            ui.toggle_space_pin(&app, id);
+        }
+    }
+    assert_eq!(ui.pinned_space_ids().len(), 5);
+    ui.choose_navigation_scope(&app, scope("!zeta"));
+    app.resize(120, 18);
+    app.render();
+    let more = ui.space_rail.children().last().unwrap().clone();
+    more.focus();
+    app.render();
+    let rect = more.rect();
+    let rail = ui.space_rail.rect();
+    assert!(rect.screen_y >= rail.screen_y);
+    assert!(rect.screen_y + f64::from(rect.height) <= rail.screen_y + f64::from(rail.height));
+    app.press("enter");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+}
