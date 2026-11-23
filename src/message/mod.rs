@@ -67,15 +67,7 @@ impl Messages {
     }
 
     pub fn insert_message(&mut self, key: MessageKey, msg: impl Into<Message>) {
-        let mut msg = msg.into();
-        if let MessageEvent::Original(ev, edits) = &mut msg.event {
-            if has_reply_fallback(ev.content.relates_to.as_ref()) {
-                strip_reply_fallback(&mut ev.content.msgtype);
-            }
-            for edit in edits.values_mut() {
-                strip_reply_fallback(&mut edit.msgtype);
-            }
-        }
+        let msg = msg.into();
 
         match self.0.entry(key) {
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -173,11 +165,16 @@ fn has_reply_fallback(relation: Option<&Relation<RoomMessageEventContentWithoutR
 }
 
 pub fn strip_reply_fallback(msgtype: &mut MessageType) {
-    let MessageType::Text(content) = msgtype else {
+    let body = remove_plain_reply_fallback(msgtype.body());
+    if body == msgtype.body() {
         return;
-    };
-
-    content.body = remove_plain_reply_fallback(&content.body).to_owned();
+    }
+    // Reconstruct through Ruma so custom msgtypes and every typed media field survive.
+    if let Ok(normalized) =
+        MessageType::new(msgtype.msgtype(), body.to_owned(), msgtype.data().into_owned())
+    {
+        *msgtype = normalized;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -352,17 +349,34 @@ pub struct Message {
     pub was_encrypted: bool,
 }
 impl Message {
-    pub fn new(event: MessageEvent, sender: OwnedUserId, timestamp: MessageTimeStamp) -> Self {
+    pub fn new(mut event: MessageEvent, sender: OwnedUserId, timestamp: MessageTimeStamp) -> Self {
+        // Normalize once when entering the domain model. Re-inserting/cloning a model
+        // message must not strip a second, user-authored quote from its actual body.
+        match &mut event {
+            MessageEvent::Original(event, _)
+                if has_reply_fallback(event.content.relates_to.as_ref()) =>
+            {
+                strip_reply_fallback(&mut event.content.msgtype)
+            },
+            MessageEvent::Local(_, _, content)
+                if has_reply_fallback(content.relates_to.as_ref()) =>
+            {
+                strip_reply_fallback(&mut content.msgtype)
+            },
+            _ => {},
+        }
         Self { event, sender, timestamp, was_encrypted: false }
     }
     pub fn redact(&mut self, redaction: SyncRoomRedactionEvent) {
         self.event.redact(redaction);
     }
     pub fn set_edits(&mut self, new_edits: MessageEdits) {
-        if let MessageEvent::Original(_, edits) = &mut self.event {
+        if let MessageEvent::Original(event, edits) = &mut self.event {
             *edits = new_edits;
-            for edit in edits.values_mut() {
-                strip_reply_fallback(&mut edit.msgtype);
+            if has_reply_fallback(event.content.relates_to.as_ref()) {
+                for edit in edits.values_mut() {
+                    strip_reply_fallback(&mut edit.msgtype);
+                }
             }
         }
     }
@@ -371,8 +385,10 @@ impl Message {
         key: MessageKey,
         mut edit: RoomMessageEventContentWithoutRelation,
     ) {
-        if let MessageEvent::Original(_, edits) = &mut self.event {
-            strip_reply_fallback(&mut edit.msgtype);
+        if let MessageEvent::Original(event, edits) = &mut self.event {
+            if has_reply_fallback(event.content.relates_to.as_ref()) {
+                strip_reply_fallback(&mut edit.msgtype);
+            }
             edits.insert(key, edit);
         }
     }
@@ -571,6 +587,40 @@ mod tests {
 
         strip_reply_fallback(&mut msgtype);
         assert_eq!(msgtype.body(), "reply");
+    }
+
+    #[test]
+    fn reply_fallback_is_normalized_once_for_text_notice_custom_and_media() {
+        for kind in ["m.text", "m.notice", "vendor.custom", "m.image"] {
+            let content=serde_json::from_value(serde_json::json!({"msgtype":kind,"body":"> <@user:example.org> ancestor\n\n> <@quoted:example.org> authored quote\n\nActual answer","url":"mxc://example.org/image","vendor.extra":7,"m.relates_to":{"m.in_reply_to":{"event_id":"$ancestor"}}})).unwrap();
+            let message = mock_room1_message(content, TEST_USER1.clone(), MSG1_KEY.clone());
+            let expected = "> <@quoted:example.org> authored quote\n\nActual answer";
+            assert_eq!(message.event.msgtype().unwrap().body(), expected, "{kind}");
+            let mut messages = Messages::default();
+            messages.insert_message(MSG1_KEY.clone(), message);
+            assert_eq!(
+                messages[&*MSG1_KEY].event.msgtype().unwrap().body(),
+                expected,
+                "insertion must not normalize {kind} twice"
+            );
+            if kind == "vendor.custom" {
+                assert_eq!(messages[&*MSG1_KEY].event.msgtype().unwrap().data()["vendor.extra"], 7);
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_edited_quotes_are_not_misidentified_as_reply_fallback() {
+        let mut message = mock_message1();
+        let body = "> <@quoted:example.org> user-authored quote\n\nComment";
+        message.insert_edit(
+            MSG2_KEY.clone(),
+            serde_json::from_value(serde_json::json!({"msgtype":"m.text","body":body})).unwrap(),
+        );
+        assert_eq!(message.event.body(), body);
+        let mut messages = Messages::default();
+        messages.insert_message(MSG1_KEY.clone(), message);
+        assert_eq!(messages[&*MSG1_KEY].event.body(), body);
     }
 
     #[test]

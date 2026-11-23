@@ -12,6 +12,8 @@ pub struct HistoryView {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HistoryAction {
     Latest,
+    /// Explicit event context without paging away from its anchor.
+    Focus(OwnedEventId),
     Older(Option<OwnedEventId>),
     Newer,
 }
@@ -30,6 +32,8 @@ pub struct HistoryRetention {
     pub generation: u64,
     /// The source currently installed; a failed replacement leaves this observer alive.
     pub committed_generation: Option<u64>,
+    /// Failed preparation leaves the committed observer and view intact.
+    pub failed_generation: Option<u64>,
     notify: Arc<Notify>,
 }
 
@@ -40,6 +44,7 @@ impl HistoryRetention {
 
     fn request(&mut self, view: HistoryView, action: HistoryAction) {
         self.generation = self.generation.wrapping_add(1);
+        self.failed_generation = None;
         self.recent.retain(|room| room != &view.room);
         self.recent.push_back(view.room.clone());
         self.request = Some(HistoryRequest { view, action, generation: self.generation });
@@ -68,6 +73,30 @@ impl ChatStore {
     ) {
         self.history
             .request(HistoryView { room, thread }, HistoryAction::Older(anchor));
+    }
+
+    pub fn focus_history_event(
+        &mut self,
+        room: OwnedRoomId,
+        thread: Option<OwnedEventId>,
+        anchor: OwnedEventId,
+    ) -> u64 {
+        self.history
+            .request(HistoryView { room, thread }, HistoryAction::Focus(anchor));
+        self.history.generation
+    }
+
+    pub fn restore_failed_focus(&mut self, generation: u64, previous: Option<HistoryRequest>) {
+        if self
+            .history
+            .request
+            .as_ref()
+            .is_some_and(|request| request.generation == generation) &&
+            self.history.committed_generation != Some(generation)
+        {
+            self.history.request = previous;
+            self.history.notify.notify_one();
+        }
     }
 
     pub fn request_newer_history(&mut self, room: OwnedRoomId, thread: Option<OwnedEventId>) {

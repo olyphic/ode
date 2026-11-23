@@ -39,6 +39,11 @@ use crate::prelude::{
     RoomId,
 };
 
+#[path = "reply_context.rs"]
+mod reply_context;
+#[path = "reply_resolution.rs"]
+mod reply_resolution;
+
 const PAGE_SIZE: usize = 200;
 const METHODS: [VerificationMethod; 1] = [VerificationMethod::SasV1];
 const MAX_COMMAND_TASKS: usize = 8;
@@ -312,6 +317,14 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
         let recovery = super::recovery_backend::Service::start(client.clone(), proxy.clone());
         let media = super::media::Service::start(client.clone(), proxy.clone());
         let mut video = super::video::Service::start(client.clone(), proxy.clone());
+        let mut references = reply_resolution::Service::start(
+            client.clone(),
+            store.clone(),
+            settings.clone(),
+            selection.clone(),
+            context_view.clone(),
+            proxy.clone(),
+        );
         let mut pending = JoinSet::new();
         let command_slots = Arc::new(Semaphore::new(MAX_COMMAND_TASKS));
         // Preserve click order even when consecutive tag requests have different network latency.
@@ -417,6 +430,19 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         continue;
                     }
                     let immediate = match intent {
+                        intent @ (Intent::ResolveReply { .. } | Intent::FocusEvent { .. }) => {
+                            if !references.request(&intent) {
+                                deliver(
+                                    &proxy,
+                                    super::command_queue::rejection(
+                                        intent,
+                                        super::command_queue::BUSY,
+                                    ),
+                                )
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
                         Intent::LoadVideoPoster {
                             room,
                             event,
@@ -530,6 +556,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::View(view) => {
+                            references.select(Some(view.clone()));
                             let result = select_history_view(&store, &selection, &view).await;
                             if result.is_ok() {
                                 context_view.send_replace(Some(view));
@@ -537,12 +564,15 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(result)
                         },
                         Intent::LoadMore(view) => {
+                            references.select(Some(view.clone()));
                             Some(older_history_view(&store, &selection, &view).await)
                         },
                         Intent::LoadNewer(view) => {
+                            references.select(Some(view.clone()));
                             Some(move_history_view(&store, &selection, &view, false).await)
                         },
                         Intent::Latest(view) => {
+                            references.select(Some(view.clone()));
                             Some(move_history_view(&store, &selection, &view, true).await)
                         },
                         Intent::Focus(focused) => {
@@ -659,6 +689,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                 _ = &mut commands => {},
             }
         }
+        references.select(None);
+        references.shutdown().await;
         pending.abort_all();
         while pending.join_next().await.is_some() {}
         video.shutdown().await;
@@ -707,25 +739,8 @@ async fn execute(
     proxy: Publisher,
 ) {
     let result = match intent {
-        Intent::ResolveReply { view, source, target, request } => {
-            deliver(&proxy, BackendEvent::ReplyResolved {
-                view,
-                source,
-                request,
-                context: ReplyContext::unavailable(target, ReplyAvailability::Unsupported),
-            })
-            .await;
-            return;
-        },
-        Intent::FocusEvent { view, event, request } => {
-            deliver(&proxy, BackendEvent::EventFocused {
-                view,
-                event,
-                request,
-                result: Err("Message navigation is not yet available".into()),
-            })
-            .await;
-            return;
+        Intent::ResolveReply { .. } | Intent::FocusEvent { .. } => {
+            unreachable!("handled by reference service")
         },
         Intent::CheckUploadLimit { owner } => {
             let result = super::upload_limits::maximum(&client).await;
@@ -1374,6 +1389,35 @@ fn project_read_receipts(
     }
 }
 
+fn message_transaction_id(
+    message: &Message,
+    info: &crate::base::RoomInfo,
+    settings: &ApplicationSettings,
+) -> Option<String> {
+    if let Some(transaction) = message.event.local_transaction_id() {
+        return Some(transaction.to_string());
+    }
+    if message.sender != settings.user_id {
+        return None;
+    }
+    let event_id = message.event.event_id()?;
+    if let MessageEvent::Original(event, _) = &message.event &&
+        let Some(transaction) = &event.unsigned.transaction_id
+    {
+        return Some(transaction.to_string());
+    }
+    info.echo_keys
+        .iter()
+        .filter_map(|(transaction, location)| {
+            matches!(location, crate::base::EchoLocation::Replaced(event) if event == event_id)
+                .then(|| transaction.to_string())
+        })
+        .chain(info.acknowledged_echoes.iter().filter_map(|(transaction, event)| {
+            (event == event_id).then(|| transaction.to_string())
+        }))
+        .min()
+}
+
 fn message_item(
     message: &Message,
     info: &crate::base::RoomInfo,
@@ -1422,6 +1466,7 @@ fn message_item(
         .collect();
     MessageItem {
         id: event.map(ToString::to_string),
+        transaction_id: message_transaction_id(message, info, settings),
         sender: info
             .display_names
             .get(&message.sender)
@@ -1432,10 +1477,11 @@ fn message_item(
         timestamp_ms: Some(i64::from(message.timestamp.0.0)),
         groupable: matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
         body: message_body(&message.event),
+        inspection_body: reply_context::inspection_body(&message.event),
         own: message.sender == settings.user_id,
         can_edit: message.event.msgtype().is_some_and(text_edit_supported),
-        reply: None,
-        capabilities: None,
+        reply: reply_context::projection(message, info),
+        capabilities: Some(reply_context::capabilities(&message.event)),
         pending: matches!(message.event, MessageEvent::Local(..)),
         send_queue: if let Some(transaction) = message.event.local_transaction_id() {
             let state = info.local_send.get(transaction);
@@ -2666,6 +2712,24 @@ mod tests {
     }
 
     #[test]
+    fn transaction_identity_uses_own_ack_evidence_and_rejects_other_sender_spoof() {
+        let settings = mock_settings();
+        let mut own = mock_message1();
+        own.sender = settings.user_id.clone();
+        let mut info = crate::base::RoomInfo::default();
+        let event = own.event.event_id().unwrap().to_owned();
+        info.echo_keys
+            .insert("local-ack".into(), crate::base::EchoLocation::Replaced(event.clone()));
+        assert_eq!(message_transaction_id(&own, &info, &settings).as_deref(), Some("local-ack"));
+        let mut other = mock_message2();
+        other.sender = TEST_USER2.clone();
+        if let MessageEvent::Original(original, _) = &mut other.event {
+            original.unsigned.transaction_id = Some("local-ack".into());
+        }
+        assert!(message_transaction_id(&other, &info, &settings).is_none());
+    }
+
+    #[test]
     fn reaction_details_deduplicate_users_and_keep_names_ids_and_ownership() {
         let mut info = mock_room();
         let mut settings = mock_settings();
@@ -2724,11 +2788,11 @@ mod tests {
         ]);
     }
 
-    struct ReactionFixture {
-        client: Client,
-        store: AsyncProgramStore,
-        settings: ApplicationSettings,
-        requests: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    pub(super) struct ReactionFixture {
+        pub(super) client: Client,
+        pub(super) store: AsyncProgramStore,
+        pub(super) settings: ApplicationSettings,
+        pub(super) requests: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
         server: JoinHandle<()>,
     }
 
@@ -2738,7 +2802,7 @@ mod tests {
         }
     }
 
-    async fn reaction_fixture(reject_redactions: bool) -> ReactionFixture {
+    pub(super) async fn reaction_fixture(reject_redactions: bool) -> ReactionFixture {
         reaction_fixture_options(reject_redactions, false, false).await
     }
 

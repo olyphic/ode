@@ -494,6 +494,25 @@ async fn pinned_load_one(
     Some(msg)
 }
 
+/// Build an isolated projection of explicitly requested context without making it a timeline
+/// position or read observation. Reuses normal validation/edits/decryption semantics.
+pub(crate) fn reply_context_projection(
+    room: &MatrixRoom,
+    events: Vec<TimelineEvent>,
+    settings: &ApplicationSettings,
+) -> RoomInfo {
+    let order = events.iter().filter_map(|event| event.event_id().map(ToOwned::to_owned)).collect();
+    let messages = decode_timeline_events(room, events).into_iter()
+        .map(|(event, encrypted)| (event, Vec::new(), EventProvenance { was_encrypted: encrypted, sender_can_redact: false }))
+        .collect();
+    let mut info = RoomInfo::default();
+    info.reset_remote_timeline(order);
+    let mut settings = settings.clone();
+    settings.tunables.state_event_display = true;
+    insert_msgs_and_receipts(messages, &mut info, &mut BTreeMap::new(), &settings);
+    info
+}
+
 fn decode_timeline_events(
     room: &MatrixRoom,
     events: Vec<TimelineEvent>,

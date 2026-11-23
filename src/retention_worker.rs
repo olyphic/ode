@@ -516,8 +516,9 @@ async fn drive(
                 }
             }
         },
-        HistoryAction::Older(_) | HistoryAction::Newer => {
+        HistoryAction::Focus(_) | HistoryAction::Older(_) | HistoryAction::Newer => {
             let anchor = match &request.action {
+                HistoryAction::Focus(anchor) => Some(anchor.clone()),
                 HistoryAction::Older(Some(anchor)) => {
                     let locked = store.lock().await;
                     locked
@@ -551,7 +552,11 @@ async fn drive(
             if stop.stopped() {
                 return Ok(());
             }
-            for _ in 0..16 {
+            for _ in 0..if matches!(request.action, HistoryAction::Focus(_)) {
+                0
+            } else {
+                16
+            } {
                 if stop.stopped() {
                     return Ok(());
                 }
@@ -656,6 +661,13 @@ pub(super) async fn run(
                 previous.stop();
             }
         }
+        // Restoring a failed explicit focus must reuse its still-live committed
+        // observer, not spawn a duplicate and lose its original stop handle.
+        if request.as_ref().is_some_and(|request| {
+            Some(request.generation) == committed && stops.contains_key(&request.generation)
+        }) {
+            started = committed;
+        }
         if let Some(request) = request &&
             started != Some(request.generation) &&
             tasks.len() < MAX_TRANSITIONS &&
@@ -672,6 +684,7 @@ pub(super) async fn run(
                 if let Err(error) = result {
                     let mut locked = store.lock().await;
                     if request_matches(&locked.application, &request) {
+                        locked.application.history.failed_generation = Some(request.generation);
                         locked.application.draw_error =
                             Some(format!("Could not load history: {error}"));
                         if let Some(info) = locked.application.rooms.get_mut(&request.view.room) {
