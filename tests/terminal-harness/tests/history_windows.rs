@@ -57,7 +57,13 @@ fn command(terminal: &mut Terminal, name: &str) -> Result<()> {
 }
 
 fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
-    command(terminal, &format!("Open History {label}"))?;
+    terminal.send(b"\x12")?; // Ctrl+R opens the dedicated room picker.
+    terminal.wait_text("Rooms ·")?;
+    terminal.paste(&format!("History {label}"))?;
+    terminal.send(b"\r")?;
+    terminal.wait("choosing a room closes the picker", |screen| {
+        !screen.contents().contains("Rooms ·")
+    })?;
     terminal.wait_text_for(WAIT, marker)
 }
 

@@ -206,7 +206,13 @@ fn timeline_reconnects_and_paginates_overlapping_limited_history() -> Result<()>
     server.set_sync_unavailable(false);
     terminal.wait_text_for(WAIT, "Gap anchor DELTA")?;
     terminal.send(b"\x0b")?; // Ctrl+K focuses messages; PageUp scrolls to the history control.
-    terminal.wait_text("Esc compose")?;
+    terminal.wait("messages have keyboard focus and expose their selected actions", |screen| {
+        let text = screen.contents();
+        text.contains("? Help") &&
+            text.lines().any(|line| {
+                line.contains("Reply") && line.contains("React") && line.contains("More")
+            })
+    })?;
     terminal.wait_text("Load earlier messages")?;
     terminal.click("Load earlier messages")?;
     wait_observed(
