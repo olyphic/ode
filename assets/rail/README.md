@@ -14,3 +14,7 @@ so they do not cover image pixels.
 
 Terminals without supported native images retain HM/DM text. Modal opacity,
 sidebar visibility, rail clipping, and theme changes also apply to local icons.
+
+`demo-space.svg` is original ode demo artwork: a sunset mountain landscape clipped
+to a circle. Its 64 × 64 PNG has the same transparent-corner geometry as real
+avatars normalized by the backend; it is local and works fully offline.

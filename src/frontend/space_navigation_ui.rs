@@ -1,6 +1,15 @@
 //! Session-only Space navigation, separate from room destinations and drafts.
 use super::*;
 
+fn rail_background(app: &App) -> Color {
+    let background = app.theme().background;
+    if background.a != 0 {
+        background
+    } else {
+        overlay_color(app)
+    }
+}
+
 type RailIcon = (ImageView, &'static [u8]);
 
 fn tint_rail_icon(icon: &RailIcon, color: Color) {
@@ -372,7 +381,7 @@ impl ClientUi {
                 .width(1)
                 .height(1)
                 .fg(color)
-                .bg(app.theme().background)
+                .bg(rail_background(app))
                 .shrink(0.0)
                 .absolute()
                 .position(Edge::Left, 0)
@@ -393,6 +402,7 @@ impl ClientUi {
                 .shrink(0.0)
                 .child(&fallback);
             let control = View::new(app)
+                .bg(rail_background(app))
                 .width(5)
                 .height(3)
                 .shrink(0.0)
@@ -463,16 +473,16 @@ impl ClientUi {
                     })
                     .fg(color)
                     .bg(if highlighted {
-                        cx.theme().surface
+                        cx.theme().highlight_bg
                     } else {
-                        cx.theme().background
+                        rail_background(cx)
                     });
                 initials.fg(color);
                 if let Some(control) = hovered.upgrade() {
                     control.bg(if highlighted {
-                        cx.theme().surface
+                        cx.theme().highlight_bg
                     } else {
-                        Color::TRANSPARENT
+                        rail_background(cx)
                     });
                 }
                 if let Some(icon) = &hovered_icon {
@@ -504,16 +514,16 @@ impl ClientUi {
                     })
                     .fg(color)
                     .bg(if highlighted {
-                        cx.theme().surface
+                        cx.theme().highlight_bg
                     } else {
-                        cx.theme().background
+                        rail_background(cx)
                     });
                 fallback.fg(color);
                 if let Some(control) = visible.upgrade() {
                     control.bg(if highlighted {
-                        cx.theme().surface
+                        cx.theme().highlight_bg
                     } else {
-                        Color::TRANSPARENT
+                        rail_background(cx)
                     });
                 }
                 if let Some(icon) = &icon {
@@ -540,6 +550,7 @@ impl ClientUi {
             .align(Alignment::Center)
             .fg(app.theme().muted);
         let more = View::new(app)
+            .bg(rail_background(app))
             .width(5)
             .height(3)
             .shrink(0.0)
@@ -555,9 +566,9 @@ impl ClientUi {
         more.on_hover(move |cx, over| {
             if let Some(control) = hovered_more.upgrade() {
                 control.bg(if over || control.is_focused() {
-                    cx.theme().surface
+                    cx.theme().highlight_bg
                 } else {
-                    Color::TRANSPARENT
+                    rail_background(cx)
                 });
             }
         });
@@ -566,9 +577,9 @@ impl ClientUi {
         more.on_focus(move |cx, focused| {
             if let Some(control) = visible.upgrade() {
                 control.bg(if focused {
-                    cx.theme().surface
+                    cx.theme().highlight_bg
                 } else {
-                    Color::TRANSPARENT
+                    rail_background(cx)
                 });
             }
             if focused &&
@@ -740,8 +751,8 @@ mod tile_tests {
         home.focus();
         let frame = app.render();
         assert_eq!(
-            frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 2).unwrap().bg,
-            app.theme().surface
+            frame.cell(rect.screen_x as u32, rect.screen_y as u32).unwrap().bg,
+            app.theme().highlight_bg
         );
         ui.open_dialog(&app, Dialog::Help);
         ui.modal.visible(false);

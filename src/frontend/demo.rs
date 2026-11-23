@@ -4,27 +4,7 @@ pub(super) const SPACE_AVATAR_URI: &str = "mxc://demo.ode/workspace";
 
 /// A local fixture lets the offline demo exercise real terminal image placements.
 pub(super) fn space_avatar() -> std::sync::Arc<Vec<u8>> {
-    let mut picture = image::RgbaImage::from_pixel(64, 64, image::Rgba([42, 121, 143, 255]));
-    for (row, bits) in [0b10001_u8, 0b10001, 0b10101, 0b10101, 0b01010].iter().enumerate() {
-        for column in 0..5 {
-            if bits & (1 << (4 - column)) != 0 {
-                for y in 0..8 {
-                    for x in 0..8 {
-                        picture.put_pixel(
-                            12 + column * 8 + x,
-                            12 + row as u32 * 8 + y,
-                            image::Rgba([255, 255, 255, 255]),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    picture
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .expect("encode offline Space avatar");
-    std::sync::Arc::new(bytes.into_inner())
+    std::sync::Arc::new(include_bytes!("../../assets/rail/demo-space.png").to_vec())
 }
 
 pub fn snapshot() -> Snapshot {
@@ -267,4 +247,18 @@ fn readers(room: &str, index: usize, exact: bool) -> Vec<MemberItem> {
         }
     })
     .collect()
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    #[test]
+    fn offline_space_avatar_matches_real_circular_thumbnail_geometry() {
+        let image = image::load_from_memory(&super::space_avatar()).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (64, 64));
+        for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
+            assert_eq!(image.get_pixel(x, y).0[3], 0);
+        }
+        assert_eq!(image.get_pixel(32, 32).0[3], 255);
+        assert_ne!(image.get_pixel(32, 10), image.get_pixel(32, 55));
+    }
 }
