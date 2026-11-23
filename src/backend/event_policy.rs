@@ -1,4 +1,5 @@
 //! Explicit timeline dispositions. Classification does not claim a dedicated renderer exists.
+use matrix_sdk::ruma::events::poll::unstable_start::UnstablePollStartEventContent;
 use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::{AnyMessageLikeEvent, AnyTimelineEvent, MessageLikeEvent};
 
@@ -20,11 +21,19 @@ pub(crate) fn classify(event: &AnyTimelineEvent, state_display: bool) -> Disposi
             Disposition::HiddenControl
         };
     }
-    if let AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
-        MessageLikeEvent::Original(event),
-    )) = event &&
-        matches!(&event.content.relates_to, Some(Relation::Replacement(_)))
-    {
+    let replacement = match event {
+        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(
+            MessageLikeEvent::Original(event),
+        )) => matches!(&event.content.relates_to, Some(Relation::Replacement(_))),
+        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(
+            MessageLikeEvent::Original(event),
+        )) => matches!(&event.content.relates_to, Some(Relation::Replacement(_))),
+        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(
+            MessageLikeEvent::Original(event),
+        )) => matches!(&event.content, UnstablePollStartEventContent::Replacement(_)),
+        _ => false,
+    };
+    if replacement {
         return Disposition::Relation;
     }
     classify_type(event.event_type().as_str())
@@ -44,6 +53,7 @@ fn classify_type(kind: &str) -> Disposition {
         "org.matrix.msc3381.poll.response" |
         "org.matrix.msc3381.poll.end" => Disposition::Relation,
         kind if kind.starts_with("m.call.") ||
+            kind.starts_with("org.matrix.call.") ||
             kind.starts_with("m.key.verification.") ||
             matches!(
                 kind,
