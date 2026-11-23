@@ -355,10 +355,17 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
 async fn local_context(store: &AsyncProgramStore, key: &Key) -> Option<ReplyContext> {
     let room: &matrix_sdk::ruma::RoomId = key.view.room.as_str().try_into().ok()?;
     let target: &matrix_sdk::ruma::EventId = key.target.as_str().try_into().ok()?;
-    let locked = store.lock().await;
-    let info = locked.application.rooms.get(room)?;
-    info.get_event(target)
-        .map(|message| reply_context::summary(message, Some(info)))
+    let (context, source) = {
+        let locked = store.lock().await;
+        let info = locked.application.rooms.get(room)?;
+        let message = info.get_event(target)?;
+        let mut remaining = crate::backend::formatted::MAX_INPUT;
+        (
+            reply_context::summary(message, Some(info)),
+            crate::backend::formatted::source(&message.event, &mut remaining),
+        )
+    };
+    Some(reply_context::formatted_summary(context, source))
 }
 
 async fn fresh_context(
@@ -370,7 +377,7 @@ async fn fresh_context(
     let room = super::room(client, &key.view.room).ok()?;
     let target: &matrix_sdk::ruma::EventId = key.target.as_str().try_into().ok()?;
     let source: &matrix_sdk::ruma::EventId = key.source.as_str().try_into().ok()?;
-    {
+    let local = {
         let locked = store.lock().await;
         let info = locked.application.rooms.get(room.room_id())?;
         if info
@@ -384,9 +391,16 @@ async fn fresh_context(
                 ReplyAvailability::Unavailable,
             ));
         }
-        if let Some(message) = info.get_event(target) {
-            return Some(reply_context::summary(message, Some(info)));
-        }
+        info.get_event(target).map(|message| {
+            let mut remaining = crate::backend::formatted::MAX_INPUT;
+            (
+                reply_context::summary(message, Some(info)),
+                crate::backend::formatted::source(&message.event, &mut remaining),
+            )
+        })
+    };
+    if let Some((context, source)) = local {
+        return Some(reply_context::formatted_summary(context, source));
     }
     // Cache-only refresh: retained out-of-window context survives unrelated writes, but
     // SDK-canonical edits/redactions replace its content. Never HTTP-refresh implicitly.
@@ -398,7 +412,7 @@ async fn fresh_context(
         settings,
     );
     info.get_event(target)
-        .map(|message| reply_context::summary(message, Some(&info)))
+        .map(|message| reply_context::owned_summary(message, &info))
 }
 
 async fn resolve(
@@ -461,7 +475,7 @@ async fn resolve(
     }
     let info = crate::worker::reply_context_projection(&room, events, settings);
     info.get_event(target)
-        .map(|message| reply_context::summary(message, Some(&info)))
+        .map(|message| reply_context::owned_summary(message, &info))
         .unwrap_or_else(|| unavailable(ReplyAvailability::Unsupported))
 }
 

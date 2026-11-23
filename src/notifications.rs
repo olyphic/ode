@@ -330,18 +330,25 @@ pub async fn parse_full_notification(
 
     let server_ts = event.origin_server_ts();
 
-    let mut locked = store.lock().await;
-    let ChatStore { rooms, settings, .. } = &mut locked.application;
-    let info = rooms.get_or_default(room.room_id().to_owned());
-
-    // Get the sender name from room info or the room directly and respect the display_name setting
-    let sender;
-    let mut sender_name = info.display_names.get(event.sender());
-    if sender_name.is_none() {
-        sender = room.get_member_no_sync(event.sender()).await.map_err(OdeError::from)?;
-        sender_name = sender.as_ref().and_then(|m| m.display_name()).map(Cow::Borrowed);
-    }
-    let sender_name = settings.get_user_name(event.sender(), sender_name);
+    let (settings, cached_name) = {
+        let locked = store.lock().await;
+        (
+            locked.application.settings.clone(),
+            locked.application.rooms.get(room.room_id()).and_then(|info| {
+                info.display_names.get(event.sender()).map(|name| name.into_owned())
+            }),
+        )
+    };
+    // Store ownership ends before SDK member/room lookups and bounded HTML parsing.
+    let member = if cached_name.is_none() {
+        room.get_member_no_sync(event.sender()).await.map_err(OdeError::from)?
+    } else {
+        None
+    };
+    let name = cached_name
+        .as_deref()
+        .or_else(|| member.as_ref().and_then(|member| member.display_name()));
+    let sender_name = settings.get_user_name(event.sender(), name.map(Cow::Borrowed));
 
     let summary = if let Some(room_name) = room.cached_display_name() {
         if room.is_direct().await.map_err(OdeError::from)? && sender_name == room_name.to_string() {
@@ -373,7 +380,19 @@ pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) 
 
     match event.original_content()? {
         AnyMessageLikeEventContent::RoomMessage(message) => {
-            let is_thread = matches!(message.relates_to, Some(Relation::Thread(_)));
+            let is_thread = matches!(&message.relates_to, Some(Relation::Thread(_)));
+            let strip_reply = matches!(&message.relates_to, Some(Relation::Reply(_))) ||
+                matches!(&message.relates_to, Some(Relation::Thread(thread)) if thread.in_reply_to.is_some());
+            let text_message = matches!(
+                &message.msgtype,
+                MessageType::Text(_) | MessageType::Notice(_) | MessageType::Emote(_)
+            );
+            let mut budget = crate::backend::formatted::MAX_BATCH;
+            let rich = text_message
+                .then(|| {
+                    crate::backend::formatted::capture(&message.msgtype, strip_reply, &mut budget)
+                })
+                .flatten();
             let body = match message.msgtype {
                 MessageType::Audio(_) => {
                     format!("{sender_name} sent an audio file.")
@@ -403,6 +422,16 @@ pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) 
                 _ => {
                     format!("{sender_name} sent an unsupported message.")
                 },
+            };
+            let body = if let Some(source) = rich {
+                crate::backend::formatted::concealed(source)
+            } else if text_message && strip_reply {
+                matrix_sdk::ruma::events::room::message::sanitize::remove_plain_reply_fallback(
+                    &body,
+                )
+                .to_owned()
+            } else {
+                body
             };
             Some(thread_notification_body(body, is_thread))
         },

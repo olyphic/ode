@@ -293,3 +293,32 @@ fn desktop_previews_hide_only_the_body() {
     let notification = desktop_notification(&settings, "Sender in Notifications", "visible body");
     assert_eq!(notification.body, "visible body");
 }
+
+#[test]
+fn rich_notifications_conceal_spoiler_text_and_destinations_and_strip_only_real_reply_fallback() {
+    let preview = |content: Value| {
+        let event: AnySyncTimelineEvent = serde_json::from_value(json!({"type":"m.room.message","event_id":"$rich-notification","sender":"@sender:example.org","origin_server_ts":1,"content":content})).unwrap();
+        event_notification_body(&event, "Sender").unwrap()
+    };
+    let body = preview(
+        json!({"msgtype":"m.text","body":"PRIVATE_PLAIN_FALLBACK","format":"org.matrix.custom.html","formatted_body":"Public <span data-mx-spoiler><b>PRIVATE_SECRET</b><a href='https://private.example'>hidden destination</a></span>"}),
+    );
+    assert_eq!(body, "Public [Spoiler]");
+    assert!(!body.contains("PRIVATE") && !body.contains("private.example"));
+    assert_eq!(
+        preview(
+            json!({"msgtype":"m.text","body":"> <@sender:example.org> ancestor\n\nOwn answer","m.relates_to":{"m.in_reply_to":{"event_id":"$ancestor"}}})
+        ),
+        "Own answer"
+    );
+    assert_eq!(
+        preview(json!({"msgtype":"m.text","body":"**literal** <b>literal</b>"})),
+        "**literal** <b>literal</b>"
+    );
+    assert_eq!(
+        preview(
+            json!({"msgtype":"m.text","body":"PRIVATE_FALLBACK","format":"com.example.unknown","formatted_body":"unfamiliar"})
+        ),
+        "[Formatted message]"
+    );
+}

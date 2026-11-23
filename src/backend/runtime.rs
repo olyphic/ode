@@ -256,6 +256,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
             let mut rebuild = true;
             let mut typing_expiry = None;
             let mut cache = ProjectionCache::default();
+            let mut rich_cache = super::formatted::Cache::default();
             loop {
                 if rebuild {
                     // Consume the invalidation before reading: any writer committed during or
@@ -265,6 +266,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         let selection = selection.lock().await;
                         (selection.view.clone(), selection.limit)
                     };
+                    let mut rich = PreparedRich::default();
                     let (snapshot, error, bell) = {
                         let mut locked = store.lock_quiet().await;
                         let error = locked.application.draw_error.take();
@@ -272,7 +274,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         typing_expiry = typing_deadline(&locked, view.as_ref());
                         #[cfg(test)]
                         projection_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        (snapshot_cached(&locked, view, limit, &mut cache), error, bell)
+                        (snapshot_cached(&locked, view, limit, &mut cache, &mut rich), error, bell)
                     };
                     if bell {
                         let _ = proxy.bell();
@@ -281,6 +283,23 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         !deliver(&proxy, BackendEvent::Notice(error)).await
                     {
                         return;
+                    }
+                    // Parsing owns bounded copied inputs and never runs under the store guard.
+                    let snapshot = rich.finish(snapshot, &mut rich_cache);
+                    let selected = selection.lock().await;
+                    let stale = selected.view != snapshot.view || selected.limit != limit;
+                    drop(selected);
+                    if stale || changes.has_changed().unwrap_or(true) {
+                        rich_cache.clear();
+                        previous = None;
+                        pending = None;
+                        rebuild = true;
+                        continue;
+                    }
+                    if previous.as_ref() != Some(&snapshot) {
+                        // Do not retain an old edited/redacted payload in the equality baseline
+                        // while the replacement snapshot waits for mailbox capacity.
+                        previous = None;
                     }
                     pending = Some(snapshot);
                 }
@@ -1099,9 +1118,82 @@ async fn request_history(
     Ok(())
 }
 
+/// Private preparation metadata; raw HTML is bounded, never published or logged.
+struct PreparedRich {
+    remaining: usize,
+    messages: Vec<(usize, super::formatted::Source)>,
+    replies: Vec<(usize, super::formatted::Source)>,
+}
+impl Default for PreparedRich {
+    fn default() -> Self {
+        Self {
+            remaining: super::formatted::MAX_BATCH,
+            messages: Vec::new(),
+            replies: Vec::new(),
+        }
+    }
+}
+impl PreparedRich {
+    fn collect(&mut self, index: usize, message: &Message, info: &crate::base::RoomInfo) {
+        if let Some(source) = super::formatted::source(&message.event, &mut self.remaining) {
+            self.messages.push((index, source));
+        }
+        if let Some(target) = reply_context::target(&message.event) &&
+            let Some(original) = info.get_event(&target) &&
+            let Some(source) = super::formatted::source(&original.event, &mut self.remaining)
+        {
+            self.replies.push((index, source));
+        }
+    }
+    fn shift(&mut self) {
+        for (index, _) in self.messages.iter_mut().chain(&mut self.replies) {
+            *index += 1;
+        }
+    }
+    fn finish(self, mut snapshot: Snapshot, cache: &mut super::formatted::Cache) -> Snapshot {
+        cache.select(snapshot.view.as_ref());
+        let mut retained = HashSet::new();
+        for (index, source) in self.messages {
+            let Some(item) = snapshot.messages.get_mut(index) else {
+                continue;
+            };
+            item.rich_body = cache.format(source);
+            item.body = if let Some(body) = &item.rich_body {
+                retained.insert(body.revision);
+                body.visible(false).text
+            } else {
+                super::rich_text::FORMATTED_FALLBACK.into()
+            };
+            item.inspection_body = Some(item.body.clone());
+        }
+        for (index, source) in self.replies {
+            let Some(reply) =
+                snapshot.messages.get_mut(index).and_then(|message| message.reply.as_mut())
+            else {
+                continue;
+            };
+            if reply.availability != super::model::ReplyAvailability::Ready {
+                continue;
+            }
+            let body = cache.format(source);
+            let text = if let Some(body) = body {
+                retained.insert(body.revision);
+                body.visible(false).text
+            } else {
+                super::rich_text::FORMATTED_FALLBACK.into()
+            };
+            reply.body = reply_context::bounded(&text);
+        }
+        cache.retain(&retained);
+        snapshot
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapshot {
-    snapshot_cached(store, view, limit, &mut ProjectionCache::default())
+    let mut rich = PreparedRich::default();
+    let snapshot = snapshot_cached(store, view, limit, &mut ProjectionCache::default(), &mut rich);
+    rich.finish(snapshot, &mut super::formatted::Cache::default())
 }
 
 fn snapshot_cached(
@@ -1109,6 +1201,7 @@ fn snapshot_cached(
     view: Option<ViewKey>,
     limit: usize,
     cache: &mut ProjectionCache,
+    rich: &mut PreparedRich,
 ) -> Snapshot {
     let app = &store.application;
     let dms: HashSet<_> = app.sync_info.dms().collect();
@@ -1210,7 +1303,11 @@ fn snapshot_cached(
         snapshot.messages = messages
             .values()
             .skip(count.saturating_sub(limit))
-            .map(|message| message_item(message, info, &app.settings))
+            .enumerate()
+            .map(|(index, message)| {
+                rich.collect(index, message, info);
+                message_item(message, info, &app.settings)
+            })
             .collect();
         if !info.history_is_historical {
             let shown = || messages.values().skip(count.saturating_sub(limit));
@@ -1233,6 +1330,8 @@ fn snapshot_cached(
         snapshot.can_load_more = !info.reached_timeline_start;
     }
     if let Some(root) = thread.and_then(|event| info.get_event(event)) {
+        rich.shift();
+        rich.collect(0, root, info);
         snapshot.messages.insert(0, message_item(root, info, &app.settings));
     }
     if app.settings.tunables.read_receipt_display {
@@ -1467,9 +1566,14 @@ fn message_item(
         .collect();
     let content_notice = reply_context::content_notice(&message.event);
     let inspection_body = reply_context::inspection_body(&message.event);
+    let can_edit = message.event.msgtype().is_some_and(|kind| {
+        text_edit_supported(kind) && kind.body().len() <= super::formatted::MAX_INPUT
+    });
     MessageItem {
         rich_body: None,
-        edit_body: None,
+        edit_body: (message.sender == settings.user_id && can_edit).then(|| {
+            super::rich_text::EditBody::new(message.event.msgtype().unwrap().body().to_owned())
+        }),
         id: event.map(ToString::to_string),
         transaction_id: message_transaction_id(message, info, settings),
         sender: info
@@ -1490,7 +1594,7 @@ fn message_item(
         inspection_body,
         content_notice,
         own: message.sender == settings.user_id,
-        can_edit: message.event.msgtype().is_some_and(text_edit_supported),
+        can_edit,
         reply: reply_context::projection(message, info),
         capabilities: Some(reply_context::capabilities(&message.event)),
         pending: matches!(message.event, MessageEvent::Local(..)),
@@ -5525,5 +5629,88 @@ pub(crate) mod tests {
         assert!(small.can_load_more);
         assert!(expanded.messages.len() > small.messages.len());
         assert_eq!(small.messages, expanded.messages[expanded.messages.len() - 2..]);
+    }
+    #[tokio::test]
+    async fn decoded_rich_messages_project_concealed_body_raw_own_edit_and_safe_loaded_quotes() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        use matrix_sdk::ruma::serde::Raw;
+        use serde_json::json;
+        let fixture = reaction_fixture(false).await;
+        let room = fixture.client.get_room(&TEST_ROOM1_ID).unwrap();
+        let event = |id: &str, content: serde_json::Value| {
+            TimelineEvent::from_plaintext(Raw::from_json(serde_json::value::to_raw_value(&json!({"type":"m.room.message","event_id":id,"sender":fixture.settings.user_id,"origin_server_ts":1,"content":content})).unwrap()))
+        };
+        crate::worker::project_cached_timeline(&room, &fixture.store, vec![
+            event("$rich-target", json!({"msgtype":"m.text","body":"PRIVATE_OWN_EDIT","format":"org.matrix.custom.html","formatted_body":"Public <span data-mx-spoiler><b>PRIVATE_RICH</b><a href='https://private.example'>hidden link</a></span>"})),
+            event("$rich-reply", json!({"msgtype":"m.text","body":"Answer","m.relates_to":{"m.in_reply_to":{"event_id":"$rich-target"}}})),
+            event("$filename-only", json!({"msgtype":"m.file","body":"report.txt","url":"mxc://example/report","format":"com.example.unknown","formatted_body":"PRIVATE_IGNORED_NONCAPTION"})),
+            event("$caption", json!({"msgtype":"m.file","body":"Plain caption","filename":"report.txt","url":"mxc://example/report","format":"org.matrix.custom.html","formatted_body":"<b>Rich caption</b>"})),
+        ]).await;
+        let mut prepared = PreparedRich::default();
+        let draft = {
+            let locked = fixture.store.lock().await;
+            snapshot_cached(
+                &locked,
+                Some(ViewKey { room: room.room_id().to_string(), thread: None }),
+                PAGE_SIZE,
+                &mut ProjectionCache::default(),
+                &mut prepared,
+            )
+        };
+        let mut cache = super::super::formatted::Cache::default();
+        let projected = prepared.finish(draft, &mut cache);
+        let target = &projected.messages[0];
+        assert_eq!(target.body, "Public [Spoiler]");
+        assert_eq!(target.inspection_body.as_deref(), Some("Public [Spoiler]"));
+        assert_eq!(target.edit_body.as_deref(), Some("PRIVATE_OWN_EDIT"));
+        assert!(target.can_edit);
+        let body = target.rich_body.as_ref().unwrap();
+        assert!(body.visible(true).text.contains("PRIVATE_RICH"));
+        assert!(body.visible(false).links.is_empty());
+        assert_eq!(projected.messages[1].reply.as_ref().unwrap().body, "Public [Spoiler]");
+        assert_eq!(projected.messages[2].body, "[File: report.txt]");
+        assert!(projected.messages[2].inspection_body.is_none());
+        assert!(projected.messages[2].rich_body.is_none());
+        assert_eq!(projected.messages[3].body, "Rich caption\n[File: report.txt]");
+        assert!(!format!("{projected:?}").contains("PRIVATE_"));
+
+        let weak = Arc::downgrade(body);
+        drop(projected);
+        {
+            let mut locked = fixture.store.lock().await;
+            locked.application.get_room_info(TEST_ROOM1_ID.clone()).redact(serde_json::from_value(json!({"type":"m.room.redaction","event_id":"$redact-rich","sender":fixture.settings.user_id,"origin_server_ts":2,"redacts":"$rich-target","content":{}})).unwrap());
+        }
+        let mut prepared = PreparedRich::default();
+        let draft = {
+            let locked = fixture.store.lock().await;
+            snapshot_cached(
+                &locked,
+                Some(ViewKey { room: room.room_id().to_string(), thread: None }),
+                PAGE_SIZE,
+                &mut ProjectionCache::default(),
+                &mut prepared,
+            )
+        };
+        let redacted = prepared.finish(draft, &mut cache);
+        assert!(redacted.messages[0].rich_body.is_none());
+        assert!(redacted.messages[0].edit_body.is_none());
+        assert!(weak.upgrade().is_none(), "redaction must retire all formatting-cache references");
+    }
+
+    #[test]
+    fn oversized_own_edit_sources_cannot_edit_a_controlled_formatted_placeholder() {
+        let settings = mock_settings();
+        let message = Message::from(serde_json::from_value::<crate::prelude::OriginalRoomMessageEvent>(serde_json::json!({"type":"m.room.message","event_id":"$large-rich","room_id":TEST_ROOM1_ID.as_str(),"sender":settings.user_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"x".repeat(super::super::formatted::MAX_INPUT+1),"format":"org.matrix.custom.html","formatted_body":"<b>formatted</b>"}})).unwrap());
+        let item = message_item(&message, &crate::base::RoomInfo::default(), &settings);
+        assert!(!item.can_edit);
+        assert!(item.edit_body.is_none());
+        let mut prepared = PreparedRich::default();
+        prepared.collect(0, &message, &crate::base::RoomInfo::default());
+        let projected = prepared.finish(
+            Snapshot { messages: vec![item], ..Default::default() },
+            &mut super::super::formatted::Cache::default(),
+        );
+        assert_eq!(projected.messages[0].body, super::super::rich_text::FORMATTED_FALLBACK);
+        assert!(projected.messages[0].rich_body.is_none());
     }
 }

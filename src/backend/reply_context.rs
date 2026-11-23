@@ -88,7 +88,7 @@ pub(super) fn capabilities(event: &MessageEvent) -> MessageCapabilities {
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     let text = text.trim();
     if text.len() <= EXCERPT_BYTES {
         return text.to_owned();
@@ -101,33 +101,18 @@ fn bounded(text: &str) -> String {
 }
 
 pub(super) fn inspection_body(event: &MessageEvent) -> Option<String> {
-    let msgtype = event.msgtype()?;
-    // Preserve the plain body for ordinary inspection; only conceal content whose
-    // metadata declares spoiler/unsupported formatting semantics.
-    let content = serde_json::to_value(msgtype).ok()?;
-    if content
-        .get("formatted_body")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|html| html.to_ascii_lowercase().contains("data-mx-spoiler"))
-    {
-        return Some("[Spoiler]".into());
+    let mut remaining = crate::backend::formatted::MAX_INPUT;
+    match crate::backend::formatted::source(event, &mut remaining)? {
+        crate::backend::formatted::Source::Rejected => {
+            Some(crate::backend::rich_text::FORMATTED_FALLBACK.into())
+        },
+        crate::backend::formatted::Source::Html { html, .. }
+            if html.to_ascii_lowercase().contains("data-mx-spoiler") =>
+        {
+            Some("[Spoiler]".into())
+        },
+        _ => None,
     }
-    let format = content.get("format");
-    let formatted = content.get("formatted_body");
-    if format.is_some() || formatted.is_some() {
-        // Custom msgtypes retain arbitrary JSON fields. Missing or wrongly typed
-        // rich metadata cannot establish that the plain fallback is safe to quote.
-        if !matches!(
-            (
-                format.and_then(serde_json::Value::as_str),
-                formatted.and_then(serde_json::Value::as_str)
-            ),
-            (Some("org.matrix.custom.html"), Some(_))
-        ) {
-            return Some("[Formatted message]".into());
-        }
-    }
-    None
 }
 
 fn safe_body(event: &MessageEvent) -> String {
@@ -228,6 +213,27 @@ pub(super) fn summary(message: &Message, info: Option<&RoomInfo>) -> ReplyContex
         availability,
         thread,
     }
+}
+
+/// Call only after releasing application-store ownership; DOM parsing is synchronous and owned.
+pub(super) fn formatted_summary(
+    mut context: ReplyContext,
+    source: Option<crate::backend::formatted::Source>,
+) -> ReplyContext {
+    if context.availability == ReplyAvailability::Ready &&
+        let Some(source) = source
+    {
+        context.body = bounded(&crate::backend::formatted::concealed(source));
+    }
+    context
+}
+
+pub(super) fn owned_summary(message: &Message, info: &RoomInfo) -> ReplyContext {
+    let mut remaining = crate::backend::formatted::MAX_INPUT;
+    formatted_summary(
+        summary(message, Some(info)),
+        crate::backend::formatted::source(&message.event, &mut remaining),
+    )
 }
 
 pub(super) fn projection(message: &Message, info: &RoomInfo) -> Option<ReplyContext> {
