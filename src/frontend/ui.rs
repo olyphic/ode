@@ -2165,7 +2165,9 @@ impl ClientUi {
     }
 
     fn render_timeline(&self, app: &App) {
-        let history_anchor = if self.model.borrow().snapshot.history_is_historical {
+        let history_anchor = if self.model.borrow().snapshot.history_is_historical &&
+            !self.rich_messages.borrow().restoring
+        {
             let viewport = self.timeline.rect();
             self.message_cards
                 .borrow()

@@ -7,6 +7,8 @@ pub(super) struct State {
     pub(super) grants: HashMap<message_interaction::Target, [u8; 32]>,
     pub(super) menu_revision: Option<[u8; 32]>,
     pub(super) palette_revision: Option<[u8; 32]>,
+    pub(super) restoring: bool,
+    navigation_epoch: u64,
 }
 
 pub(super) fn spans(body: VisibleBody, theme: Theme) -> Vec<Span<'static>> {
@@ -106,12 +108,36 @@ impl ClientUi {
             return;
         };
         let focus = self.invoking_message_target(app);
-        let offset = focus
+        let viewport = self.timeline.rect();
+        let anchor = focus
             .as_ref()
             .and_then(|target| {
-                self.message_cards.borrow().get(target).and_then(WeakWidget::upgrade)
+                self.message_cards
+                    .borrow()
+                    .get(target)
+                    .and_then(WeakWidget::upgrade)
+                    .map(|card| (target.clone(), card.rect().screen_y))
             })
-            .map(|card| card.rect().screen_y);
+            .or_else(|| {
+                // Inspector and palette actions can change a message above the viewport.
+                // Anchor what the reader is actually viewing, without jumping to that source.
+                self.message_cards
+                    .borrow()
+                    .iter()
+                    .filter_map(|(target, weak)| {
+                        let rect = weak.upgrade()?.rect();
+                        (rect.screen_y < viewport.screen_y + f64::from(viewport.height) &&
+                            rect.screen_y + f64::from(rect.height) > viewport.screen_y)
+                            .then_some((target.clone(), rect.screen_y))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            });
+        let generation = {
+            let mut state = self.rich_messages.borrow_mut();
+            state.navigation_epoch = state.navigation_epoch.wrapping_add(1);
+            state.restoring = true;
+            state.navigation_epoch
+        };
         let revealed = self.spoilers_revealed(&message);
         if revealed {
             app.clear_selection();
@@ -125,30 +151,35 @@ impl ClientUi {
                 .insert(target.clone(), rich.revision);
         }
         self.render_timeline(app);
+        self.rich_messages.borrow_mut().restoring = false;
         self.refresh_message_details(app);
         if self.model.borrow().read_by_target.is_some() {
             self.render_read_by(app);
         }
         self.render_message_find(app);
         self.clear_hidden_message_surfaces();
-        if let Some(focus) = focus {
-            self.focus_message_target(app, &focus);
-            if let (Some(offset), Some(card)) =
-                (offset, self.message_cards.borrow().get(&focus).and_then(WeakWidget::upgrade))
-            {
-                let ui = self.clone();
-                let once = Cell::new(true);
-                let card_ref = card.downgrade();
-                card.on_resize(move |cx, _| {
-                    if once.replace(false) &&
-                        ui.focused_message_target(cx).as_ref() == Some(&focus) &&
-                        let Some(card) = card_ref.upgrade()
-                    {
-                        let delta = card.rect().screen_y - offset;
-                        ui.timeline.scroll_by(0.0, delta);
-                    }
-                });
-            }
+        if let Some(focus) = &focus {
+            self.focus_message_target(app, focus);
+        }
+        if let Some((anchor, old_y)) = anchor &&
+            let Some(card) =
+                self.message_cards.borrow().get(&anchor).and_then(WeakWidget::upgrade)
+        {
+            let ui = self.clone();
+            let once = Cell::new(true);
+            let card_ref = card.downgrade();
+            card.on_resize(move |cx, _| {
+                if once.replace(false) &&
+                    ui.rich_messages.borrow().navigation_epoch == generation &&
+                    ui.model.borrow().view.as_ref() == Some(&anchor.view) &&
+                    focus.as_ref().is_none_or(|focus| {
+                        ui.focused_message_target(cx).as_ref() == Some(focus)
+                    }) &&
+                    let Some(card) = card_ref.upgrade()
+                {
+                    ui.timeline.scroll_by(0.0, card.rect().screen_y - old_y);
+                }
+            });
         }
     }
 
