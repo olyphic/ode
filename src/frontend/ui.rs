@@ -264,7 +264,7 @@ pub(super) struct ClientUi {
     room_picker: Rc<RefCell<room_picker_ui::State>>,
     space_navigation: Rc<RefCell<space_navigation_ui::State>>,
     space_rail: ScrollBox,
-    scope_selector: Text,
+    scope_heading: Text,
     scope_empty: Text,
     finder: Rc<RefCell<message_find_ui::State>>,
     finder_results: Select,
@@ -574,7 +574,10 @@ impl ClientUi {
                 .wrap(WrapMode::Word)
                 .shrink(0.0)
                 .visible(false),
-            scope_selector: components::compact_action_label(app, "Home")
+            scope_heading: Text::new(app, "Home")
+                .fg(theme.foreground)
+                .bold()
+                .selectable(false)
                 .height(1)
                 .shrink(0.0)
                 .min_width(0),
@@ -678,7 +681,7 @@ impl ClientUi {
         ui.sidebar
             .clear()
             .add(&account)
-            .add(&ui.scope_selector)
+            .add(&ui.scope_heading)
             .add(&ui.room_filter)
             .add(&ui.scope_empty)
             .add(&ui.rooms);

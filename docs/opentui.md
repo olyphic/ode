@@ -128,9 +128,10 @@ The sidebar has a navigation scope. **Home** shows favorites, unread rooms,
 recent conversations and invitations; **Direct messages** shows your DMs. A
 selected **Space** shows only its explicitly linked rooms and nested Spaces.
 Nested headings retain their expand/collapse controls. On wide terminals a
-five-column rail contains Home, DMs, pinned Spaces and **…**. At narrow widths,
-use the scope-name selector above the room list instead. Both open the compact
-**Switch space…** picker, also available in Commands.
+six-column rail contains Home, DMs, pinned Spaces and a Lucide overflow icon.
+The sidebar scope name is a plain heading, without a duplicate selector. At
+narrow widths the rail disappears; use **Ctrl+P → Switch space…**. **Ctrl+R**
+continues to open the scope-aware room picker.
 
 Space rail images load from the authenticated avatar cache on Kitty-capable
 terminals. Loading, missing or failed images use initials; text-only terminals

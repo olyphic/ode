@@ -32,3 +32,7 @@ with Fill. This avoids native Contain rounding fractional image heights to whole
 terminal rows (which can turn small circles into ovals). The canvas uses the host's
 latest pixel/cell resolution and is refreshed after resolution changes. Until a
 terminal supplies dimensions, the fallback cell aspect is 2:1.
+
+The sidebar shows the selected scope as a plain heading, with no duplicate
+switcher. When the rail is hidden in narrow layouts, use Ctrl+P → Switch space.
+Ctrl+R continues to open the room picker with the current scope first.

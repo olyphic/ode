@@ -215,9 +215,10 @@ the output-layer gap missed by the initial widget capture regression.
 The sidebar now separates navigation scope from room destinations. Home presents
 Favorites, Unread, Recent and Invitations; Direct messages stays globally
 accessible; a Space contains its explicitly linked joined rooms and nested
-Spaces. A five-column rail at wide widths offers Home, DMs, up to five pinned
-Spaces and overflow. The active unpinned Space remains reachable. Narrow windows
-use the scope selector above the list. Switch space… is a shared command and
+Spaces. A six-column rail at wide widths offers Home, DMs, up to five pinned
+Spaces and overflow. The active unpinned Space remains reachable. The sidebar
+shows a plain scope heading. Narrow windows rely on Ctrl+P → Switch space…;
+there is no persistent dropdown. Switch space… is a shared command and
 picker, with clickable star / Ctrl+Enter pinning. No Space-member DM inference
 or additional network enumeration was added.
 

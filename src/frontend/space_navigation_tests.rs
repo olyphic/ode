@@ -81,13 +81,13 @@ fn rail_pointer_and_scope_switching_restore_independent_drafts_and_shared_rooms(
 }
 
 #[test]
-fn scope_selector_and_rail_visibility_keep_unpinned_spaces_reachable_and_handle_removal() {
+fn scope_heading_and_keyboard_picker_keep_spaces_reachable_when_the_rail_is_hidden() {
     let (app, ui) = setup(120);
     let pins = ui.pinned_space_ids();
     assert_eq!(pins.len(), 3);
     ui.choose_navigation_scope(&app, scope("!zeta"));
     app.render();
-    assert!(ui.scope_selector.text().contains("Zeta"));
+    assert!(ui.scope_heading.text().contains("Zeta"));
     assert!(ui.scope_empty.is_shown());
     assert_eq!(ui.scope_empty.text(), "No rooms in this Space.");
     assert_eq!(
@@ -102,10 +102,17 @@ fn scope_selector_and_rail_visibility_keep_unpinned_spaces_reachable_and_handle_
     app.resize(80, 30);
     app.render();
     assert!(!ui.space_rail.is_shown());
-    assert!(ui.scope_selector.is_shown());
-    let rect = ui.scope_selector.rect();
+    assert!(ui.scope_heading.is_shown());
+    assert_eq!(ui.scope_heading.text(), "Zeta Space");
+    assert!(!ui.scope_heading.is_focusable());
+    let rect = ui.scope_heading.rect();
     app.click(rect.screen_x as u16, rect.screen_y as u16);
+    assert_eq!(ui.model.borrow().dialog, None, "scope heading is informational");
+    app.press("ctrl+p");
+    app.type_text("Switch space");
+    app.press("enter");
     assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+    assert!(ui.space_picker_is_open());
     app.press("escape");
     ui.toggle_sidebar(&app);
     assert!(!ui.space_rail.is_shown());
@@ -117,7 +124,7 @@ fn scope_selector_and_rail_visibility_keep_unpinned_spaces_reachable_and_handle_
     snapshot.rooms.retain(|room| room.id != "!zeta");
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Home);
-    assert!(!ui.scope_selector.text().contains("Zeta"));
+    assert!(!ui.scope_heading.text().contains("Zeta"));
 }
 
 #[test]

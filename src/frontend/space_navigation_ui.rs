@@ -74,8 +74,6 @@ impl ClientUi {
     }
     pub(super) fn bind_space_navigation(&self) {
         let ui = self.clone();
-        components::activate(&self.scope_selector, move |cx| ui.open_space_picker(cx));
-        let ui = self.clone();
         self.space_rail.on_scroll(move |cx, _| ui.sync_sidebar_avatars(cx));
         let ui = self.clone();
         self.space_rail.on_resize(move |cx, _| ui.sync_sidebar_avatars(cx));
@@ -345,8 +343,7 @@ impl ClientUi {
                     .unwrap_or_else(|| "Home".into())
             },
         };
-        self.scope_selector.set_text(format!("{label} ▾"));
-        components::restyle_compact_action(app, &self.scope_selector);
+        self.scope_heading.set_text(label).fg(app.theme().foreground);
         if state.rendered == choices &&
             state.rendered_scope.as_ref() == Some(&scope) &&
             state.theme == Some(app.theme()) &&
