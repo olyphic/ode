@@ -351,9 +351,9 @@ pub(super) fn scope_contains(rooms: &[RoomItem], scope: &Scope, room: &str) -> b
         Scope::Home => room.kind != RoomKind::Space,
         Scope::Direct => room.kind == RoomKind::Direct,
         Scope::Space(root) => {
-            joined(room)
-                && index.get(root.as_str()).is_some_and(|root| root.kind == RoomKind::Space)
-                && descendants(&index, root).contains(&room.id)
+            joined(room) &&
+                index.get(root.as_str()).is_some_and(|root| root.kind == RoomKind::Space) &&
+                descendants(&index, root).contains(&room.id)
         },
     }
 }
@@ -480,9 +480,9 @@ pub(super) fn scoped_rows(
                 // Matching a nested Space reveals its descendants; matching a room reveals
                 // just that room's in-scope ancestry. No outside parent links are imported.
                 for space in all.iter().filter(|space| {
-                    space.kind == RoomKind::Space
-                        && included.contains(&space.id)
-                        && matches(space, &query)
+                    space.kind == RoomKind::Space &&
+                        included.contains(&space.id) &&
+                        matches(space, &query)
                 }) {
                     // A back edge to the selected Space must not make a matching
                     // nested Space reveal unrelated siblings of that nested branch.
@@ -493,10 +493,10 @@ pub(super) fn scoped_rows(
                     let parents = all
                         .iter()
                         .filter(|space| {
-                            space.kind == RoomKind::Space
-                                && included.contains(&space.id)
-                                && !visible.contains(&space.id)
-                                && space.space_children.iter().any(|child| visible.contains(child))
+                            space.kind == RoomKind::Space &&
+                                included.contains(&space.id) &&
+                                !visible.contains(&space.id) &&
+                                space.space_children.iter().any(|child| visible.contains(child))
                         })
                         .map(|space| space.id.clone())
                         .collect::<Vec<_>>();
@@ -510,10 +510,10 @@ pub(super) fn scoped_rows(
                 .iter()
                 .copied()
                 .filter(|room| {
-                    joined(room)
-                        && room.favorite
-                        && included.contains(&room.id)
-                        && (!searching || visible.contains(&room.id))
+                    joined(room) &&
+                        room.favorite &&
+                        included.contains(&room.id) &&
+                        (!searching || visible.contains(&room.id))
                 })
                 .collect();
             flat_group(&mut result, favorites, collapsed, searching, "favorites", "Favorites");
@@ -939,12 +939,13 @@ mod scope_tests {
     }
     fn graph() -> Vec<RoomItem> {
         vec![
-            room(
-                "root",
-                "Work",
-                RoomKind::Space,
-                &["direct", "nested", "invite", "outside-missing", "favorite"],
-            ),
+            room("root", "Work", RoomKind::Space, &[
+                "direct",
+                "nested",
+                "invite",
+                "outside-missing",
+                "favorite",
+            ]),
             room("nested", "Engineering", RoomKind::Space, &["root", "deep", "direct"]),
             room("direct", "Team", RoomKind::Room, &[]),
             room("deep", "Rust help", RoomKind::Room, &[]),
@@ -997,13 +998,10 @@ mod scope_tests {
         .map(str::to_owned);
         let result = scoped_rows(&rooms, &HashSet::new(), "", &Scope::Home, &recent);
         assert_eq!(groups(&result), ["favorites", "unread", "recent", "invites"]);
-        assert_eq!(
-            ids(&result),
-            [
-                "favorite", "unread", "r9", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
-                "r10", "invite"
-            ]
-        );
+        assert_eq!(ids(&result), [
+            "favorite", "unread", "r9", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r10",
+            "invite"
+        ]);
         let collapsed =
             scoped_rows(&rooms, &HashSet::from(["recent".into()]), "", &Scope::Home, &recent);
         assert_eq!(ids(&collapsed), ["favorite", "unread", "invite"]);
@@ -1056,13 +1054,9 @@ mod scope_tests {
         let mut rooms = graph();
         rooms.iter_mut().find(|room| room.id == "favorite").unwrap().favorite = true;
         rooms.iter_mut().find(|room| room.id == "outside").unwrap().favorite = true;
-        let result = scoped_rows(
-            &rooms,
-            &HashSet::new(),
-            "",
-            &Scope::Space("root".into()),
-            &["outside".into()],
-        );
+        let result = scoped_rows(&rooms, &HashSet::new(), "", &Scope::Space("root".into()), &[
+            "outside".into(),
+        ]);
         assert_eq!(groups(&result), ["favorites", "rooms"]);
         assert_eq!(ids(&result), ["favorite", "direct", "deep", "direct"]);
         assert!(!result.iter().any(|row| row.target == SidebarTarget::Space("root".into())));
@@ -1073,8 +1067,10 @@ mod scope_tests {
                 .count(),
             1
         );
-        assert!(scoped_rows(&rooms, &HashSet::new(), "", &Scope::Space("missing".into()), &[])
-            .is_empty());
+        assert!(
+            scoped_rows(&rooms, &HashSet::new(), "", &Scope::Space("missing".into()), &[])
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1091,10 +1087,9 @@ mod scope_tests {
                 .count(),
             1
         );
-        assert_eq!(
-            ids(&scoped_rows(&rooms, &collapsed, "Engineering", &scope, &[])),
-            ["direct", "deep", "direct"]
-        );
+        assert_eq!(ids(&scoped_rows(&rooms, &collapsed, "Engineering", &scope, &[])), [
+            "direct", "deep", "direct"
+        ]);
         assert!(scoped_rows(&rooms, &collapsed, "Outside", &scope, &[]).is_empty());
         assert_eq!(collapsed.len(), 2);
     }
@@ -1131,8 +1126,8 @@ mod scope_tests {
         ];
         assert_eq!(containing_space(&roots, "chat").as_deref(), Some("a"));
         assert!(
-            scope_contains(&roots, &Scope::Space("a".into()), "chat")
-                && scope_contains(&roots, &Scope::Space("b".into()), "chat")
+            scope_contains(&roots, &Scope::Space("a".into()), "chat") &&
+                scope_contains(&roots, &Scope::Space("b".into()), "chat")
         );
     }
 

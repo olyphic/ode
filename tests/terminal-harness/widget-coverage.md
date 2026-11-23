@@ -7,21 +7,19 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test -p ode-terminal-harness --locked --test widget_client -- --ignored --test-threads=1
 ```
 
-The target has six cases. All use temporary HOME/XDG/config paths. The five demo
+The target has seven cases. All use temporary HOME/XDG/config paths. The six demo
 cases never authenticate or contact a homeserver; the form case enters only a
 synthetic registered password and never submits authentication. Mouse operations
 use actual SGR press/release bytes, including the Continue button's blank upper
 padding. Clipboard checks inspect emitted OSC52 while the shared fixture forces
 the synthetic remote-session transport, keeping the host clipboard untouched.
 
-This maps all 22 PASS checkpoints in the retired `scripts/smoke-opentui.py`:
+The following records current native coverage, including the replacement Space-scope navigation flow. Nested folder disclosure and precise cursor restoration are also covered by frontend widget tests:
 
 | Python checkpoint | Rust case and retained proof |
 | --- | --- |
-| Alt+Shift+Up/Down switches unread rooms | `demo_unread_rooms_and_space_disclosure_preserve_conversation_and_drafts`: direct-message body, Design body, then previous direct-message body all appear in the conversation. |
-| Repeated Space disclosure preserves chat/draft without a triangle | Same case: four pointer toggles, actual+/− row state and child visibility, current body and composer-scoped draft, no▶. |
-| Ctrl+Space,h/l,slash,j,Enter,Escape navigation | Same case: focused folder collapse/expand, actual filtered sidebar, keyboard room activation, cleared filter and composer draft. |
-| Room clicks switch conversations | Same case: click Maya then Design; correct bodies and room-specific draft restored without leaking to Maya. |
+| Unread navigation crosses scopes | `demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts`: DM body, Design body, and previous DM body appear, with no Space rooms leaked into the DM list. |
+| Space switcher, scoped room list, global picker and per-room drafts | Same case: Commands opens Workspace, its two rooms appear without the DM; Ctrl+R finds the outside DM and switches scope; returning to Workspace restores its room/draft across narrow/wide resize. |
 | Typing shortcode+Tab/Enter inserts without send | `demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts`: painted popup and expected emoji remain inside the composer. |
 | Arrows choose nonfirst emoji and click chooses painted row | Same case: parse2–6 actual visible choices by native cell coordinates, select a distinct nonfirst value and pointer-activate tada. |
 | Escape keeps literal draft; typed exact closing colon converts | Same case: popup closes with literal intact; typed thumbsup becomes👍 and leaves no shortcode. |
@@ -36,7 +34,7 @@ This maps all 22 PASS checkpoints in the retired `scripts/smoke-opentui.py`:
 | Who reacted pairs display name and Matrix ID | Same case: includes-you label, Matrix ID directly below You, Escape removes participant list and preserves draft. |
 | Existing reaction chip toggles off only my reaction | Same case: removal notice, chip absent, original message present, composer draft unchanged. |
 | Keyboard palette changes appearance | Existing `demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft`: actual palette query/activation, appearance status and closed palette, original draft retained. |
-| Conversation search filters and Escape restores | Message-actions case: no-match state then restored actual message and composer draft. |
+| Find previews and explicit jumps preserve the conversation | Message-actions case keeps the actual message visible during a no-match search. `demo_message_search_finds_without_filtering_jumps_and_restores_context` verifies loaded scope, actual target and neighbor in the main timeline, source return, narrow finder and draft retention. |
 | Resize preserves conversation | Message-actions and existing shortcuts cases: narrow/wide layouts keep message/draft; wide composer must actually repaint past the former82-column edge. |
 | Ctrl+D/Ctrl+U half-page inside selected tall message | Message-actions case:160-line message genuinely submitted and removed from composer, select its start, require first visible line advance by≥5 on Ctrl+D, restore line000 with Ctrl+U. |
 | Ctrl+Q restores terminal | Every case uses shared `quit_cleanly` for successful exit, alternate-screen ordering, registered-secret masking and Unix termios. `terminal_state::independent_stdio_flags_and_termios_are_restored_after_demo_and_signin` also retains independent stdin/stdout handles and checks their `O_NONBLOCK` flags after both demo and sign-in exit. |

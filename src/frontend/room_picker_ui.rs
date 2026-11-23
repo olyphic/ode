@@ -25,6 +25,15 @@ fn group(id: &str) -> bool {
     id.starts_with("group:")
 }
 
+fn destination_label(rooms: &[RoomItem], room: &RoomItem) -> String {
+    if room.kind == RoomKind::Direct {
+        return "Direct messages".into();
+    }
+    sidebar::containing_space(rooms, &room.id)
+        .and_then(|id| rooms.iter().find(|candidate| candidate.id == id))
+        .map_or_else(|| "Home".into(), |space| space.name.clone())
+}
+
 impl ClientUi {
     pub(super) fn bind_room_picker(&self) {
         let ui = self.clone();
@@ -168,8 +177,10 @@ impl ClientUi {
                         .collect()
                 },
             };
+            let mut seen = HashSet::new();
             let mut candidates: Vec<_> = rooms
                 .iter()
+                .filter(|room| seen.insert(room.id.as_str()))
                 .filter(|room| !matches!(room.kind, RoomKind::Space | RoomKind::Invite))
                 .filter(|room| {
                     room.name.to_lowercase().contains(&needle) ||
@@ -204,38 +215,28 @@ impl ClientUi {
                 .copied()
                 .filter(|room| !in_scope.contains(&room.id))
                 .collect();
-            let parent_labels: HashMap<_, _> = rooms
-                .iter()
-                .filter(|r| r.kind == RoomKind::Space)
-                .flat_map(|space| {
-                    space
-                        .space_children
-                        .iter()
-                        .map(move |id| (id.as_str(), space.name.as_str()))
-                })
-                .collect();
             if !primary.is_empty() && (!secondary.is_empty() && (!needle.is_empty() || all_rooms)) {
                 push("group:current".into(), format!("── {name} ──"));
             }
             for room in primary {
                 push(
                     room.id.clone(),
-                    quick_picker_ui::option_label(&room.name, None, app.size().0),
+                    quick_picker_ui::option_label(
+                        &room.name,
+                        (scope == sidebar::Scope::Home)
+                            .then(|| destination_label(rooms, room))
+                            .as_deref(),
+                        app.size().0,
+                    ),
                 );
             }
             if (!needle.is_empty() || all_rooms) && !secondary.is_empty() {
                 push("group:other".into(), "── Other Spaces ──".into());
                 for room in secondary {
-                    let parent = parent_labels.get(room.id.as_str()).copied().unwrap_or(
-                        if room.kind == RoomKind::Direct {
-                            "Direct messages"
-                        } else {
-                            "Home"
-                        },
-                    );
+                    let parent = destination_label(rooms, room);
                     push(
                         room.id.clone(),
-                        quick_picker_ui::option_label(&room.name, Some(parent), app.size().0),
+                        quick_picker_ui::option_label(&room.name, Some(&parent), app.size().0),
                     );
                 }
             }
@@ -362,6 +363,7 @@ impl ClientUi {
             self.close_dialog(app);
             self.prepare_scope_for_room(app, &id);
             self.execute_action(app, Action::Room(id));
+            self.composer.focus();
         } else {
             self.render_room_picker(app);
         }

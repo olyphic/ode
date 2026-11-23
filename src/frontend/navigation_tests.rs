@@ -49,7 +49,10 @@ fn nested_workspace(app: &TestApp, ui: &ClientUi) {
             id: "!navigation-root".into(),
             name: "Navigation root".into(),
             kind: RoomKind::Space,
-            space_children: vec!["!workspace:example.org".into(), "!navigation-sibling".into()],
+            space_children: vec![
+                "!workspace:example.org".into(),
+                "!navigation-sibling".into(),
+            ],
             ..Default::default()
         },
         RoomItem {
@@ -202,9 +205,11 @@ fn unread_jump_selects_the_containing_space_and_keeps_the_room_visible_after_syn
         assert_eq!(ui.model.borrow().sidebar_rows[ui.rooms.selected()].target, expected);
         assert!(ui.model.borrow().collapsed.contains("!spacer-0:example.org"));
         assert!(
-            !ui.model.borrow().sidebar_rows.iter().any(|row| {
-                row.target == SidebarTarget::Space("!spacer-0:example.org".into())
-            }),
+            !ui.model
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .any(|row| { row.target == SidebarTarget::Space("!spacer-0:example.org".into()) }),
             "unread navigation enters the containing Space rather than the global tree"
         );
         let rect = ui.rooms.rect();

@@ -327,10 +327,11 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
     wait_conversation(&mut terminal, "Welcome in.")?;
     terminal.send(b"\x1b[1;4A")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
-    terminal.require(
-        !sidebar_text(terminal.screen()).contains("Engineering"),
-        "DM scope leaked a Space room",
-    )?;
+    terminal.wait("unread jump scopes the room list to direct messages", |screen| {
+        let sidebar = sidebar_text(screen);
+        sidebar.contains("Maya Chen") && !sidebar.contains("Engineering") &&
+            !sidebar.contains("Design & ideas")
+    })?;
     terminal.send(b"\x10")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Switch space")?;

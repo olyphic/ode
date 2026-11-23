@@ -234,9 +234,9 @@ fn rail_hover_explains_initials_and_restores_meaningful_status_after_pointer_lea
     ui.set_status("Saved draft status");
     let alpha = ui.pinned_space_ids().iter().position(|id| id == "!alpha").unwrap();
     let rect = ui.space_rail.children()[alpha + 2].rect();
-    app.mouse(MouseEventKind::Move, rect.screen_x as u16, rect.screen_y as u16);
+    app.mouse(MouseEventKind::Moved, rect.screen_x as u16, rect.screen_y as u16);
     assert!(ui.status.text().contains("Alpha Space"));
-    app.mouse(MouseEventKind::Move, 70, 0);
+    app.mouse(MouseEventKind::Moved, 70, 0);
     assert_eq!(ui.status.text(), "Saved draft status");
     assert!(app.render().text().contains("•AL"));
 }
