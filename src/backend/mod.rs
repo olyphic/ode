@@ -5,6 +5,7 @@
 pub(crate) mod command_queue;
 mod context;
 pub(crate) mod event_policy;
+pub(crate) mod formatted;
 mod image_cache;
 pub(crate) mod logout_backend;
 pub(crate) mod media;
