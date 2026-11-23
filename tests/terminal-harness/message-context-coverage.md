@@ -45,3 +45,20 @@ and capability correctness also require the production model/widget/protocol
 regressions specified in the implementation plan. The fetched case specifically
 requires both an exact-event preview request and a subsequent context focus;
 showing historical text from a cache alone is not sufficient proof of that path.
+
+
+## Initial runtime result and fixture correction
+
+The first integrated run used application SHA-256
+`7b91474001434a312203ba12e95f48e7a434554a3a885b40bc4debd875bafdd4`
+(production `4f74fe6`, fixture source `d1c0aaa`). The received-loaded and unavailable
+original scenarios passed. The fetched-original scenario failed in fixture setup
+before launching ode: it supplied 1,025 history events to an existing 512-event
+fixture bound. This was not an observed application failure.
+
+The fixture correction uses 511 filler events plus the original (512 total),
+within that existing bound. An isolated `window_events = 256` configuration keeps
+the original outside the source-focused corridor after Back, preserving the
+intended explicit-fetch and off-window-redaction assertions. The initial failed
+record remains separate from subsequent retries; a corrected fixture is not
+retroactive evidence that the first run passed.

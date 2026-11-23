@@ -3,6 +3,8 @@
 //! These are synthetic Matrix messages, not a user's profile or homeserver. Sending a reply
 //! is deliberately not the proof: a received relation must expose the actual target content.
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -163,11 +165,15 @@ fn received_reply_inspection_follow_back_and_resize_preserve_current_draft() -> 
 #[ignore = "prebuilt ode; explicit fetched original preview, context jump and return through real SDK endpoints"]
 fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed() -> Result<()> {
     let fixture = Fixture::new()?;
+    writeln!(
+        OpenOptions::new().append(true).open(fixture.config())?,
+        "\n[settings.history]\nwindow_events = 256\ncached_rooms = 2"
+    )?;
     let fetched = "Original fetched CHARLIE";
     let server = server(vec![reply("$message-reply", "$message-fetched", 2000, REPLY)])?;
     // Keep the target beyond startup's ordinary backward page. It remains available to the
     // exact-event/context endpoints, but was never supplied in the initial sync response.
-    let mut history: Vec<_> = (1..=1024)
+    let mut history: Vec<_> = (1..=511)
         .rev()
         .map(|index| {
             event(
@@ -241,7 +247,7 @@ fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed(
     wait_without(&mut terminal, BACK, "Back returns from fetched context to the source reply")?;
     terminal.wait_text_for(WAIT, REPLY)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
-    // The source-focused corridor is over a thousand events away from the original. Reopen
+    // The source-focused corridor is over five hundred events away from the original. Reopen
     // inspection while that original is off-window, then redact its cached SDK event.
     terminal.click(REPLY)?;
     terminal.send(b"i")?;
