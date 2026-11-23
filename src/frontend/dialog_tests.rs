@@ -233,3 +233,60 @@ fn terminal_palette_replies_refresh_focused_primary_contrast_without_rebuilding_
     assert_eq!(ids, after);
     assert!(ui.model.borrow().dialog == Some(Dialog::Join));
 }
+
+#[test]
+fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts() {
+    use opentui::input::{Event, OscColor};
+    let (app, ui) = setup(120, 36);
+    app.type_text("Retain my modal draft");
+    for background in [Color::rgb(249, 247, 243), Color::rgb(24, 26, 30)] {
+        ui.open_dialog(&app, Dialog::Help);
+        app.refresh_palette();
+        for index in 0..16 {
+            app.event(Event::Color(OscColor::Palette(index, Color::indexed(index))));
+        }
+        app.event(Event::Color(OscColor::Foreground(if background.r > 128 {
+            Color::rgb(20, 20, 20)
+        } else {
+            Color::rgb(235, 235, 235)
+        })));
+        app.event(Event::Color(OscColor::Background(background)));
+        app.event(Event::Color(OscColor::Cursor(Color::rgb(100, 100, 100))));
+        let frame = app.render();
+        let rect = ui.modal.rect();
+        let cell = frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32 + 1).unwrap();
+        assert_eq!(
+            (cell.bg.r, cell.bg.g, cell.bg.b),
+            (background.r, background.g, background.b),
+            "a late terminal palette reply updates the already-open modal"
+        );
+        ui.close_dialog(&app);
+        for kind in [
+            Dialog::Help,
+            Dialog::MessageActions,
+            Dialog::Upload,
+            Dialog::Verification,
+            Dialog::Join,
+        ] {
+            ui.open_dialog(&app, Dialog::Palette);
+            ui.open_dialog(&app, kind);
+            let frame = app.render();
+            let rect = ui.modal.rect();
+            let cell = frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32 + 1).unwrap();
+            assert_eq!(
+                (cell.bg.r, cell.bg.g, cell.bg.b),
+                (background.r, background.g, background.b),
+                "{kind:?} must use the terminal background snapshot even after quick picker remount"
+            );
+            assert_eq!(cell.bg.a, 255, "modal must cover the darkened backdrop");
+            ui.close_dialog(&app);
+        }
+        assert_eq!(ui.composer.text(), "Retain my modal draft");
+    }
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        ui.execute_action(&app, Action::Appearance(appearance));
+        ui.open_dialog(&app, Dialog::Help);
+        assert_eq!(overlay_color(&app), app.theme().surface);
+        ui.close_dialog(&app);
+    }
+}

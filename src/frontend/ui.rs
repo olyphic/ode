@@ -617,10 +617,6 @@ impl ClientUi {
             let ui = ui.clone();
             move |cx| ui.execute_action(cx, Action::Search)
         }));
-        header.add(&ui.chrome_button(app, "Members", {
-            let ui = ui.clone();
-            move |cx| ui.execute_action(cx, Action::Members)
-        }));
         header.add(&ui.chrome_button(app, "Commands", {
             let ui = ui.clone();
             move |cx| ui.execute_action(cx, Action::Palette)
@@ -1115,7 +1111,10 @@ impl ClientUi {
             ui.retheme(cx);
         });
         let ui = self.clone();
-        app.on_palette(move |cx, _| ui.restyle_actions(cx));
+        app.on_palette(move |cx, _| {
+            ui.modal.bg(overlay_color(cx));
+            ui.restyle_actions(cx);
+        });
     }
 
     pub(super) fn save_drafts(&self) -> SavedDrafts {
@@ -3915,9 +3914,6 @@ impl ClientUi {
         if let Some(button) = buttons.get(1) {
             button.visible(header_width >= 76);
         }
-        if let Some(button) = buttons.get(2) {
-            button.visible(header_width >= 60);
-        }
         if let Some(problem) = self.compose_problem() {
             self.compose_hint.set_text(problem);
         } else {
@@ -4190,7 +4186,7 @@ impl ClientUi {
             }
             return;
         }
-        self.modal.visible(true).bg(overlay_color(app.theme()));
+        self.modal.visible(true).bg(overlay_color(app));
         self.mount_quick_picker(app, matches!(dialog, Dialog::Palette | Dialog::RoomPicker));
         self.dialog_controls.borrow_mut().clear();
         self.modal_input.set_value("").visible(matches!(
@@ -5115,7 +5111,7 @@ impl ClientUi {
         }
         self.sidebar.border_color(theme.border).bg(theme.background);
         self.details.border_color(theme.border).bg(theme.background);
-        self.modal.bg(overlay_color(theme)).border_color(theme.border);
+        self.modal.bg(overlay_color(app)).border_color(theme.border);
         self.composer_frame
             .border_color(theme.border)
             .focus_border_color(theme.accent);
@@ -5172,8 +5168,21 @@ impl ClientUi {
     }
 }
 
-fn overlay_color(theme: Theme) -> Color {
-    components::surface(&theme)
+fn overlay_color(app: &App) -> Color {
+    let theme = app.theme();
+    if theme.surface.a != 0 {
+        return theme.surface;
+    }
+    // Default intent still follows the terminal, but compositing also needs its
+    // actual RGB snapshot rather than Color::DEFAULT_BACKGROUND's black fallback.
+    let background = app.palette().and_then(|palette| palette.background).unwrap_or_else(|| {
+        if app.theme_mode() == Some(opentui::prelude::ThemeMode::Light) {
+            Theme::light().background
+        } else {
+            Color::DEFAULT_BACKGROUND
+        }
+    });
+    Color::default_with(background.r, background.g, background.b)
 }
 
 fn reaction_items(message: &MessageItem) -> Vec<ReactionItem> {

@@ -58,7 +58,14 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
         !ui.chrome_buttons.borrow().first().unwrap().is_shown(),
         "the redundant Rooms toggle stays hidden while the sidebar is visible"
     );
-    for label in ["Find", "Members", "Commands"] {
+    assert!(
+        !ui.chrome_buttons
+            .borrow()
+            .iter()
+            .any(|action| action.text().contains("Members"))
+    );
+    assert!(ui.favorite_button.is_shown(), "favorite remains a room header control");
+    for label in ["Find", "Commands"] {
         let action = ui
             .chrome_buttons
             .borrow()
