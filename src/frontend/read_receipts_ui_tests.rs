@@ -937,7 +937,10 @@ fn a_timeline_refresh_cannot_consume_late_sidebar_graphics_detection() {
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.render();
     assert_eq!(avatar_requests(&mut rx), [uri]);
-    assert!(ui.avatars.borrow().sidebar_slots.is_empty());
+    assert!(
+        !ui.avatars.borrow().sidebar_slots.is_empty(),
+        "rebuilding rail icons after graphics detection also mounts visible sidebar avatars"
+    );
     ui.receive(&app, BackendEvent::AvatarLoaded { uri: uri.into(), result: Ok(avatar_png()) });
     assert!(ui.avatars.borrow().slots[0].picture.is_some());
     app.advance(std::time::Duration::from_millis(500));
@@ -1016,7 +1019,10 @@ fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opac
     ui.close_dialog(&app);
     assert!(painted(&app.render()) > 0);
     let rect = slot.rect();
+    assert_eq!((rect.width, rect.height), (5.0, 3.0));
+    assert_eq!((picture.rect().width, picture.rect().height), (5.0, 3.0));
     let control = slot.parent().unwrap();
+    assert_eq!(rect.screen_x, control.rect().screen_x, "marker must not offset the image");
     control.focus();
     let frame = app.render();
     let bounds = control.rect();

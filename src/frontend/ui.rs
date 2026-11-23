@@ -564,7 +564,7 @@ impl ClientUi {
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
-            space_rail: ScrollBox::new(app).width(5).shrink(0.0).min_height(0).content_gap(1),
+            space_rail: ScrollBox::new(app).width(5).shrink(0.0).min_height(0).content_gap(0),
             scope_empty: Text::new(app, "No rooms in this scope.")
                 .fg(theme.muted)
                 .wrap(WrapMode::Word)

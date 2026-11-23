@@ -281,8 +281,8 @@ fn rail_placements(terminal: &Terminal) -> Vec<&Placement> {
 }
 fn rail_avatar(terminal: &Terminal) -> bool {
     rail_placements(terminal).iter().any(|placement| {
-        placement.geometry.columns == 2 &&
-            placement.geometry.rows == 1 &&
+        placement.geometry.columns == 5 &&
+            (2..=3).contains(&placement.geometry.rows) &&
             avatar(terminal, placement.image_id)
     })
 }

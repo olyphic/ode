@@ -1,6 +1,22 @@
 //! Session-only Space navigation, separate from room destinations and drafts.
 use super::*;
 
+type RailIcon = (ImageView, &'static [u8]);
+
+fn tint_rail_icon(icon: &RailIcon, color: Color) {
+    let Ok(image) = image::load_from_memory(icon.1) else {
+        return;
+    };
+    let mut image = image.to_rgba8();
+    for pixel in image.pixels_mut() {
+        pixel.0[..3].copy_from_slice(&[color.r, color.g, color.b]);
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    if image.write_to(&mut bytes, image::ImageFormat::Png).is_ok() {
+        let _ = icon.0.load(bytes.get_ref());
+    }
+}
+
 #[derive(Clone, Default)]
 struct Memory {
     view: Option<ViewKey>,
@@ -25,8 +41,10 @@ pub(super) struct State {
     rendered_scope: Option<sidebar::Scope>,
     hover_restore: Option<(String, String)>,
     theme: Option<Theme>,
+    protocol: Option<opentui::native::ImageProtocol>,
     rail_controls: Vec<(sidebar::Scope, View)>,
     rail_avatars: Vec<(String, View, Text)>,
+    rail_icons: Vec<ImageView>,
 }
 
 impl ClientUi {
@@ -319,7 +337,8 @@ impl ClientUi {
         components::restyle_compact_action(app, &self.scope_selector);
         if state.rendered == choices &&
             state.rendered_scope.as_ref() == Some(&scope) &&
-            state.theme == Some(app.theme())
+            state.theme == Some(app.theme()) &&
+            state.protocol == read_receipts_ui::avatar_protocol(app)
         {
             return;
         }
@@ -331,8 +350,10 @@ impl ClientUi {
         state.rendered = choices.clone();
         state.rendered_scope = Some(scope.clone());
         state.theme = Some(app.theme());
+        state.protocol = read_receipts_ui::avatar_protocol(app);
         state.rail_controls.clear();
         state.rail_avatars.clear();
+        state.rail_icons.clear();
         drop(state);
         drop(model);
         self.space_rail.clear();
@@ -351,17 +372,49 @@ impl ClientUi {
                 .width(1)
                 .height(1)
                 .fg(color)
-                .shrink(0.0);
-            let fallback = Text::new(app, label).width(2).height(1).fg(color).shrink(0.0);
-            let slot = View::new(app).width(2).height(1).shrink(0.0).child(&fallback);
-            let control = View::new(app)
-                .row()
+                .bg(app.theme().background)
+                .shrink(0.0)
+                .absolute()
+                .position(Edge::Left, 0)
+                .position(Edge::Top, 0)
+                .z_index(1)
+                .visible(choice == scope);
+            let fallback = Text::new(app, label)
+                .width(5)
                 .height(1)
+                .align(Alignment::Center)
+                .fg(color)
+                .shrink(0.0);
+            let slot = View::new(app)
+                .width(5)
+                .height(3)
+                .justify(Justify::Center)
+                .align_items(Align::Center)
+                .shrink(0.0)
+                .child(&fallback);
+            let control = View::new(app)
+                .width(5)
+                .height(3)
                 .shrink(0.0)
                 .focusable(true)
                 .mouse_pointer(MousePointer::POINTER)
-                .child(&marker)
-                .child(&slot);
+                .child(&slot)
+                .child(&marker);
+            let icon_bytes: Option<&'static [u8]> = match &choice {
+                sidebar::Scope::Home => Some(include_bytes!("../../assets/rail/home.png")),
+                sidebar::Scope::Direct => Some(include_bytes!("../../assets/rail/direct.png")),
+                sidebar::Scope::Space(_) => None,
+            };
+            let icon = icon_bytes.and_then(|bytes| {
+                let protocol = read_receipts_ui::avatar_protocol(app)?;
+                let picture = media::preview(app, bytes, 5, 3).ok()?;
+                picture.protocol(protocol).opacity(self.inline_image_opacity());
+                let icon = (picture, bytes);
+                tint_rail_icon(&icon, color);
+                slot.clear().add(&icon.0);
+                self.space_navigation.borrow_mut().rail_icons.push(icon.0.clone());
+                Some(icon)
+            });
             if let Some(uri) = uri {
                 self.space_navigation.borrow_mut().rail_avatars.push((
                     uri,
@@ -373,10 +426,11 @@ impl ClientUi {
             slot.on_resize(move |cx, _| ui.sync_sidebar_avatars(cx));
             let ui = self.clone();
             let hint = format!("Navigation · {name}");
-            let hovered = control.downgrade();
+            let hovered = control.downgrade_typed();
             let colored = marker.clone();
             let initials = fallback.clone();
             let active = choice == scope;
+            let hovered_icon = icon.clone();
             let hovering = Rc::new(Cell::new(false));
             let hover_state = hovering.clone();
             control.on_hover(move |cx, over| {
@@ -399,6 +453,7 @@ impl ClientUi {
                     cx.theme().muted
                 };
                 colored
+                    .visible(active || highlighted)
                     .set_text(if active {
                         "•"
                     } else if highlighted {
@@ -406,11 +461,26 @@ impl ClientUi {
                     } else {
                         " "
                     })
-                    .fg(color);
+                    .fg(color)
+                    .bg(if highlighted {
+                        cx.theme().surface
+                    } else {
+                        cx.theme().background
+                    });
                 initials.fg(color);
+                if let Some(control) = hovered.upgrade() {
+                    control.bg(if highlighted {
+                        cx.theme().surface
+                    } else {
+                        Color::TRANSPARENT
+                    });
+                }
+                if let Some(icon) = &hovered_icon {
+                    tint_rail_icon(icon, color);
+                }
             });
             let ui = self.clone();
-            let visible = control.downgrade();
+            let visible = control.downgrade_typed();
             control.on_focus(move |cx, focused| {
                 let focused =
                     focused && visible.upgrade().is_some_and(|control| control.is_focused());
@@ -424,6 +494,7 @@ impl ClientUi {
                     cx.theme().muted
                 };
                 marker
+                    .visible(active || highlighted)
                     .set_text(if active {
                         "•"
                     } else if highlighted {
@@ -431,8 +502,23 @@ impl ClientUi {
                     } else {
                         " "
                     })
-                    .fg(color);
+                    .fg(color)
+                    .bg(if highlighted {
+                        cx.theme().surface
+                    } else {
+                        cx.theme().background
+                    });
                 fallback.fg(color);
+                if let Some(control) = visible.upgrade() {
+                    control.bg(if highlighted {
+                        cx.theme().surface
+                    } else {
+                        Color::TRANSPARENT
+                    });
+                }
+                if let Some(icon) = &icon {
+                    tint_rail_icon(icon, color);
+                }
             });
             let ui = self.clone();
             let target = choice.clone();
@@ -448,13 +534,43 @@ impl ClientUi {
                 control.focus();
             }
         }
-        let more = button(app, "…", {
+        let more_label = Text::new(app, "…")
+            .width(5)
+            .height(1)
+            .align(Alignment::Center)
+            .fg(app.theme().muted);
+        let more = View::new(app)
+            .width(5)
+            .height(3)
+            .shrink(0.0)
+            .justify(Justify::Center)
+            .focusable(true)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&more_label);
+        components::activate(&more, {
             let ui = self.clone();
             move |cx| ui.open_space_picker(cx)
         });
+        let hovered_more = more.downgrade_typed();
+        more.on_hover(move |cx, over| {
+            if let Some(control) = hovered_more.upgrade() {
+                control.bg(if over || control.is_focused() {
+                    cx.theme().surface
+                } else {
+                    Color::TRANSPARENT
+                });
+            }
+        });
         let ui = self.clone();
-        let visible = more.downgrade();
-        more.on_focus(move |_, focused| {
+        let visible = more.downgrade_typed();
+        more.on_focus(move |cx, focused| {
+            if let Some(control) = visible.upgrade() {
+                control.bg(if focused {
+                    cx.theme().surface
+                } else {
+                    Color::TRANSPARENT
+                });
+            }
             if focused &&
                 let Some(control) = visible.upgrade() &&
                 control.is_focused()
@@ -464,6 +580,12 @@ impl ClientUi {
         });
         self.space_rail.add(&more);
         self.sync_sidebar_avatars(app);
+    }
+
+    pub(super) fn sync_rail_icon_opacity(&self, opacity: f32) {
+        for picture in &self.space_navigation.borrow().rail_icons {
+            picture.opacity(opacity);
+        }
     }
 
     pub(super) fn visible_space_rail_avatars(&self) -> Vec<(String, View, Text)> {
@@ -553,5 +675,90 @@ impl ClientUi {
         }
         self.space_navigation.borrow_mut().pending = None;
         let _ = app;
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use opentui::native::{Control, ImageProtocol, Pump};
+    use opentui::testing::TestApp;
+
+    use super::*;
+
+    #[test]
+    fn rail_tiles_center_content_and_local_icons_follow_theme_focus_and_modal_visibility() {
+        let app = TestApp::with_options(120, 36, appearance::options());
+        app.session().setup_terminal(Default::default()).unwrap();
+        let mut now = 0;
+        for _ in 0..4096 {
+            match app.session().pump(now, 1).unwrap() {
+                Pump::Idle | Pump::Closed => break,
+                Pump::Again => {},
+                Pump::WaitUntil(deadline) => now = deadline,
+                Pump::OutputPending => {
+                    let mut bytes = [0; 4096];
+                    let ticket = app.session().read_output(&mut bytes).unwrap().unwrap();
+                    app.session().complete_output(ticket, true).unwrap();
+                },
+            }
+        }
+        let ui = ClientUi::build(&app, "@you:test", None, true);
+        ui.receive(&app, BackendEvent::Snapshot(Snapshot::default()));
+        ui.composer.focus();
+        app.type_text("Keep this draft");
+        app.render();
+        assert!(ui.space_navigation.borrow().rail_icons.is_empty());
+        assert!(app.render().text().contains("HM"));
+        app.session()
+            .control(Control::CapabilityResponse(b"\x1b_Gi=31337;OK\x1b\\"))
+            .unwrap();
+        ui.refresh_space_navigation(&app);
+        app.render();
+        assert_eq!(ui.space_navigation.borrow().rail_icons.len(), 2);
+        let home = ui.space_navigation.borrow().rail_controls[0].1.clone();
+        let rect = home.rect();
+        assert_eq!((rect.width, rect.height), (5.0, 3.0));
+        let slot = home.children()[0].rect();
+        assert_eq!((slot.screen_x, slot.width), (rect.screen_x, rect.width));
+        let count_icon_cells = || {
+            for picture in &ui.space_navigation.borrow().rail_icons {
+                picture.protocol(ImageProtocol::Blocks);
+            }
+            let frame = app.render();
+            (rect.screen_y as u32..(rect.screen_y + 3.0) as u32)
+                .flat_map(|y| {
+                    (rect.screen_x as u32..(rect.screen_x + 5.0) as u32).map(move |x| (x, y))
+                })
+                .filter(|(x, y)| {
+                    frame.cell(*x, *y).is_some_and(|cell| {
+                        cell.symbol != " " && cell.symbol != "•" && cell.symbol != "›"
+                    })
+                })
+                .count()
+        };
+        assert!(count_icon_cells() > 2, "local icon must paint real pixels");
+        home.focus();
+        let frame = app.render();
+        assert_eq!(
+            frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 2).unwrap().bg,
+            app.theme().surface
+        );
+        ui.open_dialog(&app, Dialog::Help);
+        ui.modal.visible(false);
+        ui.backdrop.visible(false);
+        assert_eq!(count_icon_cells(), 0, "local icons must not leak through dialogs");
+        ui.modal.visible(true);
+        ui.backdrop.visible(true);
+        ui.close_dialog(&app);
+        assert!(count_icon_cells() > 2);
+        app.set_theme(Theme::light());
+        ui.refresh_space_navigation(&app);
+        assert_eq!(ui.space_navigation.borrow().theme, Some(Theme::light()));
+        assert!(count_icon_cells() > 2);
+        let direct = ui.space_navigation.borrow().rail_controls[1].1.clone();
+        let target = direct.rect();
+        app.click(target.screen_x as u16 + 4, target.screen_y as u16 + 2);
+        assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Direct);
+        assert_eq!(ui.composer.text(), "Keep this draft");
     }
 }

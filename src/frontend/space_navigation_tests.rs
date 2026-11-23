@@ -57,7 +57,7 @@ fn rail_pointer_and_scope_switching_restore_independent_drafts_and_shared_rooms(
     assert_eq!(ui.current_navigation_scope(), scope("!alpha"));
     assert_eq!(current(&ui), "!a");
     assert!(ui.rooms.is_focused());
-    assert!(app.render().text().contains("•AS"), "current scope has a persistent active marker");
+    assert_active_space_tile(&app, &ui, alpha + 2);
     ui.composer.focus();
     app.type_text("Alpha draft");
     ui.choose_navigation_scope(&app, scope("!beta"));
@@ -238,7 +238,7 @@ fn rail_hover_explains_initials_and_restores_meaningful_status_after_pointer_lea
     assert!(ui.status.text().contains("Alpha Space"));
     app.mouse(MouseEventKind::Moved, 70, 0);
     assert_eq!(ui.status.text(), "Saved draft status");
-    assert!(app.render().text().contains("•AS"));
+    assert_active_space_tile(&app, &ui, alpha + 2);
 }
 
 #[test]
@@ -262,4 +262,13 @@ fn keyboard_focus_reveals_more_in_a_short_rail_with_all_pin_slots_used() {
     assert!(rect.screen_y + f64::from(rect.height) <= rail.screen_y + f64::from(rail.height));
     app.press("enter");
     assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));
+}
+
+fn assert_active_space_tile(app: &TestApp, ui: &ClientUi, index: usize) {
+    let frame = app.render();
+    let tile = ui.space_rail.children()[index].clone();
+    let rect = tile.rect();
+    assert_eq!((rect.width, rect.height), (5.0, 3.0));
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32).unwrap().symbol, "•");
+    assert!(frame.text().contains("AS"));
 }
