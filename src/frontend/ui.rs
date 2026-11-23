@@ -32,6 +32,8 @@ use video_ui::VideoUi;
 mod details_focus_ui;
 #[path = "emoji_completion_ui.rs"]
 mod emoji_completion_ui;
+#[path = "help_ui.rs"]
+mod help_ui;
 #[path = "message_details_ui.rs"]
 mod message_details_ui;
 #[path = "read_admission_ui.rs"]
@@ -124,7 +126,7 @@ impl Dialog {
             Self::MessageActions |
             Self::Gallery => (8, 3),
             Self::Palette | Self::Reaction => (9, 4),
-            Self::Help => (10, 3),
+            Self::Help => (11, 4),
             Self::Image | Self::Video => (8, 3),
         };
         dialog::Layout { max_width, content_rows, sections }
@@ -244,6 +246,7 @@ pub(super) struct ClientUi {
     read_by_close: Text,
     read_by_return_focus: Rc<RefCell<Option<WeakWidget>>>,
     details_focus: Rc<RefCell<details_focus_ui::State>>,
+    help: Rc<RefCell<help_ui::State>>,
     message_details: Rc<RefCell<message_details_ui::State>>,
     modal: View,
     backdrop: View,
@@ -532,6 +535,7 @@ impl ClientUi {
             read_by_close,
             read_by_return_focus: Rc::new(RefCell::new(None)),
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
+            help: Rc::new(RefCell::new(help_ui::State::default())),
             message_details: Rc::new(RefCell::new(message_details_ui::State::default())),
             modal,
             backdrop,
@@ -694,6 +698,7 @@ impl ClientUi {
         self.bind_read_by(app);
         self.bind_details_focus();
         self.bind_attachment(app);
+        self.bind_help_origin();
         let ui = self.clone();
         components::activate(&self.footer_hint, move |cx| ui.execute_action(cx, Action::Help));
         let ui = self.clone();
@@ -823,6 +828,8 @@ impl ClientUi {
                 ui.render_palette(cx);
             } else if ui.model.borrow().dialog == Some(Dialog::Reaction) {
                 ui.render_reactions();
+            } else if ui.model.borrow().dialog == Some(Dialog::Help) {
+                ui.render_help(cx);
             } else if ui.model.borrow().dialog == Some(Dialog::Upload) {
                 ui.attachment_path_changed(cx);
             }
@@ -876,7 +883,10 @@ impl ClientUi {
         });
         let ui = self.clone();
         self.modal_input.on_key(move |cx, key| {
-            if key.matches("down") || key.matches("up") {
+            if ui.model.borrow().dialog == Some(Dialog::Help) && key.matches("down") {
+                ui.modal_body.focusable(true).focus();
+                cx.stop_propagation();
+            } else if key.matches("down") || key.matches("up") {
                 ui.modal_list.perform(if key.matches("down") {
                     SelectAction::MoveDown
                 } else {
@@ -901,6 +911,8 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if ui.handle_help_key(cx, key) {
+                // Search is local to Help; Escape clears it before closing.
             } else if key.matches("?") &&
                 !cx.focused().is_some_and(|widget| widget.element().is_editor())
             {
@@ -3685,6 +3697,10 @@ impl ClientUi {
             layout.sections = if preview_rows > 0 { 4 } else { 3 };
         }
         dialog::apply_geometry(&self.modal, width, layout.geometry(width, height));
+        if m.dialog == Some(Dialog::Help) && height <= 12 {
+            // Keep both search and scrollable results usable on short terminals.
+            self.modal.gap(0);
+        }
         self.compact_dialog_footer(app, m.dialog, width);
         if m.dialog == Some(Dialog::Upload) {
             self.upload_browse.set_text(if width < 50 {
@@ -3915,6 +3931,9 @@ impl ClientUi {
     }
 
     fn open_dialog(&self, app: &App, dialog: Dialog) {
+        if dialog == Dialog::Palette && self.model.borrow().dialog != Some(Dialog::Palette) {
+            self.capture_palette_help_origin(app);
+        }
         self.cancel_read_observation(app);
         if dialog != Dialog::Upload {
             self.clear_attachment();
@@ -3988,7 +4007,7 @@ impl ClientUi {
         self.dialog_controls.borrow_mut().clear();
         self.modal_input.set_value("").visible(matches!(
             dialog,
-            Dialog::Palette | Dialog::Reaction | Dialog::Join | Dialog::Upload
+            Dialog::Palette | Dialog::Reaction | Dialog::Join | Dialog::Upload | Dialog::Help
         ));
         self.modal_input_row.visible(self.modal_input.is_visible());
         self.upload_browse.visible(dialog == Dialog::Upload);
@@ -4076,9 +4095,9 @@ impl ClientUi {
                 }));
             },
             Dialog::Help => {
-                self.modal_body
-                    .clear()
-                    .add(&Text::new(app, commands::help_text()).fg(app.theme().foreground));
+                self.modal_input.placeholder("Search shortcuts…");
+                self.render_help(app);
+                self.modal_body.focusable(true);
             },
             Dialog::Verification => self.render_verifications(app),
             Dialog::Recovery => {
@@ -4103,6 +4122,9 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
+        let help_return = (self.model.borrow().dialog == Some(Dialog::Help))
+            .then(|| self.help.borrow().origin.message.clone())
+            .flatten();
         if matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy)) &&
             self.message_details.borrow().target.is_some()
         {
@@ -4162,6 +4184,9 @@ impl ClientUi {
             self.read_by_return_focus.borrow_mut().take();
         }
         dialog::restore_focus(app, self.dialog_return_focus.borrow_mut().take(), &self.composer);
+        if !invoking_control_exists && let Some(target) = help_return {
+            self.focus_message_target(app, &target);
+        }
         if restore_message &&
             !invoking_control_exists &&
             let Some(target) = read_target
@@ -4433,7 +4458,7 @@ impl ClientUi {
                 self.emit(app, Intent::CheckRecovery);
             },
             Action::Logout => self.open_dialog(app, Dialog::Logout),
-            Action::Help => self.open_dialog(app, Dialog::Help),
+            Action::Help => self.open_contextual_help(app),
             Action::Quit => app.quit(),
             Action::Appearance(value) => {
                 self.model.borrow_mut().appearance = value;
@@ -4456,8 +4481,14 @@ impl ClientUi {
                 let Some(action) = action else {
                     return;
                 };
+                let help_origin =
+                    (action == Action::Help).then(|| self.help.borrow().palette_origin.clone());
                 self.close_dialog(app);
-                self.execute_action(app, action);
+                if let Some(origin) = help_origin {
+                    self.open_help_with_origin(app, origin);
+                } else {
+                    self.execute_action(app, action);
+                }
             },
             Some(Dialog::Gallery) => {
                 let selected = self
@@ -5036,3 +5067,7 @@ mod message_details_tests;
 #[cfg(test)]
 #[path = "message_fallback_tests.rs"]
 mod message_fallback_tests;
+
+#[cfg(test)]
+#[path = "help_ui_tests.rs"]
+mod help_ui_tests;

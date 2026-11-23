@@ -250,6 +250,13 @@ help from text fields as well; **Ctrl+P → Keyboard shortcuts** remains availab
 **Ctrl+Q** continues to quit. Full help lists message inspection, reply navigation,
 reactions, readers, and the existing editing and pane shortcuts.
 
+Help captures the actual invoking focus, including when opened from the palette
+or footer. Show that context first, then always-available shortcuts and the
+remaining groups. A fixed **Search shortcuts…** input filters all groups while
+the results scroll below it; wrap long key chords naturally at narrow widths.
+Show a quiet no-matches message for an empty result. Escape clears a nonempty
+query first, then closes Help and restores the invoking focus and current draft.
+
 The visible **Back to reply · b** control remains beside history navigation;
 it is an action, not a persistent footer cheat sheet. At extremely narrow widths,
 hide the help hint rather than clipping its label; F1 and the palette still work.

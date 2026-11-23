@@ -225,7 +225,10 @@ The bottom row shows a connection dot and label separately from contextual
 notices, with a clickable `? Help` at the right when space permits. Press `?`
 outside text fields or `F1` from any field to open keyboard help; typing `?` in
 the composer or a search/filter remains literal. Focus shortcuts live in Help
-instead of a persistent footer sentence. The outlined
+instead of a persistent footer sentence. Help opens with the invoking pane’s
+shortcuts first, followed by global shortcuts and the remaining contexts. Its
+search filters every group; Escape clears a search before closing Help and
+returning to the original control. The draft stays unchanged. The outlined
 room and member panels fit between these rows. Controls reduce
 at narrower widths so the room title and conversation retain space.
 Room titles use bold text, account and topic details use muted text, and the
