@@ -367,6 +367,13 @@ impl SidebarList {
         self.clone()
     }
 
+    pub(super) fn scroll_position(&self) -> (f64, f64) {
+        self.0.scroll.scroll_position()
+    }
+    pub(super) fn scroll_to(&self, x: f64, y: f64) {
+        self.0.scroll.scroll_to(x, y);
+    }
+
     pub fn selected(&self) -> usize {
         self.0.selected.get()
     }

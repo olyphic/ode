@@ -46,6 +46,8 @@ mod read_admission_ui;
 mod read_receipts_ui;
 #[path = "room_picker_ui.rs"]
 mod room_picker_ui;
+#[path = "space_navigation_ui.rs"]
+mod space_navigation_ui;
 use read_admission_ui::ReadAdmissionUi;
 
 #[path = "send_queue_ui.rs"]
@@ -260,6 +262,9 @@ pub(super) struct ClientUi {
     details_focus: Rc<RefCell<details_focus_ui::State>>,
     help: Rc<RefCell<help_ui::State>>,
     room_picker: Rc<RefCell<room_picker_ui::State>>,
+    space_navigation: Rc<RefCell<space_navigation_ui::State>>,
+    space_rail: ScrollBox,
+    scope_selector: Text,
     finder: Rc<RefCell<message_find_ui::State>>,
     finder_results: Select,
     finder_heading: Text,
@@ -557,6 +562,12 @@ impl ClientUi {
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
+            space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
+            space_rail: ScrollBox::new(app).width(5).shrink(0.0).min_height(0).content_gap(1),
+            scope_selector: components::compact_action_label(app, "Home")
+                .height(1)
+                .shrink(0.0)
+                .min_width(0),
             finder: Rc::new(RefCell::new(message_find_ui::State::default())),
             finder_heading: Text::new(app, "Search · Loaded messages")
                 .height(1)
@@ -653,6 +664,12 @@ impl ClientUi {
             .child(&ui.mention_list)
             .child(&ui.latest_bar)
             .child(&ui.composer_frame);
+        ui.sidebar
+            .clear()
+            .add(&ui.account)
+            .add(&ui.scope_selector)
+            .add(&ui.room_filter)
+            .add(&ui.rooms);
         ui.sidebar.add(&ui.chrome_button(app, "+ Join a room", {
             let ui = ui.clone();
             move |cx| ui.execute_action(cx, Action::Join)
@@ -697,6 +714,7 @@ impl ClientUi {
                     .row()
                     .grow(1.0)
                     .min_height(0)
+                    .child(&ui.space_rail)
                     .child(&ui.sidebar)
                     .child(&chat)
                     .child(&ui.details),
@@ -734,6 +752,8 @@ impl ClientUi {
         self.bind_read_by(app);
         self.bind_details_focus();
         self.bind_message_find();
+        self.bind_room_picker();
+        self.bind_space_navigation();
         let ui = self.clone();
         components::activate(&self.latest_button, move |cx| {
             ui.jump_to_latest(cx);
@@ -745,7 +765,7 @@ impl ClientUi {
         components::activate(&self.footer_hint, move |cx| ui.execute_action(cx, Action::Help));
         let ui = self.clone();
         components::activate(&self.quick_prompt, move |cx| {
-            ui.handle_room_picker_key(cx, &KeyEvent::from_shortcut("alt+left").unwrap());
+            ui.activate_picker_prompt(cx);
         });
         let ui = self.clone();
         app.on_message(move |cx, event: &BackendEvent| ui.receive(cx, event.clone()));
@@ -1153,6 +1173,7 @@ impl ClientUi {
     }
 
     pub fn select_view(&self, app: &App, view: ViewKey) {
+        self.record_navigation_view(app, &view);
         if self.model.borrow().view.as_ref() != Some(&view) {
             self.cancel_read_observation(app);
         }
@@ -1855,6 +1876,7 @@ impl ClientUi {
                     self.render_message_find(app);
                 }
                 self.finish_reference_focus(app);
+                self.restore_navigation_view(app);
                 if self.model.borrow().dialog == Some(Dialog::Palette) {
                     self.render_palette(app);
                 }
@@ -1920,9 +1942,12 @@ impl ClientUi {
     }
 
     fn render_rooms(&self, app: &App) {
+        self.refresh_space_navigation(app);
         let query = self.room_filter.value().to_lowercase();
         let m = self.model.borrow();
-        let rows = sidebar::rows(&m.snapshot.rooms, &m.collapsed, &query);
+        let scope = self.current_navigation_scope();
+        let recent = self.recent_room_ids();
+        let rows = sidebar::scoped_rows(&m.snapshot.rooms, &m.collapsed, &query, &scope, &recent);
         let previous_index = self.rooms.selected();
         let previous = m.sidebar_rows.get(previous_index).map(|row| row.target.clone());
         let previous_path = sidebar::row_path(&m.sidebar_rows, previous_index);
@@ -3846,8 +3871,9 @@ impl ClientUi {
         self.sidebar
             .width(sidebar_width)
             .visible(m.sidebar_open && (width >= 72 || m.compact_sidebar_focus));
+        self.space_rail.visible(self.sidebar.is_visible() && width >= 100);
         let header_leading = if self.sidebar.is_visible() {
-            sidebar_width
+            sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }
         } else {
             8
         };
@@ -3904,7 +3930,7 @@ impl ClientUi {
         let header_width = width.saturating_sub(header_leading).saturating_sub(2);
         let chat_width = width
             .saturating_sub(if self.sidebar.is_visible() {
-                sidebar_width
+                sidebar_width + if self.space_rail.is_visible() { 5 } else { 0 }
             } else {
                 0
             })
@@ -4604,6 +4630,7 @@ impl ClientUi {
         match action {
             Action::Palette => self.open_dialog(app, Dialog::Palette),
             Action::RoomPicker => self.open_room_picker(app),
+            Action::SpacePicker => self.open_space_picker(app),
             Action::FocusToggle => {
                 if self.rooms.is_focused() || self.room_filter.is_focused() {
                     self.composer.focus();
@@ -5116,6 +5143,7 @@ impl ClientUi {
             viewer.retheme(app);
         }
         self.sidebar.border_color(theme.border).bg(theme.background);
+        self.refresh_space_navigation(app);
         self.details.border_color(theme.border).bg(theme.background);
         self.modal.bg(overlay_color(app)).border_color(theme.border);
         self.backdrop.bg(
