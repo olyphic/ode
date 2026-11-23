@@ -273,3 +273,64 @@ clipping/filter/sidebar/modal transitions, current drafts/no sends, and an offli
 saved-profile restart without redownloading the cached image. The text case
 asserts initials with no avatar HTTP. No live account or installed binary was
 modified.
+
+## S4: intentional fallback presentation (2026-11-23)
+
+S4 is **implemented and validated locally** at production checkpoint `434ba25`.
+The [sanitized validation manifest](baselines/2026-11-23-message-presentation-s4.json)
+records the exact application hash, all 48 native case identities, retained failed
+runs, checks and platform limits. This closes the S4 gate; it does not mark S5–S8
+or every catalogued event fully supported.
+
+Unknown/custom and invalid content now has controlled visible outcomes, bounded
+human explanations and opt-in technical identifiers. Known signalling remains
+hidden and relations remain aggregated. Malformed rich metadata cannot leak its
+plain fallback into new reply/composer/inspection text. Unsupported content actions
+are omitted and stale direct invocations remain guarded by current capabilities.
+
+Redaction clears readable fallback bodies/notices, retained composer reply context,
+fetched summaries and inactive inspector/finder widgets. Hidden-surface cleanup
+preserves unrelated Help, Members and Readers content. Inspector controls retain
+semantic focus through content changes; when a focused control disappears, focus
+falls back to its inspector body without taking focus from the composer. Wide and
+narrow regressions cover subsequent Escape, eviction and draft preservation.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Final workspace tests | **1,000 passed, zero failed, 72 ignored** | `target/s4-closure-workspace.log`; 49 summaries; ignored native/performance cases are not runtime passes |
+| Focused inspector regressions | **8 passed** | `target/s4-focus-regressions.log`; includes new wide/narrow redaction/focus/eviction cases |
+| Strict workspace/all-target Clippy | **Passed** | `target/s4-closure-clippy.log` |
+| No-desktop/bundled check | **Passed** | `target/s4-closure-headless.log` |
+| Pinned `nightly-2026-11-20` formatting | **Passed** | `target/s4-closure-format.log` |
+| Final fresh debug application | **Built from `434ba25`** | `target/s4-closure-debug-build.log`; SHA-256 in manifest |
+| Entire registered native suite | **48 passed, zero failed on that application** | `target/s4-closure-native-results/*.json`; zero stop/cleanup failures |
+| Three S4 received-event scenarios | **All passed within the full native run** | `message_fallbacks` registry and [coverage/limits](../tests/terminal-harness/message-fallbacks-coverage.md) |
+| Catalog comparison | **114 entries / 12 message branches passed** | `target/s4-current-catalog.log`; no subsequent dependency/catalog/dispatch changes |
+| Disposable real Tuwunel regression | **Passed, 6.262 seconds** | `target/s4-current-tuwunel/tests.json`; owned container absence independently checked; no subsequent backend/store change |
+
+The initial native run passed 35/48. Most failures were fixtures coupled to the
+old shortcut footer, removed Members/dynamic room commands, expanded action strips
+or a globally empty Kitty placement set before local rail artwork existed. Their
+replacements exercise actual selected actions, Ctrl+R room selection, More actions,
+context state and exact media pixels. Modal cleanup still requires removal of all
+placements; conversation-media assertions distinguish the six-column local rail.
+Existing authentication, no-resend, no-autoplay, privacy, clipboard and draft
+assertions remain. Intermediate corrected runs and failures are retained.
+
+The S4 inspector fixture also needed border-scoped, whitespace-normalized checks
+for wrapped explanations and explicit event selection after composer focus
+restoration. Once it reached redaction, it exposed a production focus bug: a
+numeric child index could point nowhere after rows disappeared. `434ba25` restores
+the same semantic control or inspector body; the final native scenario proves
+Escape then closes the panel without modifying or sending the draft.
+
+An earlier workspace run failed a media-temp immediate final-directory assertion
+once. Its exact isolated rerun and subsequent full runs passed; no production
+cleanup change was made. The original failure remains recorded rather than being
+reclassified as a pass.
+
+These are native **macOS** results. Malformed outer envelopes can be rejected by
+the SDK before application ingress: the fixture proves valid neighbors survive,
+no phantom IDs appear and untrusted bodies are absent, not guaranteed notice
+delivery. Direct forged-action rejection is additionally covered by backend/widget
+checks. No personal account/keychain/profile or installed executable was changed.

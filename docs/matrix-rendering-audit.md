@@ -7,7 +7,10 @@ claim that every listed case has passed a runtime test.
 These findings describe the baseline, not every subsequent checkout. The first
 [message-context implementation record](message-context-results.md) tracks the
 ordinary-reply previews/navigation, inspector, capabilities and catalog checks
-implemented after this audit, with exact evidence and remaining scope.
+implemented after this audit, with exact evidence and remaining scope. S4 is now
+validated locally through `434ba25`: visible unsupported/invalid policies, bounded
+details, capability checks and redaction cleanup. Rich rendering/reveal and later
+surface/media slices remain open; baseline findings below are historical.
 
 The immediate reply report is explained by a confirmed projection gap: ode
 removes the plain-text quoted fallback but supplies no reply target or preview to

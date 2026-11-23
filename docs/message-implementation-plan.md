@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **milestone 1 validated locally; S4 integrated with acceptance checks pending; interaction refinements shipped through `fd309d7`**.
+Status: **S0–S4 implemented and validated locally through `434ba25`; S5 rich semantics is next**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -199,22 +199,22 @@ installed-binary replacement or real-message sending is needed for this work.
 | Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
 | S0 / W0 | Implemented and checked | Shared contract, snapshot/rejection identity, receive-policy fixtures, and catalog gate against 114 events / 12 message branches |
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
-| S4 | Integrated; acceptance closure pending | Unsupported/invalid placeholders, bounded details, safe notifications, capability checks, warning-only projections and redaction handling are integrated. Seven production fallback tests pass. Three registered native fallback scenarios still need execution; latest full workspace/all-target checks, headless/catalog verification and disposable Tuwunel regression remain closure gates |
+| S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
 | S5–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Next completion gate:** finish S4 end-to-end and integration validation before
-starting S5 rich text and spoiler semantics. The
+**Next completion gate:** S5 rich text and spoiler semantics, using one shared
+projection for display, disclosure, Copy/search/link actions and concealed excerpts. The
 worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
 
-Overall core-plan effort is estimated at roughly **45% complete**, with S0–S3
-validated and S4 integrated but awaiting acceptance closure. This is a planning estimate, not measured
+Overall core-plan effort is estimated at roughly **50% complete**, with S0–S4
+validated locally. This is a planning estimate, not measured
 Matrix protocol coverage. S8 remains optional and is excluded from the estimate.
 
-Next implementation priorities after S4 closure:
+Next implementation priorities:
 
 1. **S5:** formatted text, link destinations and consistent spoiler conceal/reveal
    across timeline, quotes, inspection, copy, search and notifications.

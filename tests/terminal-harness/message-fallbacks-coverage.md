@@ -3,8 +3,11 @@
 S4 fixture inventory based on the validated message-context milestone `b2e34dd`.
 The scenarios are synthetic Matrix ingress through a freshly built ode process,
 with isolated passphrase-backed profiles and no personal account/keychain access.
-This document lists intended assertions; compilation and runtime results must be
-recorded separately before calling the cases validated.
+All three cases passed in the complete 48-case native macOS run on `434ba25`.
+The [execution record](../../docs/message-context-results.md#s4-intentional-fallback-presentation-2026-11-23)
+and [sanitized manifest](../../docs/baselines/2026-11-23-message-presentation-s4.json)
+record actual checks, earlier failures and limits. The tables below describe their
+assertions, not complete protocol or cross-platform support.
 
 ## Scenario registry handoff
 
