@@ -792,6 +792,7 @@ pub fn help_sections(context: HelpContext, query: &str) -> Vec<HelpSection> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn help_text() -> String {
     help_sections(HelpContext::General, "")
         .into_iter()
