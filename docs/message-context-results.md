@@ -137,3 +137,35 @@ The passing checks above are native macOS evidence. Linux/Windows execution and
 hosted CI are not claimed. Performance benchmarks and a release build/install
 were not part of this slice. Platform and future-feature limits remain visible
 in the audit instead of being marked complete by a text fallback.
+
+
+## Loaded-message find and jump (2026-11-23)
+
+Search now opens separate results in the context panel (or a compact finder
+on narrow terminals), preserving the complete timeline. Results include safe
+sender/text excerpts and loaded neighbors. Enter/click focuses the stable
+message identity in the conversation; Back to source restores the source and
+measured viewport while preserving the current draft. Query and selection remain
+available for repeated jumps. The result list has bounded height, with Back
+above longer preview content.
+
+The scope is explicitly **Loaded messages only**. This does not search all disk
+cache, paginate older history, call Matrix server search, or create a persistent
+index. Those remain separate backend work. Previewing results suppresses read
+admission; explicit timeline navigation resumes ordinary eligibility. Concealed
+spoiler text is excluded using the safe inspection representation. Live changes
+revalidate event identity instead of jumping by a stale list index.
+
+Validation on application source `53fa57f`, with the source-selection correction
+in the registered native test:
+
+- All 442 frontend tests passed, including five dedicated finder cases and six
+  read-admission cases. The old inline-filter expectations now assert retained
+  conversation context.
+- Strict `cargo clippy --locked --bin ode -- -D warnings` passed.
+- Three registered native terminal cases passed: command/focus/resize, message
+  actions/search/paging, and dedicated find/preview/jump/source-return with wide
+  and narrow layouts. Conversation assertions exclude the search preview panel,
+  so preview text cannot stand in for a real timeline jump.
+- Checks use synthetic messages and offline demo profiles. No live account data
+  or server-wide search behavior was exercised.

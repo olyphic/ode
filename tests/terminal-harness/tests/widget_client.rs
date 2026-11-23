@@ -697,6 +697,8 @@ fn demo_message_search_finds_without_filtering_jumps_and_restores_context() -> R
     terminal.send(b"\x0a")?;
     terminal.paste("Search canary draft")?;
     wait_draft(&mut terminal, "Search canary draft")?;
+    terminal.send(b"\x0b")?;
+    wait_conversation(&mut terminal, "This is the offline demo.")?;
     terminal.send(b"\x06")?;
     terminal.wait_text("Loaded messages only")?;
     terminal.paste("no-match-search-7391")?;
