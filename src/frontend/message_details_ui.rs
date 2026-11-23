@@ -754,7 +754,16 @@ impl ClientUi {
                 ReplyAvailability::UnableToDecrypt
         );
         let failure = availability_label(context.availability);
-        state.resolved = Some((target, context));
+        let needs_cached_context = self
+            .resolve_message_target(&target)
+            .and_then(|(_, message)| message.reply)
+            .is_some_and(|reply| {
+                matches!(
+                    reply.availability,
+                    ReplyAvailability::NotLoaded | ReplyAvailability::Loading
+                )
+            });
+        state.resolved = needs_cached_context.then_some((target, context));
         drop(state);
         self.render_timeline(app);
         self.refresh_message_details(app);

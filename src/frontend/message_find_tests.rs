@@ -204,3 +204,80 @@ fn a_single_result_keeps_back_visible_above_preview_at_wide_and_narrow_widths() 
         assert_eq!(ui.composer.text(), "Keep my current finder draft");
     }
 }
+
+fn find_text_nodes(body: &ScrollBox) -> Vec<WeakWidget> {
+    body.children()
+        .into_iter()
+        .filter(|node| !node.is_focusable())
+        .map(|node| node.downgrade())
+        .collect()
+}
+
+#[test]
+fn closed_finder_erases_result_strings_and_redaction_cannot_reactivate_stale_selection() {
+    for width in [120, 76] {
+        let (app, ui) = setup(width);
+        app.press("ctrl+f");
+        app.type_text("Distinctive");
+        app.press("down");
+        app.render();
+        let body = if width < 100 {
+            &ui.modal_body
+        } else {
+            &ui.details_body
+        };
+        let hidden = find_text_nodes(body);
+        assert!(!hidden.is_empty());
+        app.press("escape");
+        assert_eq!(
+            ui.finder_results.option_count(),
+            0,
+            "closed native Select must not retain private descriptions"
+        );
+        assert!(hidden.iter().all(|node| node.upgrade().is_none()));
+        assert_eq!(ui.search.value(), "Distinctive");
+        let mut snapshot = ui.model.borrow().snapshot.clone();
+        let message = snapshot
+            .messages
+            .iter_mut()
+            .find(|message| message.id.as_deref() == Some("$find18"))
+            .unwrap();
+        message.body = "[Redacted]".into();
+        message.capabilities = Some(MessageCapabilities::default());
+        ui.receive(&app, BackendEvent::Snapshot(snapshot));
+        assert_eq!(ui.finder_results.option_count(), 0);
+        app.press("ctrl+f");
+        app.press("enter");
+        assert!(ui.search.is_focused(), "a saved removed match must not jump to the remaining row");
+        assert_eq!(ui.finder_results.option_count(), 1);
+        assert!(!ui.finder_results.selected_option().unwrap().description.contains("BRAVO"));
+        assert_eq!(ui.composer.text(), "Keep my current finder draft");
+    }
+}
+
+#[test]
+fn finder_resize_and_modal_jump_release_hidden_previews_but_keep_query_and_selected_identity() {
+    let (app, ui) = setup(120);
+    app.press("ctrl+f");
+    app.type_text("BRAVO");
+    app.render();
+    let wide = find_text_nodes(&ui.details_body);
+    app.resize(76, 32);
+    app.render();
+    assert!(wide.iter().all(|node| node.upgrade().is_none()));
+    assert!(ui.details_body.children().is_empty());
+    let narrow = find_text_nodes(&ui.modal_body);
+    app.press("enter");
+    app.render();
+    assert!(ui.model.borrow().dialog.is_none());
+    assert_eq!(ui.finder_results.option_count(), 0);
+    assert!(narrow.iter().all(|node| node.upgrade().is_none()));
+    assert_eq!(ui.focused_message_target(&app).unwrap().event, "$find18");
+    app.press("ctrl+j");
+    app.type_text(" changed after jump");
+    app.press("ctrl+f");
+    assert_eq!(ui.search.value(), "BRAVO");
+    app.press("enter");
+    assert_eq!(ui.focused_message_target(&app).unwrap().event, "$find18");
+    assert_eq!(ui.composer.text(), "Keep my current finder draft changed after jump");
+}

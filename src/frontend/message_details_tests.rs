@@ -752,3 +752,213 @@ fn clicking_reply_quote_and_more_original_activates_the_actual_reference() {
         }
     }
 }
+
+fn non_action_nodes(body: &ScrollBox) -> Vec<WeakWidget> {
+    body.children()
+        .into_iter()
+        .filter(|node| !node.is_focusable())
+        .map(|node| node.downgrade())
+        .collect()
+}
+fn assert_released(nodes: &[WeakWidget]) {
+    assert!(!nodes.is_empty(), "fixture must have rendered message text");
+    assert!(
+        nodes.iter().all(|node| node.upgrade().is_none()),
+        "hidden message text nodes must be released, not just clipped"
+    );
+}
+fn click_inspector_label(app: &TestApp, label: &str) {
+    let frame = app.render();
+    let expected: Vec<_> = label.chars().collect();
+    for y in 0..frame.height {
+        let row: Vec<_> = frame.row(y).chars().collect();
+        if let Some(x) = row.windows(expected.len()).position(|part| part == expected) {
+            app.click(x as u16, y as u16);
+            return;
+        }
+    }
+    panic!("missing inspector control {label}");
+}
+fn removed_message() -> MessageItem {
+    MessageItem {
+        capabilities: Some(MessageCapabilities::default()),
+        ..message(REPLY, "[Redacted]")
+    }
+}
+
+#[test]
+fn closed_inspector_releases_text_and_reopens_redacted_identity_without_changing_draft() {
+    let (app, ui, _rx) = setup(true);
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![message(
+            REPLY,
+            "Private closed inspector excerpt",
+        )])),
+    );
+    app.press("ctrl+k");
+    app.press("i");
+    let hidden = non_action_nodes(&ui.details_body);
+    app.press("ctrl+\\");
+    assert_released(&hidden);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+    app.press("ctrl+\\");
+    let frame = app.render().text();
+    assert!(frame.contains("[Redacted]"));
+    assert!(!frame.contains("Private closed inspector excerpt"));
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn inspector_resize_releases_inactive_copy_and_redaction_cannot_repopulate_it() {
+    let (app, ui, _rx) = setup(true);
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![message(
+            REPLY,
+            "Private migrated inspector excerpt",
+        )])),
+    );
+    app.press("ctrl+k");
+    app.press("i");
+    let wide = non_action_nodes(&ui.details_body);
+    app.resize(76, 32);
+    app.render();
+    assert_released(&wide);
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::MessageDetails));
+    let narrow = non_action_nodes(&ui.modal_body);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+    assert_released(&narrow);
+    assert!(
+        ui.details_body.children().is_empty(),
+        "hidden wide body must stay empty during narrow redaction"
+    );
+    let narrow_redacted = non_action_nodes(&ui.modal_body);
+    ui.close_dialog(&app);
+    assert_released(&narrow_redacted);
+    app.press("i");
+    app.render();
+    assert!(app.render().text().contains("[Redacted]"));
+    assert!(!app.render().text().contains("Private migrated inspector excerpt"));
+    app.resize(120, 36);
+    app.render();
+    assert!(ui.modal_body.children().is_empty());
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn hidden_inspector_cleanup_never_erases_help_members_or_reader_panels() {
+    let (app, ui, _rx) = setup(true);
+    app.resize(76, 32);
+    app.press("ctrl+k");
+    app.press("i");
+    ui.execute_action(&app, Action::Help);
+    ui.modal_input.set_value("");
+    app.type_text("newline");
+    let help = app.render().text();
+    assert!(help.contains("Keyboard shortcuts"));
+    let help_nodes: Vec<_> = ui.modal_body.children().iter().map(|node| node.id()).collect();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+    let help = app.render().text();
+    assert!(help.contains("Keyboard shortcuts"));
+    assert_eq!(ui.modal_input.value(), "newline");
+    assert_eq!(
+        ui.modal_body.children().iter().map(|node| node.id()).collect::<Vec<_>>(),
+        help_nodes,
+        "hidden inspector refresh must not replace Help results"
+    );
+    assert!(!help.contains("Private"));
+    app.press("escape");
+    app.press("escape");
+    app.resize(120, 36);
+    app.press("ctrl+k");
+    app.press("i");
+    let target = ui.message_details.borrow().target.clone().unwrap();
+    ui.open_read_by(&app, target);
+    ui.clear_hidden_message_surfaces();
+    assert!(app.render().text().contains("No shared read receipts available."));
+    app.press("down");
+    app.press("b");
+    click_inspector_label(&app, "Members");
+    ui.clear_hidden_message_surfaces();
+    assert!(app.render().text().contains("Context room"));
+    assert!(!ui.details_body.children().is_empty());
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn stale_copy_and_server_actions_cannot_use_inspected_text_after_unreadable_replacement() {
+    let (app, ui, mut rx) = setup(true);
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![message(REPLY, "Private stale action body")])),
+    );
+    app.press("ctrl+k");
+    let target = ui.focused_message_target(&app).unwrap();
+    app.press("i");
+    let old = non_action_nodes(&ui.details_body);
+    let unreadable = MessageItem {
+        content_notice: Some(ContentNotice {
+            kind: ContentNoticeKind::Invalid,
+            event_type: "m.room.message".into(),
+            message_type: Some("m.image".into()),
+        }),
+        capabilities: Some(MessageCapabilities::default()),
+        ..message(REPLY, "")
+    };
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![unreadable])));
+    assert_released(&old);
+    for action in [
+        message_interaction::Action::Copy,
+        message_interaction::Action::Reply,
+        message_interaction::Action::Download,
+    ] {
+        ui.execute_message_action(&app, &target, action);
+        assert!(ui.status.text().contains("no longer available"));
+    }
+    assert!(!app.render().text().contains("Private stale action body"));
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::Send { .. } | Intent::Download { .. }))
+    );
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn late_resolved_excerpt_cannot_resurrect_after_authoritative_redaction_while_closed() {
+    let (app, ui, mut rx) = setup(false);
+    app.press("ctrl+k");
+    app.press("i");
+    let request = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::ResolveReply { request, .. } = intent {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let context = ReplyContext {
+        event: ORIGINAL.into(),
+        sender: "Bob".into(),
+        sender_id: "@bob:test".into(),
+        body: "Private fetched excerpt".into(),
+        availability: ReplyAvailability::Ready,
+        thread: None,
+    };
+    ui.reply_resolved(&app, view(), REPLY.into(), request, context.clone());
+    app.press("escape");
+    let mut redacted = reply(ReplyAvailability::Redacted);
+    redacted.reply.as_mut().unwrap().body.clear();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![redacted])));
+    ui.reply_resolved(&app, view(), REPLY.into(), request, context);
+    // A later bounded window can lack the target again; an obsolete completion
+    // must not become a retained fallback when the loaded projection disappears.
+    ui.receive(
+        &app,
+        BackendEvent::Snapshot(snapshot(&ui, vec![reply(ReplyAvailability::NotLoaded)])),
+    );
+    assert!(!app.render().text().contains("Private fetched excerpt"));
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
