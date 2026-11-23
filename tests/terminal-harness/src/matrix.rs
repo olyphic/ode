@@ -23,6 +23,7 @@ use tokio::runtime::Builder;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
 
+mod reference;
 mod window;
 
 const MAX_BODY: u64 = 128 * 1024 * 1024;
@@ -1125,6 +1126,15 @@ async fn respond(State(shared): State<Shared>, request: Request) -> Response {
     } else if path.ends_with("/members") {
         let inner = locked(&shared);
         result = json!({"chunk":room_id.and_then(|id| inner.options.rooms.get(id)).map(room_members).unwrap_or_default()});
+    } else if method == "GET" && decoded_path.contains("/event/") {
+        let inner = locked(&shared);
+        let event = decoded_path.split("/event/").nth(1).unwrap_or_default();
+        if let Some(value) = room_id.and_then(|room| reference::event(&inner, room, event)) {
+            result = value;
+        } else {
+            status = StatusCode::NOT_FOUND;
+            result = json!({"errcode":"M_NOT_FOUND","error":"Unknown synthetic event"});
+        }
     } else if let Some(event) = decoded_path.split("/context/").nth(1) {
         let mut inner = locked(&shared);
         if let Some(context) =
