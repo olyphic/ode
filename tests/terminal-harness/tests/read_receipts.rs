@@ -252,9 +252,20 @@ fn close_readers(
         terminal.send(b"\x1b")?;
         terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
             unfiltered_visible(screen) &&
-                screen.contents().contains("Filter name or Matrix ID") &&
-                (screen.size().1.get() < 100 || screen.contents().contains("j/k scroll"))
+                screen.contents().contains("Filter name or Matrix ID")
         })?;
+        if terminal.screen().size().1.get() >= 100 {
+            // Prove focus left the editable filter without relying on a persistent shortcut hint:
+            // from results slash focuses the empty filter; inside the filter it would become a query.
+            terminal.send(b"/")?;
+            terminal.wait(
+                "slash from results refocuses the empty filter without filtering readers",
+                |screen| {
+                    unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
+                },
+            )?;
+            terminal.send(b"\x1b")?;
+        }
     }
     terminal.send(b"\x1b")?;
     terminal
@@ -269,7 +280,11 @@ fn copy_room_id(terminal: &mut Terminal, draft: &str) -> Result<()> {
         "Members must not paint the raw opaque room ID",
     )?;
     terminal.send(b"\x0a\x0c")?;
-    terminal.wait_text("j/k scroll")?;
+    terminal.wait("Members remains available after focusing its controls", |screen| {
+        receipt_flow::MEMBERS
+            .iter()
+            .all(|(user, _)| members_text(screen).contains(user))
+    })?;
     terminal.send(b"jk\x1b[6~\x1b[5~\x1b[H")?;
     terminal.pump(Duration::from_millis(100))?;
     terminal.send(b"\x1b[104;5u")?; // Ctrl+H, distinct from Backspace.
@@ -279,7 +294,11 @@ fn copy_room_id(terminal: &mut Terminal, draft: &str) -> Result<()> {
     terminal.send(b"\x7f")?;
     account_flow::wait_draft(terminal, draft)?;
     terminal.send(b"\x0c")?;
-    terminal.wait_text("j/k scroll")?;
+    terminal.wait("Members remains available after focusing its controls", |screen| {
+        receipt_flow::MEMBERS
+            .iter()
+            .all(|(user, _)| members_text(screen).contains(user))
+    })?;
     for _ in 0..96 {
         if members_text(terminal.screen()).contains("› Copy room ID") {
             break;
@@ -344,7 +363,11 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     terminal.send(b"\x0c")?;
     filter_readers(&mut terminal, "", "Bob")?;
     wait_readers(&mut terminal, &all)?;
-    terminal.click("Members")?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Search commands")?;
+    terminal.paste("Show members")?;
+    terminal.wait_text("Show members")?;
+    terminal.send(b"\r")?;
     terminal.wait("Members replaces Readers with actual room membership", |screen| {
         receipt_flow::MEMBERS
             .iter()
@@ -512,9 +535,25 @@ fn receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_c
     wait_markers(&mut terminal, &[(0, "✓ +4")])?;
     terminal.pump(Duration::from_millis(500))?;
     terminal.require(
-        server.snapshot().avatar_requests.is_empty() &&
-            terminal.kitty().unwrap().placements().is_empty(),
-        "count-only large groups must neither download avatars nor place graphics",
+        server.snapshot().avatar_requests.is_empty(),
+        &format!(
+            "count-only large groups must not download avatars; synthetic requests={:?}",
+            server.snapshot().avatar_requests
+        ),
+    )?;
+    terminal.require(
+        terminal.kitty().unwrap().placements().is_empty(),
+        &format!(
+            "count-only large groups must not place graphics; placements={:?}; images={:?}",
+            terminal.kitty().unwrap().placements(),
+            terminal
+                .kitty()
+                .unwrap()
+                .images()
+                .values()
+                .map(|image| (image.id, image.dimensions(), image.format))
+                .collect::<Vec<_>>()
+        ),
     )?;
     terminal.send(b"\x0a")?;
     let draft = "Keep graphic avatar draft";
