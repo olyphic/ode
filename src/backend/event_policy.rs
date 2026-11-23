@@ -100,7 +100,9 @@ mod tests {
                 "m.location" => content["geo_uri"] = "geo:0,0".into(),
                 "dm.filament.gallery" => content["itemtypes"] = json!([]),
                 "m.server_notice" => {
-                    content["server_notice_type"] = "m.server_notice.usage_limit_reached".into()
+                    content["server_notice_type"] = "m.server_notice.usage_limit_reached".into();
+                    content["admin_contact"] = "mailto:admin@example.org".into();
+                    content["limit_type"] = "monthly_active_user".into();
                 },
                 "m.key.verification.request" => {
                     content["from_device"] = "SYNTHETIC".into();
