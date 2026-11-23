@@ -55,6 +55,45 @@ pub enum Scope {
     Base,
 }
 
+/// The focus that invoked Help, captured before its search field takes focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HelpContext {
+    #[default]
+    General,
+    Composer,
+    Message,
+    Rooms,
+    Search,
+    Details,
+    Dialog,
+}
+
+impl HelpContext {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "Navigation",
+            Self::Composer => "Composer",
+            Self::Message => "Message",
+            Self::Rooms => "Rooms",
+            Self::Search => "Search",
+            Self::Details => "Context panel",
+            Self::Dialog => "Dialogs",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpEntry {
+    pub key: &'static str,
+    pub description: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelpSection {
+    pub title: String,
+    pub entries: Vec<HelpEntry>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub action: Action,
@@ -502,6 +541,9 @@ const DEFINITIONS: &[Definition] = &[
     Definition::widget("messages.copy", "Focused message: copy text", "y"),
     Definition::widget("messages.readers", "Focused message: public read positions", "v"),
     Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
+    Definition::widget("messages.compose", "Focused message: return to composer", "Escape"),
+    Definition::widget("messages.retry", "Failed send: retry", "r"),
+    Definition::widget("messages.cancel", "Failed send: cancel send", "x"),
     Definition::widget("composer.submit", "Send message / activate control", "Enter"),
     Definition::widget(
         "composer.newline",
@@ -514,6 +556,18 @@ const DEFINITIONS: &[Definition] = &[
         "Ctrl+Enter / Alt+Enter",
     ),
     Definition::widget("overlay.cancel", "Close dialog / cancel reply or edit", "Escape"),
+    Definition::widget("details.scroll", "Context panel: scroll", "j / k or Down / Up"),
+    Definition::widget(
+        "details.page",
+        "Context panel: scroll a page",
+        "Ctrl+D / Ctrl+U or PageDown / PageUp",
+    ),
+    Definition::widget("details.leave", "Context panel: return to chat", "Ctrl+H"),
+    Definition::widget(
+        "details.close",
+        "Context panel: close (clear an active filter first)",
+        "Escape",
+    ),
 ];
 
 /// Actions and their metadata for the current conversation. Invocation still validates live state.
@@ -664,25 +718,138 @@ pub fn shortcut_scope(action: &Action) -> Scope {
         .map_or(Scope::Base, |definition| definition.scope)
 }
 
+fn help_group(definition: &Definition) -> &'static str {
+    let id = definition.id;
+    if definition.scope == Scope::Global || matches!(id, "help.context" | "focus.cycle") {
+        "Always available"
+    } else if id == "rooms.search.leave" {
+        "Search"
+    } else if id.starts_with("messages.") || id.starts_with("message.") {
+        "Message"
+    } else if id.starts_with("composer.") && id != "composer.focus" || id == "attachment.upload" {
+        "Composer"
+    } else if id.starts_with("rooms.") && id != "rooms.focus" {
+        "Rooms"
+    } else if id.starts_with("details.") && id != "details.focus" {
+        "Context panel"
+    } else if id.starts_with("overlay.") {
+        "Dialogs"
+    } else {
+        "Navigation"
+    }
+}
+
+/// Filter across every group, keeping the invoking focus first and each shortcut in one section.
+pub fn help_sections(context: HelpContext, query: &str) -> Vec<HelpSection> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut groups = vec![context.label(), "Always available"];
+    for group in [
+        "Navigation",
+        "Composer",
+        "Message",
+        "Rooms",
+        "Search",
+        "Context panel",
+        "Dialogs",
+    ] {
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|group| {
+            let entries: Vec<_> = DEFINITIONS
+                .iter()
+                .filter_map(|definition| {
+                    let shortcut = definition.shortcut.as_ref()?;
+                    if help_group(definition) != group {
+                        return None;
+                    }
+                    let haystack = format!(
+                        "{group} {} {} {}",
+                        shortcut.display, definition.title, definition.description
+                    )
+                    .to_lowercase();
+                    if !words.iter().all(|word| haystack.contains(word)) {
+                        return None;
+                    }
+                    Some(HelpEntry {
+                        key: shortcut.display,
+                        description: definition.description,
+                    })
+                })
+                .collect();
+            (!entries.is_empty()).then(|| HelpSection { title: group.into(), entries })
+        })
+        .collect()
+}
+
 pub fn help_text() -> String {
-    let shortcuts = DEFINITIONS
-        .iter()
-        .filter_map(|definition| {
-            definition
-                .shortcut
-                .as_ref()
-                .map(|shortcut| format!("{:<23} {}", shortcut.display, definition.description))
+    help_sections(HelpContext::General, "")
+        .into_iter()
+        .map(|section| {
+            let entries = section
+                .entries
+                .into_iter()
+                .map(|entry| format!("{:<23} {}", entry.key, entry.description))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{}\n{entries}", section.title)
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "Press ? outside text fields, F1 anywhere, or choose Keyboard shortcuts from Ctrl+P.\n\n{shortcuts}\n\nClick a room to open it. Click a message for reply, thread, reaction, edit, and copy actions. Drag over text to select it.\n\nAppearance: Auto follows your terminal’s colors. When your terminal follows the operating system, ode follows it too."
-    )
+        .join("\n\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::model::ReactionItem;
+
+    #[test]
+    fn help_prioritizes_the_invoking_focus_without_duplicating_other_sections() {
+        for context in [
+            HelpContext::Composer,
+            HelpContext::Message,
+            HelpContext::Rooms,
+            HelpContext::Details,
+        ] {
+            let sections = help_sections(context, "");
+            assert_eq!(sections[0].title, context.label());
+            assert_eq!(sections[1].title, "Always available");
+            let titles: HashSet<_> = sections.iter().map(|section| &section.title).collect();
+            assert_eq!(titles.len(), sections.len());
+            assert_eq!(
+                sections.iter().map(|section| section.entries.len()).sum::<usize>(),
+                DEFINITIONS
+                    .iter()
+                    .filter(|definition| definition.shortcut.is_some())
+                    .count()
+            );
+        }
+    }
+
+    #[test]
+    fn help_search_matches_keys_actions_and_sections_across_contexts() {
+        let reply = help_sections(HelpContext::Composer, "REPLY");
+        assert!(
+            reply
+                .iter()
+                .flat_map(|section| &section.entries)
+                .any(|entry| entry.key == "r")
+        );
+        assert!(
+            help_sections(HelpContext::Message, "ctrl+k")
+                .iter()
+                .flat_map(|section| &section.entries)
+                .any(|entry| entry.key == "Ctrl+K")
+        );
+        let composer = help_sections(HelpContext::Message, "composer newline");
+        assert_eq!(composer.len(), 1);
+        assert_eq!(composer[0].title, "Composer");
+        assert!(help_sections(HelpContext::Message, "no-such-shortcut-123").is_empty());
+        assert_eq!(help_sections(HelpContext::Rooms, "  "), help_sections(HelpContext::Rooms, ""));
+    }
 
     #[test]
     fn palette_prefers_named_actions_over_keywords_in_navigation_descriptions() {
