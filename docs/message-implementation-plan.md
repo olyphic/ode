@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **milestone 1 implemented and validated locally; S4 is in progress**.
+Status: **milestone 1 validated locally; S4 integrated with acceptance checks pending; interaction refinements shipped through `fd309d7`**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -199,15 +199,29 @@ installed-binary replacement or real-message sending is needed for this work.
 | Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
 | S0 / W0 | Implemented and checked | Shared contract, snapshot/rejection identity, receive-policy fixtures, and catalog gate against 114 events / 12 message branches |
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
-| S4 | In progress across three worktrees | Backend production-pipeline tests and six initial frontend tests pass in their worktrees; further action-capability regressions, integration and native acceptance remain. Three native scenarios are registered but have not run yet |
+| S4 | Integrated; acceptance closure pending | Unsupported/invalid placeholders, bounded details, safe notifications, capability checks, warning-only projections and redaction handling are integrated. Seven production fallback tests pass. Three registered native fallback scenarios still need execution; latest full workspace/all-target checks, headless/catalog verification and disposable Tuwunel regression remain closure gates |
+| Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
 | S5–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Current implementation slice:** S4, explicit unsupported/invalid fallbacks. The
+**Next completion gate:** finish S4 end-to-end and integration validation before
+starting S5 rich text and spoiler semantics. The
 worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
 
-Overall core-plan effort is estimated at roughly **35% complete**, with S0–S3
-validated and S4 under development. This is a planning estimate, not measured
+Overall core-plan effort is estimated at roughly **45% complete**, with S0–S3
+validated and S4 integrated but awaiting acceptance closure. This is a planning estimate, not measured
 Matrix protocol coverage. S8 remains optional and is excluded from the estimate.
+
+Next implementation priorities after S4 closure:
+
+1. **S5:** formatted text, link destinations and consistent spoiler conceal/reveal
+   across timeline, quotes, inspection, copy, search and notifications.
+2. **S6:** coherent Message/Readers/Reactions panel navigation, remove duplicate
+   inspector Close controls, complete edited/metadata and mixed-gallery details,
+   and make thread counts and notification summaries consistent.
+3. **S7:** audio/voice playback, useful location actions, and keyboard-complete
+   mixed-media gallery behavior with explicit loading and failure states.
+4. **S8, separately scoped:** poll interactions, calling/call history, live
+   locations, gallery composition and pinned-message UI.
