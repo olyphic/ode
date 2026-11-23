@@ -619,6 +619,8 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     let reaction_row = conversation_row(terminal.screen(), "🎉 1");
     terminal.require(matches!((message_row,reaction_row), (Some(message),Some(reaction)) if reaction > message && reaction-message <=2), "the chosen reaction was not attached to the selected message")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
+    terminal.click("More")?;
+    terminal.wait_text("Message actions")?;
     terminal.click("Who reacted")?;
     terminal.wait_text("@you:example.org")?;
     terminal.wait_text("includes you")?;
