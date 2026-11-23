@@ -171,6 +171,15 @@ fn draft(terminal: &mut Terminal, value: &str) -> Result<()> {
     account_flow::wait_draft(terminal, value)
 }
 
+fn play_from_actions(terminal: &mut Terminal, filename: &str) -> Result<()> {
+    terminal.click(filename)?;
+    terminal.wait_text("More")?;
+    terminal.click("More")?;
+    terminal.wait_text("Message actions")?;
+    terminal.wait_text("Play video")?;
+    terminal.click("Play video")
+}
+
 fn close_viewer(terminal: &mut Terminal, draft: &str) -> Result<()> {
     terminal.send(b"\x1b")?;
     terminal.wait("Escape closes the player before following keyboard input", |screen| {
@@ -225,9 +234,7 @@ fn playback(data: &[u8], filename: &str, thumbnail: bool) -> Result<()> {
     })?;
     terminal.wait_state("closing the palette restores actual inline video pixels", inline)?;
     account_flow::wait_draft(&mut terminal, unsent)?;
-    terminal.click(filename)?;
-    terminal.wait_text("Play video")?;
-    terminal.click("Play video")?;
+    play_from_actions(&mut terminal, filename)?;
     terminal.wait_text("Open externally")?;
     wait_advancement(&mut terminal)?;
     terminal.require(
@@ -298,27 +305,18 @@ fn mov_generated_poster_and_native_playback_controls_preserve_the_draft() -> Res
     playback(video_flow::MOV, "fixture-video.mov", false)
 }
 
-fn click_sidebar(terminal: &mut Terminal, label: &str) -> Result<()> {
-    let (rows, columns) = terminal.screen().size();
-    let mut position = None;
-    for row in 0..rows.get() {
-        for column in 0..columns.get().min(29) {
-            let text: String = (column..columns.get().min(29))
-                .filter_map(|column| terminal.screen().cell(row, column))
-                .map(|cell| cell.contents())
-                .collect();
-            if text.starts_with(label) {
-                position = Some((column, row));
-                break;
-            }
-        }
-        if position.is_some() {
-            break;
-        }
-    }
-    terminal.require(position.is_some(), "the requested joined room is painted in the sidebar")?;
-    let (column, row) = position.unwrap();
-    terminal.click_at(column, row)
+fn pick_room(terminal: &mut Terminal, label: &str) -> Result<()> {
+    // Home/Recent intentionally omits unvisited rooms. Search the joined-room
+    // inventory instead of requiring the destination to occupy a sidebar row.
+    terminal.send(b"\x12")?;
+    terminal.wait_text("Rooms ·")?;
+    terminal.paste(label)?;
+    terminal.wait_text(label)?;
+    terminal.send(b"\r")?;
+    terminal.wait("room selection closes the picker before subsequent input", |screen| {
+        let text = screen.contents();
+        !text.contains("Rooms ·") && !text.contains("All rooms")
+    })
 }
 
 fn click_png(terminal: &mut Terminal) -> Result<()> {
@@ -375,12 +373,12 @@ fn fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback
     )?;
     let unsent = "Keep persistent poster draft";
     draft(&mut terminal, unsent)?;
-    click_sidebar(&mut terminal, "Poster detour")?;
+    pick_room(&mut terminal, "Poster detour")?;
     terminal.wait_text("Detour conversation without video")?;
     terminal.wait_state("room change removes every old video placement", |terminal| {
         terminal.kitty().unwrap().placements().is_empty()
     })?;
-    click_sidebar(&mut terminal, "Mock Alice")?;
+    pick_room(&mut terminal, "Mock Alice")?;
     terminal.wait_text(filename)?;
     terminal
         .wait_state("returning to the room restores actual generated PNG pixels", png_poster)?;
@@ -476,9 +474,7 @@ fn unsupported_video_offers_external_fallback_without_activating_it() -> Result<
     let mut terminal = video_flow::launch(&fixture, "unsupported-video", false, false)?;
     let _credentials = sign_in(&mut terminal, &server)?;
     terminal.wait_text(filename)?;
-    terminal.click(filename)?;
-    terminal.wait_text("Play video")?;
-    terminal.click("Play video")?;
+    play_from_actions(&mut terminal, filename)?;
     terminal.wait_text_for(MEDIA_WAIT, "This video can’t play here.")?;
     terminal.wait_text("Open externally")?;
     terminal.pump(Duration::from_millis(300))?;
