@@ -241,6 +241,31 @@ fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed(
     wait_without(&mut terminal, BACK, "Back returns from fetched context to the source reply")?;
     terminal.wait_text_for(WAIT, REPLY)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
+    // The source-focused corridor is over a thousand events away from the original. Reopen
+    // inspection while that original is off-window, then redact its cached SDK event.
+    terminal.click(REPLY)?;
+    terminal.send(b"i")?;
+    terminal.wait_text_for(WAIT, "Jump to original")?;
+    terminal.wait_text_for(WAIT, fetched)?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![json!({
+            "type":"m.room.redaction","event_id":"$fetched-original-redaction","sender":BOB,
+            "origin_server_ts":1_700_000_004_000u64,"redacts":"$message-fetched","content":{}
+        })],
+        false,
+    )?;
+    terminal.wait_for(
+        WAIT,
+        "redaction erases a fetched off-window original from the open inspector",
+        |screen| {
+            let text = screen.contents();
+            !text.contains(fetched) && text.contains("Message removed") && text.contains(REPLY)
+        },
+    )?;
+    terminal.send(b"\x1b")?;
+    wait_without(&mut terminal, "In reply to", "the redacted-original inspector closes normally")?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.require(
         server.snapshot().message_contents.is_empty(),
         "explicit preview/focus fetches do not send draft text",
