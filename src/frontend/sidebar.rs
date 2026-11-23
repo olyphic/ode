@@ -3,6 +3,15 @@ use std::collections::{HashMap, HashSet};
 
 use super::model::{RoomItem, RoomKind};
 
+/// The rail selects a navigation scope; room membership comes only from Matrix data.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Scope {
+    #[default]
+    Home,
+    Direct,
+    Space(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SidebarTarget {
     Group(String),
@@ -289,6 +298,244 @@ pub(super) fn rows(
         "invites",
         "Invites",
     );
+    result
+}
+
+fn joined(room: &RoomItem) -> bool {
+    matches!(room.kind, RoomKind::Direct | RoomKind::Room)
+}
+
+fn room_index(rooms: &[RoomItem]) -> HashMap<&str, &RoomItem> {
+    let mut index = HashMap::new();
+    for room in rooms {
+        index.entry(room.id.as_str()).or_insert(room);
+    }
+    index
+}
+
+/// Include only explicitly linked joined descendants, traversing Spaces rather than people.
+fn descendants<'a>(index: &HashMap<&'a str, &'a RoomItem>, root: &str) -> HashSet<String> {
+    descendants_before(index, root, None)
+}
+
+fn descendants_before<'a>(
+    index: &HashMap<&'a str, &'a RoomItem>,
+    root: &str,
+    boundary: Option<&str>,
+) -> HashSet<String> {
+    let mut included = HashSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(id) = pending.pop() {
+        if boundary == Some(id.as_str()) {
+            continue;
+        }
+        let Some(room) = index.get(id.as_str()).copied() else {
+            continue;
+        };
+        if room.kind == RoomKind::Invite || !included.insert(room.id.clone()) {
+            continue;
+        }
+        if room.kind == RoomKind::Space {
+            pending.extend(room.space_children.iter().cloned());
+        }
+    }
+    included
+}
+
+pub(super) fn scope_contains(rooms: &[RoomItem], scope: &Scope, room: &str) -> bool {
+    let index = room_index(rooms);
+    let Some(room) = index.get(room).copied().filter(|room| joined(room)) else {
+        return false;
+    };
+    match scope {
+        Scope::Home => true,
+        Scope::Direct => room.kind == RoomKind::Direct,
+        Scope::Space(root) => {
+            index.get(root.as_str()).is_some_and(|root| root.kind == RoomKind::Space)
+                && descendants(&index, root).contains(&room.id)
+        },
+    }
+}
+
+/// Every known Space has one deterministic picker/rail entry, including nested/cyclic Spaces.
+pub(super) fn space_ids(rooms: &[RoomItem]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ordered(rooms.iter().filter(|room| room.kind == RoomKind::Space))
+        .into_iter()
+        .filter(|room| seen.insert(room.id.clone()))
+        .map(|room| room.id.clone())
+        .collect()
+}
+
+/// Prefer a containing unparented Space; name/ID order breaks ties and covers cyclic components.
+pub(super) fn containing_space(rooms: &[RoomItem], room: &str) -> Option<String> {
+    let index = room_index(rooms);
+    if !index.get(room).is_some_and(|room| joined(room)) {
+        return None;
+    }
+    let spaces = space_ids(rooms);
+    let parented: HashSet<_> = spaces
+        .iter()
+        .filter_map(|id| index.get(id.as_str()))
+        .flat_map(|space| space.space_children.iter())
+        .filter(|child| {
+            index
+                .get(child.as_str())
+                .is_some_and(|child| child.kind == RoomKind::Space)
+        })
+        .collect();
+    spaces
+        .iter()
+        .filter(|id| !parented.contains(id))
+        .chain(spaces.iter().filter(|id| parented.contains(id)))
+        .find(|id| descendants(&index, id).contains(room))
+        .cloned()
+}
+
+/// Render the compact selected scope without changing the legacy all-rooms tree helper.
+/// Home deduplicates Favorites -> Unread -> Recent; search always reaches all joined rooms.
+/// A Space favorite can still occur in nested trees where its membership has useful context.
+pub(super) fn scoped_rows(
+    rooms: &[RoomItem],
+    collapsed: &HashSet<String>,
+    query: &str,
+    scope: &Scope,
+    recent: &[String],
+) -> Vec<SidebarRow> {
+    let index = room_index(rooms);
+    let all = ordered(index.values().copied());
+    let query = query.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let mut result = Vec::new();
+    match scope {
+        Scope::Home if searching => {
+            flat_group(
+                &mut result,
+                all.into_iter()
+                    .filter(|room| joined(room) && matches(room, &query))
+                    .collect(),
+                collapsed,
+                true,
+                "rooms",
+                "Rooms",
+            );
+        },
+        Scope::Home => {
+            let favorites = all
+                .iter()
+                .copied()
+                .filter(|room| joined(room) && room.favorite)
+                .collect::<Vec<_>>();
+            let unread = all
+                .iter()
+                .copied()
+                .filter(|room| joined(room) && !room.favorite && room.unread > 0)
+                .collect::<Vec<_>>();
+            let mut shown: HashSet<_> =
+                favorites.iter().chain(&unread).map(|room| room.id.as_str()).collect();
+            let recent = recent
+                .iter()
+                .filter_map(|id| index.get(id.as_str()).copied())
+                .filter(|room| joined(room) && shown.insert(room.id.as_str()))
+                .take(10)
+                .collect();
+            flat_group(&mut result, favorites, collapsed, false, "favorites", "Favorites");
+            flat_group(&mut result, unread, collapsed, false, "unread", "Unread");
+            flat_group(&mut result, recent, collapsed, false, "recent", "Recent");
+        },
+        Scope::Direct => {
+            flat_group(
+                &mut result,
+                all.into_iter()
+                    .filter(|room| room.kind == RoomKind::Direct && matches(room, &query))
+                    .collect(),
+                collapsed,
+                searching,
+                "direct",
+                "Direct messages",
+            );
+        },
+        Scope::Space(root) => {
+            let Some(root) = index
+                .get(root.as_str())
+                .copied()
+                .filter(|room| room.kind == RoomKind::Space)
+            else {
+                return result;
+            };
+            let included = descendants(&index, &root.id);
+            let mut visible = included
+                .iter()
+                .filter(|id| index.get(id.as_str()).is_some_and(|room| matches(room, &query)))
+                .cloned()
+                .collect::<HashSet<_>>();
+            if searching {
+                // Matching a nested Space reveals its descendants; matching a room reveals
+                // just that room's in-scope ancestry. No outside parent links are imported.
+                for space in all.iter().filter(|space| {
+                    space.kind == RoomKind::Space
+                        && included.contains(&space.id)
+                        && matches(space, &query)
+                }) {
+                    // A back edge to the selected Space must not make a matching
+                    // nested Space reveal unrelated siblings of that nested branch.
+                    let boundary = (space.id != root.id).then_some(root.id.as_str());
+                    visible.extend(descendants_before(&index, &space.id, boundary));
+                }
+                loop {
+                    let parents = all
+                        .iter()
+                        .filter(|space| {
+                            space.kind == RoomKind::Space
+                                && included.contains(&space.id)
+                                && !visible.contains(&space.id)
+                                && space.space_children.iter().any(|child| visible.contains(child))
+                        })
+                        .map(|space| space.id.clone())
+                        .collect::<Vec<_>>();
+                    if parents.is_empty() {
+                        break;
+                    }
+                    visible.extend(parents);
+                }
+            }
+            let favorites = all
+                .iter()
+                .copied()
+                .filter(|room| {
+                    joined(room)
+                        && room.favorite
+                        && included.contains(&room.id)
+                        && (!searching || visible.contains(&room.id))
+                })
+                .collect();
+            flat_group(&mut result, favorites, collapsed, searching, "favorites", "Favorites");
+            let renderer = Spaces {
+                by_id: &index,
+                collapsed,
+                visible: &visible,
+                searching,
+            };
+            let children = renderer.children(root);
+            flat_group(
+                &mut result,
+                children
+                    .iter()
+                    .copied()
+                    .filter(|room| {
+                        joined(room) && !room.favorite && (!searching || visible.contains(&room.id))
+                    })
+                    .collect(),
+                collapsed,
+                searching,
+                "rooms",
+                "Rooms",
+            );
+            for child in children.into_iter().filter(|child| child.kind == RoomKind::Space) {
+                renderer.render(child, 0, &mut HashSet::from([root.id.clone()]), &mut result);
+            }
+        },
+    }
     result
 }
 
@@ -642,5 +889,232 @@ mod tests {
             room("z", "Zebra", RoomKind::Room, &[]),
         ];
         assert_eq!(ids(&rows(&rooms, &HashSet::new(), "")), ["z", "a"]);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn room(id: &str, name: &str, kind: RoomKind, children: &[&str]) -> RoomItem {
+        RoomItem {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            space_children: children.iter().map(|id| (*id).into()).collect(),
+            ..Default::default()
+        }
+    }
+    fn ids(rows: &[SidebarRow]) -> Vec<&str> {
+        rows.iter()
+            .filter_map(|row| {
+                if let SidebarTarget::Room(id) = &row.target {
+                    Some(id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    fn groups(rows: &[SidebarRow]) -> Vec<&str> {
+        rows.iter()
+            .filter_map(|row| {
+                if let SidebarTarget::Group(id) = &row.target {
+                    Some(id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    fn graph() -> Vec<RoomItem> {
+        vec![
+            room(
+                "root",
+                "Work",
+                RoomKind::Space,
+                &["direct", "nested", "invite", "outside-missing", "favorite"],
+            ),
+            room("nested", "Engineering", RoomKind::Space, &["root", "deep", "direct"]),
+            room("direct", "Team", RoomKind::Room, &[]),
+            room("deep", "Rust help", RoomKind::Room, &[]),
+            room("dm", "Alice", RoomKind::Direct, &[]),
+            room("outside", "Outside", RoomKind::Room, &[]),
+            room("invite", "Invitation", RoomKind::Invite, &[]),
+            room("favorite", "Pinned", RoomKind::Room, &[]),
+        ]
+    }
+
+    #[test]
+    fn scope_membership_uses_only_explicit_joined_space_edges_and_is_cycle_safe() {
+        let rooms = graph();
+        for id in ["direct", "deep", "favorite"] {
+            assert!(scope_contains(&rooms, &Scope::Space("root".into()), id));
+        }
+        for id in ["dm", "outside", "invite", "root", "nested", "missing"] {
+            assert!(!scope_contains(&rooms, &Scope::Space("root".into()), id));
+        }
+        assert!(scope_contains(&rooms, &Scope::Home, "dm"));
+        assert!(!scope_contains(&rooms, &Scope::Home, "invite"));
+        assert!(!scope_contains(&rooms, &Scope::Home, "root"));
+        assert!(scope_contains(&rooms, &Scope::Direct, "dm"));
+        assert!(!scope_contains(&rooms, &Scope::Direct, "direct"));
+        assert!(!scope_contains(&rooms, &Scope::Space("direct".into()), "direct"));
+    }
+
+    #[test]
+    fn home_prioritizes_and_deduplicates_favorites_unread_and_bounded_recent_order() {
+        let mut favorite = room("favorite", "Pinned", RoomKind::Room, &[]);
+        favorite.favorite = true;
+        favorite.unread = 5;
+        let mut unread = room("unread", "Unread", RoomKind::Direct, &[]);
+        unread.unread = 2;
+        let mut rooms = vec![
+            favorite,
+            unread,
+            room("space", "Space", RoomKind::Space, &[]),
+            room("invite", "Invite", RoomKind::Invite, &[]),
+        ];
+        rooms.extend(
+            (0..15).map(|index| {
+                room(&format!("r{index}"), &format!("Room{index}"), RoomKind::Room, &[])
+            }),
+        );
+        let recent = [
+            "favorite", "unread", "space", "invite", "missing", "r9", "r9", "r1", "r2", "r3", "r4",
+            "r5", "r6", "r7", "r8", "r10", "r11",
+        ]
+        .map(str::to_owned);
+        let result = scoped_rows(&rooms, &HashSet::new(), "", &Scope::Home, &recent);
+        assert_eq!(groups(&result), ["favorites", "unread", "recent"]);
+        assert_eq!(
+            ids(&result),
+            ["favorite", "unread", "r9", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r10"]
+        );
+        let collapsed =
+            scoped_rows(&rooms, &HashSet::from(["recent".into()]), "", &Scope::Home, &recent);
+        assert_eq!(ids(&collapsed), ["favorite", "unread"]);
+    }
+
+    #[test]
+    fn home_search_reaches_all_joined_rooms_without_recent_history_or_space_tree() {
+        let rooms = graph();
+        let collapsed = HashSet::from(["rooms".into(), "root".into(), "nested".into()]);
+        let result = scoped_rows(&rooms, &collapsed, "RUST", &Scope::Home, &[]);
+        assert_eq!(groups(&result), ["rooms"]);
+        assert_eq!(ids(&result), ["deep"]);
+        assert!(!result.iter().any(|row| matches!(row.target, SidebarTarget::Space(_))));
+        assert_eq!(ids(&scoped_rows(&rooms, &collapsed, "alice", &Scope::Home, &[])), ["dm"]);
+        assert!(scoped_rows(&rooms, &collapsed, "invitation", &Scope::Home, &[]).is_empty());
+        assert_eq!(collapsed.len(), 3);
+    }
+
+    #[test]
+    fn direct_scope_does_not_infer_dms_from_shared_space_or_member_names() {
+        let rooms = graph();
+        assert_eq!(ids(&scoped_rows(&rooms, &HashSet::new(), "", &Scope::Direct, &[])), ["dm"]);
+        assert!(scoped_rows(&rooms, &HashSet::new(), "Team", &Scope::Direct, &[]).is_empty());
+    }
+
+    #[test]
+    fn space_scope_excludes_outside_rooms_and_deduplicates_root_favorites() {
+        let mut rooms = graph();
+        rooms.iter_mut().find(|room| room.id == "favorite").unwrap().favorite = true;
+        rooms.iter_mut().find(|room| room.id == "outside").unwrap().favorite = true;
+        let result = scoped_rows(
+            &rooms,
+            &HashSet::new(),
+            "",
+            &Scope::Space("root".into()),
+            &["outside".into()],
+        );
+        assert_eq!(groups(&result), ["favorites", "rooms"]);
+        assert_eq!(ids(&result), ["favorite", "direct", "deep", "direct"]);
+        assert!(!result.iter().any(|row| row.target == SidebarTarget::Space("root".into())));
+        assert_eq!(
+            result
+                .iter()
+                .filter(|row| row.target == SidebarTarget::Space("nested".into()))
+                .count(),
+            1
+        );
+        assert!(scoped_rows(&rooms, &HashSet::new(), "", &Scope::Space("missing".into()), &[])
+            .is_empty());
+    }
+
+    #[test]
+    fn scoped_search_reveals_only_matching_descendant_ancestry_without_mutating_collapses() {
+        let rooms = graph();
+        let collapsed = HashSet::from(["nested".into(), "rooms".into()]);
+        let scope = Scope::Space("root".into());
+        let result = scoped_rows(&rooms, &collapsed, "Rust", &scope, &[]);
+        assert_eq!(ids(&result), ["deep"]);
+        assert_eq!(
+            result
+                .iter()
+                .filter(|row| matches!(row.target, SidebarTarget::Space(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            ids(&scoped_rows(&rooms, &collapsed, "Engineering", &scope, &[])),
+            ["direct", "deep", "direct"]
+        );
+        assert!(scoped_rows(&rooms, &collapsed, "Outside", &scope, &[]).is_empty());
+        assert_eq!(collapsed.len(), 2);
+    }
+
+    #[test]
+    fn every_space_is_named_once_and_container_prefers_roots_before_nested_names() {
+        let rooms = vec![
+            room("root", "Zulu Work", RoomKind::Space, &["nested"]),
+            room("nested", "Alpha Team", RoomKind::Space, &["chat"]),
+            room("other", "Other", RoomKind::Space, &[]),
+            room("chat", "Chat", RoomKind::Room, &[]),
+            room("nested", "Alpha Team", RoomKind::Space, &["chat"]),
+        ];
+        assert_eq!(space_ids(&rooms), ["nested", "other", "root"]);
+        assert_eq!(containing_space(&rooms, "chat").as_deref(), Some("root"));
+        assert!(containing_space(&rooms, "missing").is_none());
+        let mut reversed = rooms.clone();
+        reversed.reverse();
+        assert_eq!(space_ids(&rooms), space_ids(&reversed));
+        assert_eq!(containing_space(&rooms, "chat"), containing_space(&reversed, "chat"));
+    }
+
+    #[test]
+    fn cyclic_and_multiple_parent_containers_have_deterministic_membership() {
+        let rooms = graph();
+        assert_eq!(containing_space(&rooms, "deep").as_deref(), Some("nested"));
+        let mut reversed = rooms.clone();
+        reversed.reverse();
+        assert_eq!(containing_space(&rooms, "deep"), containing_space(&reversed, "deep"));
+        let roots = vec![
+            room("a", "Alpha", RoomKind::Space, &["chat"]),
+            room("b", "Beta", RoomKind::Space, &["chat"]),
+            room("chat", "Chat", RoomKind::Room, &[]),
+        ];
+        assert_eq!(containing_space(&roots, "chat").as_deref(), Some("a"));
+        assert!(
+            scope_contains(&roots, &Scope::Space("a".into()), "chat")
+                && scope_contains(&roots, &Scope::Space("b".into()), "chat")
+        );
+    }
+
+    #[test]
+    fn collapsed_scoped_space_keeps_descendants_scoped_not_promoted_to_root_rooms() {
+        let rooms = graph();
+        let result = scoped_rows(
+            &rooms,
+            &HashSet::from(["nested".into()]),
+            "",
+            &Scope::Space("root".into()),
+            &[],
+        );
+        assert_eq!(ids(&result), ["direct", "favorite"]);
+        assert!(result.iter().any(|row| {
+            row.target == SidebarTarget::Space("nested".into()) && row.label.starts_with('+')
+        }));
+        assert!(!ids(&result).contains(&"deep"));
     }
 }
