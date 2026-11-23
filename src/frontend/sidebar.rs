@@ -344,14 +344,15 @@ fn descendants_before<'a>(
 
 pub(super) fn scope_contains(rooms: &[RoomItem], scope: &Scope, room: &str) -> bool {
     let index = room_index(rooms);
-    let Some(room) = index.get(room).copied().filter(|room| joined(room)) else {
+    let Some(room) = index.get(room).copied() else {
         return false;
     };
     match scope {
-        Scope::Home => true,
+        Scope::Home => room.kind != RoomKind::Space,
         Scope::Direct => room.kind == RoomKind::Direct,
         Scope::Space(root) => {
-            index.get(root.as_str()).is_some_and(|root| root.kind == RoomKind::Space)
+            joined(room)
+                && index.get(root.as_str()).is_some_and(|root| root.kind == RoomKind::Space)
                 && descendants(&index, root).contains(&room.id)
         },
     }
@@ -393,7 +394,8 @@ pub(super) fn containing_space(rooms: &[RoomItem], room: &str) -> Option<String>
 }
 
 /// Render the compact selected scope without changing the legacy all-rooms tree helper.
-/// Home deduplicates Favorites -> Unread -> Recent; search always reaches all joined rooms.
+/// Home deduplicates Favorites -> Unread -> Recent and preserves actionable Invitations.
+/// Search always reaches all joined rooms and matching Invitations.
 /// A Space favorite can still occur in nested trees where its membership has useful context.
 pub(super) fn scoped_rows(
     rooms: &[RoomItem],
@@ -406,6 +408,11 @@ pub(super) fn scoped_rows(
     let all = ordered(index.values().copied());
     let query = query.trim().to_lowercase();
     let searching = !query.is_empty();
+    let invites = all
+        .iter()
+        .copied()
+        .filter(|room| room.kind == RoomKind::Invite && matches(room, &query))
+        .collect();
     let mut result = Vec::new();
     match scope {
         Scope::Home if searching => {
@@ -535,6 +542,9 @@ pub(super) fn scoped_rows(
                 renderer.render(child, 0, &mut HashSet::from([root.id.clone()]), &mut result);
             }
         },
+    }
+    if matches!(scope, Scope::Home) {
+        flat_group(&mut result, invites, collapsed, searching, "invites", "Invites");
     }
     result
 }
@@ -955,7 +965,7 @@ mod scope_tests {
             assert!(!scope_contains(&rooms, &Scope::Space("root".into()), id));
         }
         assert!(scope_contains(&rooms, &Scope::Home, "dm"));
-        assert!(!scope_contains(&rooms, &Scope::Home, "invite"));
+        assert!(scope_contains(&rooms, &Scope::Home, "invite"));
         assert!(!scope_contains(&rooms, &Scope::Home, "root"));
         assert!(scope_contains(&rooms, &Scope::Direct, "dm"));
         assert!(!scope_contains(&rooms, &Scope::Direct, "direct"));
@@ -986,14 +996,17 @@ mod scope_tests {
         ]
         .map(str::to_owned);
         let result = scoped_rows(&rooms, &HashSet::new(), "", &Scope::Home, &recent);
-        assert_eq!(groups(&result), ["favorites", "unread", "recent"]);
+        assert_eq!(groups(&result), ["favorites", "unread", "recent", "invites"]);
         assert_eq!(
             ids(&result),
-            ["favorite", "unread", "r9", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r10"]
+            [
+                "favorite", "unread", "r9", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
+                "r10", "invite"
+            ]
         );
         let collapsed =
             scoped_rows(&rooms, &HashSet::from(["recent".into()]), "", &Scope::Home, &recent);
-        assert_eq!(ids(&collapsed), ["favorite", "unread"]);
+        assert_eq!(ids(&collapsed), ["favorite", "unread", "invite"]);
     }
 
     #[test]
@@ -1005,8 +1018,30 @@ mod scope_tests {
         assert_eq!(ids(&result), ["deep"]);
         assert!(!result.iter().any(|row| matches!(row.target, SidebarTarget::Space(_))));
         assert_eq!(ids(&scoped_rows(&rooms, &collapsed, "alice", &Scope::Home, &[])), ["dm"]);
-        assert!(scoped_rows(&rooms, &collapsed, "invitation", &Scope::Home, &[]).is_empty());
+        let invitation = scoped_rows(&rooms, &collapsed, "invitation", &Scope::Home, &[]);
+        assert_eq!(groups(&invitation), ["invites"]);
+        assert_eq!(ids(&invitation), ["invite"]);
         assert_eq!(collapsed.len(), 3);
+    }
+
+    #[test]
+    fn invitations_remain_actionable_only_in_home_and_open_during_search() {
+        let mut rooms = graph();
+        let invite = rooms.iter_mut().find(|room| room.id == "invite").unwrap();
+        invite.favorite = true;
+        invite.unread = 10;
+        let collapsed = HashSet::from(["invites".into()]);
+        let home = scoped_rows(&rooms, &collapsed, "", &Scope::Home, &["invite".into()]);
+        assert_eq!(groups(&home), ["invites"]);
+        assert!(ids(&home).is_empty());
+        let search = scoped_rows(&rooms, &collapsed, "Invitation", &Scope::Home, &[]);
+        assert_eq!(groups(&search), ["invites"]);
+        assert_eq!(ids(&search), ["invite"]);
+        assert!(scope_contains(&rooms, &Scope::Home, "invite"));
+        for scope in [Scope::Direct, Scope::Space("root".into())] {
+            assert!(!scope_contains(&rooms, &scope, "invite"));
+            assert!(scoped_rows(&rooms, &collapsed, "Invitation", &scope, &[]).is_empty());
+        }
     }
 
     #[test]
