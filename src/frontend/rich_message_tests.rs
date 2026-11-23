@@ -399,3 +399,79 @@ fn hiding_a_closed_inspector_releases_revealed_nodes_and_reopens_concealed() {
     assert!(!has_href(&app, HREF));
     assert_eq!(ui.composer.text(), "Keep rich draft");
 }
+
+#[test]
+fn inspector_disclosure_preserves_visible_timeline_anchor_without_revealing_offscreen_target() {
+    let mut message = rich(1);
+    let body = Arc::make_mut(message.rich_body.as_mut().unwrap());
+    body.runs[1].text = (0..65).map(|i| format!("Inspector secret row {i:02}\n")).collect();
+    message.body = body.visible(false).text;
+    let (app, ui, _rx) = setup(120, message.clone());
+    let mut messages = vec![message.clone()];
+    messages.extend((0..65).map(|i| {
+        MessageItem {
+            id: Some(format!("$context{i}")),
+            body: format!("Timeline context {i:02}"),
+            ..Default::default()
+        }
+    }));
+    install(&app, &ui, messages);
+    app.render();
+    let mid = message_interaction::Target {
+        view: ui.model.borrow().view.clone().unwrap(),
+        event: "$context30".into(),
+        transaction_id: None,
+    };
+    ui.focus_message_target(&app, &mid);
+    app.render();
+    ui.inspect_message(&app, target(&ui, &message));
+    app.render();
+    let viewport = ui.timeline.rect();
+    let (anchor, before) = ui
+        .message_cards
+        .borrow()
+        .iter()
+        .filter_map(|(target, weak)| {
+            let rect = weak.upgrade()?.rect();
+            (rect.screen_y < viewport.screen_y + f64::from(viewport.height) &&
+                rect.screen_y + f64::from(rect.height) > viewport.screen_y)
+                .then_some((target.clone(), rect.screen_y - viewport.screen_y))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert_ne!(
+        anchor.event, "$rich",
+        "inspected source must be outside the current timeline viewport"
+    );
+    let offset = || {
+        ui.message_cards
+            .borrow()
+            .get(&anchor)
+            .and_then(WeakWidget::upgrade)
+            .unwrap()
+            .rect()
+            .screen_y -
+            ui.timeline.rect().screen_y
+    };
+    click(&app, &ui, "Reveal spoilers");
+    app.render();
+    app.render();
+    assert!(
+        (offset() - before).abs() < 0.5,
+        "Inspector Reveal moved unrelated visible context: before={before}, after={}",
+        offset()
+    );
+    assert!(ui.details_focused(&app), "inspector must retain keyboard ownership");
+    click(&app, &ui, "Hide spoilers");
+    app.render();
+    app.render();
+    assert!(
+        (offset() - before).abs() < 0.5,
+        "Inspector Hide moved unrelated visible context: before={before}, after={}",
+        offset()
+    );
+    assert!(ui.details_focused(&app));
+    app.press("escape");
+    assert!(!ui.message_details.borrow().shown);
+    assert_eq!(ui.composer.text(), "Keep rich draft");
+}
