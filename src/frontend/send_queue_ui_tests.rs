@@ -93,6 +93,11 @@ fn failed_local_media_is_labelled_failed_and_keyboard_retry_is_explicit_and_dedu
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     assert!(app.render().text().contains("queued…"));
     assert_eq!(ui.composer.text(), "Preserve this draft");
+    assert!(
+        ui.focused_message_target(&app).is_some(),
+        "sending item remains inspectable after retry"
+    );
+    app.press("escape");
     assert!(ui.composer.is_focused());
 }
 
@@ -134,7 +139,8 @@ fn failed_message_menu_and_palette_offer_queue_actions_without_server_message_ac
     assert_eq!(available, [
         message_interaction::Action::RetryQueued,
         message_interaction::Action::CancelQueued,
-        message_interaction::Action::Copy
+        message_interaction::Action::Copy,
+        message_interaction::Action::Inspect
     ]);
     app.press("ctrl+k");
     app.press("enter");
@@ -166,8 +172,11 @@ fn local_targets_survive_history_insertions_and_cannot_resolve_to_an_event_or_an
     assert_eq!(target.resolve(Some(&view), &[other, event, failed()]).unwrap().0, 2);
     let mut sending = failed();
     sending.send_queue.as_mut().unwrap().error = None;
-    assert!(!message_interaction::navigable(&sending));
-    assert_eq!(message_interaction::actions(&sending), [message_interaction::Action::Copy]);
+    assert!(message_interaction::navigable(&sending), "pending items support inspect and copy");
+    assert_eq!(message_interaction::actions(&sending), [
+        message_interaction::Action::Copy,
+        message_interaction::Action::Inspect
+    ]);
 }
 
 #[test]

@@ -436,6 +436,32 @@ impl ClientUi {
         self.responsive(app);
     }
 
+    pub(super) fn return_from_readers(&self, app: &App) {
+        let inspector = self.message_details.borrow().target.is_some();
+        if self.model.borrow().dialog == Some(Dialog::ReadBy) {
+            self.close_dialog(app);
+        }
+        {
+            let mut model = self.model.borrow_mut();
+            model.read_by_in_panel = false;
+            model.read_by_target = None;
+        }
+        if inspector {
+            self.message_details.borrow_mut().shown = true;
+            if app.size().0 < 100 {
+                self.message_details.borrow_mut().narrow = true;
+                self.open_dialog(app, Dialog::MessageDetails);
+            } else {
+                self.message_details.borrow_mut().narrow = false;
+                self.model.borrow_mut().details_open = true;
+                self.render_message_inspector(app);
+                self.details_body.focus();
+            }
+        } else {
+            self.show_inspector_members(app);
+        }
+    }
+
     fn show_inspector_members(&self, app: &App) {
         self.message_details.borrow_mut().target = None;
         self.message_details.borrow_mut().shown = false;
@@ -455,7 +481,6 @@ impl ClientUi {
         }
         let narrow = self.message_details.borrow().narrow;
         if app.size().0 < 100 &&
-            !narrow &&
             self.model.borrow().details_open &&
             self.model.borrow().dialog.is_none()
         {
@@ -483,21 +508,24 @@ impl ClientUi {
 
     pub(super) fn handle_message_details_key(&self, app: &App, key: &KeyEvent) -> bool {
         let modal = self.model.borrow().dialog == Some(Dialog::MessageDetails);
-        if self.model.borrow().read_by_in_panel && self.details_focused(app) {
+        let readers_modal = self.model.borrow().dialog == Some(Dialog::ReadBy);
+        if (self.model.borrow().read_by_in_panel && self.details_focused(app)) || readers_modal {
+            let readers_body = if readers_modal {
+                &self.modal_body
+            } else {
+                &self.details_body
+            };
             if self.read_by_filter.is_focused() && key.matches("escape") {
                 if self.read_by_filter.value().is_empty() {
-                    self.details_body.focus();
+                    readers_body.focus();
                 } else {
                     self.read_by_filter.set_value("");
                     self.render_read_by(app);
                 }
                 return true;
             }
-            if self.details_body.is_focused() && key.matches("b") {
-                self.model.borrow_mut().read_by_in_panel = false;
-                self.model.borrow_mut().read_by_target = None;
-                self.render_details(app);
-                self.details_body.focus();
+            if readers_body.is_focused() && key.matches("b") {
+                self.return_from_readers(app);
                 return true;
             }
             return false;

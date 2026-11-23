@@ -3,17 +3,18 @@ use super::*;
 
 impl ClientUi {
     pub(super) fn refresh_message_hint(&self) {
-        let failed = {
+        let (failed, queued) = {
             let model = self.model.borrow();
-            model
+            let queue = model
                 .selected_message
                 .and_then(|index| model.snapshot.messages.get(index))
-                .is_some_and(|message| {
-                    message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
-                })
+                .and_then(|message| message.send_queue.as_ref());
+            (queue.is_some_and(|queue| queue.error.is_some()), queue.is_some())
         };
         self.set_status(if failed {
             message_interaction::FAILED_HINT
+        } else if queued {
+            message_interaction::QUEUED_HINT
         } else {
             message_interaction::KEYBOARD_HINT
         });

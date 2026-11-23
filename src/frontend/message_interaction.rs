@@ -3,6 +3,8 @@ use super::model::{MessageItem, ViewKey};
 
 pub(super) const KEYBOARD_HINT: &str =
     "↑/↓ select · r reply · e react · i inspect · o original · Enter actions · Esc compose";
+pub(super) const QUEUED_HINT: &str =
+    "↑/↓ select · i inspect · y copy · Enter actions · Esc compose";
 pub(super) const FAILED_HINT: &str =
     "↑/↓ select · r retry · x cancel send · y copy · Enter actions · Esc compose";
 

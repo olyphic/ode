@@ -457,6 +457,8 @@ fn a_clicked_marker_returns_to_its_message_after_a_live_receipt_rebuild() {
     snapshot.messages[1].read_by = snapshot.messages[1].read_markers.clone().into();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.press("escape");
+    assert!(ui.details_body.is_focused(), "empty reader filter Escape returns to results first");
+    app.press("escape");
     assert_eq!(ui.focused_message_target(&app), Some(target()));
 }
 

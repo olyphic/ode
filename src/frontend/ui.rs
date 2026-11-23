@@ -757,7 +757,9 @@ impl ClientUi {
             if focused {
                 if matches!(
                     ui.status.text().as_str(),
-                    message_interaction::KEYBOARD_HINT | message_interaction::FAILED_HINT
+                    message_interaction::KEYBOARD_HINT |
+                        message_interaction::FAILED_HINT |
+                        message_interaction::QUEUED_HINT
                 ) {
                     ui.set_status(if ui.demo {
                         "Messages stay on this device"
@@ -4040,8 +4042,11 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
-        if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+        if matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy)) &&
+            self.message_details.borrow().target.is_some()
+        {
             self.message_details.borrow_mut().shown = false;
+            self.model.borrow_mut().details_open = false;
         }
         let read_modal = self.model.borrow().dialog == Some(Dialog::ReadBy);
         let (read_target, restore_message) = {

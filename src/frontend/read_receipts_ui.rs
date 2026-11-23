@@ -615,18 +615,21 @@ impl ClientUi {
                 return true;
             }
         }
-        let controls = [
-            self.read_by_filter.as_any(),
-            self.details_body.as_any(),
-            self.read_by_close.as_any(),
-        ];
+        let mut controls = vec![self.read_by_filter.as_any(), self.details_body.as_any()];
+        controls.extend(
+            self.details_body
+                .children()
+                .into_iter()
+                .filter(|control| control.is_focusable()),
+        );
+        controls.push(self.read_by_close.as_any());
         if (key.matches("tab") || key.matches("shift+tab")) &&
             let Some(index) = controls.iter().position(|control| control.is_focused())
         {
             controls[if key.matches("shift+tab") {
-                (index + 2) % 3
+                (index + controls.len() - 1) % controls.len()
             } else {
-                (index + 1) % 3
+                (index + 1) % controls.len()
             }]
             .focus();
             return true;
@@ -700,6 +703,23 @@ impl ClientUi {
             &self.modal_body
         };
         body.clear().content_gap(1);
+        if self.message_details.borrow().target.is_some() {
+            let ui = self.clone();
+            let back = components::action_text(
+                app,
+                "Back to message · b",
+                ActionRole::Secondary,
+                move |cx| ui.return_from_readers(cx),
+            );
+            self.bind_details_control(&back);
+            if !panel {
+                self.dialog_controls
+                    .borrow_mut()
+                    .retain(|control| dialog::is_attached(app, control));
+                self.dialog_controls.borrow_mut().push(back.as_any());
+            }
+            body.add(&back);
+        }
         if panel {
             body.add(
                 &Text::new(app, message.body.lines().next().unwrap_or(""))

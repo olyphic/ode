@@ -158,6 +158,64 @@ fn following_loaded_original_and_back_preserves_draft_changes_made_after_the_jum
 }
 
 #[test]
+fn back_restores_the_measured_viewport_inside_a_tall_reply_after_native_layout() {
+    let (app, ui, _rx) = setup(true);
+    let mut messages = vec![message(ORIGINAL, "Original above the long conversation")];
+    messages.extend((0..40).map(|index| {
+        message(&format!("$filler-{index}"), &format!("Intervening message {index:02}"))
+    }));
+    let mut tall_reply = reply(ReplyAvailability::Ready);
+    tall_reply.body = (0..80).map(|index| format!("Tall reply line {index:02}\n")).collect();
+    messages.push(tall_reply);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, messages)));
+    app.render();
+    app.press("ctrl+k");
+    app.press("ctrl+d");
+    app.press("ctrl+d");
+    let before = app.render();
+    let target = ui.focused_message_target(&app).unwrap();
+    assert_eq!(target.event, REPLY);
+    let source_offset = ui
+        .message_cards
+        .borrow()
+        .get(&target)
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .rect()
+        .screen_y -
+        ui.timeline.rect().screen_y;
+    assert!(source_offset < -3.0, "fixture must scroll inside the tall reply");
+    let visible_line = (0..80)
+        .map(|index| format!("Tall reply line {index:02}"))
+        .find(|line| before.text().contains(line))
+        .unwrap();
+
+    app.press("o");
+    app.render();
+    assert_eq!(focused(&ui, &app), ORIGINAL);
+    app.press("b");
+    let after = app.render();
+    assert_eq!(focused(&ui, &app), REPLY);
+    let restored_offset = ui
+        .message_cards
+        .borrow()
+        .get(&target)
+        .unwrap()
+        .upgrade()
+        .unwrap()
+        .rect()
+        .screen_y -
+        ui.timeline.rect().screen_y;
+    assert!(
+        (restored_offset - source_offset).abs() < 1.0,
+        "native layout changed the source anchor: before={source_offset}, after={restored_offset}"
+    );
+    assert!(after.text().contains(&visible_line), "return must restore the source's visible text");
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
 fn explicit_preview_accepts_live_invalidation_and_ignores_stale_request_ids() {
     let (app, ui, mut rx) = setup(false);
     app.press("ctrl+k");
@@ -390,4 +448,66 @@ fn inspector_uses_safe_body_and_readers_back_returns_to_the_inspected_message() 
     assert!(ui.inspector_visible());
     assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
     assert!(ui.details_body.is_focused());
+}
+
+#[test]
+fn narrow_readers_clear_leave_filter_and_back_returns_to_message_without_cancelling_draft() {
+    let (app, ui, _rx) = setup(true);
+    app.resize(70, 24);
+    app.render();
+    app.press("ctrl+k");
+    app.press("i");
+    let target = ui.message_details.borrow().target.clone().unwrap();
+    ui.open_read_by(&app, target);
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReadBy));
+    ui.read_by_filter.set_value("Nobody");
+    app.press("escape");
+    assert!(ui.read_by_filter.value().is_empty());
+    assert!(ui.read_by_filter.is_focused());
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReadBy));
+    app.press("escape");
+    assert!(ui.modal_body.is_focused());
+    app.press("b");
+    assert_eq!(ui.model.borrow().dialog, Some(Dialog::MessageDetails));
+    assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+    assert!(app.render().text().contains("Jump to original"));
+    app.press("escape");
+    assert!(ui.model.borrow().dialog.is_none());
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn failed_explicit_original_resolution_does_not_navigate_on_a_later_subscription_update() {
+    let (app, ui, mut rx) = setup(false);
+    app.press("ctrl+k");
+    app.press("o");
+    let (request, source) = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|intent| {
+            if let Intent::ResolveReply { request, source, .. } = intent {
+                Some((request, source))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    ui.receive(&app, BackendEvent::ReplyResolved {
+        view: view(),
+        source: source.clone(),
+        request,
+        context: ReplyContext::unavailable(ORIGINAL.into(), ReplyAvailability::Inaccessible),
+    });
+    assert_eq!(focused(&ui, &app), REPLY);
+    assert!(ui.message_details.borrow().history.is_empty());
+    ui.receive(&app, BackendEvent::ReplyResolved {
+        view: view(),
+        source,
+        request,
+        context: reply(ReplyAvailability::Ready).reply.unwrap(),
+    });
+    assert_eq!(focused(&ui, &app), REPLY);
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::FocusEvent { .. }))
+    );
+    assert_eq!(ui.composer.text(), "Keep current draft");
 }
