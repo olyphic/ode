@@ -390,7 +390,10 @@
     "S5 rich rendering/reveal, S6 surface parity and S7 richer media remain separate slices at this checkpoint."
   ],
   "release": {
-    "status": "building",
+    "status": "built",
+    "source_revision": "434ba256ea4b3417961cd7ce5eec02bdf229212f",
+    "sha256": "cf688cec8e274462265c81a971bf8cfb8d22f11addabbb9c652723e91ab0760b",
+    "path": "target/release/ode",
     "log": "target/s4-closure-release-build.log",
     "installed_executable_changed": false
   }

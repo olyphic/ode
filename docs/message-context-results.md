@@ -303,6 +303,7 @@ narrow regressions cover subsequent Escape, eviction and draft preservation.
 | No-desktop/bundled check | **Passed** | `target/s4-closure-headless.log` |
 | Pinned `nightly-2026-11-20` formatting | **Passed** | `target/s4-closure-format.log` |
 | Final fresh debug application | **Built from `434ba25`** | `target/s4-closure-debug-build.log`; SHA-256 in manifest |
+| Release build | **Built from `434ba25`** | `target/release/ode`; SHA-256 in manifest; installed executable untouched |
 | Entire registered native suite | **48 passed, zero failed on that application** | `target/s4-closure-native-results/*.json`; zero stop/cleanup failures |
 | Three S4 received-event scenarios | **All passed within the full native run** | `message_fallbacks` registry and [coverage/limits](../tests/terminal-harness/message-fallbacks-coverage.md) |
 | Catalog comparison | **114 entries / 12 message branches passed** | `target/s4-current-catalog.log`; no subsequent dependency/catalog/dispatch changes |
