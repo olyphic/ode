@@ -36,7 +36,7 @@ pub(crate) fn classify(event: &AnyTimelineEvent, state_display: bool) -> Disposi
     if replacement {
         return Disposition::Relation;
     }
-    classify_type(event.event_type().as_str())
+    classify_type(&event.event_type().to_string())
 }
 
 fn classify_type(kind: &str) -> Disposition {
