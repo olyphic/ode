@@ -342,6 +342,8 @@ pub struct MessageCapabilities {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageItem {
     pub id: Option<String>,
+    /// Stable local send identity retained when the corresponding remote echo arrives.
+    pub transaction_id: Option<String>,
     pub sender: String,
     pub sender_id: String,
     pub time: String,
@@ -410,6 +412,7 @@ impl MessageItem {
         // Exhaustive destructuring keeps new message fields in the comparison contract.
         let Self {
             id,
+            transaction_id,
             sender,
             sender_id,
             time,
@@ -435,6 +438,7 @@ impl MessageItem {
         } = self;
         let Self {
             id: b_id,
+            transaction_id: b_transaction_id,
             sender: b_sender,
             sender_id: b_sender_id,
             time: b_time,
@@ -482,7 +486,7 @@ impl MessageItem {
             b_can_edit,
             b_pending,
             b_send_queue,
-        ) && (reply, capabilities) == (b_reply, b_capabilities) &&
+        ) && (reply, capabilities, transaction_id) == (b_reply, b_capabilities, b_transaction_id) &&
             (
                 has_attachment,
                 image,
