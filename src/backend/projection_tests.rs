@@ -124,6 +124,17 @@ async fn typing_expires_without_another_store_write_or_a_polling_interval() {
     backend.shutdown().await;
 }
 
+fn prepared_cached(
+    store: &ProgramStore,
+    view: Option<ViewKey>,
+    limit: usize,
+    cache: &mut ProjectionCache,
+) -> Snapshot {
+    let mut rich = PreparedRich::default();
+    let draft = snapshot_cached(store, view, limit, cache, &mut rich);
+    rich.finish(draft, &mut super::super::formatted::Cache::default())
+}
+
 #[tokio::test]
 async fn member_cache_refreshes_name_avatar_and_membership_changes() {
     let mut store = crate::tests::mock_store().await;
@@ -132,15 +143,15 @@ async fn member_cache_refreshes_name_avatar_and_membership_changes() {
         thread: None,
     });
     let mut cache = ProjectionCache::default();
-    let first = snapshot_cached(&store, view.clone(), PAGE_SIZE, &mut cache);
-    assert_eq!(first, snapshot_cached(&store, view.clone(), PAGE_SIZE, &mut cache));
+    let first = prepared_cached(&store, view.clone(), PAGE_SIZE, &mut cache);
+    assert_eq!(first, prepared_cached(&store, view.clone(), PAGE_SIZE, &mut cache));
     let info = store.application.rooms.get_mut(&*crate::tests::TEST_ROOM1_ID).unwrap();
     let user = info.memberships.keys().next().unwrap().clone();
     let member = info.memberships.get_mut(&user).unwrap();
     member.display_name = Some("New member name".into());
     member.avatar_url = Some("mxc://example.org/new-avatar".into());
     member.membership = MembershipState::Join;
-    let updated = snapshot_cached(&store, view.clone(), PAGE_SIZE, &mut cache);
+    let updated = prepared_cached(&store, view.clone(), PAGE_SIZE, &mut cache);
     assert!(updated.member_suggestions.iter().any(|member| {
         member.user_id == user.as_str() &&
             member.display_name == "New member name" &&
@@ -156,7 +167,7 @@ async fn member_cache_refreshes_name_avatar_and_membership_changes() {
         .unwrap()
         .membership = MembershipState::Leave;
     assert!(
-        !snapshot_cached(&store, view, PAGE_SIZE, &mut cache)
+        !prepared_cached(&store, view, PAGE_SIZE, &mut cache)
             .member_suggestions
             .iter()
             .any(|member| member.user_id == user.as_str())
