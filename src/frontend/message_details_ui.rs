@@ -35,6 +35,7 @@ pub(super) struct State {
     navigating: bool,
     panel_nodes: Vec<WeakWidget>,
     modal_nodes: Vec<WeakWidget>,
+    controls: Vec<(String, WeakWidget)>,
 }
 
 fn availability_label(state: ReplyAvailability) -> &'static str {
@@ -266,7 +267,14 @@ impl ClientUi {
             &self.details_body
         };
         let position = body.scroll_position();
-        let focus_index = body.children().iter().position(|control| control.is_focused());
+        // Child positions change when a notice, body expansion, or action disappears. Keep
+        // focus by the control's meaning, and retain local keyboard ownership if it is gone.
+        let focused_control =
+            self.message_details.borrow().controls.iter().find_map(|(key, node)| {
+                node.upgrade().filter(|node| node.is_focused()).map(|_| key.clone())
+            });
+        let had_focus = body.is_focused() || focused_control.is_some();
+        self.message_details.borrow_mut().controls.clear();
         body.clear().content_gap(0);
         self.read_by_header.visible(false);
         self.read_by_filter.visible(false);
@@ -456,11 +464,20 @@ impl ClientUi {
             self.message_details.borrow_mut().panel_nodes = nodes;
         }
         body.scroll_to(position.0, position.1);
-        if let Some(index) = focus_index &&
-            let Some(control) = body.children().get(index) &&
-            control.is_focusable()
-        {
-            control.focus();
+        if had_focus {
+            let replacement = focused_control.and_then(|key| {
+                self.message_details
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(candidate, _)| candidate == &key)
+                    .and_then(|(_, node)| node.upgrade())
+            });
+            if let Some(control) = replacement {
+                control.focus();
+            } else {
+                body.focus();
+            }
         }
     }
 
@@ -472,6 +489,10 @@ impl ClientUi {
     ) -> Text {
         let result = components::action_text(app, label, ActionRole::Secondary, action);
         self.bind_details_control(&result);
+        self.message_details
+            .borrow_mut()
+            .controls
+            .push((label.to_owned(), result.downgrade()));
         result
     }
 

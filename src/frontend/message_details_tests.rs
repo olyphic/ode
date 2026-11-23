@@ -1016,3 +1016,84 @@ fn redacted_compact_inspector_can_reopen_as_a_fresh_wide_context_panel() {
     assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
     assert_eq!(ui.composer.text(), "Keep current draft");
 }
+
+#[test]
+fn inspector_redaction_preserves_technical_control_focus_and_escape_ownership() {
+    for width in [120, 76] {
+        let (app, ui, _rx) = setup(true);
+        app.resize(width, 36);
+        let mut original = message(REPLY, "Readable content before redaction");
+        original.content_notice = Some(ContentNotice {
+            kind: ContentNoticeKind::Unsupported,
+            event_type: "org.example.extension".into(),
+            message_type: Some("org.example.message".into()),
+        });
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![original])));
+        app.press("ctrl+k");
+        app.press("i");
+        click_inspector_label(&app, "More details");
+        let body = if width < 100 {
+            &ui.modal_body
+        } else {
+            &ui.details_body
+        };
+        app.render();
+        assert!(
+            body.children().iter().any(|node| node.is_focused()),
+            "technical control must own focus before redaction at width {width}"
+        );
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+        let frame = app.render();
+        assert!(frame.text().contains("[Redacted]"));
+        assert!(!frame.text().contains("Readable content before redaction"));
+        assert!(
+            body.is_focused() || body.children().iter().any(|node| node.is_focused()),
+            "redaction must preserve inspector keyboard ownership at width {width}"
+        );
+        app.press("escape");
+        app.render();
+        assert!(!ui.message_details.borrow().shown);
+        assert_eq!(ui.composer.text(), "Keep current draft");
+    }
+}
+
+#[test]
+fn inspector_removed_control_falls_back_locally_but_never_takes_composer_focus() {
+    for width in [120, 76] {
+        let (app, ui, _rx) = setup(true);
+        app.resize(width, 36);
+        app.press("ctrl+k");
+        app.press("i");
+        click_inspector_label(&app, "More details");
+        let body = if width < 100 {
+            &ui.modal_body
+        } else {
+            &ui.details_body
+        };
+        // Eviction removes all message-specific controls, including the focused technical toggle.
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![])));
+        app.render();
+        assert!(body.is_focused(), "removed control must fall back to the surviving body");
+        app.press("escape");
+        app.render();
+        assert!(!ui.message_details.borrow().shown);
+        assert_eq!(ui.composer.text(), "Keep current draft");
+
+        if width >= 100 {
+            ui.receive(
+                &app,
+                BackendEvent::Snapshot(snapshot(&ui, vec![reply(ReplyAvailability::Ready)])),
+            );
+            app.press("ctrl+k");
+            app.press("i");
+            ui.composer.focus();
+            ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![removed_message()])));
+            app.render();
+            assert!(
+                ui.composer.is_focused(),
+                "an unrelated snapshot must not steal composer focus"
+            );
+            assert_eq!(ui.composer.text(), "Keep current draft");
+        }
+    }
+}
