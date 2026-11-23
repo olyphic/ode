@@ -670,6 +670,7 @@ impl ClientUi {
             .child(&ui.mention_list)
             .child(&ui.latest_bar)
             .child(&ui.composer_frame);
+        ui.space_rail.content_view().padding_edge(Edge::Top, 2);
         ui.sidebar
             .clear()
             .add(&account)
@@ -3900,7 +3901,7 @@ impl ClientUi {
             .width(sidebar_width)
             .visible(m.sidebar_open && (width >= 72 || m.compact_sidebar_focus));
         self.space_rail.visible(self.sidebar.is_visible() && width >= 100);
-        let chrome_inset = if self.space_rail.is_visible() { 7 } else { 2 };
+        let chrome_inset = if self.space_rail.is_visible() { 6 } else { 1 };
         self.header_leading
             .padding_edge(Edge::Left, if self.space_rail.is_visible() { 1 } else { 2 });
         self.footer.padding_edge(Edge::Left, chrome_inset);

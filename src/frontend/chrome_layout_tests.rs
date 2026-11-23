@@ -46,8 +46,12 @@ fn shared_header_and_footer_align_wide_sidebar_title_and_quick_actions() {
     assert_eq!((sidebar.screen_y, sidebar.height), (1.0, 38.0));
     let leading = sidebar.width + ui.space_rail.rect().width;
     assert_eq!(ui.space_rail.rect().width, 5.0);
+    assert_eq!(
+        ui.space_rail.content_view().children()[0].rect().screen_y,
+        ui.space_rail.rect().screen_y + 2.0
+    );
     assert_eq!(ui.header_leading.rect().width, leading);
-    assert_eq!(ui.connection_dot.rect().screen_x, sidebar.screen_x + 2.0);
+    assert_eq!(ui.connection_dot.rect().screen_x, sidebar.screen_x + 1.0);
     assert_eq!(
         ui.brand.rect().screen_x + f64::from(ui.brand.rect().width) / 2.0,
         ui.space_rail.rect().screen_x + f64::from(ui.space_rail.rect().width) / 2.0
@@ -96,7 +100,7 @@ fn hidden_narrow_sidebar_leaves_no_empty_sidebar_width_in_the_header_or_footer()
         assert!(ui.heading.rect().screen_x < 12.0);
         assert!(ui.heading.rect().width > 0.0);
         assert!(ui.footer_hint.is_shown());
-        assert_eq!(ui.connection_dot.rect().screen_x, 2.0);
+        assert_eq!(ui.connection_dot.rect().screen_x, 1.0);
         assert!(ui.connection_label.rect().screen_x > ui.connection_dot.rect().screen_x);
         assert!(ui.status.rect().screen_x < 16.0);
     }
