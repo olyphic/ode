@@ -76,11 +76,15 @@ impl Messages {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 // A room key may arrive after the event. Preserve existing decoded messages and
                 // their edits, but let that event's decrypted content replace its UTD placeholder.
-                if matches!(entry.get().event, MessageEvent::EncryptedOriginal(_)) &&
-                    !matches!(
-                        msg.event,
-                        MessageEvent::EncryptedOriginal(_) | MessageEvent::EncryptedRedacted(_)
-                    )
+                let redacted = matches!(
+                    &msg.event,
+                    MessageEvent::Redacted(..) | MessageEvent::EncryptedRedacted(_)
+                ) || matches!(&msg.event, MessageEvent::State(event) if event.is_redacted());
+                if redacted ||
+                    (matches!(
+                        entry.get().event,
+                        MessageEvent::EncryptedOriginal(_) | MessageEvent::ContentFallback(_)
+                    ) && !matches!(msg.event, MessageEvent::EncryptedOriginal(_)))
                 {
                     entry.insert(msg);
                 }
@@ -177,8 +181,19 @@ pub fn strip_reply_fallback(msgtype: &mut MessageType) {
     }
 }
 
+/// A presentation placeholder for a real SDK event whose content we cannot decode/render.
+/// It deliberately retains no content payload, parser error, or attachment fields.
+#[derive(Clone, Debug)]
+pub struct ContentFallback {
+    pub event_id: OwnedEventId,
+    pub event_type: String,
+    pub message_type: Option<String>,
+    pub invalid: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum MessageEvent {
+    ContentFallback(Box<ContentFallback>),
     EncryptedOriginal(Box<OriginalRoomEncryptedEvent>),
     EncryptedRedacted(Box<RedactedRoomEncryptedEvent>),
     Original(Box<OriginalRoomMessageEvent>, MessageEdits),
@@ -207,6 +222,7 @@ impl MessageEvent {
 
     pub fn event_id(&self) -> Option<&EventId> {
         let event_id = match self {
+            MessageEvent::ContentFallback(event) => event.event_id.as_ref(),
             MessageEvent::EncryptedOriginal(ev) => ev.event_id.as_ref(),
             MessageEvent::EncryptedRedacted(ev) => ev.event_id.as_ref(),
             MessageEvent::Original(ev, _) => ev.event_id.as_ref(),
@@ -230,6 +246,7 @@ impl MessageEvent {
                     .or(Some(&ev.content.msgtype))
             },
             MessageEvent::Local(_, _, content) => Some(&content.msgtype),
+            MessageEvent::ContentFallback(..) |
             MessageEvent::EncryptedOriginal(..) |
             MessageEvent::EncryptedRedacted(..) |
             MessageEvent::Redacted(..) |
@@ -242,6 +259,7 @@ impl MessageEvent {
 
     pub fn body(&self) -> Cow<'_, str> {
         match self {
+            MessageEvent::ContentFallback(_) => "".into(),
             MessageEvent::EncryptedOriginal(_) => "[Unable to decrypt message]".into(),
             MessageEvent::Original(ev, edits) => {
                 let msgtype = edits
@@ -264,10 +282,26 @@ impl MessageEvent {
 
     fn redact(&mut self, redaction: SyncRoomRedactionEvent) {
         match self {
-            MessageEvent::EncryptedOriginal(_) => return,
+            MessageEvent::ContentFallback(event) => {
+                *self = MessageEvent::Redacted(
+                    event.event_id.clone(),
+                    redaction_reason_event(redaction),
+                );
+            },
+            MessageEvent::EncryptedOriginal(event) => {
+                *self = MessageEvent::Redacted(
+                    event.event_id.clone(),
+                    redaction_reason_event(redaction),
+                );
+            },
             MessageEvent::EncryptedRedacted(_) => return,
             MessageEvent::Redacted(_, _) => return,
-            MessageEvent::State(_) => return,
+            MessageEvent::State(event) => {
+                *self = MessageEvent::Redacted(
+                    event.event_id().to_owned(),
+                    redaction_reason_event(redaction),
+                );
+            },
             MessageEvent::Sticker(ev, ..) => {
                 let event_id = ev.event_id.to_owned();
                 let reason = redaction_reason_event(redaction);

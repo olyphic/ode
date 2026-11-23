@@ -272,6 +272,118 @@ impl From<bool> for EventProvenance {
 type MessageAndReceipts = (AnyTimelineEvent, Vec<(ReceiptThread, OwnedUserId)>, EventProvenance);
 type MessageFetchResult = OdeResult<bool>;
 
+/// Application decode results preserve SDK identity without inventing a Matrix event type.
+enum DecodedTimelineEntry {
+    Event(AnyTimelineEvent),
+    Fallback {
+        message: Message,
+        hidden: bool,
+        thread: Option<OwnedEventId>,
+        is_state: bool,
+    },
+    InvalidEnvelope,
+}
+
+impl DecodedTimelineEntry {
+    fn event(&self) -> Option<&AnyTimelineEvent> {
+        match self {
+            Self::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+    fn event_id(&self) -> Option<&EventId> {
+        match self {
+            Self::Event(event) => Some(event.event_id()),
+            Self::Fallback { message, .. } => message.event.event_id(),
+            Self::InvalidEnvelope => None,
+        }
+    }
+    fn sender(&self) -> Option<&UserId> {
+        match self {
+            Self::Event(event) => Some(event.sender()),
+            Self::Fallback { message, .. } => Some(&message.sender),
+            Self::InvalidEnvelope => None,
+        }
+    }
+}
+
+type DecodedAndReceipts =
+    (DecodedTimelineEntry, Vec<(ReceiptThread, OwnedUserId)>, EventProvenance);
+
+#[derive(serde::Deserialize)]
+struct FallbackEnvelope {
+    #[serde(rename = "type")]
+    event_type: String,
+    event_id: OwnedEventId,
+    sender: OwnedUserId,
+    origin_server_ts: MilliSecondsSinceUnixEpoch,
+    room_id: Option<OwnedRoomId>,
+}
+
+fn fallback_entry(room: &MatrixRoom, event: &TimelineEvent, invalid: bool) -> DecodedTimelineEntry {
+    use crate::backend::event_policy::{Disposition, classify_type, technical_type};
+    let Ok(envelope) = serde_json::from_str::<FallbackEnvelope>(event.raw().json().get()) else {
+        return DecodedTimelineEntry::InvalidEnvelope;
+    };
+    if envelope.room_id.as_deref().is_some_and(|id| id != room.room_id()) ||
+        envelope.event_type.is_empty()
+    {
+        return DecodedTimelineEntry::InvalidEnvelope;
+    }
+    let content = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
+    let relation = content.as_ref().and_then(|content| content.get("m.relates_to"));
+    let rel_type = relation
+        .and_then(|relation| relation.get("rel_type"))
+        .and_then(serde_json::Value::as_str);
+    let policy = classify_type(&envelope.event_type);
+    let hidden = matches!(policy, Disposition::HiddenControl | Disposition::Relation) ||
+        (rel_type == Some("m.replace") &&
+            matches!(
+                envelope.event_type.as_str(),
+                "m.room.message" | "m.poll.start" | "org.matrix.msc3381.poll.start"
+            ));
+    let thread = matrix_sdk::event_cache::retained_relation(event)
+        .filter(|relation| relation.relation_type == "m.thread")
+        .map(|relation| relation.target)
+        .or_else(|| {
+            (rel_type == Some("m.thread"))
+                .then(|| relation?.get("event_id")?.as_str()?.try_into().ok())
+                .flatten()
+        });
+    let is_state = event
+        .raw()
+        .get_field::<serde_json::Value>("state_key")
+        .ok()
+        .flatten()
+        .is_some();
+    let redacted = event
+        .raw()
+        .get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
+    let event = if redacted {
+        MessageEvent::Redacted(envelope.event_id, None)
+    } else {
+        MessageEvent::ContentFallback(Box::new(crate::message::ContentFallback {
+            event_id: envelope.event_id,
+            event_type: technical_type(&envelope.event_type),
+            message_type: content
+                .as_ref()
+                .and_then(|content| content.get("msgtype"))
+                .and_then(serde_json::Value::as_str)
+                .map(technical_type),
+            invalid,
+        }))
+    };
+    DecodedTimelineEntry::Fallback {
+        message: Message::new(event, envelope.sender, envelope.origin_server_ts.into()),
+        hidden,
+        thread,
+        is_state,
+    }
+}
+
 fn any_timeline_event_thread(item: &AnyTimelineEvent) -> Option<OwnedEventId> {
     let AnyTimelineEvent::MessageLike(item) = item else {
         return None;
@@ -518,99 +630,62 @@ pub(crate) fn reply_context_projection(
     info.reset_remote_timeline(order);
     let mut settings = settings.clone();
     settings.tunables.state_event_display = true;
-    insert_msgs_and_receipts(messages, &mut info, &mut BTreeMap::new(), &settings);
+    insert_decoded_msgs_and_receipts(messages, &mut info, &mut BTreeMap::new(), &settings);
     info
 }
 
 fn decode_timeline_events(
     room: &MatrixRoom,
     events: Vec<TimelineEvent>,
-) -> Vec<(AnyTimelineEvent, bool)> {
-    let mut msgs = vec![];
+) -> Vec<(DecodedTimelineEntry, bool)> {
+    let mut msgs = Vec::with_capacity(events.len());
     let mut redecryption_requests = BTreeSet::new();
-
-    for ev in events.into_iter() {
-        let event_id = ev.event_id().map(ToOwned::to_owned);
-        let was_encrypted = matches!(&ev.kind, TimelineEventKind::Decrypted(_));
-        let msg = match ev.kind {
-            TimelineEventKind::Decrypted(event) => {
-                match event.event.deserialize() {
-                    Ok(event) => event,
-                    Err(err) => {
-                        warn!(
-                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
-                            err = %err,
-                            room_id = room.room_id().as_str(),
-                            ?event_id,
-                            "Failed to deserialize event"
-                        );
-                        continue;
-                    },
-                }
-            },
-            TimelineEventKind::UnableToDecrypt { event, utd_info, .. } => {
-                if let Some(session_id) = &utd_info.session_id {
-                    redecryption_requests.insert(session_id.to_string());
-                }
-
-                let event = match event.deserialize() {
-                    Ok(event) => {
-                        tracing::trace!(
-                            ?utd_info,
-                            room_id = room.room_id().as_str(),
-                            ?event_id,
-                            "Failed to decrypt event"
-                        );
-                        event
-                    },
-                    Err(err) => {
-                        warn!(
-                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
-                            ?utd_info,
-                            err = %err,
-                            room_id = room.room_id().as_str(),
-                            ?event_id,
-                            "Failed to deserialize undecrypted event"
-                        );
-                        continue;
-                    },
-                };
-                event.into_full_event(room.room_id().to_owned())
-            },
+    for event in events {
+        let was_encrypted = matches!(&event.kind, TimelineEventKind::Decrypted(_));
+        if let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind &&
+            let Some(session_id) = &utd_info.session_id
+        {
+            redecryption_requests.insert(session_id.to_owned());
+        }
+        let decoded = match &event.kind {
+            TimelineEventKind::Decrypted(decrypted) => decrypted.event.deserialize(),
+            TimelineEventKind::UnableToDecrypt { event, .. } |
             TimelineEventKind::PlainText { event } => {
-                let event = match event.deserialize() {
-                    Ok(event) => event,
-                    Err(err) => {
-                        warn!(
-                            disposition = ?crate::backend::event_policy::Disposition::Invalid,
-                            err = %err,
-                            room_id = room.room_id().as_str(),
-                            ?event_id,
-                            "Failed to deserialize event"
-                        );
-                        continue;
-                    },
-                };
-                event.into_full_event(room.room_id().to_owned())
+                event
+                    .deserialize()
+                    .map(|event| event.into_full_event(room.room_id().to_owned()))
             },
         };
-
-        msgs.push((msg, was_encrypted));
+        let entry = match decoded {
+            Ok(decoded)
+                if crate::backend::event_policy::classify(&decoded, true) ==
+                    crate::backend::event_policy::Disposition::UnsupportedContent &&
+                    !matches!(
+                        &decoded,
+                        AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(_))
+                    ) =>
+            {
+                fallback_entry(room, &event, false)
+            },
+            Ok(decoded) => DecodedTimelineEntry::Event(decoded),
+            Err(_) => {
+                warn!(
+                    disposition = ?crate::backend::event_policy::Disposition::Invalid,
+                    room_id = room.room_id().as_str(),
+                    "Received a Matrix event with invalid content"
+                );
+                fallback_entry(room, &event, true)
+            },
+        };
+        msgs.push((entry, was_encrypted));
     }
-
     if !redecryption_requests.is_empty() {
-        tracing::debug!(
-            room_id = room.room_id().as_str(),
-            "Requesting redecryption of {} events",
-            redecryption_requests.len()
-        );
         room.client().event_cache().request_decryption(DecryptionRetryRequest {
             room_id: room.room_id().to_owned(),
             utd_session_ids: redecryption_requests,
             refresh_info_session_ids: Default::default(),
         });
     }
-
     msgs
 }
 
@@ -677,13 +752,20 @@ fn resolve_timeline_scopes<'a>(
 
 async fn hydrate_timeline_receipts(
     room: &MatrixRoom,
-    events: Vec<(AnyTimelineEvent, bool)>,
+    events: Vec<(DecodedTimelineEntry, bool)>,
     scopes: &mut HashMap<OwnedEventId, ReceiptThread>,
-) -> Vec<MessageAndReceipts> {
-    resolve_timeline_scopes(events.iter().map(|(event, _)| event), scopes);
-    let mut messages = Vec::with_capacity(events.len());
-    // Cached power levels only: missing state never grants moderation authority.
-    let has_poll_end = events.iter().any(|(event, _)| {
+) -> Vec<DecodedAndReceipts> {
+    for (entry, _) in &events {
+        if let DecodedTimelineEntry::Fallback { message, thread, .. } = entry &&
+            let Some(event) = message.event.event_id()
+        {
+            scopes.entry(event.to_owned()).or_insert_with(|| {
+                thread.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread)
+            });
+        }
+    }
+    resolve_timeline_scopes(events.iter().filter_map(|(entry, _)| entry.event()), scopes);
+    let has_poll_end = events.iter().filter_map(|(entry, _)| entry.event()).any(|event| {
         matches!(
             event,
             AnyTimelineEvent::MessageLike(
@@ -696,14 +778,24 @@ async fn hydrate_timeline_receipts(
     } else {
         None
     };
-    for (event, was_encrypted) in events {
-        let id = event.event_id();
-        let scope = scopes.get(id).cloned().unwrap_or(ReceiptThread::Main);
-        let receipts = load_public_event_receipts(room, id, scope).await;
-        let sender_can_redact = power_levels
-            .as_ref()
-            .is_some_and(|levels| levels.user_can_redact_event_of_other(event.sender()));
-        messages.push((event, receipts, EventProvenance { was_encrypted, sender_can_redact }));
+    let mut messages = Vec::with_capacity(events.len());
+    for (entry, was_encrypted) in events {
+        let receipts = if let Some(id) = entry.event_id() {
+            load_public_event_receipts(
+                room,
+                id,
+                scopes.get(id).cloned().unwrap_or(ReceiptThread::Main),
+            )
+            .await
+        } else {
+            Vec::new()
+        };
+        let sender_can_redact = entry.sender().is_some_and(|sender| {
+            power_levels
+                .as_ref()
+                .is_some_and(|levels| levels.user_can_redact_event_of_other(sender))
+        });
+        messages.push((entry, receipts, EventProvenance { was_encrypted, sender_can_redact }));
     }
     messages
 }
@@ -714,7 +806,16 @@ async fn get_receipts_for_timeline_events(
     events: Vec<TimelineEvent>,
 ) -> Vec<MessageAndReceipts> {
     let mut scopes = raw_thread_scopes(&events);
-    hydrate_timeline_receipts(room, decode_timeline_events(room, events), &mut scopes).await
+    hydrate_timeline_receipts(room, decode_timeline_events(room, events), &mut scopes)
+        .await
+        .into_iter()
+        .filter_map(|(entry, receipts, provenance)| {
+            match entry {
+                DecodedTimelineEntry::Event(event) => Some((event, receipts, provenance)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchResult {
@@ -756,126 +857,179 @@ async fn load_older_one(room: &MatrixRoom, stop: &WorkerStop) -> MessageFetchRes
     Ok(reached_start)
 }
 
+fn insert_decoded_msgs_and_receipts(
+    entries: Vec<DecodedAndReceipts>,
+    info: &mut RoomInfo,
+    presences: &mut BTreeMap<OwnedUserId, PresenceState>,
+    settings: &ApplicationSettings,
+) {
+    for (entry, receipts, provenance) in entries {
+        match entry {
+            DecodedTimelineEntry::Event(event) => {
+                insert_typed_message((event, receipts, provenance), info, presences, settings)
+            },
+            DecodedTimelineEntry::InvalidEnvelope => info.content_warning = true,
+            DecodedTimelineEntry::Fallback { mut message, hidden, thread, is_state } => {
+                let event_id =
+                    message.event.event_id().expect("validated fallback identity").to_owned();
+                let thread = thread.or_else(|| {
+                    info.get_receipt_thread(&event_id).and_then(|scope| {
+                        if let ReceiptThread::Thread(root) = scope {
+                            Some(root)
+                        } else {
+                            None
+                        }
+                    })
+                });
+                info.timeline_scopes.entry(event_id.clone()).or_insert_with(|| {
+                    thread.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread)
+                });
+                if hidden {
+                    info.hidden_relations.insert(event_id.clone());
+                } else if !is_state || settings.tunables.state_event_display {
+                    presences.entry(message.sender.clone()).or_default();
+                    message.was_encrypted = provenance.was_encrypted;
+                    info.insert_content_fallback(message, thread);
+                }
+                for (scope, sender) in receipts {
+                    info.set_receipt(scope, sender, event_id.clone());
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
 fn insert_msgs_and_receipts(
     msgs: Vec<MessageAndReceipts>,
     info: &mut RoomInfo,
     presences: &mut BTreeMap<OwnedUserId, PresenceState>,
     settings: &ApplicationSettings,
 ) {
-    for (msg, receipts, provenance) in msgs {
-        let disposition =
-            crate::backend::event_policy::classify(&msg, settings.tunables.state_event_display);
-        let was_encrypted = provenance.was_encrypted;
-        let event_id = msg.event_id().to_owned();
-        let sender = msg.sender().to_owned();
-        let _ = presences.get_or_default(sender);
-        let target = timeline_relation_target(&msg);
-        let scope = any_timeline_event_thread(&msg)
-            .map(ReceiptThread::Thread)
-            .or_else(|| target.and_then(|id| info.get_receipt_thread(id)))
-            .or_else(|| {
-                let redacted = match &msg {
-                    AnyTimelineEvent::MessageLike(event) => event.is_redacted(),
-                    _ => false,
-                };
-                redacted.then(|| info.timeline_scopes.get(&event_id).cloned()).flatten()
-            })
-            .unwrap_or(ReceiptThread::Main);
-        info.timeline_scopes.insert(event_id.clone(), scope);
+    for message in msgs {
+        insert_typed_message(message, info, presences, settings);
+    }
+}
 
-        let hidden_redaction = info.hidden_relations.contains(&event_id) &&
-            matches!(&msg, AnyTimelineEvent::MessageLike(event) if event.is_redacted());
-        if !hidden_redaction {
-            match msg {
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
-                    info.insert_encrypted(msg);
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
-                    info.insert_message_with_encryption(msg, settings, was_encrypted);
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
-                    info.insert_reaction(ev);
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
-                    info.insert_sticker(ev);
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(
-                    RoomRedactionEvent::Original(ev),
-                )) => {
-                    info.redact(ev.into());
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
-                    info.insert_poll_start_with_encryption(ev, &settings.user_id, was_encrypted);
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(ev)) => {
-                    info.insert_unstable_poll_start_with_encryption(
-                        ev,
-                        &settings.user_id,
+fn insert_typed_message(
+    message: MessageAndReceipts,
+    info: &mut RoomInfo,
+    presences: &mut BTreeMap<OwnedUserId, PresenceState>,
+    settings: &ApplicationSettings,
+) {
+    let (msg, receipts, provenance) = message;
+    let disposition =
+        crate::backend::event_policy::classify(&msg, settings.tunables.state_event_display);
+    let was_encrypted = provenance.was_encrypted;
+    let event_id = msg.event_id().to_owned();
+    let sender = msg.sender().to_owned();
+    let _ = presences.get_or_default(sender);
+    let target = timeline_relation_target(&msg);
+    let scope = any_timeline_event_thread(&msg)
+        .map(ReceiptThread::Thread)
+        .or_else(|| target.and_then(|id| info.get_receipt_thread(id)))
+        .or_else(|| {
+            let redacted = match &msg {
+                AnyTimelineEvent::MessageLike(event) => event.is_redacted(),
+                _ => false,
+            };
+            redacted.then(|| info.timeline_scopes.get(&event_id).cloned()).flatten()
+        })
+        .unwrap_or(ReceiptThread::Main);
+    info.timeline_scopes.insert(event_id.clone(), scope);
+
+    let hidden_redaction = info.hidden_relations.contains(&event_id) &&
+        matches!(&msg, AnyTimelineEvent::MessageLike(event) if event.is_redacted());
+    if !hidden_redaction {
+        match msg {
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomEncrypted(msg)) => {
+                info.insert_encrypted(msg);
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(msg)) => {
+                info.insert_message_with_encryption(msg, settings, was_encrypted);
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Reaction(ev)) => {
+                info.insert_reaction(ev);
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::Sticker(ev)) => {
+                info.insert_sticker(ev);
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomRedaction(
+                RoomRedactionEvent::Original(ev),
+            )) => {
+                info.redact(ev.into());
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollStart(ev)) => {
+                info.insert_poll_start_with_encryption(ev, &settings.user_id, was_encrypted);
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollStart(ev)) => {
+                info.insert_unstable_poll_start_with_encryption(
+                    ev,
+                    &settings.user_id,
+                    was_encrypted,
+                );
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollResponse(ev)) => {
+                if let MessageLikeEvent::Original(ev) = ev {
+                    info.insert_poll_relation_with_provenance(
+                        ev.into(),
                         was_encrypted,
+                        provenance.sender_can_redact,
                     );
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollResponse(ev)) => {
-                    if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_poll_relation_with_provenance(
-                            ev.into(),
-                            was_encrypted,
-                            provenance.sender_can_redact,
-                        );
-                    }
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollResponse(ev)) => {
-                    if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_unstable_poll_relation_with_provenance(
-                            ev.into(),
-                            was_encrypted,
-                            provenance.sender_can_redact,
-                        );
-                    }
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollEnd(ev)) => {
-                    if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_poll_relation_with_provenance(
-                            ev.into(),
-                            was_encrypted,
-                            provenance.sender_can_redact,
-                        );
-                    }
-                },
-                AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollEnd(ev)) => {
-                    if let MessageLikeEvent::Original(ev) = ev {
-                        info.insert_unstable_poll_relation_with_provenance(
-                            ev.into(),
-                            was_encrypted,
-                            provenance.sender_can_redact,
-                        );
-                    }
-                },
-                AnyTimelineEvent::MessageLike(ev) => {
-                    tracing::trace!(
-                        event_id = ev.event_id().as_str(),
-                        ?disposition,
-                        "Ignoring unimplemented event type {}",
-                        ev.event_type()
+                }
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollResponse(ev)) => {
+                if let MessageLikeEvent::Original(ev) = ev {
+                    info.insert_unstable_poll_relation_with_provenance(
+                        ev.into(),
+                        was_encrypted,
+                        provenance.sender_can_redact,
                     );
-                },
-                AnyTimelineEvent::State(msg) => {
-                    if settings.tunables.state_event_display {
-                        info.insert_any_state(msg.into());
-                    }
-                },
-            }
+                }
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::PollEnd(ev)) => {
+                if let MessageLikeEvent::Original(ev) = ev {
+                    info.insert_poll_relation_with_provenance(
+                        ev.into(),
+                        was_encrypted,
+                        provenance.sender_can_redact,
+                    );
+                }
+            },
+            AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::UnstablePollEnd(ev)) => {
+                if let MessageLikeEvent::Original(ev) = ev {
+                    info.insert_unstable_poll_relation_with_provenance(
+                        ev.into(),
+                        was_encrypted,
+                        provenance.sender_can_redact,
+                    );
+                }
+            },
+            AnyTimelineEvent::MessageLike(ev) => {
+                tracing::trace!(
+                    event_id = ev.event_id().as_str(),
+                    ?disposition,
+                    event_type = %crate::backend::event_policy::technical_type(&ev.event_type().to_string()),
+                    "Ignoring protocol event"
+                );
+            },
+            AnyTimelineEvent::State(msg) => {
+                if settings.tunables.state_event_display {
+                    info.insert_any_state(msg.into());
+                }
+            },
         }
-        if info
-            .keys
-            .get(&event_id)
-            .is_some_and(|location| !matches!(location, crate::base::EventLocation::Message(..)))
-        {
-            info.hidden_relations.insert(event_id.clone());
-        }
-        // Explicit persisted receipts take precedence over the insertion's implicit sender receipt.
-        for (thread, user_id) in receipts {
-            info.set_receipt(thread, user_id, event_id.clone());
-        }
+    }
+    if info
+        .keys
+        .get(&event_id)
+        .is_some_and(|location| !matches!(location, crate::base::EventLocation::Message(..)))
+    {
+        info.hidden_relations.insert(event_id.clone());
+    }
+    // Explicit persisted receipts take precedence over the insertion's implicit sender receipt.
+    for (thread, user_id) in receipts {
+        info.set_receipt(thread, user_id, event_id.clone());
     }
 }
 
@@ -1102,7 +1256,7 @@ async fn project_cached_timeline_generation_with_overlay(
         .collect();
     remote.hidden_relations =
         hidden.into_iter().filter(|event| represented.contains(event)).collect();
-    insert_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
+    insert_decoded_msgs_and_receipts(messages, &mut remote, &mut senders, &settings);
     let mut locked = store.lock().await;
     if generation.is_some_and(|generation| {
         !history_room_retained(&locked.application, room.room_id()) ||
@@ -1174,9 +1328,12 @@ async fn append_cached_timeline_generation(
         let locked = store.lock().await;
         if let Some(info) = locked.application.rooms.get(room.room_id()) {
             for (event, _) in &decoded {
-                for id in [Some(event.event_id()), timeline_relation_target(event)]
-                    .into_iter()
-                    .flatten()
+                for id in [
+                    event.event_id(),
+                    event.event().and_then(timeline_relation_target),
+                ]
+                .into_iter()
+                .flatten()
                 {
                     if let Some(scope) = info.get_receipt_thread(id) {
                         scopes.entry(id.to_owned()).or_insert(scope);
@@ -1212,7 +1369,7 @@ async fn append_cached_timeline_generation(
     info.append_timeline_order(order);
     info.timeline_scopes.extend(scopes);
     info.hidden_relations.extend(hidden);
-    insert_msgs_and_receipts(messages, info, presences, settings);
+    insert_decoded_msgs_and_receipts(messages, info, presences, settings);
     true
 }
 
@@ -4063,6 +4220,10 @@ mod native_lifetime_tests {
         assert!(!client.is_active());
     }
 }
+
+#[cfg(test)]
+#[path = "content_fallback_tests.rs"]
+mod content_fallback_tests;
 
 #[cfg(test)]
 #[path = "timeline_projection_tests.rs"]

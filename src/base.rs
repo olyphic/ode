@@ -489,6 +489,8 @@ pub struct RoomInfo {
 
     pub history_is_historical: bool,
     pub history_has_newer: bool,
+    /// An SDK entry lacked a trustworthy envelope; shown as an unindexed room warning.
+    pub content_warning: bool,
 
     /// The time that we last fetched scrollback for this room.
     pub fetch_last: Option<Instant>,
@@ -526,6 +528,7 @@ impl RoomInfo {
             messages.retain(|key, _| matches!(key.id, MessageId::Local(_)));
             !messages.is_empty()
         });
+        self.content_warning = false;
         self.keys.clear();
         self.reactions.clear();
         self.unloaded_edits.clear();
@@ -621,6 +624,7 @@ impl RoomInfo {
                 }
             }
         }
+        self.content_warning = remote.content_warning;
         self.messages = remote.messages;
         self.threads = remote.threads;
         self.keys = remote.keys;
@@ -924,6 +928,14 @@ impl RoomInfo {
 
         let loc = EventLocation::Reaction(rel_id);
         self.keys.insert(event_id, loc);
+    }
+
+    /// Insert an identity-preserving presentation placeholder, never a synthetic wire event.
+    pub fn insert_content_fallback(&mut self, message: Message, thread: Option<OwnedEventId>) {
+        let Some(event_id) = message.event.event_id().map(ToOwned::to_owned) else {
+            return;
+        };
+        self.insert_msglike(event_id, thread, message);
     }
 
     /// Insert a sticker

@@ -36,12 +36,43 @@ pub(super) fn target(event: &MessageEvent) -> Option<OwnedEventId> {
     }
 }
 
+pub(super) fn content_notice(event: &MessageEvent) -> Option<crate::backend::model::ContentNotice> {
+    use crate::backend::event_policy::technical_type;
+    use crate::backend::model::{ContentNotice, ContentNoticeKind};
+    if let MessageEvent::ContentFallback(fallback) = event {
+        return Some(ContentNotice {
+            kind: if fallback.invalid {
+                ContentNoticeKind::Invalid
+            } else {
+                ContentNoticeKind::Unsupported
+            },
+            event_type: fallback.event_type.clone(),
+            message_type: fallback.message_type.clone(),
+        });
+    }
+    if let Some(MessageType::_Custom(_)) = event.msgtype() {
+        return Some(ContentNotice {
+            kind: ContentNoticeKind::Unsupported,
+            event_type: "m.room.message".into(),
+            message_type: event.msgtype().map(|msgtype| technical_type(msgtype.msgtype())),
+        });
+    }
+    None
+}
+
 pub(super) fn capabilities(event: &MessageEvent) -> MessageCapabilities {
+    if matches!(event, MessageEvent::ContentFallback(_)) ||
+        matches!(event.msgtype(), Some(MessageType::_Custom(_)))
+    {
+        return MessageCapabilities::default();
+    }
+
     let original = matches!(event, MessageEvent::Original(..));
     let remote = event.event_id().is_some();
     MessageCapabilities {
         reply: original,
         react: remote &&
+            !matches!(event, MessageEvent::State(event) if event.is_redacted()) &&
             !matches!(
                 event,
                 MessageEvent::EncryptedOriginal(_) |
@@ -92,6 +123,15 @@ pub(super) fn inspection_body(event: &MessageEvent) -> Option<String> {
 }
 
 fn safe_body(event: &MessageEvent) -> String {
+    if let MessageEvent::ContentFallback(fallback) = event {
+        return if fallback.invalid {
+            "Message could not be read"
+        } else {
+            "Unsupported message"
+        }
+        .into();
+    }
+
     if let Some(msgtype) = event.msgtype() {
         if let Some(body) = inspection_body(event) {
             return body;
@@ -135,7 +175,11 @@ fn safe_body(event: &MessageEvent) -> String {
             _ => msgtype.body(),
         };
         return if body.trim().is_empty() {
-            "Message".into()
+            if matches!(msgtype, MessageType::_Custom(_)) {
+                "Unsupported message".into()
+            } else {
+                "Message".into()
+            }
         } else {
             bounded(body)
         };

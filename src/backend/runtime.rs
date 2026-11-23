@@ -1100,7 +1100,7 @@ async fn request_history(
 }
 
 #[cfg(test)]
-fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapshot {
+pub(crate) fn snapshot(store: &ProgramStore, view: Option<ViewKey>, limit: usize) -> Snapshot {
     snapshot_cached(store, view, limit, &mut ProjectionCache::default())
 }
 
@@ -1197,6 +1197,7 @@ fn snapshot_cached(
         return snapshot;
     };
     let thread = view.thread.as_deref().and_then(|id| <&EventId>::try_from(id).ok());
+    snapshot.content_warning = info.content_warning;
     snapshot.history_is_historical = info.history_is_historical;
     snapshot.history_has_newer = info.history_has_newer;
     let limit = if info.history_is_historical {
@@ -1464,6 +1465,8 @@ fn message_item(
             ReactionItem { emoji, count: users.len(), own, users }
         })
         .collect();
+    let content_notice = reply_context::content_notice(&message.event);
+    let inspection_body = reply_context::inspection_body(&message.event);
     MessageItem {
         id: event.map(ToString::to_string),
         transaction_id: message_transaction_id(message, info, settings),
@@ -1475,10 +1478,15 @@ fn message_item(
         sender_id: message.sender.to_string(),
         time: message.timestamp.show_datetime(),
         timestamp_ms: Some(i64::from(message.timestamp.0.0)),
-        groupable: matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
-        body: message_body(&message.event),
-        inspection_body: reply_context::inspection_body(&message.event),
-        content_notice: None,
+        groupable: content_notice.is_none() &&
+            matches!(&message.event, MessageEvent::Original(..) | MessageEvent::Local(..)),
+        body: if content_notice.is_some() && inspection_body.is_some() {
+            String::new()
+        } else {
+            message_body(&message.event)
+        },
+        inspection_body,
+        content_notice,
         own: message.sender == settings.user_id,
         can_edit: message.event.msgtype().is_some_and(text_edit_supported),
         reply: reply_context::projection(message, info),
@@ -1834,6 +1842,11 @@ async fn send(
                     .into(),
             );
         }
+        if reply.is_some() &&
+            target.is_some_and(|message| !reply_context::capabilities(&message.event).reply)
+        {
+            return Err("This message does not support replies here".into());
+        }
         let related = target.and_then(|message| {
             match &message.event {
                 MessageEvent::Original(event, _) => Some(event.clone()),
@@ -1863,6 +1876,13 @@ async fn send(
     {
         let id: &EventId = id.as_str().try_into().map_err(|_| "Invalid message target")?;
         related = load_relation_message(&room, id).await?;
+    }
+    if reply.is_some() &&
+        related.as_ref().is_some_and(|event| {
+            matches!(&event.content.msgtype, crate::prelude::MessageType::_Custom(_))
+        })
+    {
+        return Err("This message does not support replies here".into());
     }
     if reply.is_some() && related.is_none() {
         return Err("The message to reply to is no longer available".into());
@@ -2008,13 +2028,19 @@ async fn react(
     }
     let room = room(client, &view.room)?;
     let id: OwnedEventId = event.try_into().map_err(|error| format!("Invalid message: {error}"))?;
-    let duplicate = store
-        .lock()
-        .await
-        .application
-        .rooms
-        .get(room.room_id())
-        .is_some_and(|info| info.user_reactions_contains(&settings.user_id, &id, &emoji));
+    let duplicate = {
+        let locked = store.lock().await;
+        let info = locked
+            .application
+            .rooms
+            .get(room.room_id())
+            .ok_or("This conversation is no longer available")?;
+        let message = info.get_event(&id).ok_or("This message is no longer available")?;
+        if !reply_context::capabilities(&message.event).react {
+            return Err("This message does not support reactions here".into());
+        }
+        info.user_reactions_contains(&settings.user_id, &id, &emoji)
+    };
     if duplicate {
         return Err("You have already added that reaction".into());
     }
@@ -2076,8 +2102,9 @@ async fn toggle_reaction(
             .rooms
             .get(room.room_id())
             .ok_or("This conversation is no longer available")?;
-        if info.get_event(&id).is_none() {
-            return Err("This message is no longer available".into());
+        let message = info.get_event(&id).ok_or("This message is no longer available")?;
+        if !reply_context::capabilities(&message.event).react {
+            return Err("This message does not support reactions here".into());
         }
         own_reaction_ids(info, &id, emoji, &settings.user_id)
     };
@@ -2458,7 +2485,7 @@ async fn request_user_verification(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::*;
 
@@ -2712,6 +2739,69 @@ mod tests {
         assert_eq!(observed.lock().unwrap().last(), Some(&ConnectionStatus::Disconnected));
     }
 
+    #[tokio::test]
+    async fn unsupported_fallback_actions_are_revalidated_before_network_mutation() {
+        let fixture = reaction_fixture(false).await;
+        let event = serde_json::json!({"type":"m.room.message","event_id":"$unsupported","room_id":TEST_ROOM1_ID.as_str(),"sender":fixture.settings.user_id,"origin_server_ts":1,"content":{"msgtype":"com.example.unsupported","body":"Readable fallback"}});
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .get_room_info(TEST_ROOM1_ID.clone())
+            .insert_message(serde_json::from_value(event).unwrap(), &fixture.settings);
+        let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+        assert!(
+            react(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                "$unsupported".into(),
+                "👍".into()
+            )
+            .await
+            .unwrap_err()
+            .contains("does not support reactions")
+        );
+        assert!(
+            toggle_reaction(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                "$unsupported",
+                "👍"
+            )
+            .await
+            .unwrap_err()
+            .contains("does not support reactions")
+        );
+        assert!(
+            send(
+                &fixture.client,
+                &fixture.store,
+                &fixture.settings,
+                &view,
+                "Reply".into(),
+                Some("$unsupported".into()),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("does not support replies")
+        );
+        assert!(
+            !fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path.contains("/send/")),
+            "stale unsupported actions must not enter the server send path"
+        );
+    }
+
     #[test]
     fn transaction_identity_uses_own_ack_evidence_and_rejects_other_sender_spoof() {
         let settings = mock_settings();
@@ -2789,11 +2879,11 @@ mod tests {
         ]);
     }
 
-    pub(super) struct ReactionFixture {
-        pub(super) client: Client,
-        pub(super) store: AsyncProgramStore,
-        pub(super) settings: ApplicationSettings,
-        pub(super) requests: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    pub(crate) struct ReactionFixture {
+        pub(crate) client: Client,
+        pub(crate) store: AsyncProgramStore,
+        pub(crate) settings: ApplicationSettings,
+        pub(crate) requests: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
         server: JoinHandle<()>,
     }
 
@@ -2803,7 +2893,7 @@ mod tests {
         }
     }
 
-    pub(super) async fn reaction_fixture(reject_redactions: bool) -> ReactionFixture {
+    pub(crate) async fn reaction_fixture(reject_redactions: bool) -> ReactionFixture {
         reaction_fixture_options(reject_redactions, false, false).await
     }
 

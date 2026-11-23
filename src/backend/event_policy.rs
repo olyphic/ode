@@ -36,10 +36,15 @@ pub(crate) fn classify(event: &AnyTimelineEvent, state_display: bool) -> Disposi
     if replacement {
         return Disposition::Relation;
     }
+    if matches!(event, AnyTimelineEvent::MessageLike(AnyMessageLikeEvent::RoomMessage(MessageLikeEvent::Original(event)))
+        if matches!(event.content.msgtype, matrix_sdk::ruma::events::room::message::MessageType::_Custom(_)))
+    {
+        return Disposition::UnsupportedContent;
+    }
     classify_type(&event.event_type().to_string())
 }
 
-fn classify_type(kind: &str) -> Disposition {
+pub(crate) fn classify_type(kind: &str) -> Disposition {
     match kind {
         "m.room.message" |
         "m.room.encrypted" |
@@ -67,6 +72,24 @@ fn classify_type(kind: &str) -> Disposition {
             Disposition::HiddenControl
         },
         _ => Disposition::UnsupportedContent,
+    }
+}
+
+/// Metadata displayed as technical details is bounded and cannot inject terminal controls.
+pub(crate) fn technical_type(kind: &str) -> String {
+    let mut bounded = String::new();
+    for character in kind.chars().filter(|c| {
+        !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        if bounded.len() + character.len_utf8() > 256 {
+            break;
+        }
+        bounded.push(character);
+    }
+    if bounded.is_empty() {
+        "Unknown type".into()
+    } else {
+        bounded
     }
 }
 
@@ -114,7 +137,15 @@ mod tests {
             let event: AnyTimelineEvent =
                 serde_json::from_value(envelope("m.room.message", content))
                     .unwrap_or_else(|error| panic!("C01-C12: {wire}: {error}"));
-            assert_eq!(classify(&event, true), Disposition::Content, "C01-C12: {wire}");
+            assert_eq!(
+                classify(&event, true),
+                if wire == "org.example.custom" {
+                    Disposition::UnsupportedContent
+                } else {
+                    Disposition::Content
+                },
+                "C01-C12: {wire}"
+            );
             tested.push(wire);
         }
         assert_eq!(tested.len(), 12);
