@@ -244,3 +244,31 @@ exercise nested/cyclic/multi-parent Spaces, pin/overflow/removal, avatar lifetim
 exact sidebar row anchoring, per-scope cursor and measured timeline restoration.
 Rex visual review uses an isolated offline demo, with actual screenshots saved
 under target/ui-review. No live Matrix account or installed binary was modified.
+
+
+## Space rail images and branding (2026-11-23)
+
+The rail now renders real Matrix Space avatars through the same authenticated,
+per-profile cache used by nested Space rows and read markers. Each rail target
+is a focusable/clickable control around a 2×1 image slot; the active bullet and
+transient hover/focus marker remain outside the image. Missing, loading, failed
+and unsupported images retain grapheme/cell-safe initials. Text-only terminals
+do not fetch avatar media. Rail clipping, modal opacity, URI changes, unpinning
+and sidebar hiding release or restore independent placements without duplicating
+source downloads. Weak control references prevent detached-control image leaks.
+
+The ode title is centered above the rail when visible, with the original narrow
+layout when hidden; connection status remains aligned with sidebar content. The
+offline demo includes a local 64×64 Space image fixture and never fetches it from
+a server. Rex confirmed an actual terminal image in the rail and the new title
+placement; screenshot source `46a3b97` is saved under target/ui-review.
+
+All 463 frontend tests and strict app Clippy passed. Six registered native cases
+passed: four navigation/message scenarios plus both authenticated Space-avatar
+cases. The avatar fixtures explicitly choose their parent navigation scope and
+separately probe rail and nested-row placements. They retain real circular RGBA,
+Bearer-authenticated 64×64 cropped thumbnail requests, single shared source loads,
+clipping/filter/sidebar/modal transitions, current drafts/no sends, and an offline
+saved-profile restart without redownloading the cached image. The text case
+asserts initials with no avatar HTTP. No live account or installed binary was
+modified.

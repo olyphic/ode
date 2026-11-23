@@ -132,6 +132,12 @@ five-column rail contains Home, DMs, pinned Spaces and **…**. At narrow widths
 use the scope-name selector above the room list instead. Both open the compact
 **Switch space…** picker, also available in Commands.
 
+Space rail images load from the authenticated avatar cache on Kitty-capable
+terminals. Loading, missing or failed images use initials; text-only terminals
+keep initials without fetching avatar media. The active marker stays beside the
+image, and the image remains clickable and keyboard accessible. The ode title
+is centered above the rail; connection status aligns with sidebar content.
+
 The Space picker includes Home and DMs. Select a Space and use **Ctrl+Enter** or
 its clickable star to pin/unpin it. Up to five Spaces can be pinned; an active
 unpinned Space remains visible. Initially, up to three Spaces are pinned for

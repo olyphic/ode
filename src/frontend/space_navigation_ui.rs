@@ -377,7 +377,10 @@ impl ClientUi {
             let colored = marker.clone();
             let initials = fallback.clone();
             let active = choice == scope;
+            let hovering = Rc::new(Cell::new(false));
+            let hover_state = hovering.clone();
             control.on_hover(move |cx, over| {
+                hover_state.set(over);
                 if over {
                     let previous = ui.status.text();
                     ui.space_navigation.borrow_mut().hover_restore = Some((hint.clone(), previous));
@@ -388,15 +391,22 @@ impl ClientUi {
                 {
                     ui.set_status(previous);
                 }
-                let color = if active ||
-                    over ||
-                    hovered.upgrade().is_some_and(|control| control.is_focused())
-                {
+                let highlighted =
+                    over || hovered.upgrade().is_some_and(|control| control.is_focused());
+                let color = if active || highlighted {
                     cx.theme().accent
                 } else {
                     cx.theme().muted
                 };
-                colored.fg(color);
+                colored
+                    .set_text(if active {
+                        "•"
+                    } else if highlighted {
+                        "›"
+                    } else {
+                        " "
+                    })
+                    .fg(color);
                 initials.fg(color);
             });
             let ui = self.clone();
@@ -407,12 +417,21 @@ impl ClientUi {
                 if focused && let Some(control) = visible.upgrade() {
                     ui.space_rail.scroll_into_view(&control);
                 }
-                let color = if active || focused {
+                let highlighted = focused || hovering.get();
+                let color = if active || highlighted {
                     cx.theme().accent
                 } else {
                     cx.theme().muted
                 };
-                marker.fg(color);
+                marker
+                    .set_text(if active {
+                        "•"
+                    } else if highlighted {
+                        "›"
+                    } else {
+                        " "
+                    })
+                    .fg(color);
                 fallback.fg(color);
             });
             let ui = self.clone();

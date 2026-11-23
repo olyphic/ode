@@ -1016,6 +1016,16 @@ fn rail_space_avatar_paints_pixels_and_keeps_image_click_keyboard_and_modal_opac
     ui.close_dialog(&app);
     assert!(painted(&app.render()) > 0);
     let rect = slot.rect();
+    let control = slot.parent().unwrap();
+    control.focus();
+    let frame = app.render();
+    let bounds = control.rect();
+    assert_eq!(
+        frame.cell(bounds.screen_x as u32, bounds.screen_y as u32).unwrap().symbol,
+        "›",
+        "image controls keep visible keyboard focus after initials are replaced"
+    );
+    ui.composer.focus();
     app.click(rect.screen_x as u16, rect.screen_y as u16);
     app.render();
     assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!space:example.org".into()));
