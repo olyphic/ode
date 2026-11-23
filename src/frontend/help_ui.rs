@@ -136,6 +136,18 @@ impl ClientUi {
         if self.model.borrow().dialog != Some(Dialog::Help) {
             return false;
         }
+        if key.matches("ctrl+u") || key.matches("ctrl+d") {
+            let half_page = (f64::from(self.modal_body.rect().height) / 2.0).max(1.0);
+            self.modal_body.scroll_by(
+                0.0,
+                if key.matches("ctrl+u") {
+                    -half_page
+                } else {
+                    half_page
+                },
+            );
+            return true;
+        }
         if key.matches("escape") && !self.modal_input.value().is_empty() {
             self.modal_input.set_value("");
             self.render_help(app);

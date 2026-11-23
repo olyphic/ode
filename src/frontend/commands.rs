@@ -562,6 +562,11 @@ const DEFINITIONS: &[Definition] = &[
         "Escape",
     ),
     Definition::widget("overlay.cancel", "Close dialog", "Escape"),
+    Definition::widget(
+        "overlay.help.scroll",
+        "Keyboard help: scroll half a page up / down",
+        "Ctrl+U / Ctrl+D",
+    ),
     Definition::widget("details.scroll", "Context panel: scroll", "j / k or Down / Up"),
     Definition::widget(
         "details.page",

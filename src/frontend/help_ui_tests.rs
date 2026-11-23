@@ -120,6 +120,39 @@ fn palette_help_keeps_original_message_context_and_search_does_not_replace_the_d
 }
 
 #[test]
+fn help_half_page_keys_scroll_results_without_editing_search_or_moving_focus() {
+    for width in [44, 120] {
+        let (app, ui) = setup(width);
+        app.press("f1");
+        app.type_text("o");
+        app.render();
+        assert!(ui.modal_input.is_focused());
+        assert_eq!(ui.modal_body.scroll_position().1, 0.0);
+        app.press("ctrl+d");
+        app.render();
+        assert!(ui.modal_body.scroll_position().1 > 0.0);
+        assert!(ui.modal_input.is_focused());
+        assert_eq!(ui.modal_input.value(), "o");
+        app.press("ctrl+u");
+        app.render();
+        assert_eq!(ui.modal_body.scroll_position().1, 0.0);
+        assert_eq!(ui.modal_input.value(), "o");
+        app.press("down");
+        assert!(ui.modal_body.is_focused());
+        app.press("ctrl+d");
+        app.render();
+        assert!(ui.modal_body.scroll_position().1 > 0.0);
+        assert!(ui.modal_body.is_focused());
+        app.press("ctrl+u");
+        app.render();
+        assert_eq!(ui.modal_body.scroll_position().1, 0.0);
+        app.press("escape");
+        app.press("escape");
+        assert_eq!(ui.composer.text(), "Keep my help-search draft");
+    }
+}
+
+#[test]
 fn help_body_scrolls_while_search_stays_visible_and_context_tracks_rooms_search_and_details() {
     let (app, ui) = setup(120);
     app.press("ctrl+h");

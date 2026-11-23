@@ -227,7 +227,9 @@ outside text fields or `F1` from any field to open keyboard help; typing `?` in
 the composer or a search/filter remains literal. Focus shortcuts live in Help
 instead of a persistent footer sentence. Help opens with the invoking pane’s
 shortcuts first, followed by global shortcuts and the remaining contexts. Its
-search filters every group; Escape clears a search before closing Help and
+search filters every group. Ctrl+U / Ctrl+D scroll the results half a page,
+including while the search field is focused, without editing its query.
+Escape clears a search before closing Help and
 returning to the original control. The draft stays unchanged. The outlined
 room and member panels fit between these rows. Controls reduce
 at narrower widths so the room title and conversation retain space.
