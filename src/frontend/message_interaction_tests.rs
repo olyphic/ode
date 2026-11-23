@@ -90,6 +90,81 @@ fn detached_reaction_chip_does_not_retain_itself_through_focus_styling() {
 }
 
 #[test]
+fn latest_bar_stays_above_composer_uses_honest_unread_counts_and_keeps_the_draft() {
+    for width in [44, 120] {
+        let (app, ui, mut rx) = setup();
+        app.resize(width, 32);
+        let mut snapshot = ui.model.borrow().snapshot.clone();
+        snapshot.history_is_historical = true;
+        snapshot.history_has_newer = true;
+        snapshot.rooms[0].unread = 7;
+        snapshot.messages = (0..40)
+            .map(|index| message(&format!("$bar-{index}"), &format!("Bar message {index:02}")))
+            .collect();
+        ui.receive(&app, BackendEvent::Snapshot(snapshot));
+        app.render();
+        assert!(ui.latest_bar.is_shown());
+        assert_eq!(ui.latest_button.text(), "↓ Jump to latest · 7 unread");
+        let y = ui.latest_bar.rect().screen_y;
+        assert!(y >= ui.timeline.rect().screen_y + f64::from(ui.timeline.rect().height));
+        assert!(y < ui.composer_frame.rect().screen_y);
+        ui.timeline.perform(ScrollAction::Top);
+        app.render();
+        assert_eq!(ui.latest_bar.rect().screen_y, y);
+        ui.timeline.perform(ScrollAction::Bottom);
+        app.render();
+        assert_eq!(ui.latest_bar.rect().screen_y, y);
+        let rect = ui.latest_button.rect();
+        app.click(rect.screen_x as u16, rect.screen_y as u16);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|intent| matches!(intent, Intent::Latest(current) if current == view()))
+        );
+        assert!(ui.composer.is_focused());
+        assert_eq!(ui.composer.text(), DRAFT);
+        let mut snapshot = ui.model.borrow().snapshot.clone();
+        snapshot.history_is_historical = false;
+        snapshot.history_has_newer = false;
+        ui.receive(&app, BackendEvent::Snapshot(snapshot));
+        app.render();
+        assert!(!ui.latest_bar.is_shown());
+        ui.timeline.perform(ScrollAction::Top);
+        app.render();
+        assert!(ui.latest_bar.is_shown());
+        app.render();
+        let rect = ui.latest_button.rect();
+        app.click(rect.screen_x as u16, rect.screen_y as u16);
+        app.render();
+        assert!(!ui.latest_bar.is_shown());
+        assert_eq!(ui.composer.text(), DRAFT);
+    }
+}
+
+#[test]
+fn latest_bar_omits_room_counts_in_threads_and_refreshes_when_only_unread_changes() {
+    let (app, ui, _rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.history_is_historical = true;
+    snapshot.rooms[0].unread = 1;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    assert!(ui.latest_button.text().contains("1 unread"));
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.rooms[0].unread = 3;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    assert!(ui.latest_button.text().contains("3 unread"));
+    let thread = ViewKey { room: ROOM.into(), thread: Some(EVENT.into()) };
+    ui.select_view(&app, thread.clone());
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.view = Some(thread);
+    snapshot.history_is_historical = true;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    assert!(ui.latest_bar.is_shown());
+    assert_eq!(ui.latest_button.text(), "↓ Jump to latest");
+}
+
+#[test]
 fn historical_navigation_has_keyboard_actions_and_palette_return_without_sending() {
     let (app, ui, mut rx) = setup();
     let mut snapshot = ui.model.borrow().snapshot.clone();

@@ -234,6 +234,8 @@ pub(super) struct ClientUi {
     message_cards: Rc<RefCell<HashMap<message_interaction::Target, WeakWidget>>>,
     message_paging: Rc<Cell<bool>>,
     message_top_pending: Rc<Cell<bool>>,
+    latest_bar: View,
+    latest_button: Text,
     search: Input,
     typing: Text,
     safety_notice: Text,
@@ -386,6 +388,15 @@ impl ClientUi {
         let compose_attach = components::action_label(app, "+ Attach", ActionRole::Secondary);
         let compose_send = components::action_label(app, "Send ↵", ActionRole::Secondary);
         let status = Text::new(app, "").fg(theme.muted).height(1).min_width(0).grow(1.0);
+        let latest_button =
+            components::action_label(app, "↓ Jump to latest", ActionRole::Secondary);
+        let latest_bar = View::new(app)
+            .row()
+            .justify(Justify::Center)
+            .height(1)
+            .shrink(0.0)
+            .visible(false)
+            .child(&latest_button);
         let details_body = ScrollBox::new(app).grow(1.0).min_height(0).content_gap(1);
         let read_by_filter = Input::new(app)
             .placeholder("Filter name or Matrix ID")
@@ -523,6 +534,8 @@ impl ClientUi {
             message_cards: Rc::new(RefCell::new(HashMap::new())),
             message_paging: Rc::new(Cell::new(false)),
             message_top_pending: Rc::new(Cell::new(false)),
+            latest_bar,
+            latest_button,
             search,
             typing,
             safety_notice,
@@ -625,6 +638,7 @@ impl ClientUi {
             .child(&ui.typing)
             .child(&ui.safety_notice)
             .child(&ui.mention_list)
+            .child(&ui.latest_bar)
             .child(&ui.composer_frame);
         ui.sidebar.add(&ui.chrome_button(app, "+ Join a room", {
             let ui = ui.clone();
@@ -706,6 +720,11 @@ impl ClientUi {
     fn bind(&self, app: &App) {
         self.bind_read_by(app);
         self.bind_details_focus();
+        let ui = self.clone();
+        components::activate(&self.latest_button, move |cx| {
+            ui.jump_to_latest(cx);
+            ui.composer.focus();
+        });
         self.bind_attachment(app);
         self.bind_help_origin();
         let ui = self.clone();
@@ -1035,7 +1054,12 @@ impl ClientUi {
             ui.mark_read(cx);
         });
         let ui = self.clone();
-        self.timeline.on_scroll(move |cx, _| ui.mark_read(cx));
+        self.timeline.on_scroll(move |cx, _| {
+            ui.refresh_latest_bar();
+            ui.mark_read(cx);
+        });
+        let ui = self.clone();
+        self.timeline.on_resize(move |_, _| ui.refresh_latest_bar());
         let ui = self.clone();
         app.on_resize(move |cx, _, _| {
             ui.message_paging.set(false);
@@ -1799,6 +1823,7 @@ impl ClientUi {
                 {
                     self.render_verifications(app);
                 }
+                self.refresh_latest_bar();
             },
             BackendEvent::ReadFinished { observation, outcome } => {
                 self.read_finished(app, observation, outcome);
@@ -2076,9 +2101,9 @@ impl ClientUi {
                     }
                 }));
             }
-            let ui = self.clone();
-            navigation.add(&button(app, "Jump to latest", move |cx| ui.jump_to_latest(cx)));
-            self.timeline.add(&navigation);
+            if newer {
+                self.timeline.add(&navigation);
+            }
         }
         if let Some(view) = view.clone().filter(|v| v.thread.is_some()) {
             let ui = self.clone();
@@ -2400,6 +2425,28 @@ impl ClientUi {
                 }
             });
         }
+    }
+
+    fn refresh_latest_bar(&self) {
+        let model = self.model.borrow();
+        let viewport = self.timeline.wrapper_view().rect();
+        let content = self.timeline.content_view().rect();
+        let distance = (f64::from(content.height) - f64::from(viewport.height)).max(0.0) -
+            self.timeline.scroll_position().1;
+        let shown =
+            model.view.is_some() && (model.snapshot.history_is_historical || distance > 1.0);
+        let unread = model
+            .view
+            .as_ref()
+            .filter(|view| view.thread.is_none())
+            .and_then(|view| model.snapshot.rooms.iter().find(|room| room.id == view.room))
+            .map_or(0, |room| room.unread);
+        self.latest_button.set_text(if unread > 0 {
+            format!("↓ Jump to latest · {unread} unread")
+        } else {
+            "↓ Jump to latest".into()
+        });
+        self.latest_bar.visible(shown);
     }
 
     fn jump_to_latest(&self, app: &App) {
@@ -4947,6 +4994,7 @@ impl ClientUi {
             components::style_list(app, select);
         }
         components::restyle_action(app, &self.read_by_close, ActionRole::Secondary);
+        components::restyle_action(app, &self.latest_button, ActionRole::Secondary);
         self.heading.fg(theme.foreground);
         self.brand.fg(theme.accent);
         self.footer_hint.fg(theme.muted);
