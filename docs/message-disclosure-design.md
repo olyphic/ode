@@ -237,6 +237,11 @@ details surface → ordinary chat behavior. A key handled at one layer must not
 also cancel a composer draft at another. `Ctrl+P` remains available; destructive
 or sending actions still require their existing interaction and validation.
 
+The right context panel has one shared **Close** control at its top right in
+room details, Message, and Readers. Closing hides the panel and returns focus to
+the conversation without clearing the current draft or panel context;
+**Ctrl+\\** reopens that retained context.
+
 ### Hints and discoverability
 
 Keep the footer compact at both wide and narrow widths: connection state,

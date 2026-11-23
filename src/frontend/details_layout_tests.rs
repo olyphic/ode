@@ -440,3 +440,59 @@ fn context_toggle_preserves_reader_target_filter_and_scroll_while_hidden() {
     assert!(ui.model.borrow().dialog == Some(Dialog::Help));
     assert!(ui.model.borrow().details_open, "a modal retains its key scope");
 }
+
+#[test]
+fn shared_panel_close_retains_each_context_and_restores_the_conversation() {
+    for mode in ["room", "message", "readers"] {
+        let app = TestApp::with_options(120, 36, appearance::options());
+        let ui = ClientUi::build(&app, "@you:example.org", None, true);
+        ui.receive(&app, BackendEvent::Snapshot(super::super::demo::snapshot()));
+        app.type_text("Keep this current draft");
+        app.press("ctrl+k");
+        let source = ui.focused_message_target(&app).unwrap();
+        match mode {
+            "room" => {
+                ui.toggle_details(&app);
+            },
+            "message" => {
+                app.press("i");
+            },
+            _ => {
+                ui.open_read_by(&app, source.clone());
+            },
+        }
+        app.render();
+        let inspector = ui.message_details.borrow().target.clone();
+        let readers = ui.model.borrow().read_by_target.clone();
+        let close = ui.read_by_close.rect();
+        let panel = ui.details.rect();
+        assert!(close.screen_y < ui.details_body.rect().screen_y);
+        assert!(close.screen_x > panel.screen_x + f64::from(panel.width) / 2.0);
+        app.click(close.screen_x as u16, close.screen_y as u16);
+        assert!(!ui.model.borrow().details_open, "{mode}");
+        assert!(!ui.details.is_shown());
+        assert_eq!(ui.focused_message_target(&app), Some(source.clone()), "{mode}");
+        assert_eq!(ui.composer.text(), "Keep this current draft");
+        assert_eq!(ui.message_details.borrow().target, inspector);
+        assert_eq!(ui.model.borrow().read_by_target, readers);
+        ui.toggle_context_panel(&app);
+        app.render();
+        assert!(ui.details.is_shown());
+        assert_eq!(ui.message_details.borrow().target, inspector);
+        assert_eq!(ui.model.borrow().read_by_target, readers);
+        assert_eq!(ui.model.borrow().read_by_in_panel, mode == "readers");
+        assert!(ui.read_by_close.is_shown());
+        // The shared header action is keyboard reachable in every panel state.
+        ui.focus_details(&app);
+        for _ in 0..30 {
+            if ui.read_by_close.is_focused() {
+                break;
+            }
+            app.press("tab");
+        }
+        assert!(ui.read_by_close.is_focused(), "{mode}");
+        app.press("enter");
+        assert!(!ui.details.is_shown());
+        assert_eq!(ui.composer.text(), "Keep this current draft");
+    }
+}

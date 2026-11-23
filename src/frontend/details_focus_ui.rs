@@ -20,6 +20,24 @@ impl ClientUi {
             self.message_details.borrow_mut().shown = true;
         }
         if !opening && self.details_focused(app) {
+            if self.model.borrow().read_by_in_panel {
+                let saved = self.read_by_return_focus.borrow().clone();
+                let mut parent = saved.as_ref().and_then(WeakWidget::upgrade);
+                let mut came_from_panel = false;
+                while let Some(control) = parent {
+                    if control.id() == self.details.id() {
+                        came_from_panel = true;
+                        break;
+                    }
+                    parent = control.parent();
+                }
+                // Readers opened from Message retains that panel's conversation invoker.
+                if !came_from_panel {
+                    let mut state = self.details_focus.borrow_mut();
+                    state.return_focus = saved;
+                    state.return_message = self.model.borrow().read_by_target.clone();
+                }
+            }
             self.leave_details(app);
         }
         {
@@ -56,6 +74,14 @@ impl ClientUi {
         self.bind_details_control(&self.details_body);
         self.bind_details_control(&self.read_by_filter);
         self.bind_details_control(&self.read_by_close);
+        let ui = self.clone();
+        self.read_by_close.on_mouse(move |cx, event| {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) && !ui.details_focused(cx) {
+                let mut state = ui.details_focus.borrow_mut();
+                state.return_focus = cx.focused().map(|control| control.downgrade());
+                state.return_message = ui.focused_message_target(cx);
+            }
+        });
     }
 
     pub(super) fn focus_details(&self, app: &App) {
@@ -188,6 +214,7 @@ impl ClientUi {
                     .into_iter()
                     .filter(|control| control.is_shown() && control.is_focusable()),
             );
+            controls.push(self.read_by_close.as_any());
             let current = controls.iter().position(|control| control.is_focused()).unwrap_or(0);
             let next = if key.matches("shift+tab") {
                 (current + controls.len() - 1) % controls.len()
@@ -195,7 +222,9 @@ impl ClientUi {
                 (current + 1) % controls.len()
             };
             controls[next].focus();
-            self.details_body.scroll_into_view(&controls[next]);
+            if controls[next].id() != self.read_by_close.id() {
+                self.details_body.scroll_into_view(&controls[next]);
+            }
             return true;
         }
         false

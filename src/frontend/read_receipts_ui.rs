@@ -449,7 +449,7 @@ impl ClientUi {
         });
         components::activate(&self.read_by_close, {
             let ui = self.clone();
-            move |cx| ui.close_read_by_panel(cx)
+            move |cx| ui.toggle_context_panel(cx)
         });
         let ui = self.clone();
         self.read_by_filter.on_change(move |cx, _| {

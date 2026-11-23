@@ -399,8 +399,7 @@ impl ClientUi {
             .shrink(0.0)
             .gap(1)
             .visible(false)
-            .child(&Text::new(app, "Who has read").bold().grow(1.0).height(1).min_width(0))
-            .child(&read_by_close);
+            .child(&Text::new(app, "Who has read").bold().grow(1.0).height(1).min_width(0));
         let details = View::new(app)
             .width(29)
             .shrink(0.0)
@@ -648,6 +647,14 @@ impl ClientUi {
             },
         ));
         ui.details
+            .add(
+                &View::new(app)
+                    .row()
+                    .height(1)
+                    .shrink(0.0)
+                    .child(&Text::new(app, "Context").bold().grow(1.0).min_width(0))
+                    .child(&ui.read_by_close),
+            )
             .add(&ui.read_by_header)
             .add(&ui.read_by_filter)
             .add(&ui.details_body);
