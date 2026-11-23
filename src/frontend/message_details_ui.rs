@@ -33,6 +33,8 @@ pub(super) struct State {
     pub(super) history: VecDeque<ReturnPoint>,
     pending_focus: Option<PendingFocus>,
     navigating: bool,
+    panel_nodes: Vec<WeakWidget>,
+    modal_nodes: Vec<WeakWidget>,
 }
 
 fn availability_label(state: ReplyAvailability) -> &'static str {
@@ -70,6 +72,8 @@ impl ClientUi {
     }
 
     pub(super) fn reset_message_details(&self) {
+        self.clear_inspector_nodes(false);
+        self.clear_inspector_nodes(true);
         let mut state = self.message_details.borrow_mut();
         state.target = None;
         state.resolved = None;
@@ -156,6 +160,18 @@ impl ClientUi {
             state.target = Some(replacement.clone());
             state.return_message = Some(replacement);
         }
+        if let Some(target) = &state.target &&
+            let Some((_, message)) = self.resolve_message_target(target) &&
+            message.reply.as_ref().is_none_or(|reply| {
+                !matches!(
+                    reply.availability,
+                    ReplyAvailability::NotLoaded | ReplyAvailability::Loading
+                )
+            })
+        {
+            // A loaded projection supersedes any fetched summary, including after redaction.
+            state.resolved = None;
+        }
     }
 
     fn reply_context(&self, target: &message_interaction::Target) -> Option<ReplyContext> {
@@ -239,6 +255,11 @@ impl ClientUi {
         let Some(target) = target else {
             return;
         };
+        if narrow && self.model.borrow().dialog != Some(Dialog::MessageDetails) {
+            self.clear_inspector_nodes(true);
+            return;
+        }
+        self.clear_inspector_nodes(!narrow);
         let body = if narrow {
             &self.modal_body
         } else {
@@ -428,6 +449,12 @@ impl ClientUi {
             );
             *self.dialog_controls.borrow_mut() = controls;
         }
+        let nodes = body.children().iter().map(|node| node.downgrade()).collect();
+        if narrow {
+            self.message_details.borrow_mut().modal_nodes = nodes;
+        } else {
+            self.message_details.borrow_mut().panel_nodes = nodes;
+        }
         body.scroll_to(position.0, position.1);
         if let Some(index) = focus_index &&
             let Some(control) = body.children().get(index) &&
@@ -448,11 +475,52 @@ impl ClientUi {
         result
     }
 
+    fn clear_inspector_nodes(&self, modal: bool) {
+        let nodes = {
+            let mut state = self.message_details.borrow_mut();
+            if modal {
+                std::mem::take(&mut state.modal_nodes)
+            } else {
+                std::mem::take(&mut state.panel_nodes)
+            }
+        };
+        for node in nodes.into_iter().filter_map(|node| node.upgrade()) {
+            node.detach();
+        }
+    }
+
+    /// Shared containers may now belong to Members, Readers, Help, or Find. Detach
+    /// only nodes this inspector created; never clear another feature's children.
+    pub(super) fn clear_hidden_message_surfaces(&self) {
+        let (shown, narrow) = {
+            let state = self.message_details.borrow();
+            (state.shown && state.target.is_some(), state.narrow)
+        };
+        let model = self.model.borrow();
+        let panel_active = shown &&
+            !narrow &&
+            model.details_open &&
+            !model.read_by_in_panel &&
+            !self.finder.borrow().shown;
+        let modal_active = shown && model.dialog == Some(Dialog::MessageDetails);
+        drop(model);
+        if !panel_active {
+            self.clear_inspector_nodes(false);
+        }
+        if !modal_active {
+            self.clear_inspector_nodes(true);
+        }
+        self.clear_hidden_find_surfaces();
+    }
+
     pub(super) fn refresh_message_details(&self, app: &App) {
+        self.clear_hidden_message_surfaces();
+        let narrow = self.message_details.borrow().narrow;
         if self.inspector_visible() &&
             !self.model.borrow().read_by_in_panel &&
-            (self.model.borrow().details_open ||
-                self.model.borrow().dialog == Some(Dialog::MessageDetails))
+            !self.finder.borrow().shown &&
+            ((narrow && self.model.borrow().dialog == Some(Dialog::MessageDetails)) ||
+                (!narrow && self.model.borrow().details_open))
         {
             self.render_message_inspector(app);
         }
@@ -461,6 +529,7 @@ impl ClientUi {
     pub(super) fn close_message_inspector(&self, app: &App) {
         self.message_details.borrow_mut().shown = false;
         self.model.borrow_mut().details_open = false;
+        self.clear_hidden_message_surfaces();
         if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
             self.close_dialog(app);
         }

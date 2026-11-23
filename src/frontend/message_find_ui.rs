@@ -13,6 +13,8 @@ pub(super) struct State {
     origin: Option<message_details_ui::ReturnPoint>,
     return_focus: Option<WeakWidget>,
     return_target: Option<message_interaction::Target>,
+    panel_nodes: Vec<WeakWidget>,
+    modal_nodes: Vec<WeakWidget>,
 }
 
 fn safe_body(message: &MessageItem) -> &str {
@@ -153,7 +155,9 @@ impl ClientUi {
     }
 
     pub(super) fn render_message_find(&self, app: &App) {
-        if !self.finder.borrow().shown {
+        let (panel_active, modal_active) = self.find_surface_activity();
+        if !panel_active && !modal_active {
+            self.clear_hidden_find_surfaces();
             return;
         }
         let query = self.search.value().trim().to_lowercase();
@@ -210,6 +214,11 @@ impl ClientUi {
     }
 
     fn render_find_preview(&self, app: &App) {
+        let (panel_active, modal_active) = self.find_surface_activity();
+        if !panel_active && !modal_active {
+            self.clear_hidden_find_surfaces();
+            return;
+        }
         let modal = self.model.borrow().dialog == Some(Dialog::MessageFind);
         let body = if modal {
             &self.modal_body
@@ -258,9 +267,21 @@ impl ClientUi {
                 .shrink(0.0),
             );
         }
+        let nodes = body.children().iter().map(|node| node.downgrade()).collect();
+        if modal {
+            self.finder.borrow_mut().modal_nodes = nodes;
+            self.clear_find_nodes(false);
+        } else {
+            self.finder.borrow_mut().panel_nodes = nodes;
+            self.clear_find_nodes(true);
+        }
     }
 
     fn jump_find_result(&self, app: &App) {
+        let (panel_active, modal_active) = self.find_surface_activity();
+        if !panel_active && !modal_active {
+            return;
+        }
         let Some(target) = self.finder.borrow().selected.clone() else {
             return;
         };
@@ -293,6 +314,7 @@ impl ClientUi {
             self.finder_results.visible(false);
             self.search.visible(false);
             self.sync_inline_image_opacity();
+            self.clear_hidden_find_surfaces();
         }
     }
     fn back_from_find(&self, app: &App) {
@@ -339,6 +361,41 @@ impl ClientUi {
         self.mark_read(app);
     }
 
+    fn find_surface_activity(&self) -> (bool, bool) {
+        let state = self.finder.borrow();
+        let model = self.model.borrow();
+        (
+            state.shown && !state.narrow && model.details_open,
+            state.shown && model.dialog == Some(Dialog::MessageFind),
+        )
+    }
+    fn clear_find_nodes(&self, modal: bool) {
+        let nodes = {
+            let mut state = self.finder.borrow_mut();
+            if modal {
+                std::mem::take(&mut state.modal_nodes)
+            } else {
+                std::mem::take(&mut state.panel_nodes)
+            }
+        };
+        for node in nodes.into_iter().filter_map(|node| node.upgrade()) {
+            node.detach();
+        }
+    }
+    pub(super) fn clear_hidden_find_surfaces(&self) {
+        let (panel_active, modal_active) = self.find_surface_activity();
+        if !panel_active {
+            self.clear_find_nodes(false);
+        }
+        if !modal_active {
+            self.clear_find_nodes(true);
+        }
+        if !panel_active && !modal_active {
+            self.finder_results.options(Vec::<(String, String)>::new());
+            self.finder.borrow_mut().targets.clear();
+        }
+    }
+
     pub(super) fn close_message_find(&self, app: &App) {
         self.finder.borrow_mut().navigation_epoch += 1;
         self.finder.borrow_mut().shown = false;
@@ -353,6 +410,7 @@ impl ClientUi {
         }
         self.sync_inline_image_opacity();
         self.model.borrow_mut().details_open = false;
+        self.clear_hidden_find_surfaces();
         let saved = self.finder.borrow().return_focus.clone();
         let exists = saved
             .as_ref()
@@ -373,6 +431,7 @@ impl ClientUi {
         self.search.visible(false);
         self.finder_results.visible(false);
         self.finder_heading.visible(false);
+        self.clear_hidden_find_surfaces();
     }
     pub(super) fn reset_message_find(&self, app: &App) {
         if self.finder.borrow().shown {
