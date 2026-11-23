@@ -1853,6 +1853,7 @@ impl ClientUi {
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
                 }
+                self.refresh_composer_reply_context();
                 self.reconcile_gallery_media(app);
                 self.reconcile_inspector_message();
                 self.render_rooms(app);
@@ -2101,6 +2102,25 @@ impl ClientUi {
         }
         drop(m);
         self.render_context();
+    }
+
+    fn refresh_composer_reply_context(&self) {
+        let mut model = self.model.borrow_mut();
+        let context = model
+            .draft
+            .reply
+            .as_ref()
+            .and_then(|event| {
+                model
+                    .snapshot
+                    .messages
+                    .iter()
+                    .find(|message| message.id.as_ref() == Some(event))
+            })
+            .map(composer_reply_context);
+        if let Some(context) = context {
+            model.draft.context = context;
+        }
     }
 
     fn render_context(&self) {
@@ -3407,8 +3427,7 @@ impl ClientUi {
         } else {
             m.draft.reply = message.id.clone();
             m.draft.edit = None;
-            m.draft.context =
-                format!("↳ {}: {}", message.sender, message.body.lines().next().unwrap_or(""));
+            m.draft.context = composer_reply_context(message);
         }
         drop(m);
         self.render_context();
@@ -5426,3 +5445,8 @@ mod message_find_tests;
 #[cfg(test)]
 #[path = "space_navigation_tests.rs"]
 mod space_navigation_tests;
+
+fn composer_reply_context(message: &MessageItem) -> String {
+    let body = message.inspection_body.as_deref().unwrap_or(&message.body);
+    format!("↳ {}: {}", message.sender, body.lines().next().unwrap_or(""))
+}

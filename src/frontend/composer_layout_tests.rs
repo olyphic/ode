@@ -232,3 +232,39 @@ fn composer_padding_focuses_the_editor_without_intercepting_attach() {
     assert!(attach.is_focused());
     assert_eq!(ui.composer.text(), draft);
 }
+
+#[test]
+fn reply_composer_uses_safe_excerpts_and_scrubs_redacted_context_without_rewinding_the_draft() {
+    let (app, ui) = setup(120, 36);
+    let mut source = MessageItem {
+        id: Some("$composer-source".into()),
+        sender: "Alex".into(),
+        body: "Concealed ending".into(),
+        inspection_body: Some("[Spoiler]".into()),
+        ..Default::default()
+    };
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.view = ui.model.borrow().view.clone();
+    snapshot.messages = vec![source.clone()];
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    app.type_text("My current reply draft");
+    ui.reply(&app, &source, false);
+    assert_eq!(ui.context.text(), "↳ Alex: [Spoiler]");
+    assert!(!ui.model.borrow().draft.context.contains("Concealed ending"));
+    source.body = "[Redacted]".into();
+    source.inspection_body = None;
+    snapshot.messages = vec![source];
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    assert_eq!(ui.context.text(), "↳ Alex: [Redacted]");
+    assert_eq!(ui.model.borrow().draft.context, "↳ Alex: [Redacted]");
+    assert_eq!(ui.composer.text(), "My current reply draft");
+    assert_eq!(ui.model.borrow().draft.reply.as_deref(), Some("$composer-source"));
+    snapshot.messages.clear();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    assert_eq!(
+        ui.context.text(),
+        "↳ Alex: [Redacted]",
+        "unloading does not invent deletion or resurrect old context"
+    );
+    assert_eq!(ui.composer.text(), "My current reply draft");
+}
