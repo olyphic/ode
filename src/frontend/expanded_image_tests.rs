@@ -153,11 +153,17 @@ fn clicking_ready_inline_image_requests_original_and_escape_preserves_view_and_d
 }
 
 #[test]
-fn native_view_image_action_works_while_inline_preview_is_still_loading() {
+fn native_view_image_menu_action_works_while_inline_preview_is_still_loading() {
     let (app, ui, mut rx) = setup();
     let frame = app.render();
     assert!(frame.text().contains("Loading image"));
     let (x, y) = find(&frame, "A landscape from Alice");
+    app.click(x, y);
+    assert!(
+        !app.render().text().contains("View image"),
+        "media controls stay out of the selected action strip"
+    );
+    let (x, y) = find(&app.render(), "More");
     app.click(x, y);
     let (x, y) = find(&app.render(), "View image");
     app.click(x, y);

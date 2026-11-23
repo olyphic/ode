@@ -268,39 +268,45 @@ impl ClientUi {
                     .wrap(WrapMode::Word)
                     .shrink(0.0),
             );
-            let text = Text::new(
-                app,
-                super::super::links::spans(
-                    message.inspection_body.as_deref().unwrap_or(&message.body),
-                    app.theme(),
-                ),
-            )
-            .wrap(WrapMode::Word)
-            .selectable(true)
-            .shrink(0.0);
-            if !expanded {
-                text.max_height(8);
-            }
-            body.add(&text);
-            if expanded ||
-                message.body.lines().count() > 8 ||
-                unicode_width::UnicodeWidthStr::width(message.body.as_str()) >
-                    8 * body.rect().width.max(20.0) as usize
+            if let Some(explanation) =
+                super::super::message_presentation::content_explanation(&message)
             {
-                let ui = self.clone();
-                body.add(&self.inspector_control(
-                    app,
-                    if expanded {
-                        "Collapse message"
-                    } else {
-                        "Expand message"
-                    },
-                    move |cx| {
-                        let expanded = ui.message_details.borrow().expanded;
-                        ui.message_details.borrow_mut().expanded = !expanded;
-                        ui.render_message_inspector(cx);
-                    },
-                ));
+                body.add(
+                    &Text::new(app, explanation)
+                        .fg(app.theme().muted)
+                        .wrap(WrapMode::Word)
+                        .shrink(0.0),
+                );
+            }
+            if let Some(body_text) = super::super::message_presentation::body_text(&message, true) {
+                let text = Text::new(app, super::super::links::spans(body_text, app.theme()))
+                    .wrap(WrapMode::Word)
+                    .selectable(true)
+                    .shrink(0.0);
+                if !expanded {
+                    text.max_height(8);
+                }
+                body.add(&text);
+                if expanded ||
+                    body_text.lines().count() > 8 ||
+                    unicode_width::UnicodeWidthStr::width(body_text) >
+                        8 * body.rect().width.max(20.0) as usize
+                {
+                    let ui = self.clone();
+                    body.add(&self.inspector_control(
+                        app,
+                        if expanded {
+                            "Collapse message"
+                        } else {
+                            "Expand message"
+                        },
+                        move |cx| {
+                            let expanded = ui.message_details.borrow().expanded;
+                            ui.message_details.borrow_mut().expanded = !expanded;
+                            ui.render_message_inspector(cx);
+                        },
+                    ));
+                }
             }
             if let Some(reply) = self.reply_context(&target) {
                 body.add(
@@ -369,6 +375,22 @@ impl ClientUi {
                 ui.render_message_inspector(cx);
             }));
             if technical {
+                if let Some(notice) = &message.content_notice {
+                    body.add(
+                        &Text::new(app, format!("Event type: {}", notice.event_type))
+                            .fg(app.theme().muted)
+                            .wrap(WrapMode::Word)
+                            .shrink(0.0),
+                    );
+                    if let Some(message_type) = &notice.message_type {
+                        body.add(
+                            &Text::new(app, format!("Message type: {message_type}"))
+                                .fg(app.theme().muted)
+                                .wrap(WrapMode::Word)
+                                .shrink(0.0),
+                        );
+                    }
+                }
                 body.add(
                     &Text::new(app, message.sender_id)
                         .fg(app.theme().muted)

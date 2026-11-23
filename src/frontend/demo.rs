@@ -2,6 +2,7 @@ use super::model::*;
 
 pub fn snapshot() -> Snapshot {
     Snapshot {
+        content_warning: false,
         rooms: vec![
             RoomItem {
                 id: "!studio:example.org".into(),

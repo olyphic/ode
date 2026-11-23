@@ -324,7 +324,7 @@ fn message_action_menu_exposes_play_video_and_the_loading_viewer_closes_when_rep
 }
 
 #[test]
-fn selected_video_offers_play_first_inline_and_as_the_default_modal_action() {
+fn selected_video_keeps_play_on_media_and_as_default_menu_action_with_a_compact_strip() {
     let video = clip("first action.mov", false);
     let (app, ui, mut rx, _room) = setup(video);
     app.type_text("Keep the draft when choosing Play");
@@ -335,9 +335,10 @@ fn selected_video_offers_play_first_inline_and_as_the_default_modal_action() {
     assert!(ui.select_message_target(&app, &target, Some(card), true));
     let actions = message_interaction::actions(&message);
     assert_eq!(actions.first(), Some(&message_interaction::Action::PlayVideo));
-    // Inline controls are built in contextual action order; inspect the actual Text child.
+    // Play remains on the media and leads More; ordinary selected controls stay compact.
     let first = ui.message_actions.children().first().unwrap().clone();
-    assert!(first.is_focused(), "keyboard action focus starts at Play");
+    assert!(first.is_focused(), "keyboard action focus starts at Reply");
+    assert_eq!(ui.message_actions.children().len(), 3);
     app.render();
     let rect = first.rect();
     let frame = app.render();
@@ -345,7 +346,9 @@ fn selected_video_offers_play_first_inline_and_as_the_default_modal_action() {
         .filter_map(|x| frame.cell(x, rect.screen_y as u32))
         .map(|cell| cell.symbol.as_str())
         .collect();
-    assert!(label.contains("Play video"), "first inline action: {label:?}");
+    assert!(label.contains("Reply"), "first selected-strip action: {label:?}");
+    assert!(frame.text().contains("▶ Play"), "primary play action remains beside the media");
+    assert!(!label.contains("Play video"));
     ui.open_message_actions(&app, target);
     assert_eq!(ui.modal_list.selected(), 0);
     assert_eq!(ui.model.borrow().message_action_choices[0], message_interaction::Action::PlayVideo);

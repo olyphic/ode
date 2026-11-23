@@ -1095,6 +1095,7 @@ impl ClientUi {
             m.view = Some(view.clone());
             m.selected_message = None;
             m.snapshot.messages.clear();
+            m.snapshot.content_warning = false;
             m.snapshot.read_target = None;
             m.compose_permission = ComposePermission::Allowed;
             m.trust_warnings.retain(|warning| warning.own);
@@ -1673,7 +1674,14 @@ impl ClientUi {
                     .find(|r| r.kind != RoomKind::Space && r.kind != RoomKind::Invite)
                     .map(|r| r.id.clone());
                 let matches = self.model.borrow().view == snapshot.view;
-                let (old_messages, old_members, old_verifications, was_historical, had_newer) = {
+                let (
+                    old_messages,
+                    old_members,
+                    old_verifications,
+                    was_historical,
+                    had_newer,
+                    old_content_warning,
+                ) = {
                     let m = self.model.borrow();
                     (
                         m.snapshot.messages.clone(),
@@ -1681,6 +1689,7 @@ impl ClientUi {
                         m.snapshot.verifications.clone(),
                         m.snapshot.history_is_historical,
                         m.snapshot.history_has_newer,
+                        m.snapshot.content_warning,
                     )
                 };
                 {
@@ -1697,6 +1706,7 @@ impl ClientUi {
                         m.snapshot.can_load_more = snapshot.can_load_more;
                         m.snapshot.history_is_historical = snapshot.history_is_historical;
                         m.snapshot.history_has_newer = snapshot.history_has_newer;
+                        m.snapshot.content_warning = snapshot.content_warning;
                         m.snapshot.read_target = snapshot.read_target;
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
@@ -1725,6 +1735,7 @@ impl ClientUi {
                             had_newer != model.snapshot.history_has_newer
                     };
                     if history_changed ||
+                        old_content_warning != self.model.borrow().snapshot.content_warning ||
                         !messages_equal(&old_messages, &self.model.borrow().snapshot.messages)
                     {
                         self.render_timeline(app);
@@ -2057,6 +2068,15 @@ impl ClientUi {
                 }
             }));
         }
+        if self.model.borrow().snapshot.content_warning {
+            self.timeline.add(
+                &Text::new(app, "Some messages could not be read.")
+                    .fg(theme.muted)
+                    .wrap(WrapMode::Word)
+                    .padding_x(1)
+                    .shrink(0.0),
+            );
+        }
         let query = self.search.value().to_lowercase();
         let automatic_images: HashSet<_> = messages
             .iter()
@@ -2183,21 +2203,26 @@ impl ClientUi {
                 );
             }
             self.add_reply_quote(app, &card, view.as_ref(), message);
-            let body = Text::new(app, super::links::spans(&message.body, theme))
-                .fg(theme.foreground)
-                .selectable(true)
-                .wrap(WrapMode::Word);
-            if presentation.grouped {
-                card.add(
-                    &View::new(app)
-                        .row()
-                        .gap(2)
-                        .align_items(Align::Start)
-                        .child(&body.grow(1.0).min_width(0))
-                        .child(&Text::new(app, presentation.time).fg(theme.muted).shrink(0.0)),
-                );
-            } else {
-                card.add(&body);
+            if let Some(label) = super::message_presentation::content_label(message) {
+                card.add(&Text::new(app, label).fg(theme.muted).wrap(WrapMode::Word).shrink(0.0));
+            }
+            if let Some(body_text) = super::message_presentation::body_text(message, false) {
+                let body = Text::new(app, super::links::spans(body_text, theme))
+                    .fg(theme.foreground)
+                    .selectable(true)
+                    .wrap(WrapMode::Word);
+                if presentation.grouped {
+                    card.add(
+                        &View::new(app)
+                            .row()
+                            .gap(2)
+                            .align_items(Align::Start)
+                            .child(&body.grow(1.0).min_width(0))
+                            .child(&Text::new(app, presentation.time).fg(theme.muted).shrink(0.0)),
+                    );
+                } else {
+                    card.add(&body);
+                }
             }
             if let (Some(view), Some(event), Some(image)) = (&view, &message.id, &message.image) {
                 self.render_image(
@@ -2295,7 +2320,7 @@ impl ClientUi {
             }
             self.timeline.add(&card);
         }
-        if shown == 0 {
+        if shown == 0 && (!self.model.borrow().snapshot.content_warning || !query.is_empty()) {
             self.timeline.add(
                 &Text::new(
                     app,
@@ -2355,15 +2380,22 @@ impl ClientUi {
         }
     }
 
+    fn can_react_to(&self, view: &ViewKey, event: &str) -> bool {
+        let model = self.model.borrow();
+        model.view.as_ref() == Some(view) &&
+            model
+                .snapshot
+                .messages
+                .iter()
+                .find(|message| message.id.as_deref() == Some(event))
+                .is_some_and(|message| {
+                    message_interaction::actions(message)
+                        .contains(&message_interaction::Action::React)
+                })
+    }
+
     fn toggle_reaction(&self, app: &App, view: &ViewKey, event: &str, emoji: &str) {
-        let valid = {
-            let m = self.model.borrow();
-            m.view.as_ref().is_some_and(|current| current.room == view.room) &&
-                m.snapshot
-                    .messages
-                    .iter()
-                    .any(|message| message.id.as_deref() == Some(event))
-        };
+        let valid = self.can_react_to(view, event);
         if !valid ||
             !self.model.borrow_mut().pending_reactions.insert((
                 view.room.clone(),
@@ -2388,6 +2420,7 @@ impl ClientUi {
         event: &str,
         reaction: &ReactionItem,
     ) -> Text {
+        let can_react = self.can_react_to(view, event);
         let pending = self.model.borrow().pending_reactions.contains(&(
             view.room.clone(),
             event.into(),
@@ -2439,7 +2472,11 @@ impl ClientUi {
         let (room_view, event_id, emoji) = (view.clone(), event.to_owned(), reaction.emoji.clone());
         let ui = self.clone();
         text.on_click(move |cx, _| {
-            ui.toggle_reaction(cx, &room_view, &event_id, &emoji);
+            if ui.can_react_to(&room_view, &event_id) {
+                ui.toggle_reaction(cx, &room_view, &event_id, &emoji);
+            } else {
+                ui.open_reaction_info(cx, &room_view, &event_id, Some(emoji.clone()));
+            }
             cx.prevent_default();
             cx.stop_propagation();
         });
@@ -2449,7 +2486,11 @@ impl ClientUi {
             if key.matches("alt+enter") {
                 ui.open_reaction_info(cx, &room_view, &event_id, Some(emoji.clone()));
             } else if key.matches("enter") || key.matches("space") {
-                ui.toggle_reaction(cx, &room_view, &event_id, &emoji);
+                if ui.can_react_to(&room_view, &event_id) {
+                    ui.toggle_reaction(cx, &room_view, &event_id, &emoji);
+                } else {
+                    ui.open_reaction_info(cx, &room_view, &event_id, Some(emoji.clone()));
+                }
             } else {
                 return;
             }
@@ -2471,16 +2512,28 @@ impl ClientUi {
             .map(|user| user.display_name.clone())
             .collect::<Vec<_>>()
             .join(", ");
-        let hint = format!(
-            "{}: {} · Click to {} · Alt+Enter to see people",
-            reaction.emoji,
-            if names.is_empty() {
-                "Participants not loaded"
-            } else {
-                &names
-            },
-            if reaction.own { "remove" } else { "add" }
-        );
+        let hint = if can_react {
+            format!(
+                "{}: {} · Click to {} · Alt+Enter to see people",
+                reaction.emoji,
+                if names.is_empty() {
+                    "Participants not loaded"
+                } else {
+                    &names
+                },
+                if reaction.own { "remove" } else { "add" }
+            )
+        } else {
+            format!(
+                "{}: {} · Read only · Click to see people",
+                reaction.emoji,
+                if names.is_empty() {
+                    "Participants not loaded"
+                } else {
+                    &names
+                }
+            )
+        };
         let ui = self.clone();
         text.on_hover(move |_, hovered| {
             if hovered {
@@ -4123,6 +4176,10 @@ impl ClientUi {
             m.view.as_ref().and_then(|view| {
                 m.selected_message
                     .and_then(|index| m.snapshot.messages.get(index))
+                    .filter(|message| {
+                        message_interaction::actions(message)
+                            .contains(&message_interaction::Action::React)
+                    })
                     .and_then(|message| message.id.clone())
                     .map(|event| (view.clone(), event))
             })
@@ -4157,14 +4214,7 @@ impl ClientUi {
         let Some((choice, (view, event))) = selected else {
             return;
         };
-        let valid = {
-            let m = self.model.borrow();
-            m.view.as_ref() == Some(&view) &&
-                m.snapshot
-                    .messages
-                    .iter()
-                    .any(|message| message.id.as_deref() == Some(&event))
-        };
+        let valid = self.can_react_to(&view, &event);
         self.close_dialog(app);
         if valid {
             self.set_status("Adding reaction…");
@@ -4977,3 +5027,7 @@ mod read_admission_ui_tests;
 #[cfg(test)]
 #[path = "message_details_tests.rs"]
 mod message_details_tests;
+
+#[cfg(test)]
+#[path = "message_fallback_tests.rs"]
+mod message_fallback_tests;

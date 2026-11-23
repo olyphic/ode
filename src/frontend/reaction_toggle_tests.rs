@@ -249,6 +249,8 @@ fn who_reacted_message_action_shows_all_emoji_groups_and_preserves_the_draft() {
     let (app, ui, mut rx) = setup();
     let (x, y) = find(&app.render(), &format!("Message {EVENT}"));
     app.click(x, y);
+    let (x, y) = find(&app.render(), "More");
+    app.click(x, y);
     let (x, y) = find(&app.render(), "Who reacted");
     app.click(x, y);
     assert!(matches!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo)));

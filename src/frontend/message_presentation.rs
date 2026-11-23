@@ -2,7 +2,38 @@
 use chrono::{DateTime, NaiveDateTime};
 use matrix_sdk::ruma::UserId;
 
-use super::model::{MessageItem, SendQueueItem};
+use super::model::{ContentNoticeKind, MessageItem, SendQueueItem};
+
+/// Controlled presentation text; remote technical identifiers stay in More details.
+pub(super) fn content_label(message: &MessageItem) -> Option<&'static str> {
+    Some(match message.content_notice.as_ref()?.kind {
+        ContentNoticeKind::Unsupported => "Unsupported message",
+        ContentNoticeKind::Invalid => "Message could not be read",
+    })
+}
+
+pub(super) fn content_explanation(message: &MessageItem) -> Option<&'static str> {
+    Some(match message.content_notice.as_ref()?.kind {
+        ContentNoticeKind::Unsupported => "This message uses a format ode cannot display yet.",
+        ContentNoticeKind::Invalid => "The message data could not be read.",
+    })
+}
+
+/// Notice-only cards have one label, not an extra empty text row or repeated fallback.
+pub(super) fn body_text(message: &MessageItem, inspecting: bool) -> Option<&str> {
+    let body = if inspecting {
+        message.inspection_body.as_deref().unwrap_or(&message.body)
+    } else {
+        &message.body
+    };
+    if let Some(label) = content_label(message) {
+        let trimmed = body.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(label) {
+            return None;
+        }
+    }
+    Some(body)
+}
 
 pub(super) struct Presentation {
     pub grouped: bool,
@@ -74,6 +105,8 @@ pub(super) fn present(
         previous_index.checked_add(1) == Some(index) &&
             message.groupable &&
             previous.groupable &&
+            message.content_notice.is_none() &&
+            previous.content_notice.is_none() &&
             <&UserId>::try_from(message.sender_id.as_str()).is_ok() &&
             message.sender_id == previous.sender_id &&
             message.own == previous.own &&

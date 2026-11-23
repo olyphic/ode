@@ -529,7 +529,12 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                 Action::Favorite => current_room.is_some(),
                 Action::Image => context.selected.is_some_and(|message| message.has_images()),
                 Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
-                Action::React => context.selected.is_some_and(|message| message.id.is_some()),
+                Action::React => {
+                    context.selected.is_some_and(|message| {
+                        super::message_interaction::actions(message)
+                            .contains(&super::message_interaction::Action::React)
+                    })
+                },
                 Action::MessageActions => {
                     context.selected.is_some_and(|message| {
                         message.id.is_some() ||

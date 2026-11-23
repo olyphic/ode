@@ -142,20 +142,34 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
         actions.push(Action::PlayVideo);
     }
     if message.id.is_some() && !message.pending {
-        if message.capabilities.is_none_or(|capabilities| capabilities.reply) {
+        if message
+            .capabilities
+            .map_or(message.content_notice.is_none(), |capabilities| capabilities.reply)
+        {
             actions.push(Action::Reply);
         }
-        if message.capabilities.is_none_or(|capabilities| capabilities.react) {
+        if message
+            .capabilities
+            .map_or(message.content_notice.is_none(), |capabilities| capabilities.react)
+        {
             actions.push(Action::React);
         }
-        if message.capabilities.is_none_or(|capabilities| capabilities.thread) {
+        if message
+            .capabilities
+            .map_or(message.content_notice.is_none(), |capabilities| capabilities.thread)
+        {
             actions.push(Action::Thread);
         }
-        if message.own && message.can_edit {
+        if message.own && message.can_edit && message.content_notice.is_none() {
             actions.push(Action::Edit);
         }
     }
-    actions.push(Action::Copy);
+    if message.content_notice.is_none() ||
+        super::message_presentation::body_text(message, false)
+            .is_some_and(|body| !body.trim().is_empty())
+    {
+        actions.push(Action::Copy);
+    }
     actions.push(Action::Inspect);
     if can_follow_original(message) {
         actions.push(Action::Original);
@@ -172,7 +186,9 @@ pub(super) fn actions(message: &MessageItem) -> Vec<Action> {
     if message.has_attachment &&
         message.id.is_some() &&
         !message.pending &&
-        message.capabilities.is_none_or(|capabilities| capabilities.download)
+        message
+            .capabilities
+            .map_or(message.content_notice.is_none(), |capabilities| capabilities.download)
     {
         actions.push(Action::Download);
     }
@@ -187,16 +203,7 @@ pub(super) fn navigable(message: &MessageItem) -> bool {
 }
 
 pub(super) fn contextual(action: Action) -> bool {
-    matches!(
-        action,
-        Action::Reply |
-            Action::React |
-            Action::ViewImage |
-            Action::PlayVideo |
-            Action::ReactionInfo |
-            Action::RetryQueued |
-            Action::CancelQueued
-    )
+    matches!(action, Action::Reply | Action::React | Action::RetryQueued | Action::CancelQueued)
 }
 
 pub(super) fn first_link(message: &MessageItem) -> Option<url::Url> {
@@ -293,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn video_play_leads_both_contextual_and_menu_actions_without_reordering_other_messages() {
+    fn video_play_leads_menu_while_selected_strip_stays_reply_react_only() {
         let mut message = MessageItem {
             id: Some("$video".into()),
             own: true,
@@ -328,7 +335,7 @@ mod tests {
         assert_eq!(available.first(), Some(&Action::PlayVideo));
         assert_eq!(
             available.iter().copied().find(|action| contextual(*action)),
-            Some(Action::PlayVideo)
+            Some(Action::Reply)
         );
         assert_eq!(&available[1..], ordinary.as_slice());
     }
