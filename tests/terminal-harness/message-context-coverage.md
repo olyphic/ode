@@ -10,7 +10,8 @@ embedded reply fallback deliberately disagrees with the actual target event.
 | Exact test name (`message_context` target) | Assertions | Audit cases |
 | --- | --- | --- |
 | `received_reply_inspection_follow_back_and_resize_preserve_current_draft` | A received reply shows the actual loaded original with sender; embedded fallback is absent; `i` opens the inspector; narrow resizing retains its action; Escape preserves draft; `o` follows; `b` returns; edits made to the draft after a jump remain; pointer quote activation follows the same path; redaction erases target content from open quote/inspector; no message is sent | R01/R06/R08, L02/L03/L10, fixture B/C/I |
-| `unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed` | Target is outside initial sync/startup page; displaying reply performs no exact-event request; explicit `i` fetches the real target through `/event`; preview does not create navigation history; `o` installs SDK `/context`; `b` restores source and draft; no message is sent | R02/R06, L04, fixture B/C |
+| `unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed` | Target is outside initial sync/startup page; displaying reply performs no exact-event request; explicit `i` fetches the real target through `/event`; preview does not create navigation history and survives an unrelated sync update; `o` installs SDK `/context`; `b` restores source and draft; no message is sent | R02/R06, L04, fixture B/C |
+| `unavailable_reply_original_preserves_view_and_current_draft_without_navigation` | Explicit Inspect and Follow each receive an actual `/event` 404; unavailable text does not claim deletion; no context navigation or Back entry is created; source view and current draft remain; typing still works; no send occurs | R02/R03/R06, fixture B/C |
 
 The fixture's exact-event route returns the complete synthetic event with room
 identity or `M_NOT_FOUND`/404. It honors configured history, newer archive copies,
@@ -38,7 +39,7 @@ execution record with exact binary/source identity and driver cleanup outcomes.
 ## Boundaries
 
 These scenarios do not establish every reply payload or every server's endpoint
-behavior. Missing/inaccessible/UTD targets, thread fallback distinction, target
+behavior. Inaccessible/UTD targets, thread fallback distinction, target
 edits/late decryption, stale completions after account switch, spoiler concealment,
 and capability correctness also require the production model/widget/protocol
 regressions specified in the implementation plan. The fetched case specifically

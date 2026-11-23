@@ -205,11 +205,31 @@ fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed(
         !terminal.text().contains(BACK),
         "preview-only inspection must not navigate or create a return-history entry",
     )?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![event(
+            "$message-unrelated",
+            3000,
+            "Unrelated context update DELTA",
+        )],
+        false,
+    )?;
+    terminal.wait_for(
+        WAIT,
+        "unrelated sync updates must not erase the explicitly fetched original",
+        |screen| {
+            let text = screen.contents();
+            text.contains("Unrelated context update DELTA") &&
+                text.contains(fetched) &&
+                text.contains("Jump to original")
+        },
+    )?;
     terminal.send(b"\x1b")?;
     wait_without(&mut terminal, "Jump to original", "inspector closes before message navigation")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     let contexts_before = server.snapshot().context_requests_started;
-    terminal.send(b"\x0b")?;
+    // The unrelated message is now latest. Select the actual source, not an arbitrary tail.
+    terminal.click(REPLY)?;
     terminal.send(b"o")?;
     terminal.wait_text_for(WAIT, BACK)?;
     terminal.wait_text_for(WAIT, fetched)?;
@@ -224,6 +244,83 @@ fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed(
     terminal.require(
         server.snapshot().message_contents.is_empty(),
         "explicit preview/focus fetches do not send draft text",
+    )?;
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "prebuilt ode; exact-event 404, truthful unavailable reply state and usable current draft"]
+fn unavailable_reply_original_preserves_view_and_current_draft_without_navigation() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let server = server(vec![reply("$message-reply", "$message-absent", 2000, REPLY)])?;
+    let mut terminal = launch(&fixture, &server, "message-context-unavailable")?;
+    terminal.send(b"\x0b")?;
+    terminal.send(b"i")?;
+    terminal.wait_state_for(
+        WAIT,
+        "explicit inspection receives a real 404 and shows an honest unavailable state",
+        |terminal| {
+            server
+                .snapshot()
+                .requests
+                .iter()
+                .any(|request| request.path.contains("/event/") && request.status == 404) &&
+                terminal.text().contains("Original message unavailable")
+        },
+    )?;
+    terminal.require(
+        !terminal.text().contains(BACK) && terminal.text().contains(REPLY),
+        "failed inspection must retain the source view and create no return-history entry",
+    )?;
+    terminal.send(b"\x1b")?;
+    wait_without(
+        &mut terminal,
+        "In reply to",
+        "close the failed inspector before editing the draft",
+    )?;
+    terminal.send(b"\x0a")?;
+    terminal.paste(" after missing original")?;
+    let current_draft = format!("{DRAFT} after missing original");
+    account_flow::wait_draft(&mut terminal, &current_draft)?;
+    let before = server
+        .snapshot()
+        .requests
+        .iter()
+        .filter(|request| request.path.contains("/event/") && request.status == 404)
+        .count();
+    terminal.send(b"\x0b")?;
+    terminal.send(b"o")?;
+    terminal.wait_state_for(
+        WAIT,
+        "following an unavailable original completes without navigating",
+        |terminal| {
+            let requests = server
+                .snapshot()
+                .requests
+                .iter()
+                .filter(|request| request.path.contains("/event/") && request.status == 404)
+                .count();
+            requests > before &&
+                terminal.text().lines().any(|line| {
+                    line.contains("Original message unavailable") && !line.contains('↳')
+                })
+        },
+    )?;
+    terminal.require(
+        !terminal.text().contains(BACK) && terminal.text().contains(REPLY),
+        "failed follow must not move away or push a Back entry",
+    )?;
+    terminal.require(
+        server.snapshot().context_requests_started == 0,
+        "a missing exact-event target must not start a context navigation request",
+    )?;
+    account_flow::wait_draft(&mut terminal, &current_draft)?;
+    terminal.send(b"\x0a")?;
+    terminal.paste(" still editable")?;
+    account_flow::wait_draft(&mut terminal, &format!("{current_draft} still editable"))?;
+    terminal.require(
+        server.snapshot().message_contents.is_empty(),
+        "unavailable-original failures must not send or clear the draft",
     )?;
     terminal.quit_cleanly()
 }
