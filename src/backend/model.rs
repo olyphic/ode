@@ -590,6 +590,8 @@ pub struct Snapshot {
     pub rooms: Vec<RoomItem>,
     pub view: Option<ViewKey>,
     pub messages: Vec<MessageItem>,
+    /// Current bounded room projection contained unreadable content without a trusted envelope.
+    pub content_warning: bool,
     pub typing: String,
     pub members: Vec<String>,
     pub member_suggestions: Vec<MemberItem>,
@@ -606,6 +608,7 @@ impl PartialEq for Snapshot {
             rooms,
             view,
             messages,
+            content_warning,
             typing,
             members,
             member_suggestions,
@@ -619,6 +622,7 @@ impl PartialEq for Snapshot {
             rooms: b_rooms,
             view: b_view,
             messages: b_messages,
+            content_warning: b_content_warning,
             typing: b_typing,
             members: b_members,
             member_suggestions: b_member_suggestions,
@@ -631,6 +635,7 @@ impl PartialEq for Snapshot {
         (
             rooms,
             view,
+            content_warning,
             typing,
             members,
             member_suggestions,
@@ -642,6 +647,7 @@ impl PartialEq for Snapshot {
         ) == (
             b_rooms,
             b_view,
+            b_content_warning,
             b_typing,
             b_members,
             b_member_suggestions,
@@ -855,6 +861,23 @@ pub enum BackendEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_kind_and_unindexed_room_warning_changes_invalidate_snapshots() {
+        let original = MessageItem { id: Some("$fallback".into()), ..Default::default() };
+        let mut changed = original.clone();
+        changed.content_notice = Some(ContentNotice {
+            kind: ContentNoticeKind::Unsupported,
+            event_type: "org.example.message".into(),
+            message_type: None,
+        });
+        assert!(!messages_equal(std::slice::from_ref(&original), std::slice::from_ref(&changed)));
+        let before = changed.clone();
+        changed.content_notice.as_mut().unwrap().kind = ContentNoticeKind::Invalid;
+        assert!(!messages_equal(&[before], &[changed]));
+        let original = Snapshot::default();
+        assert_ne!(original, Snapshot { content_warning: true, ..original.clone() });
+    }
 
     #[test]
     fn reply_and_capability_changes_invalidate_message_snapshots() {
