@@ -32,7 +32,7 @@ pub(super) fn spans(body: VisibleBody, theme: Theme) -> Vec<Span<'static>> {
                 style = style.strikethrough();
             }
             if run.style.code {
-                style = style.bg(theme.surface);
+                style = style.dim();
             }
             let mut span = Span::styled(run.text, style);
             if let Some(href) = run.href {

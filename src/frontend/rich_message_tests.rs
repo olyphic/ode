@@ -139,7 +139,11 @@ fn typed_styles_and_real_destinations_render_without_reinterpreting_labels_or_li
     assert!(spans[0].style.attributes.contains(
         Attributes::BOLD | Attributes::ITALIC | Attributes::UNDERLINE | Attributes::STRIKETHROUGH
     ));
-    assert!(spans[0].style.bg.is_some());
+    assert!(spans[0].style.attributes.contains(Attributes::DIM));
+    assert!(
+        spans[0].style.bg.is_none(),
+        "code must retain the terminal foreground/background pair on unknown light themes"
+    );
     assert_eq!(spans[0].link.as_deref(), Some("https://example.org/actual"));
     assert!(
         spans[1].link.is_none(),
@@ -561,6 +565,9 @@ fn clipped_inspector_spoiler_links_are_scrubbed_across_wide_narrow_resize_and_hi
         "wide revealed nodes must not survive reparenting to the compact surface"
     );
     let narrow: Vec<_> = ui.modal_body.children().iter().map(|node| node.downgrade()).collect();
+    // The compact inspector scrolls its body; access the action below the clipped excerpt
+    // through its real keyboard route before clicking, rather than assuming it fits.
+    app.press("end");
     click(&app, &ui, "Hide spoilers");
     app.render();
     assert!(
