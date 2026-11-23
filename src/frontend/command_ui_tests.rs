@@ -261,7 +261,14 @@ fn space_picker_and_global_room_results_preserve_scopes_and_conversation_drafts(
         assert!(ui.modal_title.text().contains("Home"));
         app.press("escape");
         assert!(ui.model.borrow().dialog.is_none());
-        assert_eq!(app.focused().unwrap().id(), invoking, "width={width}, sidebar shown={}, compact={}, rooms focused={}", ui.sidebar.is_shown(), ui.model.borrow().compact_sidebar_focus, ui.rooms.is_focused());
+        assert_eq!(
+            app.focused().unwrap().id(),
+            invoking,
+            "width={width}, sidebar shown={}, compact={}, rooms focused={}",
+            ui.sidebar.is_shown(),
+            ui.model.borrow().compact_sidebar_focus,
+            ui.rooms.is_focused()
+        );
         assert_eq!(ui.composer.text(), "Leave my draft intact");
     }
 }

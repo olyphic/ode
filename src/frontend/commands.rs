@@ -572,6 +572,16 @@ const DEFINITIONS: &[Definition] = &[
     Definition::widget("messages.copy", "Focused message: copy text", "y"),
     Definition::widget("messages.readers", "Focused message: public read positions", "v"),
     Definition::widget("messages.reactions", "Focused message: who reacted", "a / Alt+Enter"),
+    Definition::widget(
+        "overlay.spaces.pin",
+        "Space picker: pin or unpin selected Space",
+        "Ctrl+Enter",
+    ),
+    Definition::widget(
+        "overlay.rooms.back",
+        "Room picker: leave Browse all rooms",
+        "Escape / Alt+Left",
+    ),
     Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
     Definition::widget("messages.compose", "Focused message: return to composer", "Escape"),
     Definition::widget("messages.retry", "Failed send: retry", "r"),

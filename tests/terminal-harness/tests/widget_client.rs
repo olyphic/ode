@@ -329,7 +329,8 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
     terminal.wait("unread jump scopes the room list to direct messages", |screen| {
         let sidebar = sidebar_text(screen);
-        sidebar.contains("Maya Chen") && !sidebar.contains("Engineering") &&
+        sidebar.contains("Maya Chen") &&
+            !sidebar.contains("Engineering") &&
             !sidebar.contains("Design & ideas")
     })?;
     terminal.send(b"\x10")?;
