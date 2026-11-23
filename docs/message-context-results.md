@@ -208,3 +208,39 @@ The final Auto correction was visually verified in Rex on a light terminal
 the surrounding screen emit terminal-default backgrounds when no palette reply
 is available, rather than accepting RGB black from the compositor. This covers
 the output-layer gap missed by the initial widget capture regression.
+
+
+## Space-scoped sidebar prototype (2026-11-23)
+
+The sidebar now separates navigation scope from room destinations. Home presents
+Favorites, Unread, Recent and Invitations; Direct messages stays globally
+accessible; a Space contains its explicitly linked joined rooms and nested
+Spaces. A five-column rail at wide widths offers Home, DMs, up to five pinned
+Spaces and overflow. The active unpinned Space remains reachable. Narrow windows
+use the scope selector above the list. Switch space… is a shared command and
+picker, with clickable star / Ctrl+Enter pinning. No Space-member DM inference
+or additional network enumeration was added.
+
+Ctrl+R starts with the selected scope (Home prioritizes recent/favorite/unread),
+with Browse all rooms… available. Typing searches globally and separates outside
+matches, labeled with the destination chosen by the navigation resolver. Stable
+room IDs survive result refresh. Shared rooms retain a containing current scope;
+external room and unread jumps update scope. Scoped sidebar search and nested
+folder controls remain available. Invitations are retained on Home.
+
+Pins, the ten recent rooms, and per-scope last conversation, query, cursor and
+measured scroll positions are **session-only**. Existing per-conversation draft
+handling is preserved. Live content growth anchors the visible selected sidebar
+row even when its index is unchanged; stale composer-focus callbacks cannot hide
+the narrow sidebar during a scope switch. Removed Spaces return to Home. The
+short rail scrolls keyboard-focused controls into view.
+
+Validation on production source `30903fc`: all 461 frontend tests passed,
+including ten pure scope graph/row cases and six Space-navigation widget cases.
+Strict app Clippy passed. Four registered native terminal scenarios passed,
+covering scoped unread/picker transitions, wide/narrow resize, original keyboard
+and message actions, loaded-message find/jump, and draft preservation. Fixtures
+exercise nested/cyclic/multi-parent Spaces, pin/overflow/removal, avatar lifetime,
+exact sidebar row anchoring, per-scope cursor and measured timeline restoration.
+Rex visual review uses an isolated offline demo, with actual screenshots saved
+under target/ui-review. No live Matrix account or installed binary was modified.
