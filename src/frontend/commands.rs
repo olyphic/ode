@@ -563,6 +563,7 @@ const DEFINITIONS: &[Definition] = &[
     Definition::widget("messages.react", "Focused message: choose an emoji reaction", "e"),
     Definition::widget("messages.copy", "Focused message: copy text", "y"),
     Definition::widget("messages.readers", "Focused message: public read positions", "v"),
+    Definition::widget("messages.reactions", "Focused message: who reacted", "a / Alt+Enter"),
     Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
     Definition::widget("messages.compose", "Focused message: return to composer", "Escape"),
     Definition::widget("messages.retry", "Failed send: retry", "r"),

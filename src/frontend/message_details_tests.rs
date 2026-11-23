@@ -676,3 +676,79 @@ fn message_action_children_keep_context_and_reference_keys_without_stealing_ente
             .any(|intent| matches!(intent, Intent::Send { .. }))
     );
 }
+
+fn click_label(app: &TestApp, text: &str) {
+    let frame = app.render();
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let mut candidate = String::new();
+            for column in x..frame.width {
+                candidate.push_str(&frame.cell(column, y).unwrap().symbol);
+                if candidate == text {
+                    app.click(x as u16, y as u16);
+                    return;
+                }
+                if !text.starts_with(&candidate) {
+                    break;
+                }
+            }
+        }
+    }
+    panic!("{text:?} absent from {}", frame.text());
+}
+
+#[test]
+fn clicking_reply_quote_and_more_original_activates_the_actual_reference() {
+    for loaded in [true, false] {
+        for more in [true, false] {
+            let (app, ui, mut rx) = setup(loaded);
+            if more {
+                app.press("ctrl+k");
+                click_label(&app, "More");
+                click_label(&app, "Jump to original");
+            } else {
+                click_label(
+                    &app,
+                    if loaded {
+                        "↳ Bob: Original received ALPHA"
+                    } else {
+                        "↳ Original message not loaded"
+                    },
+                );
+            }
+            app.render();
+            if loaded {
+                assert_eq!(focused(&ui, &app), ORIGINAL);
+            } else {
+                resolve_for_follow(&app, &ui, &mut rx, None);
+                let request = std::iter::from_fn(|| rx.try_recv().ok())
+                    .find_map(|intent| {
+                        if let Intent::FocusEvent { request, .. } = intent {
+                            Some(request)
+                        } else {
+                            None
+                        }
+                    })
+                    .expect(
+                        "quote/menu activation should continue through resolution into navigation",
+                    );
+                ui.receive(
+                    &app,
+                    BackendEvent::Snapshot(snapshot(&ui, vec![message(
+                        ORIGINAL,
+                        "Fetched original",
+                    )])),
+                );
+                ui.receive(&app, BackendEvent::EventFocused {
+                    view: view(),
+                    event: ORIGINAL.into(),
+                    request,
+                    result: Ok(()),
+                });
+                app.render();
+                assert_eq!(focused(&ui, &app), ORIGINAL);
+            }
+            assert_eq!(ui.composer.text(), "Keep current draft");
+        }
+    }
+}

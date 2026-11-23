@@ -227,11 +227,31 @@ fn tab_and_enter_toggle_a_chip_while_alt_enter_shows_its_participants_without_to
 }
 
 #[test]
+fn selected_message_opens_participants_with_plain_and_modified_keys_without_sending() {
+    let (app, ui, mut rx) = setup();
+    for key in ["a", "alt+enter"] {
+        app.press("ctrl+k");
+        app.press(key);
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo));
+        let text = app.render().text();
+        assert!(text.contains("@alice:example.org") && text.contains("@bob:example.org"));
+        app.press("escape");
+        assert_eq!(ui.composer.text(), DRAFT);
+        assert!(toggles(&mut rx).is_empty());
+    }
+    app.press("ctrl+j");
+    app.type_text("a");
+    assert_eq!(ui.composer.text(), format!("{DRAFT}a"));
+    assert!(ui.model.borrow().dialog.is_none());
+}
+
+#[test]
 fn hover_names_reactors_and_right_click_opens_read_only_details() {
     let (app, ui, mut rx) = setup();
     let (x, y) = find(&app.render(), "👍 1");
     app.hover(x, y);
     assert!(ui.status.text().contains("Alice"));
+    assert!(!ui.status.text().contains("to see people"));
     app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
     app.mouse(MouseEventKind::Up(MouseButton::Right), x, y);
     assert!(matches!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo)));

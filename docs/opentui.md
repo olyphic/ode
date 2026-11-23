@@ -354,7 +354,8 @@ draft, and focus stay in place.
 Press `Ctrl+K` to select the latest message. While messages have focus, use Up/Down or
 `k`/`j` to move, `Ctrl+U`/`Ctrl+D` to jump half a viewport up/down, `r` to reply,
 `e` to choose an emoji reaction, and `y` to copy
-the selected message's text. Press `v` to view its known readers, `i` to inspect,
+the selected message's text. Press `a` (or `Alt+Enter`, Option+Enter on Mac) to
+see who reacted, `v` to view its known readers, `i` to inspect,
 `o` to follow a reply's original, and `b` to return from that jump. Enter opens its
 More menu. Escape or `Ctrl+J`
 returns to the composer without changing the draft. These actions use the

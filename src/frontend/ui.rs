@@ -2630,7 +2630,7 @@ impl ClientUi {
             .join(", ");
         let hint = if can_react {
             format!(
-                "{}: {} · Click to {} · Alt+Enter to see people",
+                "{}: {} · Click to {}",
                 reaction.emoji,
                 if names.is_empty() {
                     "Participants not loaded"
@@ -2952,6 +2952,10 @@ impl ClientUi {
             self.jump_message_half_page(app, &target, key.matches("ctrl+d"));
             return true;
         }
+        if key.matches("alt+enter") {
+            self.execute_message_action(app, &target, message_interaction::Action::ReactionInfo);
+            return true;
+        }
         if key.modifiers != Modifiers::NONE {
             return false;
         }
@@ -3015,6 +3019,8 @@ impl ClientUi {
             Some(message_interaction::Action::Copy)
         } else if key.matches("v") {
             Some(message_interaction::Action::ReadBy)
+        } else if key.matches("a") {
+            Some(message_interaction::Action::ReactionInfo)
         } else {
             None
         };
