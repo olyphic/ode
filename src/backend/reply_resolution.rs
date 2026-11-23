@@ -308,11 +308,16 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 // content; invalidate off-window summaries so stale redactions cannot leak.
                 let observed = state.lock().expect("reference state").summaries.iter().cloned().collect::<Vec<_>>();
                 for (key, request, old) in observed {
-                    let context = fresh_context(&client, &store, &settings, &key).await
+                    let mut evidence = store.subscribe();
+                    evidence.borrow_and_update();
+                    let mut context = fresh_context(&client, &store, &settings, &key).await
                         .unwrap_or_else(|| ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded));
                     if context != old {
                         let current = {
                             let mut state = state.lock().expect("reference state");
+                            if evidence.has_changed().unwrap_or(true) {
+                                context = ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded);
+                            }
                             if !state.current(&key) { false } else { state.remember(key.clone(), request, context.clone()); true }
                         };
                         if current && !deliver(&proxy, BackendEvent::ReplyResolved { view: key.view, source: key.source, request, context }).await { return; }
@@ -322,6 +327,8 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
             completed = tasks.join_next(), if !tasks.is_empty() => {
                 let Some(Ok((key, mut completion))) = completed else { continue; };
                 running.remove(&key);
+                let mut evidence = store.subscribe();
+                evidence.borrow_and_update();
                 // Revalidate against the current model/SDK cache after an in-flight fetch;
                 // a target may have been edited or redacted while that HTTP was pending.
                 if let Completion::Reply(context) = &mut completion &&
@@ -331,6 +338,9 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 }
                 let waiters = {
                     let mut state = state.lock().expect("reference state");
+                    if evidence.has_changed().unwrap_or(true) && let Completion::Reply(context) = &mut completion {
+                        *context = ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded);
+                    }
                     let waiters = state.waiters.remove(&key).unwrap_or_default();
                     if state.current(&key) {
                         if matches!(&completion, Completion::Focus(Ok(()))) { state.select(Some(key.view.clone())); }
@@ -369,6 +379,35 @@ async fn local_context(store: &AsyncProgramStore, key: &Key) -> Option<ReplyCont
 }
 
 async fn fresh_context(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    key: &Key,
+) -> Option<ReplyContext> {
+    fresh_context_observed(client, store, settings, key, std::future::ready(())).await
+}
+
+/// The hook is a zero-cost ready future in production; tests hold the completed parse before
+/// ownership validation without blocking a runtime thread or taking the application lock.
+async fn fresh_context_observed(
+    client: &Client,
+    store: &AsyncProgramStore,
+    settings: &ApplicationSettings,
+    key: &Key,
+    after_parse: impl std::future::Future<Output = ()>,
+) -> Option<ReplyContext> {
+    let mut evidence = store.subscribe();
+    evidence.borrow_and_update();
+    let context = fresh_context_unchecked(client, store, settings, key).await;
+    after_parse.await;
+    if evidence.has_changed().unwrap_or(true) {
+        Some(ReplyContext::unavailable(key.target.clone(), ReplyAvailability::NotLoaded))
+    } else {
+        context
+    }
+}
+
+async fn fresh_context_unchecked(
     client: &Client,
     store: &AsyncProgramStore,
     settings: &ApplicationSettings,
@@ -1048,5 +1087,96 @@ mod tests {
                 .sum::<usize>() <=
                 SUMMARY_BYTES
         );
+    }
+    #[tokio::test]
+    async fn held_final_rich_parse_discards_old_edit_and_redaction_payloads_without_consuming_refresh()
+     {
+        use serde_json::json;
+        for redact in [false, true] {
+            let fixture = super::super::tests::reaction_fixture(false).await;
+            let room_id = crate::tests::TEST_ROOM1_ID.clone();
+            let target = "$held-rich-target";
+            let key = Key {
+                generation: 0,
+                view: ViewKey { room: room_id.to_string(), thread: None },
+                source: "$held-source".into(),
+                target: target.into(),
+                focus: false,
+            };
+            {
+                let mut locked = fixture.store.lock().await;
+                let info = locked.application.get_room_info(room_id.clone());
+                info.insert_message(
+                    serde_json::from_value(insert_source(&fixture, target)).unwrap(),
+                    &fixture.settings,
+                );
+                info.insert_message(serde_json::from_value(json!({"type":"m.room.message","room_id":room_id,"event_id":target,"sender":fixture.settings.user_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"OLD_PLAIN_SECRET","format":"org.matrix.custom.html","formatted_body":"<b>OLD_RICH_SECRET</b><span data-mx-spoiler>HIDDEN_SECRET</span>"}})).unwrap(), &fixture.settings);
+            }
+            let old = fresh_context(&fixture.client, &fixture.store, &fixture.settings, &key)
+                .await
+                .unwrap();
+            assert!(old.body.contains("OLD_RICH_SECRET"));
+            assert!(!old.body.contains("HIDDEN_SECRET"));
+            let mut state = State { view: Some(key.view.clone()), ..Default::default() };
+            state.remember(key.clone(), 7, old);
+            let mut refresh = fixture.store.subscribe();
+            refresh.borrow_and_update();
+            let (parsed_tx, parsed_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+            let (client, store, settings, held_key) = (
+                fixture.client.clone(),
+                fixture.store.clone(),
+                fixture.settings.clone(),
+                key.clone(),
+            );
+            let held = tokio::spawn(async move {
+                fresh_context_observed(&client, &store, &settings, &held_key, async move {
+                    let _ = parsed_tx.send(());
+                    let _ = resume_rx.await;
+                })
+                .await
+                .unwrap()
+            });
+            tokio::time::timeout(Duration::from_secs(5), parsed_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            {
+                // Acquiring the writer while the parse is held proves no StateGuard spans it.
+                let mut locked = fixture.store.lock().await;
+                let info = locked.application.get_room_info(room_id.clone());
+                if redact {
+                    info.redact(serde_json::from_value(json!({"type":"m.room.redaction","event_id":"$redact-rich-held","sender":fixture.settings.user_id,"origin_server_ts":3,"redacts":target,"content":{}})).unwrap());
+                } else {
+                    info.insert_message(serde_json::from_value(json!({"type":"m.room.message","room_id":room_id,"event_id":"$edit-rich-held","sender":fixture.settings.user_id,"origin_server_ts":3,"content":{"msgtype":"m.text","body":"* New safe content","m.new_content":{"msgtype":"m.text","body":"New safe content","format":"org.matrix.custom.html","formatted_body":"<i>New safe content</i>"},"m.relates_to":{"rel_type":"m.replace","event_id":target}}})).unwrap(), &fixture.settings);
+                }
+            }
+            resume_tx.send(()).unwrap();
+            let discarded =
+                tokio::time::timeout(Duration::from_secs(5), held).await.unwrap().unwrap();
+            assert_eq!(discarded.availability, ReplyAvailability::NotLoaded);
+            assert!(!discarded.body.contains("SECRET"));
+            state.remember(key.clone(), 7, discarded);
+            assert!(
+                !format!("{:?}", state.summaries).contains("SECRET"),
+                "old retained summary was overwritten before publication"
+            );
+            assert!(
+                refresh.has_changed().unwrap(),
+                "freshness check must not consume the service's real refresh signal"
+            );
+            refresh.changed().await.unwrap();
+            let current = fresh_context(&fixture.client, &fixture.store, &fixture.settings, &key)
+                .await
+                .unwrap();
+            if redact {
+                assert_eq!(current.availability, ReplyAvailability::Redacted);
+            } else {
+                assert_eq!(current.availability, ReplyAvailability::Ready);
+                assert_eq!(current.body, "New safe content");
+            }
+            state.remember(key, 7, current);
+            assert!(!format!("{:?}", state.summaries).contains("SECRET"));
+        }
     }
 }
