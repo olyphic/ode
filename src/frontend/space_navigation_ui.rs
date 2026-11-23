@@ -29,6 +29,9 @@ pub(super) struct State {
 }
 
 impl ClientUi {
+    pub(super) fn navigation_switching(&self) -> bool {
+        self.space_navigation.borrow().switching
+    }
     pub(super) fn current_navigation_scope(&self) -> sidebar::Scope {
         self.space_navigation.borrow().scope.clone()
     }

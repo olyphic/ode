@@ -224,8 +224,10 @@ impl SidebarList {
     pub fn options(&self, app: &App, options: Vec<SidebarOption>) -> Self {
         let old = self.0.rows.take();
         let old_index = self.selected();
-        let (scroll_x, scroll_y) = self.scroll_position();
+        let (scroll_x, _) = self.scroll_position();
         let viewport = self.rect();
+        let selected_offset =
+            old.get(old_index).map(|row| row.view.rect().screen_y - viewport.screen_y);
         let selected_visible = old.get(old_index).is_some_and(|row| {
             let rect = row.view.rect();
             rect.screen_y >= viewport.screen_y &&
@@ -291,11 +293,11 @@ impl SidebarList {
         }
         *self.0.rows.borrow_mut() = rows;
         if selected_visible && preserved_index.is_some() && selected != old_index {
-            let desired = scroll_y + selected as f64 - old_index as f64;
-            self.scroll_to(scroll_x, desired);
+            let offset = selected_offset.unwrap();
+            let anchor = self.0.rows.borrow()[selected].view.clone();
             let weak = Rc::downgrade(&self.0);
             let once = Cell::new(true);
-            self.0.scroll.content_view().on_resize(move |_, _| {
+            anchor.on_resize(move |_, rect| {
                 if !once.replace(false) {
                     return;
                 }
@@ -310,7 +312,9 @@ impl SidebarList {
                         .get(list.selected())
                         .is_some_and(|row| Some(&row.option.key) == selected_key.as_ref())
                     {
-                        list.scroll_to(scroll_x, desired);
+                        // Row top is a measured content coordinate; screen_y during
+                        // resize may precede the scroll parent's translation.
+                        list.scroll_to(scroll_x, f64::from(rect.top) - offset);
                     }
                 }
             });

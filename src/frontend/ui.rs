@@ -839,6 +839,9 @@ impl ClientUi {
         });
         let ui = self.clone();
         self.composer.on_focus(move |cx, focused| {
+            if focused && !ui.composer.is_focused() {
+                return;
+            }
             if focused {
                 if matches!(
                     ui.status.text().as_str(),
@@ -1244,7 +1247,7 @@ impl ClientUi {
         self.render_safety(app);
         self.render_timeline(app);
         self.emit(app, Intent::View(view));
-        if self.model.borrow().dialog.is_none() {
+        if self.model.borrow().dialog.is_none() && !self.navigation_switching() {
             self.composer.focus();
         }
     }

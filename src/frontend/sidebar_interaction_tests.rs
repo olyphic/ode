@@ -213,6 +213,8 @@ fn backend_room_updates_keep_a_distant_folder_in_view_instead_of_scrolling_to_cu
     let target = SidebarTarget::Space("!extra-30:example.org".into());
     ui.rooms.select(index(&ui, target.clone()));
     let (_, before_y) = find(&app, &ui, "Extra 30");
+    let before_scroll = ui.rooms.scroll_position();
+    let before_index = ui.rooms.selected();
     let mut next = ui.model.borrow().snapshot.clone();
     next.rooms
         .push(room("!first:example.org", "000 new space", RoomKind::Space, &[]));
@@ -225,7 +227,13 @@ fn backend_room_updates_keep_a_distant_folder_in_view_instead_of_scrolling_to_cu
     ui.receive(&app, BackendEvent::Snapshot(next));
     assert_eq!(selected(&ui), target);
     let (_, after_y) = find(&app, &ui, "Extra 30");
-    assert_eq!(before_y, after_y);
+    assert_eq!(
+        before_y,
+        after_y,
+        "selected index {before_index} -> {}, scroll {before_scroll:?} -> {:?}",
+        ui.rooms.selected(),
+        ui.rooms.scroll_position()
+    );
     assert!(ui.composer.is_focused());
     no_triangles(&app.render(), &ui);
 }
