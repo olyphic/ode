@@ -277,7 +277,8 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.resize(120, 48)?;
 
-    terminal.send(b"\x0b\r")?; // Closing the narrow inspector restored composer focus.
+    // Ctrl+K starts at the latest tail; explicitly reselect the invalid image above it.
+    terminal.send(b"\x0bk\r")?;
     terminal.wait_text_for(WAIT, "Message actions")?;
     let menu = terminal.text();
     terminal.require(
@@ -303,7 +304,8 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
     terminal.wait("fallback action menu closes before selecting a different event", |screen| {
         !screen.contents().contains("Message actions")
     })?;
-    terminal.send(b"\x0bki")?; // Refocus messages, then select the preceding readable custom event.
+    // Refocusing starts at the latest tail again: invalid image, then readable custom.
+    terminal.send(b"\x0bkki")?;
     wait_inspector(&mut terminal, UNSUPPORTED_EXPLANATION)?;
     wait_inspector(&mut terminal, READABLE)?;
     terminal.click("More details")?;
