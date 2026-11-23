@@ -209,8 +209,23 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     })?;
     wait_draft(&mut terminal, "Rust PTY unsent canary!")?;
 
+    terminal.send(b"\x12")?; // Ctrl+R invokes the shared room-picker action.
+    terminal.wait_text("Rooms and Spaces")?;
+    terminal.paste("Maya Chen")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Go to room")?;
+    terminal.send(b"\r")?;
+    terminal.wait_text("Rooms and Spaces")?;
+    terminal.paste("The studio")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Nothing leaves your machine.")?;
+    wait_draft(&mut terminal, "Rust PTY unsent canary!")?;
+
     terminal.send(b"\x0b")?; // Ctrl+K: messages.
-    terminal.wait_text("r reply")?;
+    terminal.wait_text("? Help")?;
     terminal.send(b"\r")?;
     terminal.wait_text("Message actions")?;
     terminal.send(b"\x1b")?;
@@ -219,7 +234,7 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.send(b"\x1b")?;
     terminal.wait("Escape returns keyboard focus to the composer", |screen| {
         let (rows, columns) = screen.size();
-        row_text(screen, rows.get() - 1, 0, columns.get()).contains("Messages stay on this device")
+        row_text(screen, rows.get() - 1, 0, columns.get()).contains("F1 Help")
     })?;
     terminal.send(b"?")?;
     wait_draft(&mut terminal, "Rust PTY unsent canary!?")?;
@@ -564,7 +579,7 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     terminal.paste("Unsent reaction draft")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
     terminal.send(b"\x0b")?;
-    terminal.wait_text("r reply")?;
+    terminal.wait_text("? Help")?;
     terminal.send(b"y")?;
     terminal.wait_text("Copied message")?;
     terminal.wait_state("copy emits the selected message through terminal OSC52", |terminal| {

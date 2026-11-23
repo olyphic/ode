@@ -4503,7 +4503,8 @@ impl ClientUi {
     fn render_palette(&self, _app: &App) {
         let query = self.modal_input.value().to_lowercase();
         let origin = self.help.borrow().palette_origin.clone();
-        self.modal_title.set_text(format!("Actions · {}", origin.context.label()));
+        self.modal_title
+            .set_text(format!("Command palette · {}", origin.context.label()));
         let selected_message = origin
             .message
             .as_ref()
