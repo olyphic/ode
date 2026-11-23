@@ -3,8 +3,8 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct ReturnPoint {
-    target: message_interaction::Target,
-    offset: f64,
+    pub(super) target: message_interaction::Target,
+    pub(super) offset: f64,
 }
 
 struct PendingFocus {
@@ -87,6 +87,7 @@ impl ClientUi {
         if self.resolve_message_target(&target).is_none() {
             return;
         }
+        self.suspend_message_find();
         let changed = self.message_details.borrow().target.as_ref() != Some(&target);
         if changed {
             let mut state = self.message_details.borrow_mut();
@@ -514,7 +515,10 @@ impl ClientUi {
     }
 
     pub(super) fn reconcile_message_details_layout(&self, app: &App) {
-        if !self.inspector_visible() || self.model.borrow().read_by_in_panel {
+        if self.finder.borrow().shown ||
+            !self.inspector_visible() ||
+            self.model.borrow().read_by_in_panel
+        {
             return;
         }
         let narrow = self.message_details.borrow().narrow;
@@ -545,6 +549,9 @@ impl ClientUi {
     }
 
     pub(super) fn handle_message_details_key(&self, app: &App, key: &KeyEvent) -> bool {
+        if self.finder.borrow().shown {
+            return false;
+        }
         let modal = self.model.borrow().dialog == Some(Dialog::MessageDetails);
         let readers_modal = self.model.borrow().dialog == Some(Dialog::ReadBy);
         if (self.model.borrow().read_by_in_panel && self.details_focused(app)) || readers_modal {
@@ -691,7 +698,7 @@ impl ClientUi {
         }
     }
 
-    fn capture_return_point(&self, target: message_interaction::Target) -> ReturnPoint {
+    pub(super) fn capture_return_point(&self, target: message_interaction::Target) -> ReturnPoint {
         let offset = self
             .message_cards
             .borrow()

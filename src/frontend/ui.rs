@@ -36,6 +36,8 @@ mod emoji_completion_ui;
 mod help_ui;
 #[path = "message_details_ui.rs"]
 mod message_details_ui;
+#[path = "message_find_ui.rs"]
+mod message_find_ui;
 #[path = "quick_picker_ui.rs"]
 mod quick_picker_ui;
 #[path = "read_admission_ui.rs"]
@@ -88,6 +90,7 @@ pub(super) struct SavedDrafts {
 enum Dialog {
     Palette,
     RoomPicker,
+    MessageFind,
     Join,
     Upload,
     Help,
@@ -131,7 +134,7 @@ impl Dialog {
             Self::MessageDetails |
             Self::MessageActions |
             Self::Gallery => (8, 3),
-            Self::Palette | Self::RoomPicker | Self::Reaction => (9, 4),
+            Self::Palette | Self::RoomPicker | Self::MessageFind | Self::Reaction => (9, 4),
             Self::Help => (11, 4),
             Self::Image | Self::Video => (8, 3),
         };
@@ -257,6 +260,9 @@ pub(super) struct ClientUi {
     details_focus: Rc<RefCell<details_focus_ui::State>>,
     help: Rc<RefCell<help_ui::State>>,
     room_picker: Rc<RefCell<room_picker_ui::State>>,
+    finder: Rc<RefCell<message_find_ui::State>>,
+    finder_results: Select,
+    finder_heading: Text,
     message_details: Rc<RefCell<message_details_ui::State>>,
     modal: View,
     backdrop: View,
@@ -551,6 +557,16 @@ impl ClientUi {
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
+            finder: Rc::new(RefCell::new(message_find_ui::State::default())),
+            finder_heading: Text::new(app, "Search · Loaded messages")
+                .height(1)
+                .shrink(0.0)
+                .visible(false),
+            finder_results: Select::new(app)
+                .grow(1.0)
+                .min_height(2)
+                .show_description(true)
+                .visible(false),
             message_details: Rc::new(RefCell::new(message_details_ui::State::default())),
             modal,
             backdrop,
@@ -635,7 +651,6 @@ impl ClientUi {
             .padding_x(1)
             .padding_edge(Edge::Top, 1)
             .child(&ui.topic)
-            .child(&ui.search)
             .child(&ui.timeline)
             .child(&ui.typing)
             .child(&ui.safety_notice)
@@ -722,6 +737,7 @@ impl ClientUi {
     fn bind(&self, app: &App) {
         self.bind_read_by(app);
         self.bind_details_focus();
+        self.bind_message_find();
         let ui = self.clone();
         components::activate(&self.latest_button, move |cx| {
             ui.jump_to_latest(cx);
@@ -856,7 +872,11 @@ impl ClientUi {
             cx.stop_propagation();
         });
         let ui = self.clone();
-        self.search.on_change(move |cx, _| ui.render_timeline(cx));
+        self.search.on_change(move |cx, _| {
+            ui.finder.borrow_mut().previewing = true;
+            ui.cancel_read_observation(cx);
+            ui.render_message_find(cx);
+        });
         let ui = self.clone();
         self.modal_input.on_change(move |cx, _| {
             if ui.model.borrow().dialog == Some(Dialog::Palette) {
@@ -957,6 +977,8 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if ui.handle_message_find_key(cx, key) {
+                // Finder previews own selection and explicit navigation.
             } else if ui.handle_room_picker_key(cx, key) {
                 // Space navigation restores the parent search and selection.
             } else if ui.handle_help_key(cx, key) {
@@ -1010,11 +1032,8 @@ impl ClientUi {
             } else if key.matches("escape") {
                 if ui.model.borrow().dialog.is_some() {
                     ui.close_dialog(cx);
-                } else if ui.search.is_visible() {
-                    ui.search.set_value("").visible(false);
-                    ui.render_timeline(cx);
-                    ui.composer.focus();
-                    ui.mark_read(cx);
+                } else if ui.finder.borrow().shown {
+                    ui.close_message_find(cx);
                 } else {
                     ui.cancel_context();
                     ui.composer.focus();
@@ -1190,7 +1209,7 @@ impl ClientUi {
             }
         }
         self.composer.set_text(&self.model.borrow().draft.text);
-        self.search.set_value("").visible(false);
+        self.reset_message_find(app);
         self.render_context();
         self.set_status("Loading conversation…");
         self.timeline.scroll_to_bottom();
@@ -1833,6 +1852,9 @@ impl ClientUi {
                     self.mark_read(app);
                 }
                 self.refresh_message_details(app);
+                if self.finder.borrow().shown {
+                    self.render_message_find(app);
+                }
                 self.finish_reference_focus(app);
                 if self.model.borrow().dialog == Some(Dialog::Palette) {
                     self.render_palette(app);
@@ -2159,7 +2181,6 @@ impl ClientUi {
                     .shrink(0.0),
             );
         }
-        let query = self.search.value().to_lowercase();
         let automatic_images: HashSet<_> = messages
             .iter()
             .rev()
@@ -2205,11 +2226,7 @@ impl ClientUi {
             .take(2)
             .collect();
         let mut previous_visible = None;
-        for (index, message) in messages.iter().enumerate().filter(|(_, msg)| {
-            query.is_empty() ||
-                msg.body.to_lowercase().contains(&query) ||
-                msg.sender.to_lowercase().contains(&query)
-        }) {
+        for (index, message) in messages.iter().enumerate() {
             let presentation = super::message_presentation::present(
                 index,
                 message,
@@ -2402,15 +2419,11 @@ impl ClientUi {
             }
             self.timeline.add(&card);
         }
-        if shown == 0 && (!self.model.borrow().snapshot.content_warning || !query.is_empty()) {
+        if shown == 0 && !self.model.borrow().snapshot.content_warning {
             self.timeline.add(
                 &Text::new(
                     app,
-                    if query.is_empty() {
-                        "The start of something.\n\nSend a message to begin the conversation."
-                    } else {
-                        "No messages match your search."
-                    },
+                    "The start of something.\n\nSend a message to begin the conversation.",
                 )
                 .fg(theme.muted)
                 .padding(2),
@@ -3777,8 +3790,7 @@ impl ClientUi {
     }
 
     fn open_search(&self, app: &App) {
-        self.cancel_read_observation(app);
-        self.search.visible(true).focus();
+        self.open_message_find(app);
     }
     fn toggle_sidebar(&self, app: &App) {
         let mut m = self.model.borrow_mut();
@@ -3787,6 +3799,7 @@ impl ClientUi {
         self.responsive(app);
     }
     fn toggle_details(&self, app: &App) {
+        self.suspend_message_find();
         let mut m = self.model.borrow_mut();
         let was_inspector = self.message_details.borrow().target.is_some();
         self.message_details.borrow_mut().target = None;
@@ -3916,6 +3929,7 @@ impl ClientUi {
                 });
         }
         drop(m);
+        self.reconcile_message_find_layout(app);
         self.reconcile_read_by_layout(app);
         self.reconcile_message_details_layout(app);
         self.refresh_details_focus(app);
@@ -3985,6 +3999,10 @@ impl ClientUi {
     }
 
     fn render_details(&self, app: &App) {
+        if self.finder.borrow().shown {
+            self.render_message_find(app);
+            return;
+        }
         if self.inspector_visible() && !self.model.borrow().read_by_in_panel {
             self.render_message_inspector(app);
             return;
@@ -4200,7 +4218,8 @@ impl ClientUi {
             .item_spacing(0);
         self.modal_body.visible(matches!(
             dialog,
-            Dialog::Help |
+            Dialog::MessageFind |
+                Dialog::Help |
                 Dialog::Verification |
                 Dialog::Recovery |
                 Dialog::Logout |
@@ -4240,6 +4259,7 @@ impl ClientUi {
         let title = match dialog {
             Dialog::Palette => "Command palette",
             Dialog::RoomPicker => "Rooms and Spaces",
+            Dialog::MessageFind => "Find · Loaded messages",
             Dialog::Join => "Join a room",
             Dialog::Upload => "Attach a file",
             Dialog::Help => "Keyboard shortcuts",
@@ -4260,6 +4280,10 @@ impl ClientUi {
             Dialog::Palette => {
                 self.modal_input.placeholder("Search commands…");
                 self.render_palette(app);
+            },
+            Dialog::MessageFind => {
+                self.mount_message_find(true);
+                self.render_message_find(app);
             },
             Dialog::RoomPicker => {
                 self.modal_input.placeholder("Search rooms and Spaces…");
@@ -4319,6 +4343,10 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
+        if self.model.borrow().dialog == Some(Dialog::MessageFind) {
+            self.close_message_find(app);
+            return;
+        }
         let help_return = match self.model.borrow().dialog {
             Some(Dialog::Help) => self.help.borrow().origin.message.clone(),
             Some(Dialog::Palette) => self.help.borrow().palette_origin.message.clone(),
@@ -5293,3 +5321,7 @@ mod message_fallback_tests;
 #[cfg(test)]
 #[path = "help_ui_tests.rs"]
 mod help_ui_tests;
+
+#[cfg(test)]
+#[path = "message_find_tests.rs"]
+mod message_find_tests;

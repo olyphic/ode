@@ -136,7 +136,7 @@ Use the star in
 the conversation header or the command palette to add or remove a favorite.
 Favorites use your Matrix account's room tags, so they also appear in other
 clients. Use the room search field to narrow the list and the conversation search
-to filter loaded messages. Scroll the
+to find loaded messages in a separate results view. Scroll the
 conversation with the mouse wheel or scrollbar. Click a message to reveal a
 compact action strip beneath it. **Reply** and **React** stay close to the message;
 **More**, a right-click, or **Shift+F10** opens its full action menu, including
@@ -312,7 +312,7 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `F1` | Open keyboard help from any field |
 | `?` | Open keyboard help outside text fields |
 | `Ctrl+Space` | Move between the room list and composer |
-| `Ctrl+F` | Search the conversation |
+| `Ctrl+F` | Find loaded messages in the context panel or compact dialog |
 | `Ctrl+O` | Open the attachment dialog |
 | `Ctrl+H` | Focus rooms; from the right panel, return to chat (requires distinct Ctrl+H reporting) |
 | `Ctrl+J` | Focus the composer |
@@ -621,3 +621,17 @@ screen/transcript artifacts are retained on a terminal failure. The
 retired Python smoke scripts. Real-server tests use disposable Tuwunel; neither
 suite needs personal credentials. Native Windows terminal execution and physical
 terminal-specific behavior require separate platform testing.
+
+
+**Find messages:** Ctrl+F opens Search in the right panel at wide widths and a
+compact dialog on narrow terminals. The scope is **Loaded messages only**: this
+first iteration searches safe message text and senders already in the current
+window, with no network search, history fetch, or persistent index. Results
+show sender, date, excerpt, and a preview of loaded neighbors. The timeline
+remains complete. Up/Down chooses a result; Enter or a result click focuses its
+real timeline message with surrounding context. **Back to source** (or Alt+Left
+from the finder/timeline) returns to the source and viewport, preserving any
+draft changes made after jumping. Escape/Close keeps the query for Ctrl+F to
+reopen; changing conversation resets it. Ctrl+L returns focus to wide Search.
+Previewing results does not mark messages read; an explicit timeline jump uses
+the normal read eligibility rules.

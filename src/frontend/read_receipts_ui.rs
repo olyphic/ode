@@ -475,6 +475,7 @@ impl ClientUi {
         {
             return;
         }
+        self.suspend_message_find();
         let same = self.model.borrow().read_by_target.as_ref() == Some(&target);
         let restore = self.focused_message_target(app).as_ref() == Some(&target);
         if !same {
@@ -562,6 +563,9 @@ impl ClientUi {
     }
 
     pub(super) fn handle_read_by_panel_key(&self, app: &App, key: &KeyEvent) -> bool {
+        if self.finder.borrow().shown {
+            return false;
+        }
         if self.model.borrow().dialog.is_some() ||
             !self.model.borrow().read_by_in_panel ||
             !self.model.borrow().details_open
@@ -621,6 +625,9 @@ impl ClientUi {
     }
 
     pub(super) fn reconcile_read_by_layout(&self, app: &App) {
+        if self.finder.borrow().shown {
+            return;
+        }
         let (target, panel, modal) = {
             let model = self.model.borrow();
             (

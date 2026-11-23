@@ -15,6 +15,10 @@ pub(super) struct State {
 
 impl ClientUi {
     pub(super) fn toggle_context_panel(&self, app: &App) {
+        if self.finder.borrow().shown {
+            self.close_message_find(app);
+            return;
+        }
         let opening = !self.model.borrow().details_open;
         if opening && self.message_details.borrow().target.is_some() {
             self.message_details.borrow_mut().shown = true;
@@ -97,7 +101,9 @@ impl ClientUi {
             state.return_focus = app.focused().map(|control| control.downgrade());
             state.return_message = self.focused_message_target(app);
         }
-        if self.model.borrow().read_by_in_panel {
+        if self.finder.borrow().shown {
+            self.search.focus();
+        } else if self.model.borrow().read_by_in_panel {
             self.read_by_filter.focus();
         } else {
             self.details_body.focus();
@@ -163,6 +169,9 @@ impl ClientUi {
     }
 
     pub(super) fn handle_details_key(&self, app: &App, key: &KeyEvent) -> bool {
+        if self.finder.borrow().shown {
+            return false;
+        }
         if self.model.borrow().dialog.is_some() || !self.details_focused(app) {
             return false;
         }

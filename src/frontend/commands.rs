@@ -581,8 +581,18 @@ const DEFINITIONS: &[Definition] = &[
     Definition::widget("composer.cancel", "Cancel reply or edit", "Escape"),
     Definition::widget(
         "conversation.search.close",
-        "Conversation search: clear filter and return to composer",
+        "Find loaded messages: close and keep query",
         "Escape",
+    ),
+    Definition::widget(
+        "conversation.search.jump",
+        "Find loaded messages: open selected result in timeline",
+        "Enter",
+    ),
+    Definition::widget(
+        "conversation.search.source",
+        "Find loaded messages: return to source",
+        "Alt+Left / Back to source",
     ),
     Definition::widget("overlay.cancel", "Close dialog", "Escape"),
     Definition::widget(

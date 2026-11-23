@@ -176,13 +176,14 @@ fn clicking_send_uses_the_same_submission_path_as_enter() {
 }
 
 #[test]
-fn search_filters_the_conversation_and_escape_restores_typing() {
+fn loaded_find_keeps_the_conversation_and_escape_restores_typing() {
     let (app, ui) = demo_app(120, 36);
     let before = ui.model.borrow().snapshot.messages.len();
     app.press("ctrl+f");
     app.type_text("no matching sentence here");
     let frame = app.render();
-    assert!(frame.text().contains("No messages match your search."));
+    assert!(frame.text().contains("No loaded messages match."));
+    assert_eq!(ui.message_cards.borrow().len(), before);
     assert_eq!(ui.model.borrow().snapshot.messages.len(), before);
     app.press("escape");
     app.type_text("Ready to write");
