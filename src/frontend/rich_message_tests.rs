@@ -518,3 +518,26 @@ fn searchable_palette_uses_current_disclosure_but_rejects_retained_pre_edit_acti
     ui.close_dialog(&app);
     assert_eq!(ui.composer.text(), "Keep rich draft");
 }
+
+#[test]
+fn a_second_account_client_never_inherits_a_grant_for_the_same_view_event_and_revision() {
+    let message = rich(1);
+    let (app, ui, _rx) = setup(120, message.clone());
+    ui.toggle_spoilers(&app, &target(&ui, &message), [1; 32]);
+    assert!(ui.spoilers_revealed(&message));
+    let second_app = TestApp::with_hyperlinks(120, 38);
+    let (tx, _rx_second) = tokio::sync::mpsc::unbounded_channel();
+    let second = ClientUi::build(&second_app, "@second:example.org", Some(tx.into()), false);
+    second.receive(
+        &second_app,
+        BackendEvent::Snapshot(Snapshot {
+            rooms: ui.model.borrow().snapshot.rooms.clone(),
+            ..Default::default()
+        }),
+    );
+    install(&second_app, &second, vec![message.clone()]);
+    assert!(!second.spoilers_revealed(&message));
+    assert!(!second_app.render().text().contains(SECRET));
+    assert!(!has_href(&second_app, HREF));
+    assert!(ui.spoilers_revealed(&message), "the original account's local state is independent");
+}
