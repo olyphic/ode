@@ -203,5 +203,15 @@
     "target": "outgoing_receipts",
     "name": "outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates",
     "platform": "all"
+  },
+  {
+    "target": "message_context",
+    "name": "received_reply_inspection_follow_back_and_resize_preserve_current_draft",
+    "platform": "all"
+  },
+  {
+    "target": "message_context",
+    "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
+    "platform": "all"
   }
 ]
