@@ -1408,13 +1408,13 @@ fn message_transaction_id(
     }
     info.echo_keys
         .iter()
-        .filter_map(|(transaction, location)| {
+        .filter(|(_, location)| {
             matches!(location, crate::base::EchoLocation::Replaced(event) if event == event_id)
-                .then(|| transaction.to_string())
         })
-        .chain(info.acknowledged_echoes.iter().filter_map(|(transaction, event)| {
-            (event == event_id).then(|| transaction.to_string())
-        }))
+        .map(|(transaction, _)| transaction.to_string())
+        .chain(info.acknowledged_echoes.iter()
+            .filter(|(_, event)| *event == event_id)
+            .map(|(transaction, _)| transaction.to_string()))
         .min()
 }
 

@@ -273,8 +273,10 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 running.remove(&key);
                 // Revalidate against the current model/SDK cache after an in-flight fetch;
                 // a target may have been edited or redacted while that HTTP was pending.
-                if let Completion::Reply(context) = &mut completion {
-                    if let Some(fresh) = fresh_context(&client, &store, &settings, &key).await { *context = fresh; }
+                if let Completion::Reply(context) = &mut completion &&
+                    let Some(fresh) = fresh_context(&client, &store, &settings, &key).await
+                {
+                    *context = fresh;
                 }
                 let waiters = {
                     let mut state = state.lock().expect("reference state");

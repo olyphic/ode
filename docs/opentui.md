@@ -103,8 +103,9 @@ ode does not automatically reuse an iamb installation;
 sign in and restore encrypted history to set up a fresh device. Existing iamb
 files remain untouched. [Configuration files](../README.md#configuration-and-storage) are
 available for advanced settings. `-C`, `-P`, and room links remain supported.
-Event links open their conversation; jumping directly to an older linked event
-is not currently available.
+External event links open their conversation. Reply previews have their own
+original-message navigation described below; general external event-link jumps
+are not currently available.
 
 ## Restore encrypted history
 
@@ -149,6 +150,30 @@ are unambiguous and within five minutes. Date changes and hidden search results
 break a group. Message text remains literal, including code and formatting
 characters; wrapped web links retain their complete URL.
 
+Received replies show a short muted author/excerpt line above their body when
+the original is loaded. An unloaded original gets an explicit label; displaying
+a reply does not automatically fetch its original over HTTP. Click its quote or
+focus the reply and press `o` to resolve and reveal the original. **Back to reply**
+or message-focused `b` returns to the source event and viewport, preserving the
+current draft, including edits made after the jump. **Latest** remains available
+to leave historical context. Thread continuity fallbacks are not displayed as
+ordinary explicit reply quotes.
+
+Press message-focused `i`, or choose **Inspect message** from More or the palette,
+to open Message context on the right. It shows the selected message, its original
+reply context, Readers, and optional technical details with explicit Copy actions.
+Long bodies can be expanded. Inspection stays anchored to that message while you
+move timeline selection; inspect another message to change it. Edits, decryption,
+and redaction refresh its content without changing its target. Known spoilers
+are concealed in these new quote/inspection surfaces; this does not add a rich
+formatting or spoiler-reveal renderer to ordinary timeline text.
+
+Narrow terminals use a compact inspection dialog. Loading an unavailable original
+leaves your conversation and draft intact, with a truthful unavailable/offline/
+access explanation. Inspect and original-navigation actions appear only where
+their target/capabilities support them. Pending sends can be inspected; following
+their original waits until they have a remote message identity.
+
 Choose a message's **React** action to open the emoji picker. Pick a common
 reaction, search by name or shortcode, or paste an emoji. Use **Up/Down** to
 select and **Enter** to apply it, or click a choice; **Escape** or **Close**
@@ -172,12 +197,14 @@ Missing or failed avatars, and other terminals, keep initials; count-only groups
 do not fetch avatars. Avatar images use the signed-in account's authenticated
 media requests and per-profile cache, following the existing retention policy.
 
-The right panel switches between Members and Readers. Reader context shows
-people whose marker is **Here** and those **Further ahead**, with filtering by
-display name or Matrix ID. It updates as receipts arrive. Members returns to the
-room's normal details, and Close or Escape from reader controls returns to the
-conversation with your draft and focus preserved. Narrow terminals use a compact
-dialog for the same reader information.
+The right panel switches between Members, Message inspection, and Readers.
+Reader context shows people whose marker is **Here** and those **Further ahead**, with filtering by
+display name or Matrix ID. It updates as receipts arrive. From an inspector,
+**Back to message** or body-focused `b` returns from Readers to that message.
+Members returns to the room's normal details. In a reader filter, Escape first
+clears a nonempty query or leaves an empty filter; Escape from the body or Close
+returns to the conversation without cancelling a composer reply/edit draft.
+Narrow terminals use a compact dialog for the same reader information.
 
 Members includes **Copy room ID**. Click it, or focus it with `Tab` and press
 `Enter`, to copy the full Matrix room ID while keeping your draft.
@@ -279,6 +306,9 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `Alt+Up` / `Alt+Down` | Switch rooms |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next unread room |
 | `Ctrl+K` | Focus messages |
+| `i` with a message focused | Inspect message |
+| `o` with a reply focused | Resolve and jump to its original |
+| `b` with a message focused | Return from the last explicit message-reference jump |
 | `Tab` / `Shift+Tab` | Move between controls |
 | `Shift+F10` / `Menu` | Open actions for the selected message |
 | `Enter` | Insert the selected completion when open; otherwise send the message |
@@ -306,7 +336,8 @@ draft, and focus stay in place.
 Press `Ctrl+K` to select the latest message. While messages have focus, use Up/Down or
 `k`/`j` to move, `Ctrl+U`/`Ctrl+D` to jump half a viewport up/down, `r` to reply,
 `e` to choose an emoji reaction, and `y` to copy
-the selected message's text. Press `v` to view its known readers. Enter opens its
+the selected message's text. Press `v` to view its known readers, `i` to inspect,
+`o` to follow a reply's original, and `b` to return from that jump. Enter opens its
 More menu. Escape or `Ctrl+J`
 returns to the composer without changing the draft. These actions use the
 selected message's identity, so incoming messages do not change their target.
