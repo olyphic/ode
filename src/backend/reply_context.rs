@@ -144,11 +144,12 @@ fn safe_body(event: &MessageEvent) -> String {
 }
 
 pub(super) fn summary(message: &Message, info: Option<&RoomInfo>) -> ReplyContext {
-    let availability = match message.event {
+    let availability = match &message.event {
         MessageEvent::Redacted(..) | MessageEvent::EncryptedRedacted(_) => {
             ReplyAvailability::Redacted
         },
         MessageEvent::EncryptedOriginal(_) => ReplyAvailability::UnableToDecrypt,
+        MessageEvent::State(event) if event.is_redacted() => ReplyAvailability::Redacted,
         _ => ReplyAvailability::Ready,
     };
     let event = message.event.event_id().map(ToString::to_string).unwrap_or_default();
@@ -291,6 +292,21 @@ mod tests {
             &settings,
         );
         assert_eq!(projection(&reply, &info).unwrap().body, "Decrypted");
+    }
+
+    #[test]
+    fn canonical_redacted_state_target_is_not_a_ready_original_excerpt() {
+        let event=serde_json::from_value(json!({"type":"m.room.topic","event_id":"$state","state_key":"","sender":"@alice:example.org","origin_server_ts":1,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact-state","sender":"@alice:example.org","origin_server_ts":2,"redacts":"$state","content":{}}}})).unwrap();
+        let message = Message::new(
+            MessageEvent::State(Box::new(event)),
+            "@alice:example.org".try_into().unwrap(),
+            crate::prelude::MilliSecondsSinceUnixEpoch::from_system_time(std::time::UNIX_EPOCH)
+                .unwrap()
+                .into(),
+        );
+        let context = summary(&message, None);
+        assert_eq!(context.availability, ReplyAvailability::Redacted);
+        assert_eq!(context.body, "Message removed");
     }
 
     #[test]
