@@ -37,6 +37,7 @@ struct Inner {
     scroll: ScrollBox,
     rows: RefCell<Vec<Row>>,
     selected: Cell<usize>,
+    options_generation: Cell<u64>,
     colors: Cell<(Color, Color)>,
     focused_colors: Cell<(Color, Color)>,
     selected_colors: Cell<(Color, Color)>,
@@ -76,6 +77,7 @@ impl SidebarList {
             scroll,
             rows: RefCell::new(Vec::new()),
             selected: Cell::new(0),
+            options_generation: Cell::new(0),
             colors: Cell::new((theme.foreground, theme.background)),
             focused_colors: Cell::new((theme.foreground, theme.background)),
             selected_colors: Cell::new((theme.highlight_fg, theme.highlight_bg)),
@@ -221,6 +223,16 @@ impl SidebarList {
 
     pub fn options(&self, app: &App, options: Vec<SidebarOption>) -> Self {
         let old = self.0.rows.take();
+        let old_index = self.selected();
+        let (scroll_x, scroll_y) = self.scroll_position();
+        let viewport = self.rect();
+        let selected_visible = old.get(old_index).is_some_and(|row| {
+            let rect = row.view.rect();
+            rect.screen_y >= viewport.screen_y &&
+                rect.screen_y < viewport.screen_y + f64::from(viewport.height)
+        });
+        let generation = self.0.options_generation.get().wrapping_add(1);
+        self.0.options_generation.set(generation);
         let selected_key = old.get(self.selected()).map(|row| row.option.key.clone());
         let mut existing: HashMap<_, _> =
             old.into_iter().map(|row| (row.option.key.clone(), row)).collect();
@@ -268,15 +280,41 @@ impl SidebarList {
                     }
                 })
                 .collect();
-        let selected = selected_key
-            .and_then(|key| rows.iter().position(|row| row.option.key == key))
-            .unwrap_or(self.selected().min(rows.len().saturating_sub(1)));
+        let preserved_index = selected_key
+            .as_ref()
+            .and_then(|key| rows.iter().position(|row| &row.option.key == key));
+        let selected = preserved_index.unwrap_or(self.selected().min(rows.len().saturating_sub(1)));
         self.0.selected.set(selected);
         self.0.scroll.clear();
         for row in &rows {
             self.0.scroll.add(&row.view);
         }
         *self.0.rows.borrow_mut() = rows;
+        if selected_visible && preserved_index.is_some() && selected != old_index {
+            let desired = scroll_y + selected as f64 - old_index as f64;
+            self.scroll_to(scroll_x, desired);
+            let weak = Rc::downgrade(&self.0);
+            let once = Cell::new(true);
+            self.0.scroll.content_view().on_resize(move |_, _| {
+                if !once.replace(false) {
+                    return;
+                }
+                if let Some(inner) = weak.upgrade() &&
+                    inner.options_generation.get() == generation
+                {
+                    let list = SidebarList(inner);
+                    if list
+                        .0
+                        .rows
+                        .borrow()
+                        .get(list.selected())
+                        .is_some_and(|row| Some(&row.option.key) == selected_key.as_ref())
+                    {
+                        list.scroll_to(scroll_x, desired);
+                    }
+                }
+            });
+        }
         self.paint();
         self.request_visible(app);
         self.clone()

@@ -132,7 +132,15 @@ fn chrome_stays_one_row_while_composer_grows_and_pane_hotkeys_preserve_drafts_ac
         assert!(ui.sidebar.is_visible());
         assert_eq!(ui.sidebar.rect().screen_y, 1.0);
         assert_eq!(ui.sidebar.rect().height, f32::from(height - 2));
-        assert_eq!(ui.header_leading.rect().width, ui.sidebar.rect().width);
+        assert_eq!(
+            ui.header_leading.rect().width,
+            ui.sidebar.rect().width +
+                if ui.space_rail.is_shown() {
+                    ui.space_rail.rect().width
+                } else {
+                    0.0
+                }
+        );
         app.press("ctrl+space");
         assert_chrome(&app, &ui);
         assert!(ui.composer.is_focused());

@@ -81,6 +81,9 @@ impl ClientUi {
         if current != sidebar::Scope::Home &&
             sidebar::scope_contains(&model.snapshot.rooms, &current, room)
         {
+            drop(model);
+            self.room_filter.set_value("");
+            self.render_rooms(app);
             return;
         }
         let scope = if model
@@ -304,6 +307,7 @@ impl ClientUi {
             },
         };
         self.scope_selector.set_text(format!("{label} ▾"));
+        components::restyle_compact_action(app, &self.scope_selector);
         if state.rendered == choices &&
             state.rendered_scope.as_ref() == Some(&scope) &&
             state.theme == Some(app.theme())
@@ -384,6 +388,9 @@ impl ClientUi {
     }
 
     pub(super) fn restore_navigation_view(&self, app: &App) {
+        if self.space_navigation.borrow().switching {
+            return;
+        }
         let Some(memory) = self.space_navigation.borrow().pending.clone() else {
             return;
         };
