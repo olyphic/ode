@@ -34,6 +34,9 @@ struct State {
     view: Option<ViewKey>,
     queue: VecDeque<Key>,
     waiters: HashMap<Key, Vec<u64>>,
+    /// Accepted controls must receive a terminal outcome when navigation cancels work.
+    cancelled: VecDeque<BackendEvent>,
+    publishing_cancelled: usize,
     summaries: VecDeque<(Key, u64, ReplyContext)>,
 }
 
@@ -43,7 +46,29 @@ impl State {
         self.generation = self.generation.wrapping_add(1);
         self.view = view;
         self.queue.clear();
-        self.waiters.clear();
+        for (key, requests) in self.waiters.drain() {
+            for request in requests {
+                let event = if key.focus {
+                    BackendEvent::EventFocused {
+                        view: key.view.clone(),
+                        event: key.target.clone(),
+                        request,
+                        result: Err("Message navigation was cancelled".into()),
+                    }
+                } else {
+                    BackendEvent::ReplyResolved {
+                        view: key.view.clone(),
+                        source: key.source.clone(),
+                        request,
+                        context: ReplyContext::unavailable(
+                            key.target.clone(),
+                            ReplyAvailability::NotLoaded,
+                        ),
+                    }
+                };
+                self.cancelled.push_back(event);
+            }
+        }
         if same_view {
             for (key, _, _) in &mut self.summaries {
                 key.generation = self.generation;
@@ -80,7 +105,9 @@ impl State {
         if focus {
             self.select(self.view.clone());
         }
-        let total = self.waiters.values().map(Vec::len).sum::<usize>();
+        let total = self.waiters.values().map(Vec::len).sum::<usize>() +
+            self.cancelled.len() +
+            self.publishing_cancelled;
         if self.queue.len() >= PENDING || total >= ACTIVE + PENDING {
             return false;
         }
@@ -164,9 +191,8 @@ impl Service {
 
     pub fn request(&self, intent: &Intent) -> bool {
         let admitted = self.state.lock().expect("reference state").admit(intent);
-        if admitted {
-            self.notify.notify_one();
-        }
+        // A rejected latest-value focus may still have cancelled older accepted work.
+        self.notify.notify_one();
         admitted
     }
 
@@ -209,6 +235,15 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
     let mut running = HashMap::new();
     let mut changes = store.subscribe();
     loop {
+        let generation = state.lock().expect("reference state").generation;
+        running.retain(|key: &Key, handle: &mut tokio::task::AbortHandle| {
+            if key.generation != generation {
+                handle.abort();
+                false
+            } else {
+                true
+            }
+        });
         while tasks.len() < ACTIVE {
             let next = state.lock().expect("reference state").queue.pop_front();
             let Some(key) = next else {
@@ -243,6 +278,22 @@ async fn run(environment: Environment, state: Arc<Mutex<State>>, notify: Arc<Not
                 (key, completion)
             });
             running.insert(running_key, handle);
+        }
+        // Keep completion delivery bounded under consumer backpressure. Start admitted
+        // replacement work above before waiting to publish cancellations.
+        let cancelled = {
+            let mut state = state.lock().expect("reference state");
+            let event = state.cancelled.pop_front();
+            state.publishing_cancelled = usize::from(event.is_some());
+            event
+        };
+        if let Some(event) = cancelled {
+            let open = deliver(&proxy, event).await;
+            state.lock().expect("reference state").publishing_cancelled = 0;
+            if !open {
+                return;
+            }
+            continue;
         }
         tokio::select! {
             _ = notify.notified() => {
@@ -664,7 +715,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_preview_is_cancelled_on_view_change_and_never_published_for_old_account_view() {
+    async fn held_preview_is_cancelled_on_view_change_without_publishing_old_content() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let fixture = super::super::tests::reaction_fixture_with_event_gate(gate.clone()).await;
         fixture.client.event_cache().subscribe().unwrap();
@@ -710,16 +761,26 @@ mod tests {
             request: 2
         }));
         gate.add_permits(1);
-        let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(completion, BackendEvent::ReplyResolved { request: 2, .. }));
+        let mut cancelled = false;
+        let mut replacement = false;
+        for _ in 0..2 {
+            let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match completion {
+                BackendEvent::ReplyResolved { request: 1, context, .. } => {
+                    assert_eq!(context.availability, ReplyAvailability::NotLoaded);
+                    assert!(context.body.is_empty());
+                    cancelled = true;
+                },
+                BackendEvent::ReplyResolved { request: 2, .. } => replacement = true,
+                _ => panic!("unexpected reference completion"),
+            }
+        }
+        assert!(cancelled && replacement);
         service.shutdown().await;
-        assert!(
-            events.try_recv().is_err(),
-            "cancelled original must not be published after a new view completes"
-        );
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -809,6 +870,11 @@ mod tests {
             request: 2
         }));
         let generation = wait_focus_request(&fixture.store, "$new-focus").await;
+        let cancelled = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(cancelled, BackendEvent::EventFocused { request: 1, result: Err(_), .. }));
         {
             // Deliberately control the production observer's commit boundary. This test
             // proves admission/completion races; PTY/Tuwunel prove actual SDK context I/O.
@@ -832,6 +898,95 @@ mod tests {
         assert_eq!(selection.lock().await.view.as_ref(), Some(&view));
         service.shutdown().await;
         assert!(events.try_recv().is_err(), "older focus completion must not survive supersession");
+    }
+
+    #[tokio::test]
+    async fn same_view_pagination_finishes_cancelled_loading_and_allows_explicit_retry() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let fixture = super::super::tests::reaction_fixture_with_event_gate(gate.clone()).await;
+        fixture.client.event_cache().subscribe().unwrap();
+        fixture
+            .store
+            .lock()
+            .await
+            .application
+            .get_room_info(crate::tests::TEST_ROOM1_ID.clone())
+            .insert_message(
+                serde_json::from_value(insert_source(&fixture, "$evicted-held")).unwrap(),
+                &fixture.settings,
+            );
+        let view = ViewKey {
+            room: crate::tests::TEST_ROOM1_ID.to_string(),
+            thread: None,
+        };
+        let selection = Arc::new(tokio::sync::Mutex::new(Selection::default()));
+        let (context_view, _) = tokio::sync::watch::channel(None);
+        let (tx, mut events) = tokio::sync::mpsc::channel(16);
+        let mut service = Service::start(
+            fixture.client.clone(),
+            fixture.store.clone(),
+            fixture.settings.clone(),
+            selection,
+            context_view,
+            Publisher::new(Sink(tx)),
+        );
+        service.select(Some(view.clone()));
+        assert!(service.request(&Intent::ResolveReply {
+            view: view.clone(),
+            source: "$held-source".into(),
+            target: "$evicted-held".into(),
+            request: 1
+        }));
+        wait_for_event_request(&fixture).await;
+        // LoadMore/LoadNewer/Latest retain the view but cancel its in-flight generation.
+        service.select(Some(view.clone()));
+        let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let BackendEvent::ReplyResolved { request, context, .. } = completion else {
+            panic!("missing cancellation completion")
+        };
+        assert_eq!(request, 1);
+        assert_eq!(context.availability, ReplyAvailability::NotLoaded);
+        assert!(context.body.is_empty());
+        assert!(service.request(&Intent::ResolveReply {
+            view,
+            source: "$held-source".into(),
+            target: "$evicted-held".into(),
+            request: 2
+        }));
+        gate.add_permits(2);
+        let completion = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let BackendEvent::ReplyResolved { request, context, .. } = completion else {
+            panic!("missing retry completion")
+        };
+        assert_eq!(request, 2);
+        assert_eq!(context.availability, ReplyAvailability::Ready);
+        assert_eq!(context.body, "SDK target outside the UI window");
+        service.shutdown().await;
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancelled_completion_backpressure_counts_against_admission_budget() {
+        let mut state = State::default();
+        let view = ViewKey { room: "!room:example.org".into(), thread: None };
+        state.select(Some(view.clone()));
+        for index in 0..8 {
+            assert!(state.admit(&request(index)));
+        }
+        state.select(Some(view));
+        assert_eq!(state.cancelled.len(), 8);
+        assert!(state.admit(&request(8)));
+        assert!(state.admit(&request(9)));
+        assert!(
+            !state.admit(&request(10)),
+            "undelivered cancellations must not create an unbounded second queue"
+        );
     }
 
     #[test]
