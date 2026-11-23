@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **S0–S4 implemented and validated locally through `434ba25`; S5 rich semantics is next**.
+Status: **S0–S4 implemented and validated locally through `434ba25`; S5 rich semantics is in progress from contract `60ac88e`**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -201,7 +201,8 @@ installed-binary replacement or real-message sending is needed for this work.
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
 | S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
-| S5–S7 | Not started | No implementation/runtime evidence yet |
+| S5 | In progress; contract checked, feature acceptance pending | [Shared rich-message contract](message-rich-text-contract.md) at `60ac88e`; three visibility/revision/link safety tests pass. Backend, frontend and received-fixture worktrees are implementing against that base. No rich-rendering/reveal runtime support is claimed yet |
+| S6–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
 **Next completion gate:** S5 rich text and spoiler semantics, using one shared

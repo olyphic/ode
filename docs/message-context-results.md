@@ -335,3 +335,20 @@ the SDK before application ingress: the fixture proves valid neighbors survive,
 no phantom IDs appear and untrusted bodies are absent, not guaranteed notice
 delivery. Direct forged-action rejection is additionally covered by backend/widget
 checks. No personal account/keychain/profile or installed executable was changed.
+
+
+## S5 coordinator checkpoint (in progress)
+
+`60ac88e` freezes the [rich-message contract](message-rich-text-contract.md): owned
+styled runs, an opaque source revision, concealed fallback, an Edit-only source
+wrapper and one visible projection for text, runs and allowed links. The contract
+compiles in the bundled/no-desktop configuration; three focused visibility,
+revision and URL-policy tests pass (`target/s5-contract-tests.log`). These are
+contract checks, not rich-parser or UI acceptance.
+
+Fresh `s5-rich-{backend,frontend,fixtures}` worktrees start at that exact contract.
+The coordinator owns shared types, dependency changes, registrations and serialized
+validation. `bfcad95` adds offset-aware synthetic clipboard/OSC8 queries; all 31
+harness library tests pass (`target/s5-harness-helper-tests.log`). New-emission
+absence does not independently prove removal of previously painted cell links;
+widget/current-cell checks remain necessary. S5 feature acceptance is pending.
