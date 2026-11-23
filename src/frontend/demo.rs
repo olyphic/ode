@@ -158,7 +158,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
             false,
         )]
     };
-    texts
+    let mut messages: Vec<_> = texts
         .into_iter()
         .enumerate()
         .map(|(index, (sender, sender_id, time, body, own))| {
@@ -222,7 +222,60 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                 send_queue: None,
             }
         })
-        .collect()
+        .collect();
+    // Keep Studio's canonical message identities and keyboard demo sequence unchanged.
+    if room == "!design:example.org" {
+        use crate::backend::rich_text::{RichBody, RichRun, RichStyle};
+        let rich = std::sync::Arc::new(RichBody {
+            revision: [0x51; 32],
+            runs: vec![
+                RichRun {
+                    text: "Review notes\n".into(),
+                    style: RichStyle { bold: true, ..Default::default() },
+                    ..Default::default()
+                },
+                RichRun {
+                    text: "Keep the main conversation quiet. Run ".into(),
+                    ..Default::default()
+                },
+                RichRun {
+                    text: "cargo test".into(),
+                    style: RichStyle { code: true, ..Default::default() },
+                    ..Default::default()
+                },
+                RichRun {
+                    text: " before sharing a change.\n".into(),
+                    ..Default::default()
+                },
+                RichRun {
+                    text: "Matrix formatting reference".into(),
+                    href: Some(
+                        "https://spec.matrix.org/v1.16/client-server-api/#mroommessage".into(),
+                    ),
+                    ..Default::default()
+                },
+                RichRun {
+                    text: "\nLaunch note: ".into(),
+                    ..Default::default()
+                },
+                RichRun {
+                    text: "The secret demo mascot is a sleepy otter.".into(),
+                    spoiler: true,
+                    ..Default::default()
+                },
+            ],
+        });
+        messages.push(MessageItem {
+            id: Some("$demo-rich-design".into()),
+            sender: "Maya Chen".into(),
+            sender_id: "@maya:example.org".into(),
+            time: "09:46".into(),
+            body: rich.visible(false).text,
+            rich_body: Some(rich),
+            ..Default::default()
+        });
+    }
+    messages
 }
 
 fn readers(room: &str, index: usize, exact: bool) -> Vec<MemberItem> {

@@ -475,3 +475,46 @@ fn inspector_disclosure_preserves_visible_timeline_anchor_without_revealing_offs
     assert!(!ui.message_details.borrow().shown);
     assert_eq!(ui.composer.text(), "Keep rich draft");
 }
+
+#[test]
+fn searchable_palette_uses_current_disclosure_but_rejects_retained_pre_edit_action() {
+    let message = rich(1);
+    let (app, ui, _rx) = setup(120, message);
+    app.press("ctrl+k");
+    ui.open_dialog(&app, Dialog::Palette);
+    ui.modal_input.set_value("Reveal spoilers");
+    ui.render_palette(&app);
+    let selected = ui
+        .model
+        .borrow()
+        .palette_actions
+        .iter()
+        .position(|action| *action == Action::RevealSpoilers)
+        .unwrap();
+    ui.modal_list.select(selected);
+    install(&app, &ui, vec![rich(2)]);
+    ui.submit_dialog(&app);
+    assert!(!ui.spoilers_revealed(&rich(2)));
+    app.press("ctrl+k");
+    ui.open_dialog(&app, Dialog::Palette);
+    ui.modal_input.set_value("Reveal spoilers");
+    ui.render_palette(&app);
+    let selected = ui
+        .model
+        .borrow()
+        .palette_actions
+        .iter()
+        .position(|action| *action == Action::RevealSpoilers)
+        .unwrap();
+    ui.modal_list.select(selected);
+    ui.submit_dialog(&app);
+    assert!(ui.spoilers_revealed(&rich(2)));
+    app.press("ctrl+k");
+    ui.open_dialog(&app, Dialog::Palette);
+    ui.modal_input.set_value("Hide spoilers");
+    ui.render_palette(&app);
+    assert!(ui.model.borrow().palette_actions.contains(&Action::HideSpoilers));
+    assert!(!ui.model.borrow().palette_actions.contains(&Action::RevealSpoilers));
+    ui.close_dialog(&app);
+    assert_eq!(ui.composer.text(), "Keep rich draft");
+}
