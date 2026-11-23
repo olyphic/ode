@@ -4,6 +4,16 @@
 The [backend hardening plan](docs/backend-hardening-plan.md) records the phased
 architecture work, agent ownership, worktree boundaries, and acceptance checks.
 
+The [Matrix rendering audit](docs/matrix-rendering-audit.md) inventories received
+event types, presentation and interaction gaps, existing test evidence, and
+proposed implementation priorities. Its companion
+[event catalog](docs/matrix-event-catalog.json) records the pinned protocol types
+and feature gates. Consult both when planning message-rendering work.
+The proposed [message disclosure design](docs/message-disclosure-design.md)
+defines presentation levels, context-panel behavior, and scoped shortcuts.
+Start implementation from the [message presentation plan](docs/message-implementation-plan.md),
+which defines worktree ownership, merge order, implementation slices, and acceptance checks.
+
 ## Building
 
 You can build `ode` locally by using `cargo build`.

@@ -1641,6 +1641,12 @@ impl ClientUi {
                     self.render_logout(app);
                 }
             },
+            BackendEvent::ReplyResolved { .. } => {},
+            BackendEvent::EventFocused { result, .. } => {
+                if let Err(error) = result {
+                    self.set_status(error);
+                }
+            },
             BackendEvent::Snapshot(snapshot) => {
                 let first = self.model.borrow().view.is_none();
                 let next = snapshot
@@ -3211,6 +3217,8 @@ impl ClientUi {
                         body: text,
                         own: true,
                         can_edit: true,
+                        reply: None,
+                        capabilities: None,
                         pending: false,
                         reactions: vec![],
                         read_markers: vec![],

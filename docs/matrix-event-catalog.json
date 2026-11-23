@@ -1,0 +1,1281 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-11-22",
+  "revision": "b7e014ce90a583871e36ee2af32980f235bddc15",
+  "spec_baseline": "https://spec.matrix.org/v1.19/client-server-api/",
+  "ruma_events_version": "0.35.1",
+  "feature_scope": "cargo metadata --locked --offline --format-version 1; resolved workspace union, not every target/build feature combination",
+  "ruma_events_features": [
+    "compat-encrypted-stickers",
+    "compat-lax-room-create-deser",
+    "compat-lax-room-topic-deser",
+    "compat-tag-info",
+    "unstable-msc1763",
+    "unstable-msc1767",
+    "unstable-msc2448",
+    "unstable-msc2867",
+    "unstable-msc3230",
+    "unstable-msc3245-v1-compat",
+    "unstable-msc3381",
+    "unstable-msc3401",
+    "unstable-msc3417",
+    "unstable-msc3488",
+    "unstable-msc3489",
+    "unstable-msc4075",
+    "unstable-msc4171",
+    "unstable-msc4274",
+    "unstable-msc4278",
+    "unstable-msc4310"
+  ],
+  "notes": [
+    "Source catalog snapshot, not executable rendering tests or a support score.",
+    "typed_in_workspace=false entries can deserialize as custom events; top-level custom message-like events are skipped.",
+    "All state summaries require tunables.state_event_display; default true.",
+    "MessageLike dispositions apply to normal timeline ingestion; other surfaces differ.",
+    "Aliases are names accepted by the pinned Ruma source, not claims of spec stability.",
+    "To-device/account data entries are boundary inventory, not audited functionality.",
+    "Original, redacted, malformed, relation and lifecycle cases are expanded in matrix-rendering-audit.md."
+  ],
+  "counts": {
+    "GlobalAccountData": 16,
+    "RoomAccountData": 7,
+    "EphemeralRoom": 2,
+    "MessageLike": 39,
+    "State": 29,
+    "ToDevice": 20
+  },
+  "event_types": [
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.direct",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "dm.filament.do_not_disturb",
+      "aliases": [
+        "m.do_not_disturb"
+      ],
+      "requires_features": [
+        "unstable-msc4359"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.identity_server",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.invite_permission_config",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "org.matrix.msc4380.invite_permission_config",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4380"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.ignored_user_list",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.image_pack.rooms",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.push_rules",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.secret_storage.default_key",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.secret_storage.key.*",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.media_preview_config",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4278"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "io.element.msc4278.media_preview_config",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4278"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.recent_emoji",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "m.key_backup",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "org.continuwuity.presence_v2.msc4495.presence.sharing",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4495"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "GlobalAccountData",
+      "event_type": "org.continuwuity.presence_v2.msc4495.presence.prompted",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4495"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "m.fully_read",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "m.tag",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "m.marked_unread",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "com.famedly.marked_unread",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc2867"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "m.media_preview_config",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4278"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "io.element.msc4278.media_preview_config",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4278"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "RoomAccountData",
+      "event_type": "org.matrix.msc3230.space_order",
+      "aliases": [
+        "m.space_order"
+      ],
+      "requires_features": [
+        "unstable-msc3230"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "EphemeralRoom",
+      "event_type": "m.receipt",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "EphemeralRoom",
+      "event_type": "m.typing",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.audio",
+      "aliases": [
+        "m.audio"
+      ],
+      "requires_features": [
+        "unstable-msc3927"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.answer",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.invite",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.hangup",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.candidates",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.negotiate",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.reject",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.sdp_stream_metadata_changed",
+      "aliases": [
+        "org.matrix.call.sdp_stream_metadata_changed"
+      ],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.call.select_answer",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.emote",
+      "aliases": [
+        "m.emote"
+      ],
+      "requires_features": [
+        "unstable-msc3954"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.encrypted",
+      "aliases": [
+        "m.encrypted"
+      ],
+      "requires_features": [
+        "unstable-msc3956"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.file",
+      "aliases": [
+        "m.file"
+      ],
+      "requires_features": [
+        "unstable-msc3551"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.image",
+      "aliases": [
+        "m.image"
+      ],
+      "requires_features": [
+        "unstable-msc3552"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.ready",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.start",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.cancel",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.accept",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.key",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.mac",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.key.verification.done",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.location",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3488"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.message",
+      "aliases": [
+        "m.message"
+      ],
+      "requires_features": [
+        "unstable-msc1767"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.poll.start",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "poll_text",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc3381.poll.start",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "poll_text",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.poll.response",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "aggregate_on_poll",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc3381.poll.response",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "aggregate_on_poll",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.poll.end",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "aggregate_on_poll",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc3381.poll.end",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc3381"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "aggregate_on_poll",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc3672.beacon",
+      "aliases": [
+        "m.beacon"
+      ],
+      "requires_features": [
+        "unstable-msc3489"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.reaction",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "aggregate_on_target",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.room.encrypted",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "undecrypted_or_redacted_placeholder",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.room.message",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "message_content_or_relation",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.room.redaction",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "apply_to_target",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "m.sticker",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "sticker_text_and_image",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc1767.video",
+      "aliases": [
+        "m.video"
+      ],
+      "requires_features": [
+        "unstable-msc3553"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc3245.voice.v2",
+      "aliases": [
+        "m.voice"
+      ],
+      "requires_features": [
+        "unstable-msc3245"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc4075.call.notify",
+      "aliases": [
+        "m.call.notify"
+      ],
+      "requires_features": [
+        "unstable-msc4075"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc4075.rtc.notification",
+      "aliases": [
+        "m.rtc.notification"
+      ],
+      "requires_features": [
+        "unstable-msc4075"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "MessageLike",
+      "event_type": "org.matrix.msc4310.rtc.decline",
+      "aliases": [
+        "m.rtc.decline"
+      ],
+      "requires_features": [
+        "unstable-msc4310"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "skipped_by_timeline_dispatch",
+      "evidence": "src/worker.rs#insert_msgs_and_receipts"
+    },
+    {
+      "family": "State",
+      "event_type": "m.policy.rule.room",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.policy.rule.server",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.policy.rule.user",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.avatar",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.canonical_alias",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.create",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.encryption",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.encrypted",
+      "aliases": [],
+      "requires_features": [
+        "unstable-msc4362"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "generic_unknown_state_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.guest_access",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.history_visibility",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.image_pack",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "generic_unknown_state_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.join_rules",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "org.matrix.msc4334.room.language",
+      "aliases": [
+        "m.room.language"
+      ],
+      "requires_features": [
+        "unstable-msc4334"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "generic_unknown_state_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.member",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.name",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.pinned_events",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.policy",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.power_levels",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "org.matrix.msc1763.retention",
+      "aliases": [
+        "m.room.retention"
+      ],
+      "requires_features": [
+        "unstable-msc1763"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "generic_unknown_state_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.server_acl",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.third_party_invite",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.tombstone",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.room.topic",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "org.continuwuity.presence_v2.msc4495.room.presence_sharing",
+      "aliases": [
+        "m.room.presence_sharing"
+      ],
+      "requires_features": [
+        "unstable-msc4495"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "generic_unknown_state_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.space.child",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "m.space.parent",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "org.matrix.msc3672.beacon_info",
+      "aliases": [
+        "m.beacon_info"
+      ],
+      "requires_features": [
+        "unstable-msc3489"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "org.matrix.msc3401.call.member",
+      "aliases": [
+        "m.call.member"
+      ],
+      "requires_features": [
+        "unstable-msc3401"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "State",
+      "event_type": "io.element.functional_members",
+      "aliases": [
+        "m.member_hints"
+      ],
+      "requires_features": [
+        "unstable-msc4171"
+      ],
+      "typed_in_workspace": true,
+      "timeline_disposition": "state_text_summary",
+      "evidence": "src/message/state.rs#body_cow_state"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.dummy",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.room_key",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.room_key_bundle",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.room_key_request",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.room_key.withheld",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.forwarded_room_key",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.request",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.ready",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.start",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.cancel",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.accept",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.key",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.mac",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.key.verification.done",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.room.encrypted",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "m.secret.send",
+      "aliases": [],
+      "requires_features": [],
+      "typed_in_workspace": true,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "io.element.msc4385.secret.push",
+      "aliases": [
+        "m.secret.push"
+      ],
+      "requires_features": [
+        "unstable-msc4385"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "org.matrix.msc4471.stream.subscribe",
+      "aliases": [
+        "m.stream.subscribe"
+      ],
+      "requires_features": [
+        "unstable-msc4471"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "org.matrix.msc4471.stream.cancel",
+      "aliases": [
+        "m.stream.cancel"
+      ],
+      "requires_features": [
+        "unstable-msc4471"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    },
+    {
+      "family": "ToDevice",
+      "event_type": "org.matrix.msc4471.stream.update",
+      "aliases": [
+        "m.stream.update"
+      ],
+      "requires_features": [
+        "unstable-msc4471"
+      ],
+      "typed_in_workspace": false,
+      "timeline_disposition": "outside_message_rendering_scope",
+      "evidence": "docs/matrix-rendering-audit.md#scope-and-confidence"
+    }
+  ],
+  "room_message_types": [
+    {
+      "msgtype": "m.audio",
+      "variant": "Audio",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.emote",
+      "variant": "Emote",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.file",
+      "variant": "File",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "dm.filament.gallery",
+      "variant": "Gallery",
+      "requires_features": [
+        "unstable-msc4274"
+      ],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.image",
+      "variant": "Image",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.location",
+      "variant": "Location",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.notice",
+      "variant": "Notice",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.server_notice",
+      "variant": "ServerNotice",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.text",
+      "variant": "Text",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.video",
+      "variant": "Video",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "m.key.verification.request",
+      "variant": "VerificationRequest",
+      "requires_features": [],
+      "typed_in_workspace": true
+    },
+    {
+      "msgtype": "*",
+      "variant": "_Custom",
+      "requires_features": [],
+      "typed_in_workspace": true
+    }
+  ],
+  "fallbacks": {
+    "unknown_top_level_message_like": "Skipped by timeline dispatcher; no visible fallback card.",
+    "unknown_room_message_msgtype": "Uses body text; no unsupported label; empty body can be visually empty.",
+    "unknown_state": "Generic unknown-state text when state_event_display is enabled.",
+    "unknown_relation": "No generic relation projection; typed event behavior depends on enclosing content. Needs dedicated validation.",
+    "malformed_known_event": "Deserializer error logs and skips whole event; no invalid-event card.",
+    "redacted_known_event": "Handled message/poll/sticker/encrypted events use redacted placeholders; known hidden relations stay hidden; other classes follow dispatcher policy.",
+    "non_timeline_custom_event": "Outside the message-rendering audit; not a missing chat card by default."
+  }
+}

@@ -290,6 +290,55 @@ pub struct GalleryItem {
     pub full_image: Option<super::media::ImageAttachment>,
 }
 
+/// An explicit rich reply; thread continuity fallbacks are not ordinary quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyContext {
+    pub event: String,
+    pub sender: String,
+    pub sender_id: String,
+    /// Bounded, spoiler-safe text; never includes another reply's quoted ancestor.
+    pub body: String,
+    pub availability: ReplyAvailability,
+    /// Known thread scope of the original; None means the main room or unknown scope.
+    pub thread: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReplyAvailability {
+    #[default]
+    NotLoaded,
+    Loading,
+    Ready,
+    Redacted,
+    UnableToDecrypt,
+    Offline,
+    Inaccessible,
+    Unavailable,
+    Unsupported,
+}
+
+impl ReplyContext {
+    pub fn unavailable(event: String, availability: ReplyAvailability) -> Self {
+        Self {
+            event,
+            sender: String::new(),
+            sender_id: String::new(),
+            body: String::new(),
+            availability,
+            thread: None,
+        }
+    }
+}
+
+/// Validated again at execution; remote identity alone never grants an action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MessageCapabilities {
+    pub reply: bool,
+    pub react: bool,
+    pub thread: bool,
+    pub download: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageItem {
     pub id: Option<String>,
@@ -303,6 +352,9 @@ pub struct MessageItem {
     pub own: bool,
     /// The composer can safely replace this message type without dropping media or poll data.
     pub can_edit: bool,
+    pub reply: Option<ReplyContext>,
+    /// None is retained for offline/demo fixtures; production always supplies capabilities.
+    pub capabilities: Option<MessageCapabilities>,
     pub pending: bool,
     pub send_queue: Option<SendQueueItem>,
     pub has_attachment: bool,
@@ -366,6 +418,8 @@ impl MessageItem {
             body,
             own,
             can_edit,
+            reply,
+            capabilities,
             pending,
             send_queue,
             has_attachment,
@@ -389,6 +443,8 @@ impl MessageItem {
             body: b_body,
             own: b_own,
             can_edit: b_can_edit,
+            reply: b_reply,
+            capabilities: b_capabilities,
             pending: b_pending,
             send_queue: b_send_queue,
             has_attachment: b_has_attachment,
@@ -426,27 +482,28 @@ impl MessageItem {
             b_can_edit,
             b_pending,
             b_send_queue,
-        ) && (
-            has_attachment,
-            image,
-            full_image,
-            video,
-            gallery,
-            reactions,
-            reaction_details,
-            read_markers,
-            replies,
-        ) == (
-            b_has_attachment,
-            b_image,
-            b_full_image,
-            b_video,
-            b_gallery,
-            b_reactions,
-            b_reaction_details,
-            b_read_markers,
-            b_replies,
-        )
+        ) && (reply, capabilities) == (b_reply, b_capabilities) &&
+            (
+                has_attachment,
+                image,
+                full_image,
+                video,
+                gallery,
+                reactions,
+                reaction_details,
+                read_markers,
+                replies,
+            ) == (
+                b_has_attachment,
+                b_image,
+                b_full_image,
+                b_video,
+                b_gallery,
+                b_reactions,
+                b_reaction_details,
+                b_read_markers,
+                b_replies,
+            )
     }
 }
 
@@ -574,6 +631,17 @@ impl Eq for Snapshot {}
 
 #[derive(Clone, Debug)]
 pub enum Intent {
+    ResolveReply {
+        view: ViewKey,
+        source: String,
+        target: String,
+        request: u64,
+    },
+    FocusEvent {
+        view: ViewKey,
+        event: String,
+        request: u64,
+    },
     CheckUploadLimit {
         owner: u64,
     },
@@ -666,6 +734,18 @@ pub enum Intent {
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    ReplyResolved {
+        view: ViewKey,
+        source: String,
+        request: u64,
+        context: ReplyContext,
+    },
+    EventFocused {
+        view: ViewKey,
+        event: String,
+        request: u64,
+        result: Result<(), String>,
+    },
     ReadFinished {
         observation: ReadObservation,
         outcome: ReadOutcome,
@@ -748,6 +828,21 @@ pub enum BackendEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_and_capability_changes_invalidate_message_snapshots() {
+        let original = MessageItem { id: Some("$reply".into()), ..Default::default() };
+        let mut changed = original.clone();
+        changed.reply =
+            Some(ReplyContext::unavailable("$original".into(), ReplyAvailability::NotLoaded));
+        assert!(!messages_equal(std::slice::from_ref(&original), std::slice::from_ref(&changed)));
+        let before = changed.clone();
+        changed.reply.as_mut().unwrap().availability = ReplyAvailability::Redacted;
+        assert!(!messages_equal(&[before], std::slice::from_ref(&changed)));
+        let before = changed.clone();
+        changed.capabilities = Some(MessageCapabilities { reply: true, ..Default::default() });
+        assert!(!messages_equal(&[before], &[changed]));
+    }
 
     #[test]
     fn shared_reader_views_retain_one_table_and_materialize_only_the_requested_message() {

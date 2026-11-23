@@ -707,6 +707,26 @@ async fn execute(
     proxy: Publisher,
 ) {
     let result = match intent {
+        Intent::ResolveReply { view, source, target, request } => {
+            deliver(&proxy, BackendEvent::ReplyResolved {
+                view,
+                source,
+                request,
+                context: ReplyContext::unavailable(target, ReplyAvailability::Unsupported),
+            })
+            .await;
+            return;
+        },
+        Intent::FocusEvent { view, event, request } => {
+            deliver(&proxy, BackendEvent::EventFocused {
+                view,
+                event,
+                request,
+                result: Err("Message navigation is not yet available".into()),
+            })
+            .await;
+            return;
+        },
         Intent::CheckUploadLimit { owner } => {
             let result = super::upload_limits::maximum(&client).await;
             deliver(&proxy, BackendEvent::UploadLimit { owner, result }).await;
@@ -1414,6 +1434,8 @@ fn message_item(
         body: message_body(&message.event),
         own: message.sender == settings.user_id,
         can_edit: message.event.msgtype().is_some_and(text_edit_supported),
+        reply: None,
+        capabilities: None,
         pending: matches!(message.event, MessageEvent::Local(..)),
         send_queue: if let Some(transaction) = message.event.local_transaction_id() {
             let state = info.local_send.get(transaction);

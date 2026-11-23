@@ -186,6 +186,20 @@ impl IntentReceiver {
 pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
     let error = reason.to_owned();
     match intent {
+        Intent::ResolveReply { view, source, target, request } => {
+            BackendEvent::ReplyResolved {
+                view,
+                source,
+                request,
+                context: super::model::ReplyContext::unavailable(
+                    target,
+                    super::model::ReplyAvailability::Unavailable,
+                ),
+            }
+        },
+        Intent::FocusEvent { view, event, request } => {
+            BackendEvent::EventFocused { view, event, request, result: Err(error) }
+        },
         Intent::Read(observation) => {
             BackendEvent::ReadFinished {
                 observation,
