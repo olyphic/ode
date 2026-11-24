@@ -253,5 +253,25 @@
     "target": "rich_messages",
     "name": "bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images",
     "platform": "all"
+  },
+  {
+    "target": "message_surfaces",
+    "name": "received_message_readers_reactions_navigation_preserves_anchor_and_draft",
+    "platform": "all"
+  },
+  {
+    "target": "message_surfaces",
+    "name": "received_mixed_gallery_details_include_every_item_and_reject_changed_targets",
+    "platform": "all"
+  },
+  {
+    "target": "message_surfaces",
+    "name": "received_thread_bundles_and_loaded_children_keep_truthful_counts",
+    "platform": "all"
+  },
+  {
+    "target": "message_surfaces",
+    "name": "received_reaction_participants_follow_live_changes_and_identity",
+    "platform": "all"
   }
 ]

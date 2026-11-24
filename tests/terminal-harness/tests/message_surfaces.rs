@@ -51,13 +51,18 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
     wait_filtered_member(&mut terminal, CAROL)?;
     wait_context_without(&mut terminal, BOB)?;
     terminal.send(b"\x1c")?;
-    terminal.wait("hiding context removes the full reader surface", |screen| context_text(screen).is_empty())?;
+    terminal.wait("hiding context removes the full reader surface", |screen| {
+        context_text(screen).is_empty()
+    })?;
     terminal.send(b"\x1c")?;
     wait_context(&mut terminal, CAROL)?;
     wait_context_without(&mut terminal, BOB)?;
     terminal.resize(76, 24)?;
     wait_context(&mut terminal, CAROL)?;
-    terminal.require(close_count(terminal.screen()) == 1, "narrow Readers must have one Close control")?;
+    terminal.require(
+        close_count(terminal.screen()) == 1,
+        "narrow Readers must have one Close control",
+    )?;
     terminal.resize(140, 60)?;
     wait_context(&mut terminal, CAROL)?;
     terminal.send(b"\x0c")?; // Ctrl+L: focus the retained page.
@@ -78,11 +83,24 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
     terminal.send(b"\x0bk")?;
     wait_context(&mut terminal, BODY)?;
     wait_context_without(&mut terminal, "Earlier neighbor must not retarget inspection")?;
-    server.queue_room_timeline(ROOM, vec![edit("$surface-edit", TARGET, 5000, "Updated surface anchor BRAVO")], false)?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![edit(
+            "$surface-edit",
+            TARGET,
+            5000,
+            "Updated surface anchor BRAVO",
+        )],
+        false,
+    )?;
     wait_context(&mut terminal, "Updated surface anchor BRAVO")?;
     wait_context(&mut terminal, "Edited")?;
     // Redacting the active replacement removes its edited flag; the target remains anchored.
-    server.queue_room_timeline(ROOM, vec![redaction("$surface-edit-redaction", "$surface-edit", 6000)], false)?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![redaction("$surface-edit-redaction", "$surface-edit", 6000)],
+        false,
+    )?;
     wait_context(&mut terminal, BODY)?;
     wait_context_without(&mut terminal, "Edited")?;
     terminal.send(b"\x0c")?;
@@ -100,36 +118,66 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
 #[ignore = "prebuilt ode; full mixed gallery metadata, beyond-inline keyboard actions, stale chooser rejection and draft"]
 fn received_mixed_gallery_details_include_every_item_and_reject_changed_targets() -> Result<()> {
     let fixture = Fixture::new()?;
-    let gallery = event(TARGET, 1000, json!({"msgtype":"dm.filament.gallery","body":"Received mixed gallery DELTA","itemtypes":[
-        {"itemtype":"m.image","body":"first.png","url":"mxc://example.invalid/surface-image-one","info":{"mimetype":"image/png","size":1234,"w":24,"h":12}},
-        {"itemtype":"m.file","body":"notes.txt","url":"mxc://example.invalid/surface-file","info":{"mimetype":"text/plain","size":42}},
-        {"itemtype":"m.audio","body":"voice.ogg","url":"mxc://example.invalid/surface-audio","info":{"mimetype":"audio/ogg","size":256,"duration":4500}},
-        {"itemtype":"m.video","body":"clip.mp4","url":"mxc://example.invalid/surface-video","info":{"mimetype":"video/mp4","size":512,"w":48,"h":24,"duration":12000}},
-        {"itemtype":"org.example.unsupported","body":"UNTRUSTED_GALLERY_BODY_SHOULD_STAY_PRIVATE"},
-        {"itemtype":"m.image","body":"sixth.png","url":"mxc://example.invalid/surface-image-six","info":{"mimetype":"image/png","size":4321,"w":24,"h":12}}
-    ]}));
-    let server = server(vec![gallery], vec![], BTreeMap::from([
-        ("surface-image-one".into(), Media { content_type:"image/png".into(), bytes:png([240,40,20,255])? }),
-        ("surface-image-six".into(), Media { content_type:"image/png".into(), bytes:png([20,100,240,255])? }),
-    ]))?;
-    let mut terminal = launch(&fixture, &server, "message-surfaces-gallery", "Received mixed gallery DELTA")?;
+    let gallery = event(
+        TARGET,
+        1000,
+        json!({"msgtype":"dm.filament.gallery","body":"Received mixed gallery DELTA","itemtypes":[
+            {"itemtype":"m.image","body":"first.png","url":"mxc://example.invalid/surface-image-one","info":{"mimetype":"image/png","size":1234,"w":24,"h":12}},
+            {"itemtype":"m.file","body":"notes.txt","url":"mxc://example.invalid/surface-file","info":{"mimetype":"text/plain","size":42}},
+            {"itemtype":"m.audio","body":"voice.ogg","url":"mxc://example.invalid/surface-audio","info":{"mimetype":"audio/ogg","size":256,"duration":4500}},
+            {"itemtype":"m.video","body":"clip.mp4","url":"mxc://example.invalid/surface-video","info":{"mimetype":"video/mp4","size":512,"w":48,"h":24,"duration":12000}},
+            {"itemtype":"org.example.unsupported","body":"UNTRUSTED_GALLERY_BODY_SHOULD_STAY_PRIVATE"},
+            {"itemtype":"m.image","body":"sixth.png","url":"mxc://example.invalid/surface-image-six","info":{"mimetype":"image/png","size":4321,"w":24,"h":12}}
+        ]}),
+    );
+    let server = server(
+        vec![gallery],
+        vec![],
+        BTreeMap::from([
+            ("surface-image-one".into(), Media {
+                content_type: "image/png".into(),
+                bytes: png([240, 40, 20, 255])?,
+            }),
+            ("surface-image-six".into(), Media {
+                content_type: "image/png".into(),
+                bytes: png([20, 100, 240, 255])?,
+            }),
+        ]),
+    )?;
+    let mut terminal =
+        launch(&fixture, &server, "message-surfaces-gallery", "Received mixed gallery DELTA")?;
     inspect_latest(&mut terminal)?;
     wait_context(&mut terminal, "Attachments (6)")?;
     for (index, kind) in ["Image", "File", "Audio", "Video", "Other", "Image"].iter().enumerate() {
-        wait_context(&mut terminal, &format!("Attachment {} · {kind}", index+1))?;
+        wait_context(&mut terminal, &format!("Attachment {} · {kind}", index + 1))?;
     }
-    for metadata in ["Type: text/plain", "Size: 42 bytes", "Dimensions: 48 × 24", "Duration: 12000 ms"] {
+    for metadata in [
+        "Type: text/plain",
+        "Size: 42 bytes",
+        "Dimensions: 48 × 24",
+        "Duration: 12000 ms",
+    ] {
         wait_context(&mut terminal, metadata)?;
     }
-    terminal.require(!terminal.text().contains("UNTRUSTED_GALLERY_BODY_SHOULD_STAY_PRIVATE"), "unsupported gallery metadata exposed an arbitrary raw body")?;
+    terminal.require(
+        !terminal.text().contains("UNTRUSTED_GALLERY_BODY_SHOULD_STAY_PRIVATE"),
+        "unsupported gallery metadata exposed an arbitrary raw body",
+    )?;
     terminal.resize(76, 20)?;
     wait_context(&mut terminal, "Attachments (6)")?;
     // Tab must scroll the compact surface far enough to reach the image beyond inline item four.
     activate(&mut terminal, "View image 6")?;
     terminal.wait_text("Esc close")?;
-    terminal.wait_state("the sixth attachment requests its own source, never the first item's source", |_| {
-        server.snapshot().media_requests.get("surface-image-six").is_some_and(|requests| !requests.is_empty())
-    })?;
+    terminal.wait_state(
+        "the sixth attachment requests its own source, never the first item's source",
+        |_| {
+            server
+                .snapshot()
+                .media_requests
+                .get("surface-image-six")
+                .is_some_and(|requests| !requests.is_empty())
+        },
+    )?;
     terminal.send(b"\x1b")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.resize(140, 60)?;
@@ -137,22 +185,38 @@ fn received_mixed_gallery_details_include_every_item_and_reject_changed_targets(
     palette(&mut terminal, "View image")?;
     terminal.wait_text("Gallery images")?;
     let requests_before = server.snapshot().media_requests;
-    server.queue_room_timeline(ROOM, vec![redaction("$surface-gallery-redact", TARGET, 2000)], false)?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![redaction("$surface-gallery-redact", TARGET, 2000)],
+        false,
+    )?;
     // Visible reconciliation, rather than merely observing HTTP delivery, proves the
     // application processed the changed parent before a subsequent activation.
-    terminal.wait_for(WAIT, "the current chooser is invalidated when its parent is removed", |screen| {
-        !screen.contents().contains("Gallery images")
-    })?;
+    terminal.wait_for(
+        WAIT,
+        "the current chooser is invalidated when its parent is removed",
+        |screen| !screen.contents().contains("Gallery images"),
+    )?;
     terminal.send(b"\r")?;
     terminal.pump(Duration::from_millis(200))?;
-    terminal.require(!terminal.text().contains("Esc close"), "a removed gallery chooser reopened a cached stale viewer")?;
-    terminal.require(server.snapshot().media_requests == requests_before, "a removed gallery chooser fetched stale media")?;
+    terminal.require(
+        !terminal.text().contains("Esc close"),
+        "a removed gallery chooser reopened a cached stale viewer",
+    )?;
+    terminal.require(
+        server.snapshot().media_requests == requests_before,
+        "a removed gallery chooser fetched stale media",
+    )?;
     terminal.send(b"\x1b")?;
     terminal.send(b"\x0bi")?;
-    terminal.wait_for(WAIT, "redaction removes every old attachment from the anchored inspector", |screen| {
-        let text = context_text(screen);
-        !text.is_empty() && !text.contains("Attachment 6") && !text.contains("sixth.png")
-    })?;
+    terminal.wait_for(
+        WAIT,
+        "redaction removes every old attachment from the anchored inspector",
+        |screen| {
+            let text = context_text(screen);
+            !text.is_empty() && !text.contains("Attachment 6") && !text.contains("sixth.png")
+        },
+    )?;
     finish(&mut terminal, &server)
 }
 
@@ -165,10 +229,14 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
         "latest_event":thread("$bundle-latest-not-delivered", TARGET, 2000, "Bundle latest is not a loaded child"),
         "current_user_participated":false}}});
     let server = server(vec![root], vec![], BTreeMap::new())?;
-    let mut terminal = launch(&fixture, &server, "message-surfaces-thread-count", "Thread summary root ECHO")?;
+    let mut terminal =
+        launch(&fixture, &server, "message-surfaces-thread-count", "Thread summary root ECHO")?;
     inspect_latest(&mut terminal)?;
     wait_context(&mut terminal, "Thread summary root ECHO")?;
-    terminal.require(!terminal.text().contains("37 replies") && !terminal.text().contains("37 loaded replies"), "a bundle-only summary invented a retained loaded total")?;
+    terminal.require(
+        !terminal.text().contains("37 replies") && !terminal.text().contains("37 loaded replies"),
+        "a bundle-only summary invented a retained loaded total",
+    )?;
     let one = thread("$surface-thread-one", TARGET, 3000, "Remote child one");
     let two = thread("$surface-thread-two", TARGET, 4000, "Remote child two");
     server.queue_room_timeline(ROOM, vec![one.clone()], false)?;
@@ -179,9 +247,20 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
     server.queue_room_timeline(ROOM, vec![two], false)?;
     // An unrelated main-timeline event proves the duplicate batch has been projected; its
     // presence does not imply thread membership and must not increase the root count.
-    server.queue_room_timeline(ROOM, vec![text("$surface-thread-fence", 5000, "Thread projection fence FOXTROT")], false)?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![text(
+            "$surface-thread-fence",
+            5000,
+            "Thread projection fence FOXTROT",
+        )],
+        false,
+    )?;
     terminal.wait_text_for(WAIT, "Thread projection fence FOXTROT")?;
-    terminal.require(terminal.text().contains("2 loaded replies"), "overlapping relation delivery inflated loaded child count")?;
+    terminal.require(
+        terminal.text().contains("2 loaded replies"),
+        "overlapping relation delivery inflated loaded child count",
+    )?;
     wait_context(&mut terminal, "Thread summary root ECHO")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.quit_cleanly()?;
@@ -189,17 +268,29 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
     // is not this case's contract: a fresh window must report only its retained children.
     server.set_incremental_sync(false);
     let credentials = account_flow::Credentials::new(ALICE, "alice");
-    let mut terminal = Terminal::spawn(&fixture, "message-surfaces-thread-restart", &["--profile", "alice"], 140, 60)?;
+    let mut terminal = Terminal::spawn(
+        &fixture,
+        "message-surfaces-thread-restart",
+        &["--profile", "alice"],
+        140,
+        60,
+    )?;
     terminal.set_session_timeout(Duration::from_secs(120));
     account_flow::wait_connected(&mut terminal, &server, &credentials)?;
     terminal.wait_text_for(WAIT, "Thread summary root ECHO")?;
-    terminal.require(!terminal.text().contains("37 replies") && !terminal.text().contains("37 loaded replies"), "restart promoted a bundle hint into a loaded total")?;
+    terminal.require(
+        !terminal.text().contains("37 replies") && !terminal.text().contains("37 loaded replies"),
+        "restart promoted a bundle hint into a loaded total",
+    )?;
     // Drafts are session-only. This fresh process gets a fresh canary; the previous
     // process already proved its own draft survived every relation/count update.
     terminal.send(b"\x0a")?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
-    terminal.require(server.snapshot().message_contents.is_empty(), "thread details submitted the draft")?;
+    terminal.require(
+        server.snapshot().message_contents.is_empty(),
+        "thread details submitted the draft",
+    )?;
     terminal.quit_cleanly()
 }
 
@@ -207,12 +298,22 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
 #[ignore = "prebuilt ode; received emoji/custom-key participants, exact Matrix-ID filtering and live relation redaction"]
 fn received_reaction_participants_follow_live_changes_and_identity() -> Result<()> {
     let fixture = Fixture::new()?;
-    let server = server(vec![
-        text(TARGET, 1000, BODY),
-        reaction("$surface-bob-like", TARGET, BOB, "👍", 2000),
-        reaction("$surface-carol-like", TARGET, CAROL, "👍", 3000),
-        reaction("$surface-dave-custom", TARGET, DAVE, "mxc://example.invalid/custom-reaction", 4000),
-    ], vec![], BTreeMap::new())?;
+    let server = server(
+        vec![
+            text(TARGET, 1000, BODY),
+            reaction("$surface-bob-like", TARGET, BOB, "👍", 2000),
+            reaction("$surface-carol-like", TARGET, CAROL, "👍", 3000),
+            reaction(
+                "$surface-dave-custom",
+                TARGET,
+                DAVE,
+                "mxc://example.invalid/custom-reaction",
+                4000,
+            ),
+        ],
+        vec![],
+        BTreeMap::new(),
+    )?;
     let mut terminal = launch(&fixture, &server, "message-surfaces-reactions", BODY)?;
     inspect_latest(&mut terminal)?;
     activate(&mut terminal, "Reactions")?;
@@ -225,12 +326,27 @@ fn received_reaction_participants_follow_live_changes_and_identity() -> Result<(
     wait_context_without(&mut terminal, DAVE)?;
     terminal.resize(76, 22)?;
     wait_context(&mut terminal, CAROL)?;
-    terminal.require(close_count(terminal.screen()) == 1, "narrow Reactions has duplicate Close controls")?;
-    server.queue_room_timeline(ROOM, vec![redaction("$surface-carol-unreact", "$surface-carol-like", 5000)], false)?;
-    terminal.wait_for(WAIT, "redaction removes the participant while preserving its literal filter query", |screen| {
-        let text = context_text(screen);
-        text.contains("Reactions") && text.matches(CAROL).count() == 1
-    })?;
+    terminal.require(
+        close_count(terminal.screen()) == 1,
+        "narrow Reactions has duplicate Close controls",
+    )?;
+    server.queue_room_timeline(
+        ROOM,
+        vec![redaction(
+            "$surface-carol-unreact",
+            "$surface-carol-like",
+            5000,
+        )],
+        false,
+    )?;
+    terminal.wait_for(
+        WAIT,
+        "redaction removes the participant while preserving its literal filter query",
+        |screen| {
+            let text = context_text(screen);
+            text.contains("Reactions") && text.matches(CAROL).count() == 1
+        },
+    )?;
     terminal.send(b"\x1b")?;
     wait_context(&mut terminal, BOB)?;
     wait_context(&mut terminal, DAVE)?;
@@ -241,7 +357,20 @@ fn received_reaction_participants_follow_live_changes_and_identity() -> Result<(
     wait_context(&mut terminal, BODY)?;
     terminal.resize(140, 60)?;
     wait_context(&mut terminal, BODY)?;
-    terminal.require(!server.snapshot().requests.iter().any(|request| request.path.contains("custom-reaction")), "textual custom-image reaction identity automatically fetched media")?;
-    terminal.require(!server.snapshot().requests.iter().any(|request| request.method == "PUT" && (request.path.contains("/send/m.reaction/") || request.path.contains("/redact/"))), "participant inspection toggled an own reaction")?;
+    terminal.require(
+        !server
+            .snapshot()
+            .requests
+            .iter()
+            .any(|request| request.path.contains("custom-reaction")),
+        "textual custom-image reaction identity automatically fetched media",
+    )?;
+    terminal.require(
+        !server.snapshot().requests.iter().any(|request| {
+            request.method == "PUT" &&
+                (request.path.contains("/send/m.reaction/") || request.path.contains("/redact/"))
+        }),
+        "participant inspection toggled an own reaction",
+    )?;
     finish(&mut terminal, &server)
 }

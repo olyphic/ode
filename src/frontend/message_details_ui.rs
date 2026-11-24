@@ -794,8 +794,7 @@ impl ClientUi {
             state.participant_scroll = (0.0, 0.0);
             if !from_message {
                 state.return_focus = app.focused().map(|control| control.downgrade());
-                state.return_message =
-                    self.focused_message_target(app).or_else(|| Some(target.clone()));
+                state.return_message = self.focused_message_target(app);
             }
         }
     }

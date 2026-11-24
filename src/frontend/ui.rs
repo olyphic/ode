@@ -2650,7 +2650,7 @@ impl ClientUi {
         ));
         let label = format!(
             "{} {}{}{}",
-            reaction.emoji,
+            reaction_label(&reaction.emoji),
             reaction.count,
             if reaction.own { " ✓" } else { "" },
             if pending { " …" } else { "" }
@@ -2737,7 +2737,7 @@ impl ClientUi {
         let hint = if can_react {
             format!(
                 "{}: {} · Click to {}",
-                reaction.emoji,
+                reaction_label(&reaction.emoji),
                 if names.is_empty() {
                     "Participants not loaded"
                 } else {
@@ -2747,8 +2747,8 @@ impl ClientUi {
             )
         } else {
             format!(
-                "{}: {} · Read only · Click to see people",
-                reaction.emoji,
+                "{}: {} · Read only · Click for reactions",
+                reaction_label(&reaction.emoji),
                 if names.is_empty() {
                     "Participants not loaded"
                 } else {
@@ -5519,6 +5519,14 @@ fn backdrop_color(app: &App) -> Color {
         Color::TRANSPARENT
     } else {
         Color::rgba(0, 0, 0, 100)
+    }
+}
+
+fn reaction_label(key: &str) -> &str {
+    if key.starts_with("mxc://") {
+        "Custom emoji"
+    } else {
+        key
     }
 }
 

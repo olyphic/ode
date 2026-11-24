@@ -30,13 +30,15 @@ impl ClientUi {
                 page,
                 message_details_ui::Page::Readers | message_details_ui::Page::Reactions
             ) {
-                if let Some(target) = self.model.borrow().read_by_target.clone() {
+                let target = self.model.borrow().read_by_target.clone();
+                if let Some(target) = target {
                     self.mount_participant_page(app, target);
                 }
                 return;
             }
             if page == message_details_ui::Page::Message {
-                if let Some(target) = self.message_details.borrow().target.clone() {
+                let target = self.message_details.borrow().target.clone();
+                if let Some(target) = target {
                     self.inspect_message(app, target);
                 }
                 return;

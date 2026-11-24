@@ -53,6 +53,9 @@ const UPLOAD_CAPACITY: usize = 4;
 #[path = "command_limits_tests.rs"]
 mod command_limits_tests;
 #[cfg(test)]
+#[path = "message_surfaces_tests.rs"]
+mod message_surfaces_tests;
+#[cfg(test)]
 #[path = "projection_tests.rs"]
 mod projection_tests;
 

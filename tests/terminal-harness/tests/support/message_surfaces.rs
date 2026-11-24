@@ -40,26 +40,39 @@ pub fn redaction(id: &str, target: &str, timestamp: u64) -> Value {
 }
 
 pub fn edit(id: &str, target: &str, timestamp: u64, body: &str) -> Value {
-    event(id, timestamp, json!({"msgtype":"m.text","body":format!("* {body}"),
+    event(
+        id,
+        timestamp,
+        json!({"msgtype":"m.text","body":format!("* {body}"),
         "m.new_content":{"msgtype":"m.text","body":body},
-        "m.relates_to":{"rel_type":"m.replace","event_id":target}}))
+        "m.relates_to":{"rel_type":"m.replace","event_id":target}}),
+    )
 }
 
 pub fn thread(id: &str, root: &str, timestamp: u64, body: &str) -> Value {
-    event(id, timestamp, json!({"msgtype":"m.text","body":body,
+    event(
+        id,
+        timestamp,
+        json!({"msgtype":"m.text","body":body,
         "m.relates_to":{"rel_type":"m.thread","event_id":root,"is_falling_back":true,
-            "m.in_reply_to":{"event_id":root}}}))
+            "m.in_reply_to":{"event_id":root}}}),
+    )
 }
 
 pub fn receipts(target: &str, users: &[&str]) -> Vec<Value> {
     let mut content = json!({});
     for (offset, user) in users.iter().enumerate() {
-        content[target]["m.read"][*user] = json!({"ts":EPOCH+10_000+offset as u64,"thread_id":"main"});
+        content[target]["m.read"][*user] =
+            json!({"ts":EPOCH+10_000+offset as u64,"thread_id":"main"});
     }
     vec![json!({"type":"m.receipt","content":content})]
 }
 
-pub fn server(events: Vec<Value>, ephemeral: Vec<Value>, media: BTreeMap<String, Media>) -> Result<MatrixFixture> {
+pub fn server(
+    events: Vec<Value>,
+    ephemeral: Vec<Value>,
+    media: BTreeMap<String, Media>,
+) -> Result<MatrixFixture> {
     let state = |kind: &str, key: &str, content: Value| {
         json!({"type":kind,"state_key":key,"event_id":format!("$surfaces-{kind}-{key}"),
             "sender":ALICE,"origin_server_ts":EPOCH,"content":content})
@@ -71,7 +84,11 @@ pub fn server(events: Vec<Value>, ephemeral: Vec<Value>, media: BTreeMap<String,
                 state("m.room.name", "", json!({"name":"Message surfaces laboratory"})),
                 state("m.room.member", ALICE, json!({"membership":"join","displayname":"Alice"})),
                 state("m.room.member", BOB, json!({"membership":"join","displayname":"Same Name"})),
-                state("m.room.member", CAROL, json!({"membership":"join","displayname":"Same Name"})),
+                state(
+                    "m.room.member",
+                    CAROL,
+                    json!({"membership":"join","displayname":"Same Name"}),
+                ),
                 state("m.room.member", DAVE, json!({"membership":"join","displayname":"Dave"})),
             ],
             timeline: events,
@@ -84,7 +101,12 @@ pub fn server(events: Vec<Value>, ephemeral: Vec<Value>, media: BTreeMap<String,
     Ok(server)
 }
 
-pub fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, marker: &str) -> Result<Terminal> {
+pub fn launch(
+    fixture: &Fixture,
+    server: &MatrixFixture,
+    name: &str,
+    marker: &str,
+) -> Result<Terminal> {
     let mut terminal = Terminal::spawn(fixture, name, &["--login"], 140, 60)?;
     terminal.set_session_timeout(Duration::from_secs(210));
     let credentials = account_flow::Credentials::new(ALICE, "alice");
@@ -98,7 +120,10 @@ pub fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, marker: &st
 
 pub fn finish(terminal: &mut Terminal, server: &MatrixFixture) -> Result<()> {
     account_flow::wait_draft(terminal, DRAFT)?;
-    terminal.require(server.snapshot().message_contents.is_empty(), "surface navigation sent the unsent draft")?;
+    terminal.require(
+        server.snapshot().message_contents.is_empty(),
+        "surface navigation sent the unsent draft",
+    )?;
     terminal.quit_cleanly()
 }
 
@@ -116,19 +141,28 @@ pub fn context_lines(screen: &vt100::Screen) -> Vec<String> {
             .collect();
         for pair in borders.windows(2) {
             let line = |row| {
-                (pair[0] + 1..pair[1]).filter_map(|column| screen.cell(row, column))
-                    .map(|cell| cell.contents()).collect::<String>()
+                (pair[0] + 1..pair[1])
+                    .filter_map(|column| screen.cell(row, column))
+                    .map(|cell| cell.contents())
+                    .collect::<String>()
             };
             let header = line(row);
             let header = header.trim();
-            if !(header.starts_with("Context") || ["Message", "Readers", "Reactions"].iter().any(|title| {
-                header == *title || header.starts_with(&format!("{title} "))
-            })) {
+            if !(header.starts_with("Context") ||
+                ["Message", "Readers", "Reactions"]
+                    .iter()
+                    .any(|title| header == *title || header.starts_with(&format!("{title} "))))
+            {
                 continue;
             }
             return (row..rows.get())
-                .take_while(|row| pair.iter().all(|column| screen.cell(*row, *column).is_some_and(|cell| cell.contents() == "│")))
-                .map(|row| line(row).trim().to_owned()).collect();
+                .take_while(|row| {
+                    pair.iter().all(|column| {
+                        screen.cell(*row, *column).is_some_and(|cell| cell.contents() == "│")
+                    })
+                })
+                .map(|row| line(row).trim().to_owned())
+                .collect();
         }
     }
     Vec::new()
@@ -139,20 +173,30 @@ pub fn context_text(screen: &vt100::Screen) -> String {
 }
 
 pub fn wait_context(terminal: &mut Terminal, expected: &str) -> Result<()> {
-    terminal.wait_for(WAIT, "the current context surface contains the expected synthetic value", |screen| context_text(screen).contains(expected))
+    terminal.wait_for(
+        WAIT,
+        "the current context surface contains the expected synthetic value",
+        |screen| context_text(screen).contains(expected),
+    )
 }
 
 pub fn wait_context_without(terminal: &mut Terminal, absent: &str) -> Result<()> {
-    terminal.wait_for(WAIT, "the current context surface removes a stale synthetic value", |screen| {
-        let text = context_text(screen);
-        !text.is_empty() && !text.contains(absent)
-    })
+    terminal.wait_for(
+        WAIT,
+        "the current context surface removes a stale synthetic value",
+        |screen| {
+            let text = context_text(screen);
+            !text.is_empty() && !text.contains(absent)
+        },
+    )
 }
 
 pub fn wait_filtered_member(terminal: &mut Terminal, user: &str) -> Result<()> {
-    terminal.wait_for(WAIT, "both the literal query and matching Matrix participant identity are visible", |screen| {
-        context_text(screen).matches(user).count() >= 2
-    })
+    terminal.wait_for(
+        WAIT,
+        "both the literal query and matching Matrix participant identity are visible",
+        |screen| context_text(screen).matches(user).count() >= 2,
+    )
 }
 
 pub fn filter(terminal: &mut Terminal, placeholder: &str, query: &str) -> Result<()> {
@@ -165,7 +209,10 @@ pub fn filter(terminal: &mut Terminal, placeholder: &str, query: &str) -> Result
 }
 
 pub fn close_count(screen: &vt100::Screen) -> usize {
-    context_lines(screen).iter().map(|line| line.matches("Close").count()).sum()
+    context_lines(screen)
+        .iter()
+        .map(|line| line.matches("Close").count())
+        .sum()
 }
 
 /// Shared actions expose their focus with a visible prefix. No theme RGB is assumed.

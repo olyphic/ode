@@ -43,6 +43,8 @@ Noneditable bodies support existing scroll/half-page keys, Tab controls, Ctrl+H 
 `b` parent. Readers/Reactions support `/` filter; Escape in a filter clears text, then leaves the
 filter, then closes the surface. Preserve the current draft and measured timeline viewport.
 Provide full wide/narrow/short-height keyboard access, with normal Help/palette invocation.
+As in the disclosure design, the ordinary Members panel can remain hidden at narrow widths;
+Back from a directly opened participant page then restores Members state and chat/opener focus.
 
 The inspector shows edited status, ordered attachment details, applicable Readers/Reactions
 links and loaded reply counts. Technical event/message type stays under More details. Every
