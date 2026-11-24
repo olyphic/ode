@@ -149,14 +149,18 @@ fn click_context_action(terminal: &mut Terminal, label: &str) -> Result<()> {
             .collect();
         for pair in borders.windows(2) {
             let row_text = |row, left| {
-                (left..pair[1]).filter_map(|column| screen.cell(row, column))
-                    .map(|cell| cell.contents()).collect::<String>()
+                (left..pair[1])
+                    .filter_map(|column| screen.cell(row, column))
+                    .map(|cell| cell.contents())
+                    .collect::<String>()
             };
             if !row_text(row, pair[0] + 1).trim().starts_with("Context ") {
                 continue;
             }
             for body_row in row..rows.get() {
-                if !pair.iter().all(|column| screen.cell(body_row, *column).is_some_and(|cell| cell.contents() == "│")) {
+                if !pair.iter().all(|column| {
+                    screen.cell(body_row, *column).is_some_and(|cell| cell.contents() == "│")
+                }) {
                     break;
                 }
                 for column in pair[0] + 1..pair[1] {
@@ -180,9 +184,10 @@ fn copy_inspected_event_id(terminal: &mut Terminal, event: &str) -> Result<()> {
         if terminal.text().contains("› Copy event ID") {
             let checkpoint = terminal.output_checkpoint();
             terminal.send(b"\r")?;
-            return terminal.wait_state("fresh inspector Copy emits the exact current event identity", |terminal| {
-                terminal.clipboard_matches_since(event, checkpoint)
-            });
+            return terminal.wait_state(
+                "fresh inspector Copy emits the exact current event identity",
+                |terminal| terminal.clipboard_matches_since(event, checkpoint),
+            );
         }
         terminal.send(b"\t")?;
     }
