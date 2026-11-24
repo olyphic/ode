@@ -26,12 +26,19 @@ pub(super) enum Page {
     Reactions,
 }
 
+struct MediaReturn {
+    target: message_interaction::Target,
+    index: usize,
+    image: media::ImageAttachment,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) page: Page,
     pub(super) parent: Page,
     pub(super) participant_scroll: (f64, f64),
     message_scroll: (f64, f64),
+    media_return: Option<MediaReturn>,
     pub(super) target: Option<message_interaction::Target>,
     pub(super) shown: bool,
     narrow: bool,
@@ -102,6 +109,7 @@ impl ClientUi {
         state.participant_scroll = (0.0, 0.0);
         state.message_scroll = (0.0, 0.0);
         state.target = None;
+        state.media_return = None;
         state.resolved = None;
         state.resolving = None;
         state.following = None;
@@ -383,6 +391,7 @@ impl ClientUi {
                                         message.original_image(Some(index)).cloned()
                                     });
                                 if current.as_ref() == Some(&expected) {
+                                    ui.remember_inspector_media_return(&source, index, &expected);
                                     ui.open_target_image(cx, &ImageTarget {
                                         room: source.view.room.clone(),
                                         event: source.event.clone(),
@@ -686,6 +695,74 @@ impl ClientUi {
                 (!narrow && self.model.borrow().details_open))
         {
             self.render_message_inspector(app);
+        }
+    }
+
+    fn remember_inspector_media_return(
+        &self,
+        target: &message_interaction::Target,
+        index: usize,
+        image: &media::ImageAttachment,
+    ) {
+        let narrow = self.message_details.borrow().narrow;
+        let position = if narrow {
+            self.modal_body.scroll_position()
+        } else {
+            self.details_body.scroll_position()
+        };
+        let mut state = self.message_details.borrow_mut();
+        if state.page == Page::Message && state.shown && state.target.as_ref() == Some(target) {
+            state.message_scroll = position;
+            state.media_return = Some(MediaReturn {
+                target: target.clone(),
+                index,
+                image: image.clone(),
+            });
+        }
+    }
+
+    pub(super) fn cancel_inspector_media_return(&self) {
+        self.message_details.borrow_mut().media_return = None;
+    }
+
+    pub(super) fn resume_inspector_after_media(&self, app: &App) {
+        let returning = self.message_details.borrow_mut().media_return.take();
+        let Some(returning) = returning else {
+            return;
+        };
+        let same_page = {
+            let state = self.message_details.borrow();
+            state.page == Page::Message &&
+                state.shown &&
+                state.target.as_ref() == Some(&returning.target)
+        };
+        if !same_page {
+            return;
+        }
+        let Some((_, current)) = self.resolve_message_target(&returning.target) else {
+            return;
+        };
+        let same_image = current.original_image(Some(returning.index)) == Some(&returning.image);
+        self.inspect_message(app, returning.target);
+        let body = if self.message_details.borrow().narrow {
+            &self.modal_body
+        } else {
+            &self.details_body
+        };
+        if same_image {
+            let label = format!("View image {}", returning.index + 1);
+            let control = self
+                .message_details
+                .borrow()
+                .controls
+                .iter()
+                .find(|(key, _)| key == &label)
+                .and_then(|(_, node)| node.upgrade());
+            if let Some(control) = control {
+                control.focus();
+            }
+        } else {
+            body.focus();
         }
     }
 

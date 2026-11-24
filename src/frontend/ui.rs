@@ -4280,6 +4280,9 @@ impl ClientUi {
     }
 
     fn open_dialog(&self, app: &App, dialog: Dialog) {
+        if dialog != Dialog::Image {
+            self.cancel_inspector_media_return();
+        }
         if dialog == Dialog::Palette && self.model.borrow().dialog != Some(Dialog::Palette) {
             self.capture_palette_help_origin(app);
             let inspector = self.inspector_visible() &&
@@ -4537,6 +4540,7 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
+        let returning_image = self.model.borrow().dialog == Some(Dialog::Image);
         if matches!(
             self.model.borrow().dialog,
             Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
@@ -4623,6 +4627,9 @@ impl ClientUi {
             self.focus_message_target(app, &target);
         }
         self.clear_hidden_message_surfaces();
+        if returning_image {
+            self.resume_inspector_after_media(app);
+        }
         let ui = self.clone();
         app.defer(move |cx| {
             ui.maybe_prompt_recovery(cx);
