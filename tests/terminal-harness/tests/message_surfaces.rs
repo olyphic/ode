@@ -185,6 +185,9 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
     wait_context(&mut terminal, "Thread summary root ECHO")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.quit_cleanly()?;
+    // Deliberately reset the fixture to a full bundle-only sync. App timeline persistence
+    // is not this case's contract: a fresh window must report only its retained children.
+    server.set_incremental_sync(false);
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     let mut terminal = Terminal::spawn(&fixture, "message-surfaces-thread-restart", &["--profile", "alice"], 140, 60)?;
     terminal.set_session_timeout(Duration::from_secs(120));
