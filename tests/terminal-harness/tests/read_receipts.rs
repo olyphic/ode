@@ -110,7 +110,9 @@ fn locate(screen: &Screen, label: &str) -> Option<(u16, u16)> {
 }
 
 fn reader_bounds(screen: &Screen) -> Option<Bounds> {
-    let (x, y) = locate(screen, "Who has read")?;
+    // Locate the page, then read its complete enclosing cell-bounded frame. The shared
+    // Context header and filter sit ABOVE the Readers body title and must stay in scope.
+    let (x, y) = locate(screen, "Readers")?;
     let (rows, columns) = screen.size();
     for top in (0..y).rev() {
         let Some(left) = (0..=x).rev().find(|column| cell_is(screen, top, *column, "╭")) else {
@@ -263,13 +265,13 @@ fn close_readers(
             terminal.send(b"\x1b")?;
             terminal.pump(Duration::from_millis(100))?;
             terminal.wait("first Escape clears the query without closing Readers", |screen| {
-                unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
+                unfiltered_visible(screen) && screen.contents().contains("Filter readers…")
             })?;
         }
         terminal.send(b"\x1b")?;
         terminal.pump(Duration::from_millis(100))?;
         terminal.wait("Escape leaves an empty filter in the reader results", |screen| {
-            unfiltered_visible(screen) && screen.contents().contains("Filter name or Matrix ID")
+            unfiltered_visible(screen) && screen.contents().contains("Filter readers…")
         })?;
         if terminal.screen().size().1.get() >= 100 {
             // Prove focus left the editable filter without relying on a persistent shortcut hint:
@@ -280,7 +282,7 @@ fn close_readers(
                 "slash from results refocuses the empty filter without filtering readers",
                 |screen| {
                     unfiltered_visible(screen) &&
-                        screen.contents().contains("Filter name or Matrix ID")
+                        screen.contents().contains("Filter readers…")
                 },
             )?;
             terminal.send(b"\x1b")?;
@@ -291,7 +293,7 @@ fn close_readers(
     terminal.pump(Duration::from_millis(100))?;
     terminal
         .wait("Escape from results closes the reader context before subsequent input", |screen| {
-            !screen.contents().contains("Who has read")
+            reader_bounds(screen).is_none() && !screen.contents().contains("Filter readers…")
         })
 }
 
@@ -355,7 +357,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     let draft = "Keep receipt draftv";
     account_flow::wait_draft(&mut terminal, draft)?;
     terminal.require(
-        !terminal.text().contains("Who has read"),
+        reader_bounds(terminal.screen()).is_none(),
         "composer v must remain literal text",
     )?;
     terminal.pump(Duration::from_millis(800))?;

@@ -564,6 +564,23 @@ fn half_page_number(screen: &vt100::Screen) -> Option<u32> {
         .min()
 }
 
+fn close_reaction_participants(terminal: &mut Terminal) -> Result<()> {
+    // Reactions now shares the contextual participant surface: an empty focused filter
+    // leaves editing on the first Escape, and the second closes the results surface.
+    terminal.send(b"\x1b")?;
+    terminal.pump(Duration::from_millis(100))?;
+    terminal.wait("Escape leaves the empty reaction filter without closing its participants", |screen| {
+        screen.contents().contains("Filter reactions…") &&
+            screen.contents().contains("@you:example.org")
+    })?;
+    terminal.send(b"\x1b")?;
+    terminal.pump(Duration::from_millis(100))?;
+    terminal.wait("Escape from reaction results closes the complete contextual surface", |screen| {
+        !screen.contents().contains("Filter reactions…") &&
+            !screen.contents().contains("@you:example.org")
+    })
+}
+
 #[test]
 #[ignore = "prebuilt ode; native message actions, clipboard, reaction participants, search and paging"]
 fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft() -> Result<()> {
@@ -622,16 +639,9 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     for shortcut in [b"a".as_slice(), b"\x1b[13;3u".as_slice()] {
         terminal.send(b"\x0b")?;
         terminal.send(shortcut)?;
-        terminal.wait_text("Who reacted")?;
+        terminal.wait_text("Filter reactions…")?;
         terminal.wait_text("@you:example.org")?;
-        terminal.send(b"\x1b")?;
-        terminal.wait(
-            "Escape closes reaction participants before the next shortcut",
-            |screen| {
-                !screen.contents().contains("Who reacted") &&
-                    !screen.contents().contains("@you:example.org")
-            },
-        )?;
+        close_reaction_participants(&mut terminal)?;
         terminal.wait_text("More")?;
         wait_draft(&mut terminal, "Unsent reaction draft")?;
     }
@@ -647,10 +657,7 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
                 .contains("You"),
         "reaction participant Matrix ID was not paired with its display name",
     )?;
-    terminal.send(b"\x1b")?;
-    terminal.wait("Escape closes reaction participants", |screen| {
-        !screen.contents().contains("@you:example.org")
-    })?;
+    close_reaction_participants(&mut terminal)?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
     terminal.click("🎉 1")?;
     terminal.wait_text("Reaction removed")?;
