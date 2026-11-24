@@ -354,7 +354,7 @@ async fn pending_rich_snapshot_retries_revalidate_edit_redaction_room_and_limit_
             },
             "room" => {
                 selection.lock().await.view = Some(ViewKey {
-                    room: crate::tests::TEST_ROOM2_ID.to_string(),
+                    room: "!other-room:example.com".to_owned(),
                     thread: None,
                 });
                 store.invalidate();
@@ -489,7 +489,10 @@ fn prepared_source_budget_prioritizes_newest_primary_content_over_repeated_large
         serde_json::from_value::<crate::prelude::OriginalRoomMessageEvent>(json!({"type":"m.room.message","room_id":crate::tests::TEST_ROOM1_ID.as_str(),"event_id":id,"sender":settings.user_id,"origin_server_ts":1,"content":content})).unwrap()
     };
     let mut info = crate::base::RoomInfo::default();
-    info.insert_message(event("$large-quote-target", false).into(), &settings);
+    info.insert_message(
+        crate::prelude::RoomMessageEvent::Original(event("$large-quote-target", false)),
+        &settings,
+    );
     let messages: Vec<_> = (0..20)
         .map(|index| Message::from(event(&format!("$large-reply-{index}"), true)))
         .collect();
