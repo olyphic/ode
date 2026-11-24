@@ -281,8 +281,7 @@ fn close_readers(
             terminal.wait(
                 "slash from results refocuses the empty filter without filtering readers",
                 |screen| {
-                    unfiltered_visible(screen) &&
-                        screen.contents().contains("Filter readers…")
+                    unfiltered_visible(screen) && screen.contents().contains("Filter readers…")
                 },
             )?;
             terminal.send(b"\x1b")?;

@@ -569,10 +569,13 @@ fn close_reaction_participants(terminal: &mut Terminal) -> Result<()> {
     // leaves editing on the first Escape, and the second closes the results surface.
     terminal.send(b"\x1b")?;
     terminal.pump(Duration::from_millis(100))?;
-    terminal.wait("Escape leaves the empty reaction filter without closing its participants", |screen| {
-        screen.contents().contains("Filter reactions…") &&
-            screen.contents().contains("@you:example.org")
-    })?;
+    terminal.wait(
+        "Escape leaves the empty reaction filter without closing its participants",
+        |screen| {
+            screen.contents().contains("Filter reactions…") &&
+                screen.contents().contains("@you:example.org")
+        },
+    )?;
     terminal.send(b"\x1b")?;
     terminal.pump(Duration::from_millis(100))?;
     terminal.wait("Escape from reaction results closes the complete contextual surface", |screen| {
