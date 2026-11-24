@@ -172,7 +172,7 @@ fn latest_markers_are_compact_right_aligned_once_and_click_opens_names_without_n
     app.click(rect.screen_x as u16 + 2, rect.screen_y as u16);
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));
     assert_eq!(ui.modal_title.text(), "Readers");
-    assert!(body(&app, &ui).contains("@alice:example.org"));
+    assert!(body(&app, &ui).contains("@alice:example.org"), "reader body {:?}, rect {:?}, full frame {}", body(&app, &ui), ui.modal_body.rect(), app.render().text());
     assert!(rx.try_recv().is_err(), "opening readers must not fetch or send receipts");
     assert!(ui.read_by_filter.is_focused());
     app.press("down");
@@ -214,7 +214,7 @@ fn message_local_v_opens_live_reader_target_and_escape_restores_it_after_history
     updated.read_markers = updated.read_by.iter().cloned().collect();
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.press("end");
-    assert!(body(&app, &ui).contains("Dave"));
+    assert!(body(&app, &ui).contains("Dave"), "updated body {:?}, rect {:?}, full frame {}", body(&app, &ui), ui.modal_body.rect(), app.render().text());
     assert!(body(&app, &ui).contains("@dave:example.org"));
     assert_eq!(app.focused().unwrap().id(), focused_body);
     app.press("escape");
@@ -310,7 +310,7 @@ fn wide_readers_panel_searches_groups_without_duplicate_rows_and_members_switche
     let filtered = body(&app, &ui);
     assert!(filtered.contains("@further:example.org"));
     assert!(!filtered.contains("Alice Adams"));
-    assert_eq!(ui.details_body.children().len(), 4, "message, description, group, one reader");
+    assert_eq!(filtered.matches("@further:example.org").count(), 1, "filtered reader must appear once despite page navigation controls");
     ui.execute_action(&app, Action::Members);
     app.render();
     assert!(ui.details.is_shown());
@@ -346,14 +346,14 @@ fn reader_search_and_message_focus_survive_narrow_and_wide_resize() {
     assert!(ui.focus_message_target(&app, &target()));
     app.press("v");
     app.type_text("alice");
-    assert!(body(&app, &ui).contains("Alice Adams"));
+    assert!(body(&app, &ui).contains("Alice Adams"), "filtered body {:?}, rect {:?}, full frame {}", body(&app, &ui), ui.modal_body.rect(), app.render().text());
     app.resize(80, 30);
     app.render();
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));
     assert!(ui.read_by_filter.is_focused());
     assert_eq!(ui.read_by_filter.value(), "alice");
     assert!(ui.details_body.children().is_empty());
-    assert!(body(&app, &ui).contains("Alice Adams"));
+    assert!(body(&app, &ui).contains("Alice Adams"), "filtered body {:?}, rect {:?}, full frame {}", body(&app, &ui), ui.modal_body.rect(), app.render().text());
     app.resize(120, 30);
     app.render();
     assert!(ui.model.borrow().dialog.is_none());
@@ -417,6 +417,8 @@ fn large_reader_panel_keeps_scrolling_tab_escape_and_live_filter_local() {
     assert!(ui.details_body.is_focused());
     assert_eq!(ui.details_body.scroll_position(), position);
     app.press("tab");
+    assert!(ui.details_body.children().iter().any(|control| control.is_focused()), "Back is reachable before the shared Close");
+    app.press("tab");
     assert!(ui.read_by_close.is_focused());
     app.press("tab");
     assert!(ui.read_by_filter.is_focused());
@@ -452,14 +454,18 @@ fn reader_panel_does_not_consume_composer_reply_cancel_and_removed_target_return
     assert!(ui.model.borrow().draft.reply.is_none());
     assert!(ui.model.borrow().read_by_in_panel);
     app.press("escape");
-    assert!(!ui.model.borrow().read_by_in_panel);
+    assert!(!ui.model.borrow().details_open);
+    assert!(ui.model.borrow().read_by_in_panel, "ordinary Close retains the page for reopening");
+    assert_eq!(ui.model.borrow().read_by_target, Some(target()));
     ui.open_read_by(&app, target());
     let mut snapshot = ui.model.borrow().snapshot.clone();
     snapshot.messages.retain(|message| message.id.as_deref() != Some(EVENT));
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     assert!(!ui.model.borrow().read_by_in_panel);
-    assert!(ui.details.is_shown());
-    assert!(body_in(&app, &ui.details_body).contains("Receipts"));
+    assert!(ui.model.borrow().read_by_target.is_none(), "eviction discards the unavailable target");
+    assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Members);
+    assert!(!ui.details.is_shown(), "unavailable participant content is dismissed");
+    assert!(ui.details_body.children().is_empty());
     assert!(ui.composer.is_focused());
 }
 

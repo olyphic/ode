@@ -319,7 +319,9 @@ fn read_only_reaction_counts_open_people_without_toggling_or_bypassing_capabilit
     ui.execute_action(&app, Action::React);
     assert!(ui.model.borrow().dialog.is_none(), "stale palette actions must revalidate");
     click_text(&app, "+ 1");
-    assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo));
+    assert!(ui.model.borrow().dialog.is_none());
+    assert!(ui.model.borrow().details_open && ui.model.borrow().read_by_in_panel);
+    assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Reactions);
     assert!(app.render().text().contains("@reader:example.org"));
     app.press("escape");
     assert!(
