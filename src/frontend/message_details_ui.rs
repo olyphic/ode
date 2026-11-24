@@ -82,7 +82,7 @@ impl ClientUi {
 
     pub(super) fn inspector_visible(&self) -> bool {
         let state = self.message_details.borrow();
-        state.shown && state.target.is_some()
+        state.page == Page::Message && state.shown && state.target.is_some()
     }
 
     pub(super) fn reset_message_details(&self) {
@@ -657,7 +657,7 @@ impl ClientUi {
     pub(super) fn clear_hidden_message_surfaces(&self) {
         let (shown, narrow) = {
             let state = self.message_details.borrow();
-            (state.shown && state.target.is_some(), state.narrow)
+            (state.page == Page::Message && state.shown && state.target.is_some(), state.narrow)
         };
         let model = self.model.borrow();
         let panel_active = shown &&

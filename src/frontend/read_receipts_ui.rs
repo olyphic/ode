@@ -485,6 +485,7 @@ impl ClientUi {
 
     pub(super) fn mount_read_by_filter(&self, modal: bool) {
         self.read_by_filter.detach();
+        self.read_by_filter.grow(if modal { 1.0 } else { 0.0 }).min_width(0);
         if modal {
             self.modal_input_row.add(&self.read_by_filter).visible(true);
         } else {

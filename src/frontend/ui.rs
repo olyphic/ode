@@ -1111,9 +1111,10 @@ impl ClientUi {
                             Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
                         ) && dialog::is_attached(cx, controls[next]) &&
                             controls[next].id() != ui.modal_body.id() &&
-                            controls[next]
-                                .parent()
-                                .is_some_and(|parent| parent.id() == ui.modal_body.id())
+                            ui.modal_body
+                                .children()
+                                .iter()
+                                .any(|child| child.id() == controls[next].id())
                         {
                             ui.modal_body.scroll_into_view(controls[next]);
                         }
@@ -4524,7 +4525,14 @@ impl ClientUi {
             self.modal_list.focus();
         } else {
             self.modal_body.focusable(true).focus();
-            self.dialog_controls.borrow_mut().insert(0, self.modal_body.as_any());
+            if !self
+                .dialog_controls
+                .borrow()
+                .iter()
+                .any(|control| control.id() == self.modal_body.id())
+            {
+                self.dialog_controls.borrow_mut().insert(0, self.modal_body.as_any());
+            }
         }
     }
 
