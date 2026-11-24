@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ode_terminal_harness::matrix::{MatrixFixture, MatrixOptions, Room};
 use ode_terminal_harness::{Fixture, SpawnOptions, Terminal};
 use serde_json::{Value, json};
@@ -233,9 +233,13 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
             "synthetic label cell (bold, italic, underline) flags: {diagnostics:?}"
         )));
     }
-    terminal.wait_state("the terminal links the actual safe destination", |terminal| {
-        terminal.osc8_matches(HREF)
-    })?;
+    terminal
+        .wait_state("the terminal links the actual safe destination", |terminal| {
+            terminal.osc8_matches(HREF)
+        })
+        .with_context(|| {
+            format!("Synthetic hyperlink observation: {:?}", terminal.hyperlink_observation(HREF))
+        })?;
     terminal.require(
         !terminal.osc8_matches("https://label.example.invalid/decoy") &&
             !terminal.osc8_matches("https://blocked-label.example.invalid/") &&

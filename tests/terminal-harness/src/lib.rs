@@ -465,6 +465,17 @@ impl Terminal {
         self.osc8_matches_since(expected, 0)
     }
 
+    /// Bounded diagnostic counts for an expected synthetic URL, without raw capture access.
+    pub fn hyperlink_observation(&self, expected: &str) -> (usize, bool) {
+        (
+            self.transcript.windows(4).filter(|bytes| *bytes == b"\x1b]8;").count(),
+            !expected.is_empty() &&
+                self.transcript
+                    .windows(expected.len())
+                    .any(|bytes| bytes == expected.as_bytes()),
+        )
+    }
+
     /// This proves a new emission, not the current hyperlink state of previously painted cells.
     pub fn osc8_matches_since(&self, expected: &str, checkpoint: usize) -> bool {
         Self::osc8_in_output(self.transcript.get(checkpoint..).unwrap_or_default(), expected)
