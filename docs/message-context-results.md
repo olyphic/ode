@@ -337,7 +337,7 @@ delivery. Direct forged-action rejection is additionally covered by backend/widg
 checks. No personal account/keychain/profile or installed executable was changed.
 
 
-## S5 coordinator checkpoint (in progress)
+## S5 coordinator checkpoint (historical)
 
 `60ac88e` freezes the [rich-message contract](message-rich-text-contract.md): owned
 styled runs, an opaque source revision, concealed fallback, an Edit-only source
@@ -351,4 +351,53 @@ The coordinator owns shared types, dependency changes, registrations and seriali
 validation. `bfcad95` adds offset-aware synthetic clipboard/OSC8 queries; all 31
 harness library tests pass (`target/s5-harness-helper-tests.log`). New-emission
 absence does not independently prove removal of previously painted cell links;
-widget/current-cell checks remain necessary. S5 feature acceptance is pending.
+widget/current-cell checks remain necessary. Feature acceptance was pending at this checkpoint;
+the subsequent native acceptance record follows.
+
+
+## S5 native acceptance: rich messages and spoiler disclosure
+
+S5 is implemented and passes workspace/native acceptance on `9b28c8a`. The
+[S5 manifest](baselines/2026-11-23-message-presentation-s5.json) records exact debug/release
+hashes, every native case, prior failed attempts and platform limits.
+
+Explicit Matrix HTML now produces bounded, owned styled runs. Plain messages stay literal;
+real safe destinations determine link behavior. Supported emphasis, code, lists and quotes
+inherit the current theme; remote colors are ignored. One revision-scoped Reveal/Hide action
+serves the timeline and anchored inspector, with More/palette and keyboard access. The same
+visible projection drives Copy, loaded search and link actions. Quotes, composer excerpts and
+notifications always stay concealed. Edits, redactions, account/view changes and eviction
+revoke disclosure and scrub retained surfaces; reactions and appearance changes preserve it.
+No new persistent plaintext cache or storage migration was introduced.
+
+Parsing runs outside the application store lock with per-message, batch and cache limits.
+Every snapshot mailbox retry rechecks store/selection identity; stale pending content is
+released. Reply publication has held-parse and full-mailbox edit/redaction/cancellation
+regressions. Newest primary messages receive source budget before repeated quote excerpts.
+Safe table/math/image placeholders do not claim full Matrix HTML support or fetch images.
+
+Validation: **1,040 workspace passes, zero failures, 75 ignored**, across 50 result summaries;
+**all 51 registered native scenarios pass** on the same fresh application, including three
+received-rich-content scenarios. Strict all-target workspace Clippy, no-desktop bundled build,
+pinned formatting and catalog (114 entries / 12 branches) checks pass. The Tuwunel test
+executable compiles, but its runtime recheck is **blocked**: Docker reports its containerd
+metadata filesystem is read-only. Both driver attempts and a direct pinned-image start
+failed before a server could run; all owned diagnostic container names were independently
+confirmed absent. The last passing real-server checkpoint remains S4. No Docker restart
+or unrelated image/container cleanup was attempted.
+The release is built at `target/release/ode`; the installed executable was not replaced.
+Light, Dark and Auto were visually reviewed in an isolated Rex demo, with shared controls,
+accent links and dim code without opaque backgrounds. The screenshots identify the earlier
+UI-equivalent source checkpoint rather than claiming to show the final backend revision.
+
+Earlier failures remain recorded. The final workspace attempt initially had synthetic fixture
+type compilation errors, then ran out of local disk space; both were resolved before the
+passing run. Media-temp tests now immediately require plaintext payload removal and allow
+bounded deferred final-directory pruning, matching the production cleanup contract. This is
+a test-only correction; inherited descriptors are a plausible cause, not a proven diagnosis.
+Native OSC8 initially failed because the isolated SSH fixture ignored a local capability hint;
+the harness now answers remote XTVERSION negotiation without changing application behavior.
+
+Native evidence is macOS only. Server-history search, context-surface/detail parity (S6),
+richer media interaction (S7) and optional separately scoped S8 work remain open. Rough core
+plan effort is about 60%; this is a planning estimate, not Matrix protocol coverage.

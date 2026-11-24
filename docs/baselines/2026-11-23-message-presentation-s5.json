@@ -1,0 +1,370 @@
+{
+  "schema_version": 1,
+  "local_date": "2026-11-23",
+  "milestone": "message-presentation-s5",
+  "application": {
+    "source_revision": "9b28c8aac7fdb2a92d274fdd2a7288d006dc0b37",
+    "profile": "debug",
+    "version": "ode 0.14.0-alpha.1 (9b28c8a)",
+    "sha256": "5c020c073ab44099eb4870e27e01dd670981d4cbf7a9630954abcd71c9841c26",
+    "platform": "macos-aarch64",
+    "installed_release_changed": false
+  },
+  "workspace": {
+    "passed": 1040,
+    "failed": 0,
+    "ignored": 75,
+    "summaries": 50,
+    "log": "target/s5-closure-workspace-after-cleanup.log"
+  },
+  "checks": {
+    "workspace_all_target_clippy": "target/s5-closure-clippy.log",
+    "no_desktop_bundled": "target/s5-closure-headless.log",
+    "pinned_nightly_format": "target/s5-closure-format.log",
+    "catalog": {
+      "event_entries": 114,
+      "message_branches": 12,
+      "log": "target/s5-closure-catalog.log",
+      "metadata": "target/s5-closure-metadata.json"
+    },
+    "harness_library": {
+      "passed": 32,
+      "log": "target/s5-final-harness.log"
+    }
+  },
+  "native": {
+    "passed": 51,
+    "failed": 0,
+    "log": "target/s5-closure-native-driver.log",
+    "cases": [
+      {
+        "target": "accounts_storage",
+        "name": "accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts",
+        "proof": "target/s5-closure-native-results/accounts_storage--accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts.json"
+      },
+      {
+        "target": "accounts_storage",
+        "name": "inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft",
+        "proof": "target/s5-closure-native-results/accounts_storage--inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft.json"
+      },
+      {
+        "target": "accounts_storage",
+        "name": "onboarding_and_returning_account_use_native_forms_without_writes",
+        "proof": "target/s5-closure-native-results/accounts_storage--onboarding_and_returning_account_use_native_forms_without_writes.json"
+      },
+      {
+        "target": "accounts_storage",
+        "name": "recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage",
+        "proof": "target/s5-closure-native-results/accounts_storage--recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage.json"
+      },
+      {
+        "target": "accounts_storage",
+        "name": "vault_setup_retry_restart_and_process_lock_preserve_private_credentials",
+        "proof": "target/s5-closure-native-results/accounts_storage--vault_setup_retry_restart_and_process_lock_preserve_private_credentials.json"
+      },
+      {
+        "target": "config_layers",
+        "name": "native_override_relative_include_preserves_lower_layers_and_restores_session",
+        "proof": "target/s5-closure-native-results/config_layers--native_override_relative_include_preserves_lower_layers_and_restores_session.json"
+      },
+      {
+        "target": "config_layers",
+        "name": "xdg_discovery_preserves_location_and_restores_saved_session",
+        "proof": "target/s5-closure-native-results/config_layers--xdg_discovery_preserves_location_and_restores_saved_session.json"
+      },
+      {
+        "target": "galleries",
+        "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+        "proof": "target/s5-closure-native-results/galleries--gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache.json"
+      },
+      {
+        "target": "graphics_stream",
+        "name": "native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching",
+        "proof": "target/s5-closure-native-results/graphics_stream--native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching.json"
+      },
+      {
+        "target": "history_windows",
+        "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
+        "proof": "target/s5-closure-native-results/history_windows--bounded_history_windows_preserve_order_drafts_and_other_room_updates.json"
+      },
+      {
+        "target": "images_blocks",
+        "name": "blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process",
+        "proof": "target/s5-closure-native-results/images_blocks--blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process.json"
+      },
+      {
+        "target": "images_kitty",
+        "name": "kitty_image_retry_original_pan_modal_cleanup_and_cached_restore",
+        "proof": "target/s5-closure-native-results/images_kitty--kitty_image_retry_original_pan_modal_cleanup_and_cached_restore.json"
+      },
+      {
+        "target": "message_context",
+        "name": "received_reply_inspection_follow_back_and_resize_preserve_current_draft",
+        "proof": "target/s5-closure-native-results/message_context--received_reply_inspection_follow_back_and_resize_preserve_current_draft.json"
+      },
+      {
+        "target": "message_context",
+        "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
+        "proof": "target/s5-closure-native-results/message_context--unavailable_reply_original_preserves_view_and_current_draft_without_navigation.json"
+      },
+      {
+        "target": "message_context",
+        "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
+        "proof": "target/s5-closure-native-results/message_context--unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed.json"
+      },
+      {
+        "target": "message_fallbacks",
+        "name": "fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft",
+        "proof": "target/s5-closure-native-results/message_fallbacks--fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft.json"
+      },
+      {
+        "target": "message_fallbacks",
+        "name": "malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages",
+        "proof": "target/s5-closure-native-results/message_fallbacks--malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages.json"
+      },
+      {
+        "target": "message_fallbacks",
+        "name": "mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet",
+        "proof": "target/s5-closure-native-results/message_fallbacks--mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet.json"
+      },
+      {
+        "target": "outgoing_receipts",
+        "name": "outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates",
+        "proof": "target/s5-closure-native-results/outgoing_receipts--outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates.json"
+      },
+      {
+        "target": "read_receipts",
+        "name": "public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft",
+        "proof": "target/s5-closure-native-results/read_receipts--public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft.json"
+      },
+      {
+        "target": "read_receipts",
+        "name": "receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache",
+        "proof": "target/s5-closure-native-results/read_receipts--receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache.json"
+      },
+      {
+        "target": "read_receipts",
+        "name": "receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba",
+        "proof": "target/s5-closure-native-results/read_receipts--receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba.json"
+      },
+      {
+        "target": "rich_messages",
+        "name": "bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images",
+        "proof": "target/s5-closure-native-results/rich_messages--bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images.json"
+      },
+      {
+        "target": "rich_messages",
+        "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+        "proof": "target/s5-closure-native-results/rich_messages--received_rich_styles_links_and_reply_fallback_preserve_literal_messages.json"
+      },
+      {
+        "target": "rich_messages",
+        "name": "spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft",
+        "proof": "target/s5-closure-native-results/rich_messages--spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft.json"
+      },
+      {
+        "target": "space_avatars",
+        "name": "kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart",
+        "proof": "target/s5-closure-native-results/space_avatars--kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart.json"
+      },
+      {
+        "target": "space_avatars",
+        "name": "text_space_rows_keep_initials_and_drafts_without_loading_avatar_media",
+        "proof": "target/s5-closure-native-results/space_avatars--text_space_rows_keep_initials_and_drafts_without_loading_avatar_media.json"
+      },
+      {
+        "target": "terminal_state",
+        "name": "independent_stdio_flags_and_termios_are_restored_after_demo_and_signin",
+        "proof": "target/s5-closure-native-results/terminal_state--independent_stdio_flags_and_termios_are_restored_after_demo_and_signin.json"
+      },
+      {
+        "target": "timeline",
+        "name": "timeline_preserves_server_order_and_reconciles_edits_redactions",
+        "proof": "target/s5-closure-native-results/timeline--timeline_preserves_server_order_and_reconciles_edits_redactions.json"
+      },
+      {
+        "target": "timeline",
+        "name": "timeline_reconciles_local_echo_once_in_server_order",
+        "proof": "target/s5-closure-native-results/timeline--timeline_reconciles_local_echo_once_in_server_order.json"
+      },
+      {
+        "target": "timeline",
+        "name": "timeline_reconnects_and_paginates_overlapping_limited_history",
+        "proof": "target/s5-closure-native-results/timeline--timeline_reconnects_and_paginates_overlapping_limited_history.json"
+      },
+      {
+        "target": "trust_accounts",
+        "name": "expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft",
+        "proof": "target/s5-closure-native-results/trust_accounts--expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft.json"
+      },
+      {
+        "target": "trust_accounts",
+        "name": "readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft",
+        "proof": "target/s5-closure-native-results/trust_accounts--readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft.json"
+      },
+      {
+        "target": "upload_queue",
+        "name": "genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure",
+        "proof": "target/s5-closure-native-results/upload_queue--genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure.json"
+      },
+      {
+        "target": "upload_queue",
+        "name": "multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart",
+        "proof": "target/s5-closure-native-results/upload_queue--multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart.json"
+      },
+      {
+        "target": "upload_queue",
+        "name": "permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft",
+        "proof": "target/s5-closure-native-results/upload_queue--permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft.json"
+      },
+      {
+        "target": "upload_queue",
+        "name": "preflight_limit_blocks_upload_and_send_without_losing_the_draft",
+        "proof": "target/s5-closure-native-results/upload_queue--preflight_limit_blocks_upload_and_send_without_losing_the_draft.json"
+      },
+      {
+        "target": "video_uploads",
+        "name": "optional_video_encoder_failure_preserves_one_clean_video_only_send",
+        "proof": "target/s5-closure-native-results/video_uploads--optional_video_encoder_failure_preserves_one_clean_video_only_send.json"
+      },
+      {
+        "target": "video_uploads",
+        "name": "video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels",
+        "proof": "target/s5-closure-native-results/video_uploads--video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels.json"
+      },
+      {
+        "target": "videos",
+        "name": "failed_optional_encoder_retains_a_paused_native_video_poster",
+        "proof": "target/s5-closure-native-results/videos--failed_optional_encoder_retains_a_paused_native_video_poster.json"
+      },
+      {
+        "target": "videos",
+        "name": "fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback",
+        "proof": "target/s5-closure-native-results/videos--fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback.json"
+      },
+      {
+        "target": "videos",
+        "name": "mov_generated_poster_and_native_playback_controls_preserve_the_draft",
+        "proof": "target/s5-closure-native-results/videos--mov_generated_poster_and_native_playback_controls_preserve_the_draft.json"
+      },
+      {
+        "target": "videos",
+        "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+        "proof": "target/s5-closure-native-results/videos--mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft.json"
+      },
+      {
+        "target": "videos",
+        "name": "unsupported_video_offers_external_fallback_without_activating_it",
+        "proof": "target/s5-closure-native-results/videos--unsupported_video_offers_external_fallback_without_activating_it.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message",
+        "proof": "target/s5-closure-native-results/widget_client--demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts",
+        "proof": "target/s5-closure-native-results/widget_client--demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft",
+        "proof": "target/s5-closure-native-results/widget_client--demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_message_search_finds_without_filtering_jumps_and_restores_context",
+        "proof": "target/s5-closure-native-results/widget_client--demo_message_search_finds_without_filtering_jumps_and_restores_context.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft",
+        "proof": "target/s5-closure-native-results/widget_client--demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts",
+        "proof": "target/s5-closure-native-results/widget_client--demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts.json"
+      },
+      {
+        "target": "widget_client",
+        "name": "login_validation_masks_pasted_password_and_saves_no_credentials",
+        "proof": "target/s5-closure-native-results/widget_client--login_validation_masks_pasted_password_and_saves_no_credentials.json"
+      }
+    ]
+  },
+  "real_server": {
+    "status": "blocked_environment",
+    "reason": "Docker VM containerd metadata filesystem is read-only; no disposable container could start.",
+    "proof": "target/s5-tuwunel-environment.json",
+    "successful_compilation_log": "target/s5-tuwunel-build-diagnostic.log",
+    "attempts": [
+      "target/s5-closure-tuwunel.log",
+      "target/s5-closure-tuwunel-final.log"
+    ],
+    "owned_container_absence_independently_checked": true
+  },
+  "release": {
+    "status": "built",
+    "source_revision": "9b28c8aac7fdb2a92d274fdd2a7288d006dc0b37",
+    "version": "ode 0.14.0-alpha.1 (9b28c8a)",
+    "sha256": "803991cb6b5c2977b0f8b3c9a28d5a56fc838284062dc8fe6b1caad12d06dca3",
+    "path": "target/release/ode",
+    "log": "target/s5-closure-release-build.log",
+    "installed_executable_changed": false
+  },
+  "visual_review": {
+    "source_revision": "ffba553",
+    "note": "Actual isolated Rex demo review; subsequent changes affect backend ownership, tests and documentation, not this UI. Auto restored after review.",
+    "images": [
+      "target/ui-review/s5-light.jpg",
+      "target/ui-review/s5-dark.jpg",
+      "target/ui-review/s5-auto-revealed.jpg"
+    ]
+  },
+  "earlier_runs_retained": [
+    {
+      "log": "target/s5-initial-application-tests.log",
+      "note": "907 passes, six failures: parser whitespace, conservative spoiler fallback and compact inspector control navigation; corrected before final run."
+    },
+    {
+      "log": "target/s5-corrected-application-tests.log",
+      "note": "913 passes, two media-temp test failures. Tests now honor deferred directory pruning while immediately asserting plaintext payload removal; no production cleanup change. Transient inherited FDs are plausible, not established as the cause."
+    },
+    {
+      "log": "target/s5-final-workspace.log",
+      "note": "New snapshot fixtures had synthetic event/room type compilation errors; corrected in b07bcd3 and 4b949f6."
+    },
+    {
+      "log": "target/s5-closure-workspace.log",
+      "note": "Compilation stopped on local disk exhaustion. Generated incremental build files were removed; source and evidence retained."
+    },
+    {
+      "log": "target/s5-capable-native-driver.log",
+      "passed": 2,
+      "failed": 1,
+      "note": "Remote SSH isolation correctly ignored host FORCE_HYPERLINK. Harness now negotiates remote capability via XTVERSION; no application workaround."
+    },
+    {
+      "log": "target/s5-final-rich-native-driver.log",
+      "passed": 3,
+      "failed": 0,
+      "note": "Focused acceptance before the final same-binary 51-case run."
+    },
+    {
+      "log": "target/s5-closure-tuwunel.log",
+      "note": "Initial driver fixture compilation failed without retained raw diagnostics. Explicit package compilation subsequently passed; the next driver attempt could not start Docker because its VM containerd metadata filesystem is read-only."
+    }
+  ],
+  "limits": [
+    "Disposable-server recheck is blocked by the Docker VM read-only filesystem, not counted as passed. Last successful real-server checkpoint remains S4.",
+    "Native execution and visual review are macOS only; Linux, Windows and hosted CI execution are not claimed.",
+    "Explicit Matrix HTML supports a bounded terminal subset; plain bodies remain literal. Safe table/math/inline-image fallbacks are not full semantic support.",
+    "Input, DOM traversal, runs, output, aggregate preparation and cache budgets do not imply a hard parser allocator or execution-time guarantee.",
+    "Reveals affect visible display, Copy, loaded search and links; quotes, composer excerpts and notifications always stay concealed.",
+    "No new persistent plaintext cache or store migration. Off-window excerpts may be reparsed under short-lived bounded ownership.",
+    "Server-history search, S6 surface parity, S7 richer media and optionally scoped S8 remain open.",
+    "No personal Matrix account, profile, keychain or installed executable was changed."
+  ]
+}

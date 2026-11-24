@@ -9,8 +9,10 @@ These findings describe the baseline, not every subsequent checkout. The first
 ordinary-reply previews/navigation, inspector, capabilities and catalog checks
 implemented after this audit, with exact evidence and remaining scope. S4 is now
 validated locally through `434ba25`: visible unsupported/invalid policies, bounded
-details, capability checks and redaction cleanup. Rich rendering/reveal and later
-surface/media slices remain open; baseline findings below are historical.
+details, capability checks and redaction cleanup. S5 native acceptance also passes: bounded
+Matrix HTML and revision-scoped spoiler disclosure now share visible Copy/search/link
+semantics. See the [S5 evidence manifest](baselines/2026-11-23-message-presentation-s5.json).
+The S5 server recheck is blocked by a read-only Docker VM filesystem. Later surface/media slices remain open; baseline findings below are historical.
 
 The immediate reply report is explained by a confirmed projection gap: ode
 removes the plain-text quoted fallback but supplies no reply target or preview to

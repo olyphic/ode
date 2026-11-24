@@ -1,7 +1,9 @@
 # S5 rich-message contract
 
-S4 is validated locally through `434ba25`. This is the coordinator contract for the next slice.
-This contract supplements the message implementation plan; it is not a support or validation claim.
+S5 is implemented and passes workspace/native acceptance; its disposable-server recheck
+is environment-blocked. This contract records the shared implementation
+boundaries; the [acceptance manifest](baselines/2026-11-23-message-presentation-s5.json)
+records executed checks and limits. The contract alone is not runtime evidence.
 
 ## Shared representation
 
