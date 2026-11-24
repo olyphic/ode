@@ -449,5 +449,12 @@
   "attribution_coverage": {
     "attributed_code_bytes": 42418412,
     "unattributed_code_bytes": 528
+  },
+  "cleanup": {
+    "date": "2026-11-24",
+    "requested_by_user": true,
+    "removed": "Local size-audit directory, candidate binaries, and three experimental root Cargo artifacts/fingerprints.",
+    "accepted_release_sha256_verified_unchanged": "3bdc482a79c700b708ce8a3820e32e8c0357a264478c5c85e215a4c90c1ebe7f",
+    "normal_build_cache_retained": true
   }
 }

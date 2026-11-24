@@ -124,9 +124,12 @@ packaging helps download size; it does not reduce the installed executable.
 
 [The measurement manifest](baselines/2026-11-23-binary-size-audit.json) records
 identities, commands, sizes, top linked owners/functions, validation and limits.
-Detailed maps/logs are local under `target/size-audit`; only synthetic fixture
+Detailed maps/logs were local under `target/size-audit`; only synthetic fixture
 accounts were used for smoke tests. Experiments were serialized, with two Cargo
-build jobs, and redundant generated binaries were cleaned up after verification.
+build jobs. On 2026-11-24, the local audit directory, candidate binaries and three
+experimental root Cargo artifacts were removed at the user's request. The manifest
+retains the measurements; the accepted release was verified unchanged. Normal build
+caches remain. No build-setting recommendation was adopted.
 
 The baseline map was generated with:
 
