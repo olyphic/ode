@@ -15,14 +15,16 @@ Start with the section that matches your task:
 | [History](history/README.md) | Dated audits, reviews, measurements and execution evidence | [Latest message acceptance](history/results/message-context-results.md) |
 
 Current milestone: **S0–S6 is implemented and validated locally; S7 richer media
-has not started.** The accepted application checkpoint is `b11d8f0`. Later
-documentation commits do not change that tested identity. The
-[S6 manifest](history/baselines/2026-11-23-message-presentation-s6.json) records
+has not started.** The full S6 acceptance checkpoint is `b11d8f0`. Later
+incremental UI changes have focused checks recorded separately; they do not
+replace that full acceptance identity. The [S6 manifest](history/baselines/2026-11-23-message-presentation-s6.json) records
 actual checks and platform limits; it does not imply exhaustive Matrix coverage.
 
 ## Reading paths
 
 - **Using ode:** interface guide → [account security](guides/accounts-and-security.md).
+- **Refining keyboard behavior:** [binding and interaction audit](history/audits/keyboard-interactions-audit.md)
+  → [mapping and implementation plan](planning/keyboard-navigation.md).
 - **Building a feature:** planning queue → relevant architecture contract → prior
   results and fixture coverage → [contribution workflow](../CONTRIBUTING.md).
 - **Investigating a decision or regression:** history index → dated record →

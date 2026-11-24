@@ -21,6 +21,13 @@ latest S6 closure, then follow exact proofs in
 - [Binary-size investigation](audits/binary-size-audit.md): measured probes,
   recommendations and the decision to retain current settings.
 
+## Keyboard interactions
+
+- [Keyboard and interaction audit](audits/keyboard-interactions-audit.md): complete
+  registry/local/native binding inventory at `d14c7c9`, unbound controls and
+  discovery/precedence findings. The [active plan](../planning/keyboard-navigation.md)
+  compares VS Code and Neovim conventions and orders implementation slices.
+
 ## Backend hardening
 
 - [Completed plan and execution history](results/backend-hardening-plan.md):
