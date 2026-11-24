@@ -28,3 +28,17 @@ native caption case exercises file caption and absent/equal filename alternative
 Run through the registered terminal driver with a prebuilt binary and an isolated artifact path.
 Use `--cases` for a coordinator-generated registry containing the three names above, and `--offline`.
 Do not interpret passing bounded examples as a hard parser allocator/time guarantee.
+
+## Local received-event acceptance
+
+All three scenarios pass on macOS in `target/s5-final-rich-native-driver.log`, with
+per-case proofs in `target/s5-final-rich-native-results/`. The application was built
+from `ee88bdf` plus the terminal-harness-only capability change subsequently committed
+as `3072a84`; temporary application diagnostic probes had been removed before this build.
+The final milestone manifest records the later full-suite source/binary identity.
+
+The harness retains its synthetic SSH isolation. Hyperlink-enabled cases answer
+XTVERSION with a known capable client; a host `FORCE_HYPERLINK` hint is correctly
+ignored by OpenTUI in remote mode. A split-query unit test checks this negotiation.
+Earlier runs with no emulated remote capability failed the hyperlink assertion;
+those runs remain failures rather than evidence of actual OSC8 support.
