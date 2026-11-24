@@ -163,6 +163,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
         .enumerate()
         .map(|(index, (sender, sender_id, time, body, own))| {
             MessageItem {
+                metadata: Default::default(),
                 rich_body: None,
                 edit_body: None,
                 id: Some(format!("$demo-{}-{index}", room)),

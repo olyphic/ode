@@ -3633,6 +3633,7 @@ impl ClientUi {
                     }
                 } else {
                     messages.push(MessageItem {
+                        metadata: Default::default(),
                         rich_body: None,
                         edit_body: None,
                         id: Some(format!("$demo-sent-{nonce}")),

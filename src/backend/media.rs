@@ -177,7 +177,7 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
                     )
                 },
             };
-            GalleryItem { index, label, image, full_image }
+            GalleryItem { metadata: None, index, label, image, full_image }
         })
         .collect()
 }

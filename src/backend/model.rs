@@ -282,8 +282,38 @@ impl ImageTarget {
     }
 }
 
+/// Safe, bounded facts about current accepted content; no source URLs or raw JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageMetadata {
+    pub edited: bool,
+    pub event_type: String,
+    pub message_type: Option<String>,
+    pub media: Option<MediaMetadata>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    File,
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaMetadata {
+    pub kind: MediaKind,
+    pub mime: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub duration_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GalleryItem {
+    pub metadata: Option<MediaMetadata>,
     pub index: usize,
     pub label: String,
     pub image: Option<super::media::ImageAttachment>,
@@ -356,6 +386,7 @@ pub struct ContentNotice {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageItem {
+    pub metadata: MessageMetadata,
     pub id: Option<String>,
     /// Stable local send identity retained when the corresponding remote echo arrives.
     pub transaction_id: Option<String>,
@@ -392,6 +423,7 @@ pub struct MessageItem {
     pub read_markers: Vec<MemberItem>,
     /// Other members with a known public receipt at or beyond this message in this conversation.
     pub read_by: ReadBy,
+    /// Retained remote thread children only; never an authoritative server total.
     pub replies: usize,
 }
 
@@ -433,6 +465,7 @@ impl MessageItem {
     fn same_content(&self, other: &Self) -> bool {
         // Exhaustive destructuring keeps new message fields in the comparison contract.
         let Self {
+            metadata,
             id,
             transaction_id,
             sender,
@@ -463,6 +496,7 @@ impl MessageItem {
             replies,
         } = self;
         let Self {
+            metadata: b_metadata,
             id: b_id,
             transaction_id: b_transaction_id,
             sender: b_sender,
@@ -518,7 +552,7 @@ impl MessageItem {
             b_send_queue,
         ) && (reply, capabilities, transaction_id, inspection_body, content_notice) ==
             (b_reply, b_capabilities, b_transaction_id, b_inspection_body, b_content_notice) &&
-            (rich_body, edit_body) == (b_rich_body, b_edit_body) &&
+            (rich_body, edit_body, metadata) == (b_rich_body, b_edit_body, b_metadata) &&
             (
                 has_attachment,
                 image,
@@ -1002,5 +1036,21 @@ mod tests {
         let mut plain_edit = original.clone();
         plain_edit.messages[0].edit_body = Some(EditBody::new("PRIVATE_NEW_EDIT_SOURCE".into()));
         assert_ne!(original, plain_edit);
+    }
+}
+
+#[cfg(test)]
+mod metadata_equality_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_only_changes_invalidate_shared_message_snapshots() {
+        let original = MessageItem::default();
+        let mut changed = original.clone();
+        changed.metadata.edited = true;
+        assert!(!messages_equal(&[original.clone()], &[changed]));
+        let mut changed = original.clone();
+        changed.metadata.media = Some(MediaMetadata { size_bytes: Some(42), ..Default::default() });
+        assert!(!messages_equal(&[original], &[changed]));
     }
 }

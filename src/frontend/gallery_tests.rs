@@ -21,6 +21,7 @@ fn descriptor(name: &str) -> media::ImageAttachment {
 }
 fn item(index: usize, name: &str) -> GalleryItem {
     GalleryItem {
+        metadata: None,
         index,
         label: format!("[Image: {name}]"),
         image: Some(descriptor(name)),

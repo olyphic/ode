@@ -1640,6 +1640,7 @@ fn message_item(
         text_edit_supported(kind) && kind.body().len() <= super::formatted::MAX_INPUT
     });
     MessageItem {
+        metadata: Default::default(),
         rich_body: None,
         edit_body: (message.sender == settings.user_id && can_edit).then(|| {
             super::rich_text::EditBody::new(message.event.msgtype().unwrap().body().to_owned())
