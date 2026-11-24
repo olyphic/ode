@@ -433,3 +433,8 @@ This is a contract check, not feature or runtime acceptance.
 Fresh `s6-message-backend`, `s6-message-frontend` and `s6-message-fixtures` worktrees
 share the frozen commit. Root owns serialized builds, shared model/module changes,
 registrations and final acceptance. No per-worktree Cargo caches are allocated.
+
+The focused shared-metadata equality regression also passes (one test,
+`target/s6-contract-tests.log`): edited-only and media-metadata-only changes invalidate
+a shared snapshot. [The S6 parity map](message-surface-parity.md) separates required
+surface behavior, evidence layers and deferred features; it is not feature acceptance.
