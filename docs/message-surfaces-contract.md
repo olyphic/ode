@@ -1,6 +1,8 @@
 # S6 message surfaces contract
 
-Base: S5 acceptance at `e50925d`. This is an implementation contract, not runtime evidence.
+Base: S5 acceptance at `e50925d`; frozen S6 contract `0093d6b`. S6 now passes local
+acceptance; [the S6 manifest](baselines/2026-11-23-message-presentation-s6.json) records
+executed checks and limits. The contract alone is not runtime evidence.
 The coordinator freezes shared types before backend, frontend and fixture worktrees branch.
 Use shared theme tokens and action components; retain the minimal Reply/React/More timeline.
 

@@ -2,8 +2,8 @@
 
 This map makes the S6 contract testable without claiming the entire audit is implemented.
 Rows describe required behavior; executed evidence is recorded separately in
-[the implementation results](message-context-results.md). Until that record identifies a
-passing source/binary, new S6 behavior below remains an acceptance requirement.
+[the implementation results](message-context-results.md). The [S6 acceptance manifest](baselines/2026-11-23-message-presentation-s6.json)
+now identifies a passing source/binary and exact runtime checks for this scope.
 
 | Content / transition | Timeline / thread | Message context | Readers / Reactions | Search / notifications | Required evidence |
 | --- | --- | --- | --- | --- | --- |

@@ -438,3 +438,62 @@ The focused shared-metadata equality regression also passes (one test,
 `target/s6-contract-tests.log`): edited-only and media-metadata-only changes invalidate
 a shared snapshot. [The S6 parity map](message-surface-parity.md) separates required
 surface behavior, evidence layers and deferred features; it is not feature acceptance.
+
+
+## S6 closure: message surface parity
+
+S6 is implemented and validated locally on `b11d8f0`. The
+[S6 manifest](baselines/2026-11-23-message-presentation-s6.json) records exact debug/release
+identities, every native scenario, prior failures and platform limits. Three fresh worktrees
+shared `0093d6b`; root integrated coherent backend, frontend and fixture checkpoints and
+serialized all heavy builds, native execution and release work.
+
+Message, Readers and Reactions now share context-page navigation, explicit parents, filtering,
+hide/reopen and wide/compact behavior. Close is singular per surface. Back changes page;
+Escape clears/leaves a participant filter before closing. Stable Matrix IDs disambiguate
+participants; actual missing targets clear stale pages. Current drafts and measured chat
+viewports remain intact. Compact Tab traversal reaches and scrolls offscreen attachment
+controls; surviving invokers and semantic Back controls retain focus across live refreshes.
+Images opened from the inspector return to their current validated attachment control, or
+safe current body if content changed. Palette close preserves scoped reaction context.
+
+The inspector exposes accepted edited status and bounded typed event/media facts, plus every
+ordered gallery item beyond the four inline previews. Changed descriptors/ordinals and wrong
+room/thread scopes are rejected before backend media queue admission. Notifications summarize
+mixed gallery counts/kinds without arbitrary extension bodies, captions or filenames. Custom
+image reactions have a safe text label; this is not an image emoji renderer. No new plaintext
+persistent cache, storage migration or participant action was added.
+
+Reply counts are explicitly retained remote **loaded replies**; local pending sends are
+excluded. The pinned SDK probe distinguishes actual paths: normal room vector diffs and
+in-memory snapshots preserve bundle hints; persisted parents omit them and the latest bundled
+thread child is separately indexed. Neither hints nor that index automatically become accepted
+edits/reaction participants/admitted application timeline children. Authoritative totals require
+future retrieval/invalidation ownership. Earlier source-only stripping assumptions are superseded
+by this executed probe.
+
+Final evidence: **1,057 workspace passes, zero failures, 79 ignored**; **all 55 registered
+native scenarios pass** on the same fresh application, including four new received-event
+surface cases. Strict workspace/all-target Clippy, no-desktop bundled check, pinned formatting,
+114-entry/12-branch catalog gate and disposable Tuwunel scenario pass. Its owned container was
+independently confirmed absent; the driver verified private profile/configuration removal.
+The release is built at `target/release/ode`; the installed executable was not replaced.
+Light, Dark and Auto were reviewed in an isolated Rex demo, with Auto restored. Actual screenshots
+identify their source checkpoint and show the six-attachment inspector and Reactions panel.
+
+The final media-admission implementation waits for selection before acquiring the store,
+then validates and synchronously enqueues under both guards. Its deterministic regression
+proves waiting does not own the store, rejects changed view/content after the wait, and admits
+a still-current image. A prior offline gallery failure was transient on an unchanged rerun;
+it remains recorded rather than being retrospectively asserted to have a proven cause.
+
+Earlier failures remain failures in the manifest. Widget/native tests uncovered duplicate compact
+body controls, an incorrect ScrollBox-parent scroll check, a narrow participant page routed through
+the inspector, zero-width filter allocation, and receipt-invoker focus regression; all have direct
+regressions. Fixture corrections distinguish context headers from a similarly named sidebar room,
+use the custom restart room marker, and observe a draft only when its composer frame is visible.
+Temporary static focus tracing was removed before final checks.
+
+Native evidence is macOS only. S7 richer media and optional S8 remain open; server-history search,
+custom-image emoji rendering, edit history and authoritative thread totals remain explicitly scoped
+follow-ups. Overall core effort is estimated at about 75%, not protocol coverage.

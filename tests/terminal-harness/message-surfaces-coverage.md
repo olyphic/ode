@@ -37,3 +37,13 @@ Root must register all four exact names in `cases.json` after integration.
   actions or downloads are implied; richer non-image controls remain S7.
 - Runtime platform results, Light/Dark/Auto visual review and source/binary hashes must be recorded
   by the coordinator after actual execution. This document does not claim those checks passed.
+
+
+## Executed local acceptance
+
+All four cases pass within the full **55-case** registered native run on macOS:
+`target/s6-acceptance-native-driver.log`. The [S6 manifest](../../docs/baselines/2026-11-23-message-presentation-s6.json)
+records exact application hashes and every per-case proof. Complementary workspace tests cover
+accepted edits, notification payloads, actual pinned SDK bundle provenance, pending sends,
+pre-queue stale-media rejection, detached controls, painted compact filters, unique Tab order,
+viewer return and scoped overlay retention. Other platforms and deferred features are not claimed.

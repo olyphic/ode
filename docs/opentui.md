@@ -214,7 +214,8 @@ Click an existing reaction count, or focus it with **Tab** and press **Enter**,
 to add or remove your own reaction. Your reactions show a checkmark. Hover over
 a count to see names; **Alt+Enter** on its focused chip or a right-click opens
 its participant list. The message's **Who reacted** action shows all reaction
-participants, including their Matrix IDs. **Escape** closes the list.
+participants, including their Matrix IDs. Reactions uses the right context panel at
+wide widths and a compact dialog on narrow terminals, with a name/Matrix-ID/emoji filter.
 
 Public read receipts appear as a quiet, right-aligned checkmark at each person's
 latest known read position. Small groups show up to three sets of initials;
@@ -227,22 +228,30 @@ Missing or failed avatars, and other terminals, keep initials; count-only groups
 do not fetch avatars. Avatar images use the signed-in account's authenticated
 media requests and per-profile cache, following the existing retention policy.
 
-The right panel switches between Members, Message inspection, and Readers.
-Reader context shows people whose marker is **Here** and those **Further ahead**, with filtering by
-display name or Matrix ID. It updates as receipts arrive. From an inspector,
-**Back to message** or body-focused `b` returns from Readers to that message.
-Members returns to the room's normal details. In a reader filter, Escape first
-clears a nonempty query or leaves an empty filter; Escape from the body or Close
-returns to the conversation without cancelling a composer reply/edit draft.
-Narrow terminals use a compact dialog for the same reader information.
+The right panel switches between Members, anchored Message inspection, Readers and Reactions.
+Reader context shows public markers **Here** and **Further ahead**. Participant pages update
+live and filter by display name or Matrix ID; Reactions also accepts emoji. From an inspector,
+**Back** or body-focused `b` returns to that message; directly opened participant pages return
+to Members. On narrow terminals, ordinary Members can remain hidden and Back restores chat focus.
+In a participant filter, Escape clears a nonempty query, then leaves an empty filter; Escape
+from the body or the single Close returns to the opener without cancelling the current draft.
+Closing retains the same-view page/filter/scroll for reopening. Conversation/account changes
+clear the old context. Narrow dialogs provide the same Message/Readers/Reactions content.
+
+Message inspection shows accepted edited status, available media facts and a complete ordered
+attachment list, including items beyond the four inline previews. Technical event/message types
+stay under **More details**. Tab reaches and scrolls every item; **View image N** uses that item's
+current source. Returning from its viewer restores the inspector and control when still valid.
+Non-image playback and new per-item download actions remain future work. Thread summaries say
+**loaded replies**: retained remote children, not a complete server total; pending sends are excluded.
 
 Members includes **Copy room ID**. Click it, or focus it with `Tab` and press
 `Enter`, to copy the full Matrix room ID while keeping your draft.
 From chat, `Ctrl+L` focuses the open right panel; `Ctrl+H` returns to the previous
 composer or message focus. `Ctrl+J` always focuses the composer. Within the panel,
 `j`/`k`, PageUp/PageDown, and Home/End scroll; Tab moves between its controls.
-`Ctrl+\` shows or hides the context panel, preserving Members or Readers, the
-reader filter, and the scroll position. Reopening keeps focus in chat; `Ctrl+L`
+`Ctrl+\` shows or hides the context panel, preserving its page, participant
+filter, and scroll position. Reopening keeps focus in chat; `Ctrl+L`
 enters the panel. The same toggle is available in the command palette.
 
 These are public read-up-to markers reported by Matrix clients. Private receipts

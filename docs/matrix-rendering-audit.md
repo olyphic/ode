@@ -12,8 +12,10 @@ validated locally through `434ba25`: visible unsupported/invalid policies, bound
 details, capability checks and redaction cleanup. S5 acceptance also passes: bounded
 Matrix HTML and revision-scoped spoiler disclosure now share visible Copy/search/link
 semantics. See the [S5 evidence manifest](baselines/2026-11-23-message-presentation-s5.json).
-The S5 disposable-server recheck also passes after Docker recovery. Later surface/media
-slices remain open; baseline findings below are historical.
+The S5 disposable-server recheck also passes after Docker recovery. S6 context surfaces,
+metadata, ordered galleries and loaded-count semantics now pass local acceptance; see
+the [S6 manifest](baselines/2026-11-23-message-presentation-s6.json). Richer media (S7)
+and separately scoped optional features remain open; baseline findings below are historical.
 
 The immediate reply report is explained by a confirmed projection gap: ode
 removes the plain-text quoted fallback but supplies no reply target or preview to

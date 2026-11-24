@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **S0–S5 implemented and validated locally. S5 application acceptance uses `9b28c8a`; the disposable-server recheck also passes. S6 is in progress from contract `0093d6b`.**
+Status: **S0–S6 implemented and validated locally. S6 acceptance uses `b11d8f0`; S7 is next.**
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -202,25 +202,22 @@ installed-binary replacement or real-message sending is needed for this work.
 | S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
 | S5 | Implemented and validated locally | Bounded explicit Matrix HTML, theme-safe styled spans and revision-scoped Reveal/Hide share one visible Copy/search/link projection. Workspace: 1,040 passes / zero failures / 75 ignored; all 51 native scenarios pass on fresh `9b28c8a`. Strict Clippy, headless and formatting/catalog checks pass; release built. Disposable Tuwunel recheck passes after Docker recovery, with private-profile cleanup verified and the owned container independently confirmed absent. [Exact S5 evidence](baselines/2026-11-23-message-presentation-s5.json) |
-| S6 | In progress from `0093d6b` | [Shared surface contract](message-surfaces-contract.md) compiles across all targets. Fresh backend/frontend/fixture worktrees share this exact base; runtime acceptance is pending |
+| S6 | Implemented and validated locally | Shared Message/Readers/Reactions context behavior, complete gallery details, typed edit/media facts, loaded-only counts, safe notifications and descriptor-validated media actions. Workspace: 1,057 passes / zero failures / 79 ignored; all 55 native cases, strict checks and disposable Tuwunel pass. Release built; themes reviewed. [Exact evidence](baselines/2026-11-23-message-presentation-s6.json) |
 | S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Next completion gate:** S6 Message/Readers/Reactions context surfaces and detail parity.
+**Next completion gate:** S7 separately scoped audio/voice, location and non-image gallery interactions.
 The worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
 
-Overall core-plan effort is estimated at roughly **60% complete**. S0–S5 are
-implemented and validated locally. This is a planning estimate,
-not measured Matrix protocol coverage. Optional S8 is excluded.
+Overall core-plan effort is estimated at roughly **75% complete**. S0–S6 are
+implemented and validated locally. This is a planning estimate, not measured
+Matrix protocol coverage. Optional S8 is excluded.
 
 Next implementation priorities:
 
-1. **S6:** coherent Message/Readers/Reactions panel navigation, remove duplicate
-   inspector Close controls, complete edited/metadata and mixed-gallery details,
-   and make thread counts and notification summaries consistent.
-2. **S7:** audio/voice playback, useful location actions, and keyboard-complete
+1. **S7:** audio/voice playback, useful location actions, and keyboard-complete
    mixed-media gallery behavior with explicit loading and failure states.
-3. **S8, separately scoped:** poll interactions, calling/call history, live
+2. **S8, separately scoped:** poll interactions, calling/call history, live
    locations, gallery composition and pinned-message UI.
