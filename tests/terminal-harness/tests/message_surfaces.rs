@@ -179,8 +179,10 @@ fn received_mixed_gallery_details_include_every_item_and_reject_changed_targets(
         },
     )?;
     terminal.send(b"\x1b")?;
-    account_flow::wait_draft(&mut terminal, DRAFT)?;
+    // Restoring the compact inspector can cover the composer's frame header; inspect
+    // the preserved draft after returning to a wide layout where that frame is visible.
     terminal.resize(140, 60)?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.send(b"\x0b")?;
     palette(&mut terminal, "View image")?;
     terminal.wait_text("Gallery images")?;
