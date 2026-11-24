@@ -163,8 +163,14 @@ behavior. Actions keep their message identity through incoming history updates.
 
 Consecutive messages from the same sender share a header when their timestamps
 are unambiguous and within five minutes. Date changes and hidden search results
-break a group. Message text remains literal, including code and formatting
-characters; wrapped web links retain their complete URL.
+break a group. Plain messages keep Markdown and HTML characters literal. Explicit
+Matrix-formatted messages support emphasis, strike-through, code, paragraphs,
+lists, quotes and safe HTTP(S) links. Links use their actual destination, which
+can differ from the label; wrapped links retain their complete URL. Remote colors
+are ignored so formatting follows the selected theme. Code uses subdued text,
+without an opaque background. Tables, mathematics and inline images have text
+fallbacks; inline images are never fetched automatically. Oversized or excessively
+complex formatting gets a controlled fallback.
 
 Received replies show a short muted author/excerpt line above their body when
 the original is loaded. An unloaded original gets an explicit label; displaying
@@ -180,9 +186,17 @@ to open Message context on the right. It shows the selected message, its origina
 reply context, Readers, and optional technical details with explicit Copy actions.
 Long bodies can be expanded. Inspection stays anchored to that message while you
 move timeline selection; inspect another message to change it. Edits, decryption,
-and redaction refresh its content without changing its target. Known spoilers
-are concealed in these new quote/inspection surfaces; this does not add a rich
-formatting or spoiler-reveal renderer to ordinary timeline text.
+and redaction refresh its content without changing its target.
+
+Spoilers start concealed. Use **Reveal spoilers** or **Hide spoilers** on the
+message, in More, or through the contextual command palette. Message context
+supports the same action for its anchored message. Copy, loaded-message search,
+link actions and terminal hyperlinks follow what is currently visible. Quotes,
+reply drafts and notification previews stay concealed even after revealing the
+original. Disclosure resets when content changes, the message leaves the view,
+or the conversation/account changes; reactions and theme changes preserve it.
+Editing your own message uses its original source. Search currently covers loaded
+messages, rather than the entire server history.
 
 Narrow terminals use a compact inspection dialog. Loading an unavailable original
 leaves your conversation and draft intact, with a truthful unavailable/offline/
