@@ -1,0 +1,453 @@
+{
+  "schema_version": 1,
+  "scope": "macOS arm64 binary size investigation; no production profile adopted",
+  "environment": {
+    "source_revision": "56d44b85a1d47c78f5a19ee245c395ca0cfc6068",
+    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)",
+    "platform": "macos-aarch64",
+    "baseline_version": "ode 0.14.0-alpha.1 (b11d8f0)",
+    "baseline_bytes": 55969568,
+    "baseline_sha256": "3bdc482a79c700b708ce8a3820e32e8c0357a264478c5c85e215a4c90c1ebe7f",
+    "gzip_level_9_bytes": 23926860
+  },
+  "baseline_map": "target/size-audit/baseline-link.map.gz",
+  "normalization": {
+    "command": [
+      "xcrun",
+      "strip",
+      "-o",
+      "OUTPUT",
+      "INPUT"
+    ],
+    "analysis_baseline_normalized_bytes": 55970712,
+    "note": "Analysis baseline and accepted executable have identical section sizes. Normalized file delta is 1,144 bytes; probes use documentation-only newer revision."
+  },
+  "file_breakdown": {
+    "code_bytes": 42418940,
+    "unwind_exception_bytes": 6378788,
+    "constant_string_bytes": 5832036,
+    "other_file_bytes": 1339804
+  },
+  "linked_owners": [
+    {
+      "owner": "ode",
+      "text": 12755040,
+      "mapped_nonzerofill": 15613518
+    },
+    {
+      "owner": "matrix_sdk",
+      "text": 5765000,
+      "mapped_nonzerofill": 6937520
+    },
+    {
+      "owner": "matrix_sdk_sqlite",
+      "text": 4568252,
+      "mapped_nonzerofill": 5455441
+    },
+    {
+      "owner": "native OpenTUI (includes FFmpeg)",
+      "text": 3694832,
+      "mapped_nonzerofill": 4849524
+    },
+    {
+      "owner": "matrix_sdk_base",
+      "text": 2023052,
+      "mapped_nonzerofill": 2429990
+    },
+    {
+      "owner": "matrix_sdk_common",
+      "text": 1743884,
+      "mapped_nonzerofill": 1988462
+    },
+    {
+      "owner": "matrix_sdk_crypto",
+      "text": 1678572,
+      "mapped_nonzerofill": 2102754
+    },
+    {
+      "owner": "native SQLite",
+      "text": 1384052,
+      "mapped_nonzerofill": 1488753
+    },
+    {
+      "owner": "native AWS-LC",
+      "text": 1044660,
+      "mapped_nonzerofill": 1628625
+    },
+    {
+      "owner": "ode_matrix_store",
+      "text": 886032,
+      "mapped_nonzerofill": 1088804
+    },
+    {
+      "owner": "ruma_events",
+      "text": 783724,
+      "mapped_nonzerofill": 917609
+    },
+    {
+      "owner": "reqwest",
+      "text": 622256,
+      "mapped_nonzerofill": 790853
+    },
+    {
+      "owner": "ruma_client_api",
+      "text": 437416,
+      "mapped_nonzerofill": 521146
+    },
+    {
+      "owner": "regex_automata",
+      "text": 410944,
+      "mapped_nonzerofill": 504126
+    },
+    {
+      "owner": "rustls",
+      "text": 389040,
+      "mapped_nonzerofill": 499327
+    },
+    {
+      "owner": "opentui",
+      "text": 382456,
+      "mapped_nonzerofill": 481617
+    },
+    {
+      "owner": "image",
+      "text": 338372,
+      "mapped_nonzerofill": 398981
+    },
+    {
+      "owner": "h2",
+      "text": 257036,
+      "mapped_nonzerofill": 415777
+    },
+    {
+      "owner": "std",
+      "text": 228620,
+      "mapped_nonzerofill": 290184
+    },
+    {
+      "owner": "clap_builder",
+      "text": 205284,
+      "mapped_nonzerofill": 248696
+    },
+    {
+      "owner": "comrak",
+      "text": 200832,
+      "mapped_nonzerofill": 819308
+    },
+    {
+      "owner": "ruma_common",
+      "text": 192716,
+      "mapped_nonzerofill": 242366
+    },
+    {
+      "owner": "regex_syntax",
+      "text": 169748,
+      "mapped_nonzerofill": 254688
+    },
+    {
+      "owner": "ruma_html",
+      "text": 164944,
+      "mapped_nonzerofill": 205329
+    },
+    {
+      "owner": "tokio",
+      "text": 126552,
+      "mapped_nonzerofill": 175566
+    },
+    {
+      "owner": "vodozemac",
+      "text": 122556,
+      "mapped_nonzerofill": 152525
+    },
+    {
+      "owner": "matrix_sdk_store_encryption",
+      "text": 110320,
+      "mapped_nonzerofill": 132352
+    },
+    {
+      "owner": "tracing_appender",
+      "text": 102440,
+      "mapped_nonzerofill": 117721
+    },
+    {
+      "owner": "hyper",
+      "text": 98220,
+      "mapped_nonzerofill": 135325
+    },
+    {
+      "owner": "aho_corasick",
+      "text": 95808,
+      "mapped_nonzerofill": 119048
+    }
+  ],
+  "largest_code_symbols": [
+    {
+      "bytes": 101660,
+      "owner": "ode",
+      "name": "ode::frontend::ui::ClientUi::build::h49c3794d03dcdda6"
+    },
+    {
+      "bytes": 96988,
+      "owner": "ode",
+      "name": "ode::frontend::ui::ClientUi::render_timeline::hb802a2bbcd226525"
+    },
+    {
+      "bytes": 67216,
+      "owner": "ruma_events",
+      "name": "_$LT$ruma_events..enums..AnyMessageLikeEventContent$u20$as$u20$ruma_events..content..EventContentFromType$GT$::from_parts::h52069fb5696e1b18"
+    },
+    {
+      "bytes": 55548,
+      "owner": "ode",
+      "name": "ode::frontend::ui::ClientUi::bind::h681c996758ebe38e"
+    },
+    {
+      "bytes": 54324,
+      "owner": "ode",
+      "name": "matrix_sdk_base::client::BaseClient::receive_sync_response_with_requested_required_states::_$u7b$$u7b$closure$u7d$$u7d$::hebaeb6450b9fc29d"
+    },
+    {
+      "bytes": 51048,
+      "owner": "ode",
+      "name": "ode::frontend::login::LoginUi::build_with_active::hb5c482c6be5fb179"
+    },
+    {
+      "bytes": 47612,
+      "owner": "matrix_sdk_sqlite",
+      "name": "_$LT$matrix_sdk_sqlite..state_store..SqliteStateStore$u20$as$u20$matrix_sdk_base..store..traits..StateStore$GT$::get_kv_data::_$u7b$$u7b$closure$u7d$$u7d$::_$u7b$$u7b$closure$u7d$$u7d$::h7272218e69f5ba62"
+    },
+    {
+      "bytes": 47024,
+      "owner": "ode",
+      "name": "_$LT$ruma_events..enums..AnyStateEvent$u20$as$u20$serde_core..de..Deserialize$GT$::deserialize::h87807b0b341c053c"
+    },
+    {
+      "bytes": 45888,
+      "owner": "matrix_sdk",
+      "name": "matrix_sdk::send_queue::RoomSendQueue::sending_task::_$u7b$$u7b$closure$u7d$$u7d$::_$u7b$$u7b$closure$u7d$$u7d$::hd87188204f33af2a"
+    },
+    {
+      "bytes": 45384,
+      "owner": "ode",
+      "name": "_$LT$matrix_sdk_crypto..types..events..olm_v1..AnyDecryptedOlmEvent$u20$as$u20$serde_core..de..Deserialize$GT$::deserialize::hf5635c5c6f1bc05f"
+    },
+    {
+      "bytes": 42740,
+      "owner": "native AWS-LC",
+      "name": "ltmp0"
+    },
+    {
+      "bytes": 42520,
+      "owner": "native SQLite",
+      "name": "_sqlite3VdbeExec"
+    },
+    {
+      "bytes": 41876,
+      "owner": "image",
+      "name": "image::images::dynimage::DynamicImage::resize_exact::h97ae62bd646e25eb"
+    },
+    {
+      "bytes": 40172,
+      "owner": "matrix_sdk",
+      "name": "matrix_sdk_base::client::BaseClient::receive_all_members::_$u7b$$u7b$closure$u7d$$u7d$::_$u7b$$u7b$closure$u7d$$u7d$::hd098add3f871b9f5"
+    },
+    {
+      "bytes": 38856,
+      "owner": "ode",
+      "name": "ode::frontend::ui::space_navigation_ui::_$LT$impl$u20$ode..frontend..ui..ClientUi$GT$::refresh_space_navigation::h9f38e51fc3125c27"
+    },
+    {
+      "bytes": 37260,
+      "owner": "ode",
+      "name": "ode::worker::retention_worker::run::_$u7b$$u7b$closure$u7d$$u7d$::hfa20f3034eaa672f"
+    },
+    {
+      "bytes": 36564,
+      "owner": "ode",
+      "name": "ode::backend::runtime::start::_$u7b$$u7b$closure$u7d$$u7d$::_$u7b$$u7b$closure$u7d$$u7d$::ha953f3fd4d7a03b5"
+    },
+    {
+      "bytes": 36068,
+      "owner": "ode",
+      "name": "_$LT$ruma_events..enums..AnyMessageLikeEvent$u20$as$u20$serde_core..de..Deserialize$GT$::deserialize::h1b9c978e3be88d3c"
+    },
+    {
+      "bytes": 35452,
+      "owner": "ruma_events",
+      "name": "ruma_events::room::message::MessageType::new::hc54ea3fde4b045bd"
+    },
+    {
+      "bytes": 35028,
+      "owner": "matrix_sdk_base",
+      "name": "_$LT$matrix_sdk_base..store..memory_store..MemoryStore$u20$as$u20$matrix_sdk_base..store..traits..StateStore$GT$::save_changes::_$u7b$$u7b$closure$u7d$$u7d$::_$u7b$$u7b$closure$u7d$$u7d$::h5277054991084bc5"
+    }
+  ],
+  "attribution_limits": [
+    "Object ownership after Thin LTO is not exclusive source attribution; generic instantiations and cross-crate inlining can be owned by the caller.",
+    "Section attribution excludes file headers/linkedit/alignment; zero-fill does not occupy equivalent disk bytes."
+  ],
+  "experiments": [
+    {
+      "name": "application-s",
+      "command": [
+        "cargo",
+        "--config",
+        "profile.release.package.ode.opt-level=\"s\"",
+        "rustc",
+        "--locked",
+        "--release",
+        "--bin",
+        "ode",
+        "--",
+        "-C",
+        "link-arg=-Wl,-map,/Users/robb/Code/iamb/target/size-audit/application-s.map"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 355.93,
+      "version": "ode 0.14.0-alpha.1 (56d44b8)",
+      "raw_output_bytes": 63279584,
+      "raw_output_sha256": "b63d169176bb368a907f8cb4569bbf1a4a8caaa1dc7df5339fd5fcfc2e9265dd",
+      "stripped_path": "target/size-audit/ode-application-s-stripped",
+      "stripped_bytes": 52146104,
+      "stripped_sha256": "2b45475ad9e055690265a27301a5910eba67e7022ffc3ba9eed1658cbd4d0e7d",
+      "saved_bytes": 3823464,
+      "saved_percent": 6.8313,
+      "smoke": {
+        "passed": 7,
+        "failed": 0,
+        "cases": [
+          {
+            "target": "galleries",
+            "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+            "proof": "target/size-audit/application-s-native/galleries--gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_message_readers_reactions_navigation_preserves_anchor_and_draft",
+            "proof": "target/size-audit/application-s-native/message_surfaces--received_message_readers_reactions_navigation_preserves_anchor_and_draft.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_mixed_gallery_details_include_every_item_and_reject_changed_targets",
+            "proof": "target/size-audit/application-s-native/message_surfaces--received_mixed_gallery_details_include_every_item_and_reject_changed_targets.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_reaction_participants_follow_live_changes_and_identity",
+            "proof": "target/size-audit/application-s-native/message_surfaces--received_reaction_participants_follow_live_changes_and_identity.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_thread_bundles_and_loaded_children_keep_truthful_counts",
+            "proof": "target/size-audit/application-s-native/message_surfaces--received_thread_bundles_and_loaded_children_keep_truthful_counts.json"
+          },
+          {
+            "target": "rich_messages",
+            "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+            "proof": "target/size-audit/application-s-native/rich_messages--received_rich_styles_links_and_reply_fallback_preserve_literal_messages.json"
+          },
+          {
+            "target": "videos",
+            "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+            "proof": "target/size-audit/application-s-native/videos--mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft.json"
+          }
+        ],
+        "cli_help_matches_baseline": true
+      }
+    },
+    {
+      "name": "full-lto",
+      "command": [
+        "cargo",
+        "rustc",
+        "--locked",
+        "--release",
+        "--bin",
+        "ode",
+        "--",
+        "-C",
+        "lto=fat",
+        "-C",
+        "link-arg=-Wl,-map,/Users/robb/Code/iamb/target/size-audit/full-lto.map"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 351.36,
+      "version": "ode 0.14.0-alpha.1 (56d44b8)",
+      "raw_output_bytes": 51664064,
+      "raw_output_sha256": "dfb8c333a0cf1939889f5aec8e62c388112f83cfa776ce48d11be5d887c2c7cc",
+      "stripped_path": "target/size-audit/ode-full-lto-stripped",
+      "stripped_bytes": 51664152,
+      "stripped_sha256": "b7c715f18173e5dd18264c50e1f7f912e534973caaf2aab60baec34a7ba85e5c",
+      "saved_bytes": 4305416,
+      "saved_percent": 7.6924,
+      "smoke": {
+        "passed": 7,
+        "failed": 0,
+        "cases": [
+          {
+            "target": "galleries",
+            "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+            "proof": "target/size-audit/full-lto-native/galleries--gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_message_readers_reactions_navigation_preserves_anchor_and_draft",
+            "proof": "target/size-audit/full-lto-native/message_surfaces--received_message_readers_reactions_navigation_preserves_anchor_and_draft.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_mixed_gallery_details_include_every_item_and_reject_changed_targets",
+            "proof": "target/size-audit/full-lto-native/message_surfaces--received_mixed_gallery_details_include_every_item_and_reject_changed_targets.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_reaction_participants_follow_live_changes_and_identity",
+            "proof": "target/size-audit/full-lto-native/message_surfaces--received_reaction_participants_follow_live_changes_and_identity.json"
+          },
+          {
+            "target": "message_surfaces",
+            "name": "received_thread_bundles_and_loaded_children_keep_truthful_counts",
+            "proof": "target/size-audit/full-lto-native/message_surfaces--received_thread_bundles_and_loaded_children_keep_truthful_counts.json"
+          },
+          {
+            "target": "rich_messages",
+            "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+            "proof": "target/size-audit/full-lto-native/rich_messages--received_rich_styles_links_and_reply_fallback_preserve_literal_messages.json"
+          },
+          {
+            "target": "videos",
+            "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+            "proof": "target/size-audit/full-lto-native/videos--mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft.json"
+          }
+        ],
+        "cli_help_matches_baseline": true
+      }
+    }
+  ],
+  "emoji_objects": [
+    {
+      "version": "0.9.1",
+      "mapped_bytes": 271670
+    },
+    {
+      "version": "0.8.2",
+      "mapped_bytes": 68542
+    }
+  ],
+  "original_release_restored_sha256": "3bdc482a79c700b708ce8a3820e32e8c0357a264478c5c85e215a4c90c1ebe7f",
+  "limits": [
+    "Root full-LTO rustc override is a probe, not an exact CI release-lto package build.",
+    "No performance or memory benchmarks, full candidate acceptance, Linux/Windows execution, or combined/full-graph size-optimization probe.",
+    "Smoke scenarios use synthetic accounts only.",
+    "No Cargo.toml, production sources, installed executable, personal profiles or keychain changes."
+  ],
+  "remaining_linked_owners": {
+    "count": 204,
+    "text": 1435752,
+    "mapped_nonzerofill": 3726997
+  },
+  "attribution_coverage": {
+    "attributed_code_bytes": 42418412,
+    "unattributed_code_bytes": 528
+  }
+}
