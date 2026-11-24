@@ -295,15 +295,37 @@
     ]
   },
   "real_server": {
-    "status": "blocked_environment",
-    "reason": "Docker VM containerd metadata filesystem is read-only; no disposable container could start.",
-    "proof": "target/s5-tuwunel-environment.json",
-    "successful_compilation_log": "target/s5-tuwunel-build-diagnostic.log",
-    "attempts": [
-      "target/s5-closure-tuwunel.log",
-      "target/s5-closure-tuwunel-final.log"
-    ],
-    "owned_container_absence_independently_checked": true
+    "status": "passed",
+    "validation_source_revision": "e9d49e55de0e2c0015778b6acf8c80df624eb620",
+    "validated_at_utc": "2026-11-24T02:41:52.277587+00:00",
+    "proof": "target/s5-tuwunel-recovery-results/tests.json",
+    "log": "target/s5-tuwunel-recovery-run.log",
+    "test": {
+      "target": "real_server",
+      "name": "real_accounts_sync_messages_media_spaces_and_encrypted_store_restart",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6106,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/real_server--real_accounts_sync_messages_media_spaces_and_encrypted_store_restart"
+    },
+    "owned_container_absence_independently_checked": true,
+    "private_profiles_absence_verified_by_driver": true,
+    "previous_blocker": {
+      "status": "blocked_environment",
+      "reason": "Docker VM containerd metadata filesystem is read-only; no disposable container could start.",
+      "proof": "target/s5-tuwunel-environment.json",
+      "successful_compilation_log": "target/s5-tuwunel-build-diagnostic.log",
+      "attempts": [
+        "target/s5-closure-tuwunel.log",
+        "target/s5-closure-tuwunel-final.log"
+      ],
+      "owned_container_absence_independently_checked": true
+    }
   },
   "release": {
     "status": "built",
@@ -358,7 +380,6 @@
     }
   ],
   "limits": [
-    "Disposable-server recheck is blocked by the Docker VM read-only filesystem, not counted as passed. Last successful real-server checkpoint remains S4.",
     "Native execution and visual review are macOS only; Linux, Windows and hosted CI execution are not claimed.",
     "Explicit Matrix HTML supports a bounded terminal subset; plain bodies remain literal. Safe table/math/inline-image fallbacks are not full semantic support.",
     "Input, DOM traversal, runs, output, aggregate preparation and cache budgets do not imply a hard parser allocator or execution-time guarantee.",

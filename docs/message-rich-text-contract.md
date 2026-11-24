@@ -1,7 +1,7 @@
 # S5 rich-message contract
 
-S5 is implemented and passes workspace/native acceptance; its disposable-server recheck
-is environment-blocked. This contract records the shared implementation
+S5 is implemented and passes workspace, native and disposable-server acceptance.
+This contract records the shared implementation
 boundaries; the [acceptance manifest](baselines/2026-11-23-message-presentation-s5.json)
 records executed checks and limits. The contract alone is not runtime evidence.
 

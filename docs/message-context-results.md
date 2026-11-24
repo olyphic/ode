@@ -401,3 +401,21 @@ the harness now answers remote XTVERSION negotiation without changing applicatio
 Native evidence is macOS only. Server-history search, context-surface/detail parity (S6),
 richer media interaction (S7) and optional separately scoped S8 work remain open. Rough core
 plan effort is about 60%; this is a planning estimate, not Matrix protocol coverage.
+
+
+## S5 server validation completed after Docker recovery
+
+The previously blocked disposable Tuwunel recheck now **passes**. The exact
+`real_accounts_sync_messages_media_spaces_and_encrypted_store_restart` scenario passed
+in 6,106 ms on documentation checkpoint `e9d49e5`, with unchanged production source
+since the `9b28c8a` application acceptance. It covers account sync, messages, media,
+Spaces and encrypted-store restart/decryption. Evidence is in
+`target/s5-tuwunel-recovery-results/tests.json` and `target/s5-tuwunel-recovery-run.log`;
+the committed S5 manifest retains the typed result and earlier blocker history.
+
+The driver successfully removed its private profiles/configuration and verified their
+absence before returning success. A separate Docker inspection confirmed its owned
+container was absent. Disk space was healthy (over 600 GiB free), so no additional
+filesystem cleanup was necessary. No unrelated Docker resources or personal accounts
+were changed. S5's planned local acceptance gates are now complete; S6 is next.
+This documentation-only update does not require rebuilding the existing release.

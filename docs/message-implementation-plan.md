@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **S0–S4 implemented and validated locally through `434ba25`; S5 rich semantics is in progress from contract `60ac88e`**.
+Status: **S0–S5 implemented and validated locally. S5 application acceptance uses `9b28c8a`; the disposable-server recheck also passes. S6 is next.**.
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -201,18 +201,17 @@ installed-binary replacement or real-message sending is needed for this work.
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
 | S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
-| S5 | Implemented; native acceptance passes; server recheck blocked | Bounded explicit Matrix HTML, theme-safe styled spans and revision-scoped Reveal/Hide share one visible Copy/search/link projection. Workspace: 1,040 passes / zero failures / 75 ignored; all 51 native scenarios pass on fresh `9b28c8a`. Strict Clippy, headless and formatting/catalog checks pass; release built. Tuwunel test compilation passes, but Docker VM metadata is read-only and prevents disposable-server startup. [Exact S5 evidence](baselines/2026-11-23-message-presentation-s5.json) |
+| S5 | Implemented and validated locally | Bounded explicit Matrix HTML, theme-safe styled spans and revision-scoped Reveal/Hide share one visible Copy/search/link projection. Workspace: 1,040 passes / zero failures / 75 ignored; all 51 native scenarios pass on fresh `9b28c8a`. Strict Clippy, headless and formatting/catalog checks pass; release built. Disposable Tuwunel recheck passes after Docker recovery, with private-profile cleanup verified and the owned container independently confirmed absent. [Exact S5 evidence](baselines/2026-11-23-message-presentation-s5.json) |
 | S6–S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
-**Next completion gate:** rerun S5 disposable Tuwunel after Docker VM filesystem recovery; then S6 Message/Readers/Reactions context surfaces and detail parity.
+**Next completion gate:** S6 Message/Readers/Reactions context surfaces and detail parity.
 The worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
 
-Overall core-plan effort is estimated at roughly **60% complete**. S0–S4 are
-fully validated locally; S5 passes workspace/native acceptance, with its
-server recheck blocked by the Docker environment. This is a planning estimate,
+Overall core-plan effort is estimated at roughly **60% complete**. S0–S5 are
+implemented and validated locally. This is a planning estimate,
 not measured Matrix protocol coverage. Optional S8 is excluded.
 
 Next implementation priorities:
