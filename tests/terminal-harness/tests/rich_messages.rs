@@ -93,6 +93,11 @@ fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
 }
 
 fn close_context(terminal: &mut Terminal) -> Result<()> {
+    // The panel can remain anchored while chat owns focus. Close the intended surface,
+    // rather than treating Escape from a timeline control as a global panel dismissal.
+    if terminal.screen().size().1.get() >= 100 {
+        terminal.send(b"\x0c")?;
+    }
     terminal.send(b"\x1b")?;
     terminal.pump(Duration::from_millis(100))?; // Finish a standalone Escape before the next key.
     terminal.wait("the context surface closes before refocusing messages", |screen| {
@@ -129,6 +134,59 @@ fn context_lines(screen: &vt100::Screen) -> Vec<String> {
         }
     }
     Vec::new()
+}
+
+/// Duplicate timeline/panel action labels can occupy the same row. Find the actual
+/// Context frame in terminal cells and click only inside that anchored surface.
+fn click_context_action(terminal: &mut Terminal, label: &str) -> Result<()> {
+    terminal.wait_text_for(WAIT, label)?;
+    let screen = terminal.screen();
+    let (rows, columns) = screen.size();
+    let mut position = None;
+    'frame: for row in 0..rows.get() {
+        let borders: Vec<_> = (0..columns.get())
+            .filter(|column| screen.cell(row, *column).is_some_and(|cell| cell.contents() == "│"))
+            .collect();
+        for pair in borders.windows(2) {
+            let row_text = |row, left| {
+                (left..pair[1]).filter_map(|column| screen.cell(row, column))
+                    .map(|cell| cell.contents()).collect::<String>()
+            };
+            if !row_text(row, pair[0] + 1).trim().starts_with("Context ") {
+                continue;
+            }
+            for body_row in row..rows.get() {
+                if !pair.iter().all(|column| screen.cell(body_row, *column).is_some_and(|cell| cell.contents() == "│")) {
+                    break;
+                }
+                for column in pair[0] + 1..pair[1] {
+                    if row_text(body_row, column).starts_with(label) {
+                        position = Some((column, body_row));
+                        break 'frame;
+                    }
+                }
+            }
+        }
+    }
+    let (column, row) = position.context("The declared rich action is not visible in Context")?;
+    terminal.click_at(column, row)
+}
+
+fn copy_inspected_event_id(terminal: &mut Terminal, event: &str) -> Result<()> {
+    // Technical metadata gained rows in S6. Tab must expose the real identity action
+    // inside the compact scroll surface; a clipped text match is not a keyboard proof.
+    for _ in 0..100 {
+        terminal.pump(Duration::from_millis(35))?;
+        if terminal.text().contains("› Copy event ID") {
+            let checkpoint = terminal.output_checkpoint();
+            terminal.send(b"\r")?;
+            return terminal.wait_state("fresh inspector Copy emits the exact current event identity", |terminal| {
+                terminal.clipboard_matches_since(event, checkpoint)
+            });
+        }
+        terminal.send(b"\t")?;
+    }
+    anyhow::bail!("The current inspector's event identity was not keyboard reachable")
 }
 
 fn has_style(terminal: &Terminal, label: &str, attribute: fn(&vt100::Cell) -> bool) -> bool {
@@ -275,7 +333,7 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     copy(&mut terminal, "Visible lead [Spoiler]")?;
     find(&mut terminal, SECRET, false)?;
     inspect_latest(&mut terminal)?;
-    terminal.click("Reveal spoilers")?;
+    click_context_action(&mut terminal, "Reveal spoilers")?;
     terminal.wait_text(SECRET)?;
     terminal.wait_text("Hide spoilers")?;
     server.queue_room_timeline(
@@ -298,7 +356,7 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     terminal.wait_text("More details")?;
     terminal.wait_text("Hide spoilers")?;
     let hidden_checkpoint = terminal.output_checkpoint();
-    terminal.click("Hide spoilers")?;
+    click_context_action(&mut terminal, "Hide spoilers")?;
     terminal.wait_text("Reveal spoilers")?;
     terminal.require(
         !terminal.text().contains(SECRET),
@@ -312,7 +370,7 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
         "Hide must not re-emit the concealed OSC8 destination",
     )?;
     inspect_latest(&mut terminal)?;
-    terminal.click("Reveal spoilers")?;
+    click_context_action(&mut terminal, "Reveal spoilers")?;
     terminal.wait_text(SECRET)?;
     let changed_html = html.replace(SECRET_HREF, "https://spoiler.example.invalid/revised");
     let mut edit = event("$rich-href-edit", "* UNTRUSTED_PLAIN_SECRET", None);
@@ -423,7 +481,7 @@ fn bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images() -> Resul
     terminal.send(b"\x0bi")?;
     terminal.wait_text("More details")?;
     terminal.click("More details")?;
-    terminal.wait_text("$rich-bound-tail")?;
+    copy_inspected_event_id(&mut terminal, "$rich-bound-tail")?;
     close_context(&mut terminal)?;
     finish(&mut terminal, &server)
 }
