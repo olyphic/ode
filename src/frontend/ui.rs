@@ -1106,8 +1106,16 @@ impl ClientUi {
                             (index + 1) % controls.len()
                         };
                         controls[next].focus();
-                        if matches!(dialog, Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)) && dialog::is_attached(cx, &controls[next]) && controls[next].id() != ui.modal_body.id() && controls[next].parent().is_some_and(|parent| parent.id() == ui.modal_body.id()) {
-                            ui.modal_body.scroll_into_view(&controls[next]);
+                        if matches!(
+                            dialog,
+                            Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
+                        ) && dialog::is_attached(cx, controls[next]) &&
+                            controls[next].id() != ui.modal_body.id() &&
+                            controls[next]
+                                .parent()
+                                .is_some_and(|parent| parent.id() == ui.modal_body.id())
+                        {
+                            ui.modal_body.scroll_into_view(controls[next]);
                         }
                     }
                     cx.stop_propagation();
@@ -1666,7 +1674,11 @@ impl ClientUi {
                     .is_some_and(|current| current.room == view.room)
                 {
                     self.render_timeline(app);
-                    if self.model.borrow().dialog == Some(Dialog::ReactionInfo) || (self.model.borrow().read_by_in_panel && self.message_details.borrow().page == message_details_ui::Page::Reactions) {
+                    if self.model.borrow().dialog == Some(Dialog::ReactionInfo) ||
+                        (self.model.borrow().read_by_in_panel &&
+                            self.message_details.borrow().page ==
+                                message_details_ui::Page::Reactions)
+                    {
                         self.render_reaction_info(app);
                     }
                 }
@@ -1869,7 +1881,11 @@ impl ClientUi {
                 self.render_rooms(app);
                 self.render_header(app);
                 self.update_mentions(app);
-                if self.model.borrow().dialog == Some(Dialog::ReactionInfo) || (self.model.borrow().read_by_in_panel && self.message_details.borrow().page == message_details_ui::Page::Reactions) {
+                if self.model.borrow().dialog == Some(Dialog::ReactionInfo) ||
+                    (self.model.borrow().read_by_in_panel &&
+                        self.message_details.borrow().page ==
+                            message_details_ui::Page::Reactions)
+                {
                     self.render_reaction_info(app);
                 }
                 if first {
@@ -2493,7 +2509,8 @@ impl ClientUi {
                 }
                 if message.replies > 0 {
                     row.add(
-                        &Text::new(app, format!("↳ {} loaded replies", message.replies)).fg(theme.accent),
+                        &Text::new(app, format!("↳ {} loaded replies", message.replies))
+                            .fg(theme.accent),
                     );
                 }
                 card.add(&row);
@@ -4150,7 +4167,9 @@ impl ClientUi {
             return;
         }
         if self.model.borrow().read_by_in_panel {
-            if self.model.borrow().details_open { self.render_read_by(app); }
+            if self.model.borrow().details_open {
+                self.render_read_by(app);
+            }
             return;
         }
         self.read_by_header.visible(false);
@@ -4292,10 +4311,18 @@ impl ClientUi {
         if self.model.borrow().dialog.is_none() {
             *self.dialog_return_focus.borrow_mut() = app.focused().map(|widget| widget.downgrade());
         }
-        if dialog != Dialog::ReactionInfo && self.message_details.borrow().page != message_details_ui::Page::Reactions {
+        if dialog != Dialog::ReactionInfo &&
+            self.message_details.borrow().page != message_details_ui::Page::Reactions
+        {
             self.model.borrow_mut().reaction_info = None;
         }
-        if !matches!(dialog, Dialog::ReadBy | Dialog::ReactionInfo) && !self.model.borrow().read_by_in_panel && !matches!(self.message_details.borrow().page, message_details_ui::Page::Readers | message_details_ui::Page::Reactions) {
+        if !matches!(dialog, Dialog::ReadBy | Dialog::ReactionInfo) &&
+            !self.model.borrow().read_by_in_panel &&
+            !matches!(
+                self.message_details.borrow().page,
+                message_details_ui::Page::Readers | message_details_ui::Page::Reactions
+            )
+        {
             let mut model = self.model.borrow_mut();
             model.read_by_target = None;
             model.read_by_restore_message = false;
@@ -4502,7 +4529,10 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
-        if matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)) {
+        if matches!(
+            self.model.borrow().dialog,
+            Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
+        ) {
             self.close_context_surface(app);
             return;
         }
@@ -4645,60 +4675,166 @@ impl ClientUi {
     }
 
     fn open_reaction_info(&self, app: &App, view: &ViewKey, event: &str, emoji: Option<String>) {
-        let target = message_interaction::Target { view: view.clone(), event: event.into(), transaction_id: None };
-        if self.resolve_message_target(&target).is_none() { return; }
-        let same = self.message_details.borrow().page == message_details_ui::Page::Reactions && self.model.borrow().read_by_target.as_ref() == Some(&target);
+        let target = message_interaction::Target {
+            view: view.clone(),
+            event: event.into(),
+            transaction_id: None,
+        };
+        if self.resolve_message_target(&target).is_none() {
+            return;
+        }
+        let same = self.message_details.borrow().page == message_details_ui::Page::Reactions &&
+            self.model.borrow().read_by_target.as_ref() == Some(&target);
         self.begin_participant_page(app, message_details_ui::Page::Reactions, &target);
         self.model.borrow_mut().reaction_info = Some((view.clone(), event.into(), emoji));
-        if !same { self.read_by_filter.set_value(""); }
+        if !same {
+            self.read_by_filter.set_value("");
+        }
         self.mount_participant_page(app, target);
     }
 
     fn render_reaction_info(&self, app: &App) {
-        if self.model.borrow().read_by_in_panel && !self.model.borrow().details_open { return; }
-        if !self.model.borrow().read_by_in_panel && self.model.borrow().dialog != Some(Dialog::ReactionInfo) { return; }
+        if self.model.borrow().read_by_in_panel && !self.model.borrow().details_open {
+            return;
+        }
+        if !self.model.borrow().read_by_in_panel &&
+            self.model.borrow().dialog != Some(Dialog::ReactionInfo)
+        {
+            return;
+        }
         let (target, filter, panel, user_id) = {
             let model = self.model.borrow();
-            (model.read_by_target.clone(), model.reaction_info.as_ref().and_then(|(_, _, emoji)| emoji.clone()), model.read_by_in_panel, model.user_id.clone())
+            (
+                model.read_by_target.clone(),
+                model.reaction_info.as_ref().and_then(|(_, _, emoji)| emoji.clone()),
+                model.read_by_in_panel,
+                model.user_id.clone(),
+            )
         };
         let message = target.as_ref().and_then(|target| self.resolve_message_target(target));
-        let body = if panel { &self.details_body } else { &self.modal_body };
+        if message.is_none() {
+            self.dismiss_unavailable_participants(app);
+            return;
+        }
+        let body = if panel {
+            &self.details_body
+        } else {
+            &self.modal_body
+        };
         let position = body.scroll_position();
-        let had_focus = body.is_focused() || body.children().iter().any(|control| control.is_focused());
+        let had_focus =
+            body.is_focused() || body.children().iter().any(|control| control.is_focused());
         body.clear().content_gap(1);
-        if panel { body.add(&Text::new(app, "Reactions").bold().shrink(0.0)); }
+        if panel {
+            body.add(&Text::new(app, "Reactions").bold().shrink(0.0));
+        }
         let ui = self.clone();
-        let back = components::action_text(app, "Back · b", ActionRole::Secondary, move |cx| ui.return_from_readers(cx));
+        let back = components::action_text(app, "Back · b", ActionRole::Secondary, move |cx| {
+            ui.return_from_readers(cx)
+        });
         self.bind_details_control(&back);
         body.add(&back);
         let query = self.read_by_filter.value().trim().to_lowercase();
         let mut shown = 0;
         if let Some((_, message)) = message {
-            for reaction in reaction_items(&message).into_iter().filter(|reaction| filter.as_ref().is_none_or(|emoji| emoji == &reaction.emoji)) {
-                let users: Vec<_> = reaction.users.iter().filter(|user| query.is_empty() || reaction.emoji.contains(&query) || user.display_name.to_lowercase().contains(&query) || user.user_id.to_lowercase().contains(&query)).collect();
-                if !query.is_empty() && users.is_empty() && !reaction.emoji.contains(&query) { continue; }
+            for reaction in reaction_items(&message)
+                .into_iter()
+                .filter(|reaction| filter.as_ref().is_none_or(|emoji| emoji == &reaction.emoji))
+            {
+                let users: Vec<_> = reaction
+                    .users
+                    .iter()
+                    .filter(|user| {
+                        query.is_empty() ||
+                            reaction.emoji.contains(&query) ||
+                            user.display_name.to_lowercase().contains(&query) ||
+                            user.user_id.to_lowercase().contains(&query)
+                    })
+                    .collect();
+                if !query.is_empty() && users.is_empty() && !reaction.emoji.contains(&query) {
+                    continue;
+                }
                 shown += 1;
                 let group = View::new(app).shrink(0.0);
-                group.add(&Text::new(app, format!("{}  {}{}", if reaction.emoji.starts_with("mxc://") { "Custom emoji" } else { &reaction.emoji }, reaction.count, if reaction.own { " · includes you" } else { "" })).bold().fg(app.theme().accent).wrap(WrapMode::Word).shrink(0.0));
+                group.add(
+                    &Text::new(
+                        app,
+                        format!(
+                            "{}  {}{}",
+                            if reaction.emoji.starts_with("mxc://") {
+                                "Custom emoji"
+                            } else {
+                                &reaction.emoji
+                            },
+                            reaction.count,
+                            if reaction.own { " · includes you" } else { "" }
+                        ),
+                    )
+                    .bold()
+                    .fg(app.theme().accent)
+                    .wrap(WrapMode::Word)
+                    .shrink(0.0),
+                );
                 for user in users {
-                    group.add(&Text::new(app, format!("{}{}\n{}", user.display_name, if user.user_id == user_id && user.display_name != "You" { " (you)" } else { "" }, user.user_id)).wrap(WrapMode::Word).selectable(true).shrink(0.0));
+                    group.add(
+                        &Text::new(
+                            app,
+                            format!(
+                                "{}{}\n{}",
+                                user.display_name,
+                                if user.user_id == user_id && user.display_name != "You" {
+                                    " (you)"
+                                } else {
+                                    ""
+                                },
+                                user.user_id
+                            ),
+                        )
+                        .wrap(WrapMode::Word)
+                        .selectable(true)
+                        .shrink(0.0),
+                    );
                 }
                 if reaction.users.len() < reaction.count {
-                    group.add(&Text::new(app, "Some participant details are not loaded yet.").fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0));
+                    group.add(
+                        &Text::new(app, "Some participant details are not loaded yet.")
+                            .fg(app.theme().muted)
+                            .wrap(WrapMode::Word)
+                            .shrink(0.0),
+                    );
                 }
                 body.add(&group);
             }
         }
         if shown == 0 {
-            body.add(&Text::new(app, if query.is_empty() { "No reactions yet." } else { "No matching reactions." }).fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0));
+            body.add(
+                &Text::new(
+                    app,
+                    if query.is_empty() {
+                        "No reactions yet."
+                    } else {
+                        "No matching reactions."
+                    },
+                )
+                .fg(app.theme().muted)
+                .wrap(WrapMode::Word)
+                .shrink(0.0),
+            );
         }
         if !panel {
             let mut controls = vec![self.read_by_filter.as_any(), body.as_any(), back.as_any()];
-            controls.extend(self.modal_buttons.children().into_iter().filter(|control| control.is_focusable()));
+            controls.extend(
+                self.modal_buttons
+                    .children()
+                    .into_iter()
+                    .filter(|control| control.is_focusable()),
+            );
             *self.dialog_controls.borrow_mut() = controls;
         }
         body.scroll_to(position.0, position.1);
-        if had_focus { body.focus(); }
+        if had_focus {
+            body.focus();
+        }
     }
 
     fn render_palette(&self, app: &App) {

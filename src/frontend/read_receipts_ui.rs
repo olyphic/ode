@@ -494,10 +494,13 @@ impl ClientUi {
     }
 
     pub(super) fn open_read_by(&self, app: &App, target: message_interaction::Target) {
-        let same = self.message_details.borrow().page == message_details_ui::Page::Readers && self.model.borrow().read_by_target.as_ref() == Some(&target);
+        let same = self.message_details.borrow().page == message_details_ui::Page::Readers &&
+            self.model.borrow().read_by_target.as_ref() == Some(&target);
         self.begin_participant_page(app, message_details_ui::Page::Readers, &target);
         self.model.borrow_mut().reaction_info = None;
-        if !same { self.read_by_filter.set_value(""); }
+        if !same {
+            self.read_by_filter.set_value("");
+        }
         self.mount_participant_page(app, target);
     }
 
@@ -509,6 +512,7 @@ impl ClientUi {
             return;
         }
         self.suspend_message_find();
+        self.message_details.borrow_mut().shown = true;
         let same = self.model.borrow().read_by_target.as_ref() == Some(&target);
         let restore = self.focused_message_target(app).as_ref() == Some(&target);
         if !same {
@@ -517,7 +521,11 @@ impl ClientUi {
         }
         let panel = app.size().0 >= 100;
         let reactions = self.message_details.borrow().page == message_details_ui::Page::Reactions;
-        self.read_by_filter.placeholder(if reactions { "Filter reactions…" } else { "Filter readers…" });
+        self.read_by_filter.placeholder(if reactions {
+            "Filter reactions…"
+        } else {
+            "Filter readers…"
+        });
         {
             let mut model = self.model.borrow_mut();
             model.read_by_target = Some(target);
@@ -545,7 +553,14 @@ impl ClientUi {
             self.responsive(app);
         } else {
             self.details_body.clear();
-            self.open_dialog(app, if reactions { Dialog::ReactionInfo } else { Dialog::ReadBy });
+            self.open_dialog(
+                app,
+                if reactions {
+                    Dialog::ReactionInfo
+                } else {
+                    Dialog::ReadBy
+                },
+            );
             // Preserve the original conversation control when a wide panel becomes a modal.
             *self.dialog_return_focus.borrow_mut() = self.read_by_return_focus.borrow().clone();
             self.mount_read_by_filter(true);
@@ -553,7 +568,11 @@ impl ClientUi {
             self.responsive(app);
         }
         let position = self.message_details.borrow().participant_scroll;
-        if panel { self.details_body.scroll_to(position.0, position.1); } else { self.modal_body.scroll_to(position.0, position.1); }
+        if panel {
+            self.details_body.scroll_to(position.0, position.1);
+        } else {
+            self.modal_body.scroll_to(position.0, position.1);
+        }
         self.read_by_filter.focus();
     }
 
@@ -655,7 +674,8 @@ impl ClientUi {
             self.model.borrow().details_open &&
             let Some(target) = target
         {
-            self.message_details.borrow_mut().participant_scroll = self.details_body.scroll_position();
+            self.message_details.borrow_mut().participant_scroll =
+                self.details_body.scroll_position();
             self.details_body.clear();
             self.read_by_header.visible(false);
             self.mount_participant_page(app, target);
@@ -663,7 +683,8 @@ impl ClientUi {
             modal &&
             let Some(target) = target
         {
-            self.message_details.borrow_mut().participant_scroll = self.modal_body.scroll_position();
+            self.message_details.borrow_mut().participant_scroll =
+                self.modal_body.scroll_position();
             {
                 let mut model = self.model.borrow_mut();
                 model.dialog = None;
@@ -681,8 +702,14 @@ impl ClientUi {
     }
 
     pub(super) fn render_read_by(&self, app: &App) {
-        if self.model.borrow().read_by_in_panel && !self.model.borrow().details_open { return; }
-        if !self.model.borrow().read_by_in_panel && !matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) { return; }
+        if self.model.borrow().read_by_in_panel && !self.model.borrow().details_open {
+            return;
+        }
+        if !self.model.borrow().read_by_in_panel &&
+            !matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo))
+        {
+            return;
+        }
         if self.message_details.borrow().page == message_details_ui::Page::Reactions {
             self.render_reaction_info(app);
             return;
@@ -693,20 +720,7 @@ impl ClientUi {
         };
         let message = target.as_ref().and_then(|target| self.resolve_message_target(target));
         let Some((_, message)) = message else {
-            if panel {
-                {
-                    let mut model = self.model.borrow_mut();
-                    model.read_by_target = None;
-                    model.read_by_in_panel = false;
-                }
-                self.read_by_header.visible(false);
-                self.read_by_filter.visible(false);
-                self.render_details(app);
-                self.composer.focus();
-            } else {
-                self.close_dialog(app);
-            }
-            self.set_status("That message is no longer available.");
+            self.dismiss_unavailable_participants(app);
             return;
         };
         let body = if panel {
@@ -717,15 +731,14 @@ impl ClientUi {
         let position = body.scroll_position();
         let had_body_focus = body.is_focused();
         body.clear().content_gap(1);
-        if panel { body.add(&Text::new(app, "Readers").bold().shrink(0.0)); }
+        if panel {
+            body.add(&Text::new(app, "Readers").bold().shrink(0.0));
+        }
         {
             let ui = self.clone();
-            let back = components::action_text(
-                app,
-                "Back · b",
-                ActionRole::Secondary,
-                move |cx| ui.return_from_readers(cx),
-            );
+            let back = components::action_text(app, "Back · b", ActionRole::Secondary, move |cx| {
+                ui.return_from_readers(cx)
+            });
             self.bind_details_control(&back);
             if !panel {
                 self.dialog_controls
@@ -813,8 +826,9 @@ impl ClientUi {
             );
         }
         body.scroll_to(position.0, position.1);
-        if had_body_focus { body.focus(); }
-
+        if had_body_focus {
+            body.focus();
+        }
     }
 }
 

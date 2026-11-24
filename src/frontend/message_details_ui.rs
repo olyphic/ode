@@ -86,6 +86,8 @@ impl ClientUi {
     }
 
     pub(super) fn reset_message_details(&self) {
+        let participants =
+            matches!(self.message_details.borrow().page, Page::Readers | Page::Reactions);
         self.clear_inspector_nodes(false);
         self.clear_inspector_nodes(true);
         {
@@ -109,6 +111,14 @@ impl ClientUi {
             // Explicit room navigation invalidates pending reference completions.
             state.history.clear();
         }
+        drop(state);
+        if participants {
+            self.details_body.clear();
+            if matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) {
+                self.modal_body.clear();
+            }
+        }
+        self.read_by_filter.visible(false).set_value("");
     }
 
     pub(super) fn inspect_message(&self, app: &App, target: message_interaction::Target) {
@@ -322,20 +332,38 @@ impl ClientUi {
                 body.add(&Text::new(app, "Edited").fg(app.theme().muted).shrink(0.0));
             }
             if message.replies > 0 {
-                body.add(&Text::new(app, format!("{} loaded replies", message.replies)).fg(app.theme().muted).shrink(0.0));
+                body.add(
+                    &Text::new(app, format!("{} loaded replies", message.replies))
+                        .fg(app.theme().muted)
+                        .shrink(0.0),
+                );
             }
             if let Some(metadata) = &message.metadata.media {
                 self.add_media_metadata(app, body, metadata);
             }
             if !message.gallery.is_empty() {
-                body.add(&Text::new(app, format!("Attachments ({})", message.gallery.len())).bold().shrink(0.0));
+                body.add(
+                    &Text::new(app, format!("Attachments ({})", message.gallery.len()))
+                        .bold()
+                        .shrink(0.0),
+                );
                 for item in &message.gallery {
                     let number = item.index + 1;
-                    let kind = item.metadata.as_ref().map(|metadata| media_kind_label(metadata.kind)).unwrap_or("Other");
+                    let kind = item
+                        .metadata
+                        .as_ref()
+                        .map(|metadata| media_kind_label(metadata.kind))
+                        .unwrap_or("Other");
                     let heading = Text::new(app, format!("Attachment {number} · {kind}"))
-                        .bold().wrap(WrapMode::Word).shrink(0.0).focusable(true);
+                        .bold()
+                        .wrap(WrapMode::Word)
+                        .shrink(0.0)
+                        .focusable(true);
                     self.bind_details_control(&heading);
-                    self.message_details.borrow_mut().controls.push((format!("attachment:{number}"), heading.downgrade()));
+                    self.message_details
+                        .borrow_mut()
+                        .controls
+                        .push((format!("attachment:{number}"), heading.downgrade()));
                     body.add(&heading);
                     body.add(&Text::new(app, &item.label).wrap(WrapMode::Word).shrink(0.0));
                     if let Some(metadata) = &item.metadata {
@@ -346,12 +374,23 @@ impl ClientUi {
                         let ui = self.clone();
                         let source = target.clone();
                         let index = item.index;
-                        body.add(&self.inspector_control(app, &format!("View image {number}"), move |cx| {
-                            let current = ui.resolve_message_target(&source).and_then(|(_, message)| message.original_image(Some(index)).cloned());
-                            if current.as_ref() == Some(&expected) {
-                                ui.open_target_image(cx, &ImageTarget { room: source.view.room.clone(), event: source.event.clone(), item: Some(index) });
-                            }
-                        }));
+                        body.add(&self.inspector_control(
+                            app,
+                            &format!("View image {number}"),
+                            move |cx| {
+                                let current =
+                                    ui.resolve_message_target(&source).and_then(|(_, message)| {
+                                        message.original_image(Some(index)).cloned()
+                                    });
+                                if current.as_ref() == Some(&expected) {
+                                    ui.open_target_image(cx, &ImageTarget {
+                                        room: source.view.room.clone(),
+                                        event: source.event.clone(),
+                                        item: Some(index),
+                                    });
+                                }
+                            },
+                        ));
                     }
                 }
             }
@@ -493,9 +532,19 @@ impl ClientUi {
             }));
             if technical {
                 if !message.metadata.event_type.is_empty() {
-                    body.add(&Text::new(app, format!("Event type: {}", message.metadata.event_type)).fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0));
+                    body.add(
+                        &Text::new(app, format!("Event type: {}", message.metadata.event_type))
+                            .fg(app.theme().muted)
+                            .wrap(WrapMode::Word)
+                            .shrink(0.0),
+                    );
                     if let Some(kind) = &message.metadata.message_type {
-                        body.add(&Text::new(app, format!("Message type: {kind}")).fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0));
+                        body.add(
+                            &Text::new(app, format!("Message type: {kind}"))
+                                .fg(app.theme().muted)
+                                .wrap(WrapMode::Word)
+                                .shrink(0.0),
+                        );
                     }
                 }
                 if let Some(notice) = &message.content_notice {
@@ -645,13 +694,26 @@ impl ClientUi {
     }
 
     pub(super) fn close_context_surface(&self, app: &App) {
-        let modal = matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo));
-        if self.model.borrow().read_by_in_panel || matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) {
-            let body = if modal { &self.modal_body } else { &self.details_body };
+        let modal = matches!(
+            self.model.borrow().dialog,
+            Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
+        );
+        if self.model.borrow().read_by_in_panel ||
+            matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo))
+        {
+            let body = if modal {
+                &self.modal_body
+            } else {
+                &self.details_body
+            };
             self.message_details.borrow_mut().participant_scroll = body.scroll_position();
         }
         if self.message_details.borrow().page == Page::Message {
-            self.message_details.borrow_mut().message_scroll = if modal { self.modal_body.scroll_position() } else { self.details_body.scroll_position() };
+            self.message_details.borrow_mut().message_scroll = if modal {
+                self.modal_body.scroll_position()
+            } else {
+                self.details_body.scroll_position()
+            };
         }
         self.message_details.borrow_mut().shown = false;
         self.model.borrow_mut().details_open = false;
@@ -666,47 +728,105 @@ impl ClientUi {
             self.sync_inline_image_opacity();
         }
         self.clear_hidden_message_surfaces();
-        if matches!(self.message_details.borrow().page, Page::Readers | Page::Reactions) { self.details_body.clear(); }
+        if matches!(self.message_details.borrow().page, Page::Readers | Page::Reactions) {
+            self.details_body.clear();
+        }
         let (saved, target) = {
             let state = self.message_details.borrow();
             (state.return_focus.clone(), state.return_message.clone())
         };
         dialog::restore_focus(app, saved, &self.composer);
-        if let Some(target) = target { self.focus_message_target(app, &target); }
+        if let Some(target) = target {
+            self.focus_message_target(app, &target);
+        }
         self.responsive(app);
     }
 
-    pub(super) fn begin_participant_page(&self, app: &App, page: Page, target: &message_interaction::Target) {
-        let from_message = self.inspector_visible() && self.message_details.borrow().page == Page::Message &&
-            (self.details.is_shown() || self.model.borrow().dialog == Some(Dialog::MessageDetails));
-        let same = self.message_details.borrow().page == page && self.model.borrow().read_by_target.as_ref() == Some(target);
-        if !same {
-            let position = if self.model.borrow().dialog == Some(Dialog::MessageDetails) { self.modal_body.scroll_position() } else { self.details_body.scroll_position() };
+    pub(super) fn dismiss_unavailable_participants(&self, app: &App) {
+        self.close_context_surface(app);
+        {
+            let mut model = self.model.borrow_mut();
+            model.read_by_target = None;
+            model.read_by_in_panel = false;
+            model.reaction_info = None;
+        }
+        {
             let mut state = self.message_details.borrow_mut();
-            if from_message { state.message_scroll = position; }
-            state.parent = if from_message { Page::Message } else { Page::Members };
+            state.page = Page::Members;
+            state.parent = Page::Members;
+            state.target = None;
+            state.shown = false;
+        }
+        self.details_body.clear();
+        self.read_by_filter.visible(false).set_value("");
+        self.set_status("That message is no longer available.");
+    }
+
+    pub(super) fn begin_participant_page(
+        &self,
+        app: &App,
+        page: Page,
+        target: &message_interaction::Target,
+    ) {
+        let from_message = self.inspector_visible() &&
+            self.message_details.borrow().page == Page::Message &&
+            (self.details.is_shown() ||
+                self.model.borrow().dialog == Some(Dialog::MessageDetails));
+        let same = self.message_details.borrow().page == page &&
+            self.model.borrow().read_by_target.as_ref() == Some(target);
+        if !same {
+            let position = if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
+                self.modal_body.scroll_position()
+            } else {
+                self.details_body.scroll_position()
+            };
+            let mut state = self.message_details.borrow_mut();
+            if from_message {
+                state.message_scroll = position;
+            }
+            state.parent = if from_message {
+                Page::Message
+            } else {
+                Page::Members
+            };
             state.page = page;
             state.shown = true;
             state.participant_scroll = (0.0, 0.0);
             if !from_message {
                 state.return_focus = app.focused().map(|control| control.downgrade());
-                state.return_message = self.focused_message_target(app).or_else(|| Some(target.clone()));
+                state.return_message =
+                    self.focused_message_target(app).or_else(|| Some(target.clone()));
             }
         }
     }
 
     fn add_media_metadata(&self, app: &App, body: &ScrollBox, metadata: &MediaMetadata) {
         let mut facts = Vec::new();
-        if let Some(mime) = &metadata.mime { facts.push(format!("Type: {mime}")); }
-        if let Some(size) = metadata.size_bytes { facts.push(format!("Size: {size} bytes")); }
-        if let (Some(width), Some(height)) = (metadata.width, metadata.height) { facts.push(format!("Dimensions: {width} × {height}")); }
-        if let Some(duration) = metadata.duration_ms { facts.push(format!("Duration: {duration} ms")); }
-        for fact in facts { body.add(&Text::new(app, fact).fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0)); }
+        if let Some(mime) = &metadata.mime {
+            facts.push(format!("Type: {mime}"));
+        }
+        if let Some(size) = metadata.size_bytes {
+            facts.push(format!("Size: {size} bytes"));
+        }
+        if let (Some(width), Some(height)) = (metadata.width, metadata.height) {
+            facts.push(format!("Dimensions: {width} × {height}"));
+        }
+        if let Some(duration) = metadata.duration_ms {
+            facts.push(format!("Duration: {duration} ms"));
+        }
+        for fact in facts {
+            body.add(&Text::new(app, fact).fg(app.theme().muted).wrap(WrapMode::Word).shrink(0.0));
+        }
     }
 
     pub(super) fn return_from_readers(&self, app: &App) {
         let inspector = self.message_details.borrow().parent == Page::Message;
-        self.message_details.borrow_mut().participant_scroll = if self.model.borrow().read_by_in_panel { self.details_body.scroll_position() } else { self.modal_body.scroll_position() };
+        self.message_details.borrow_mut().participant_scroll =
+            if self.model.borrow().read_by_in_panel {
+                self.details_body.scroll_position()
+            } else {
+                self.modal_body.scroll_position()
+            };
         if matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) {
             self.model.borrow_mut().dialog = None;
             self.modal.visible(false);
@@ -802,9 +922,13 @@ impl ClientUi {
             return false;
         }
         let modal = self.model.borrow().dialog == Some(Dialog::MessageDetails);
-        let readers_modal = matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo));
+        let readers_modal =
+            matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo));
         if (self.model.borrow().read_by_in_panel && self.details_focused(app)) || readers_modal {
-            if readers_modal && key.matches("ctrl+h") { self.close_context_surface(app); return true; }
+            if readers_modal && key.matches("ctrl+h") {
+                self.close_context_surface(app);
+                return true;
+            }
             let readers_body = if readers_modal {
                 &self.modal_body
             } else {
@@ -820,14 +944,29 @@ impl ClientUi {
                 return true;
             }
             if readers_body.is_focused() {
-                if key.matches("b") { self.return_from_readers(app); return true; }
-                if key.matches("/") { self.read_by_filter.focus(); return true; }
-                let scroll = if key.matches("j") || key.matches("down") { Some(ScrollAction::Down) }
-                    else if key.matches("k") || key.matches("up") { Some(ScrollAction::Up) }
-                    else if key.matches("ctrl+d") || key.matches("pagedown") { Some(ScrollAction::PageDown) }
-                    else if key.matches("ctrl+u") || key.matches("pageup") { Some(ScrollAction::PageUp) }
-                    else { None };
-                if let Some(scroll) = scroll { readers_body.perform(scroll); return true; }
+                if key.matches("b") {
+                    self.return_from_readers(app);
+                    return true;
+                }
+                if key.matches("/") {
+                    self.read_by_filter.focus();
+                    return true;
+                }
+                let scroll = if key.matches("j") || key.matches("down") {
+                    Some(ScrollAction::Down)
+                } else if key.matches("k") || key.matches("up") {
+                    Some(ScrollAction::Up)
+                } else if key.matches("ctrl+d") || key.matches("pagedown") {
+                    Some(ScrollAction::PageDown)
+                } else if key.matches("ctrl+u") || key.matches("pageup") {
+                    Some(ScrollAction::PageUp)
+                } else {
+                    None
+                };
+                if let Some(scroll) = scroll {
+                    readers_body.perform(scroll);
+                    return true;
+                }
             }
             return false;
         }
@@ -1229,5 +1368,11 @@ impl ClientUi {
 }
 
 fn media_kind_label(kind: MediaKind) -> &'static str {
-    match kind { MediaKind::Image => "Image", MediaKind::Video => "Video", MediaKind::Audio => "Audio", MediaKind::File => "File", MediaKind::Other => "Other" }
+    match kind {
+        MediaKind::Image => "Image",
+        MediaKind::Video => "Video",
+        MediaKind::Audio => "Audio",
+        MediaKind::File => "File",
+        MediaKind::Other => "Other",
+    }
 }

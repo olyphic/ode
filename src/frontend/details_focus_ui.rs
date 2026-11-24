@@ -26,12 +26,19 @@ impl ClientUi {
             return;
         }
         if opening && app.size().0 < 100 {
-            if matches!(page, message_details_ui::Page::Readers | message_details_ui::Page::Reactions) {
-                if let Some(target) = self.model.borrow().read_by_target.clone() { self.mount_participant_page(app, target); }
+            if matches!(
+                page,
+                message_details_ui::Page::Readers | message_details_ui::Page::Reactions
+            ) {
+                if let Some(target) = self.model.borrow().read_by_target.clone() {
+                    self.mount_participant_page(app, target);
+                }
                 return;
             }
             if page == message_details_ui::Page::Message {
-                if let Some(target) = self.message_details.borrow().target.clone() { self.inspect_message(app, target); }
+                if let Some(target) = self.message_details.borrow().target.clone() {
+                    self.inspect_message(app, target);
+                }
                 return;
             }
         }
