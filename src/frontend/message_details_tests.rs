@@ -1137,6 +1137,25 @@ fn surface_reactions_filter_hide_reopen_resize_and_back_keep_the_anchored_messag
         app.render();
         assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
         assert_eq!(ui.model.borrow().read_by_target.as_ref().unwrap().event, REPLY);
+        // The compact filter must be painted, not merely retain an invisible Input value.
+        app.resize(76, 20);
+        let frame = app.render();
+        assert!(ui.read_by_filter.is_shown());
+        assert!(ui.read_by_filter.rect().width > 0.0);
+        assert!(frame.text().contains("@alice:example.org"), "compact query is visible after resize: {}", frame.text());
+        let mut changed = surface_message();
+        changed.reaction_details[0].users.retain(|user| user.user_id != "@alice:example.org");
+        changed.reaction_details[0].count = 1;
+        changed.reactions[0].1 = 1;
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![changed])));
+        let frame = app.render();
+        assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Reactions);
+        assert_eq!(ui.message_details.borrow().parent, message_details_ui::Page::Message);
+        assert!(ui.read_by_filter.is_shown());
+        assert!(ui.read_by_filter.rect().width > 0.0);
+        assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
+        assert!(frame.text().contains("No matching reactions."));
+        assert_eq!(frame.text().matches("@alice:example.org").count(), 1, "removed participant leaves exactly the painted query: {}", frame.text());
         app.press("escape");
         assert!(ui.read_by_filter.value().is_empty());
         app.press("escape");
