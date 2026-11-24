@@ -172,15 +172,15 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.send(b"\x0a")?; // Ctrl+J: composer.
     terminal.paste("Rust PTY unsent canary")?;
     wait_draft(&mut terminal, "Rust PTY unsent canary")?;
-    terminal.send(b"\x1bOP")?; // F1, with no terminal palette replies in this fixture.
+    terminal.send(b"\x1bOP")?; // F1; the fixture reports a 0x111111 terminal background.
     terminal.wait_text("Keyboard shortcuts")?;
     let (help_x, help_y) = terminal.locate_last("Keyboard shortcuts").unwrap();
     terminal.wait(
-        "Auto Help and its backdrop retain terminal-default background output",
+        "Auto Help uses the reported terminal background and the backdrop stays default",
         |screen| {
             screen
                 .cell(help_y, help_x)
-                .is_some_and(|cell| cell.bgcolor() == vt100::Color::Default) &&
+                .is_some_and(|cell| cell.bgcolor() == vt100::Color::Rgb(17, 17, 17)) &&
                 screen
                     .cell(0, 0)
                     .is_some_and(|cell| cell.bgcolor() == vt100::Color::Default)

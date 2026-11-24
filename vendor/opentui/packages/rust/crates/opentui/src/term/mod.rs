@@ -59,8 +59,9 @@ impl TerminalColors {
 /// Asks the terminal for its default foreground and background colors (OSC 10 and 11) and waits up to `timeout` for
 /// the answer.
 ///
-/// A device attributes query follows the color queries; every terminal answers it, so the wait usually lasts one
-/// round trip, and colors a terminal does not report stay `None`. Returns `Ok(None)` when stdin or stdout is not a
+/// A device attributes query follows the color queries, but its reply is not a color-completion barrier.
+/// Returns as soon as both colors arrive, or at the deadline with missing colors still `None`.
+/// Returns `Ok(None)` when stdin or stdout is not a
 /// terminal. Call it while nothing else reads the terminal, such as before [`App::run`](crate::App::run): keys
 /// typed meanwhile are discarded. [`App::new`](crate::App::new) calls it when
 /// [`AppOptions::light_theme`](crate::AppOptions::light_theme) is set.
@@ -73,10 +74,13 @@ pub fn query_colors(timeout: Duration) -> io::Result<Option<TerminalColors>> {
 pub(crate) fn colors_on(port: &mut impl QueryPort, timeout: Duration) -> io::Result<TerminalColors> {
     use crate::input::{ThemeColor, theme_color};
     let mut colors = TerminalColors::default();
-    query(port, b"\x1b]10;?\x07\x1b]11;?\x07", timeout, |reply| match theme_color(reply) {
-        Some(ThemeColor::Foreground(color)) => colors.foreground = Some(color),
-        Some(ThemeColor::Background(color)) => colors.background = Some(color),
-        None => {}
+    query(port, b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\", timeout, |reply| {
+        match theme_color(reply) {
+            Some(ThemeColor::Foreground(color)) => colors.foreground = Some(color),
+            Some(ThemeColor::Background(color)) => colors.background = Some(color),
+            None => {}
+        }
+        colors.foreground.is_some() && colors.background.is_some()
     })?;
     Ok(colors)
 }
@@ -109,21 +113,35 @@ pub fn query_palette(size: u16, timeout: Duration) -> io::Result<Option<Terminal
 pub(crate) fn palette_on(port: &mut impl QueryPort, size: u16, timeout: Duration) -> io::Result<TerminalPalette> {
     use crate::input::{OscColor, osc_color};
     let size = size.min(256);
-    let mut request: Vec<u8> = (0..size).flat_map(|index| format!("\x1b]4;{index};?\x07").into_bytes()).collect();
-    request.extend_from_slice(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07");
+    let request = palette_request(size);
     let mut palette = TerminalPalette { colors: vec![None; usize::from(size)], ..Default::default() };
-    query(port, &request, timeout, |reply| match osc_color(reply) {
-        Some(OscColor::Palette(index, color)) => {
-            if let Some(slot) = palette.colors.get_mut(usize::from(index)) {
-                *slot = Some(color);
+    query(port, &request, timeout, |reply| {
+        match osc_color(reply) {
+            Some(OscColor::Palette(index, color)) => {
+                if let Some(slot) = palette.colors.get_mut(usize::from(index)) {
+                    *slot = Some(color);
+                }
             }
+            Some(OscColor::Foreground(color)) => palette.foreground = Some(color),
+            Some(OscColor::Background(color)) => palette.background = Some(color),
+            Some(OscColor::Cursor(color)) => palette.cursor = Some(color),
+            None => {}
         }
-        Some(OscColor::Foreground(color)) => palette.foreground = Some(color),
-        Some(OscColor::Background(color)) => palette.background = Some(color),
-        Some(OscColor::Cursor(color)) => palette.cursor = Some(color),
-        None => {}
+        palette.colors.iter().all(Option::is_some)
+            && palette.foreground.is_some()
+            && palette.background.is_some()
+            && palette.cursor.is_some()
     })?;
     Ok(palette)
+}
+
+/// Use the standard OSC string terminator for both startup and live refresh. Some terminals
+/// answer BEL queries from a fallback palette but route ST queries through the active theme.
+pub(crate) fn palette_request(size: u16) -> Vec<u8> {
+    let mut request: Vec<u8> =
+        (0..size.min(256)).flat_map(|index| format!("\x1b]4;{index};?\x1b\\").into_bytes()).collect();
+    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\");
+    request
 }
 
 /// Where a terminal query goes: the local terminal, or a [`RemoteTerminal`](crate::remote::RemoteTerminal).
@@ -167,12 +185,14 @@ impl QueryPort for LocalPort {
 }
 
 /// Writes `request` followed by a device attributes query, then hands each reply to `on_reply` until the terminal
-/// answers that query or `timeout` passes. Other input is discarded.
+/// supplies the expected colors, closes input, or `timeout` passes. Device-attributes replies
+/// may arrive before asynchronously resolved theme colors and are not a completion barrier.
+/// Other input is discarded.
 fn query(
     port: &mut impl QueryPort,
     request: &[u8],
     timeout: Duration,
-    mut on_reply: impl FnMut(&[u8]),
+    mut on_reply: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<()> {
     use crate::input::{Expectations, Input, Parser, is_device_attributes};
     // No Session exists yet. A reply split across reads waits for its rest instead of being cut short.
@@ -199,9 +219,11 @@ fn query(
         for input in inputs.drain(..) {
             let Input::Reply(reply) = input else { continue };
             if is_device_attributes(&reply) {
+                continue;
+            }
+            if on_reply(&reply) {
                 return Ok(());
             }
-            on_reply(&reply);
         }
     }
 }
@@ -317,6 +339,53 @@ impl Drop for StderrCapture {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn color_queries_obtain_theme_colors_from_an_st_only_terminal() {
+        #[derive(Default)]
+        struct StPort {
+            replies: std::collections::VecDeque<u8>,
+        }
+        impl QueryPort for StPort {
+            fn write_all(&mut self, bytes: &[u8], _: Option<Instant>) -> io::Result<()> {
+                if bytes == b"\x1b[c" {
+                    self.replies.extend(b"\x1b[?1;2c");
+                } else if !bytes.contains(&7) && bytes.ends_with(b"\x1b\\") {
+                    // Terminal capabilities can be answered before the client resolves theme colors.
+                    self.replies.extend(b"\x1b[?1;2c");
+                    for (query, reply) in [
+                        (b"\x1b]4;6;?\x1b\\".as_slice(), b"\x1b]4;6;rgb:4d4d/7f7f/7c7c\x1b\\".as_slice()),
+                        (b"\x1b]10;?\x1b\\".as_slice(), b"\x1b]10;rgb:3333/3333/3131\x1b\\".as_slice()),
+                        (b"\x1b]11;?\x1b\\".as_slice(), b"\x1b]11;rgb:f2f2/f2f2/f0f0\x1b\\".as_slice()),
+                        (b"\x1b]12;?\x1b\\".as_slice(), b"\x1b]12;rgb:b3b3/4040/2e2e\x1b\\".as_slice()),
+                    ] {
+                        if bytes.windows(query.len()).any(|part| part == query) {
+                            self.replies.extend(reply);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            fn wait_input(&mut self, _: Duration) -> io::Result<bool> {
+                Ok(true)
+            }
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<Option<usize>> {
+                let n = bytes.len().min(7).min(self.replies.len());
+                for byte in &mut bytes[..n] {
+                    *byte = self.replies.pop_front().unwrap();
+                }
+                Ok(Some(n))
+            }
+        }
+        let palette = palette_on(&mut StPort::default(), 16, Duration::from_secs(1)).unwrap();
+        assert_eq!(palette.colors[6], Some(Color::hex(0x4d7f7c)));
+        assert_eq!(palette.foreground, Some(Color::hex(0x333331)));
+        assert_eq!(palette.background, Some(Color::hex(0xf2f2f0)));
+        assert_eq!(palette.cursor, Some(Color::hex(0xb3402e)));
+        let colors = colors_on(&mut StPort::default(), Duration::from_secs(1)).unwrap();
+        assert_eq!(colors.foreground, palette.foreground);
+        assert_eq!(colors.background, palette.background);
+    }
 
     /// Serializes tests that redirect the process's stderr.
     pub(crate) static STDERR_LOCK: Mutex<()> = Mutex::new(());

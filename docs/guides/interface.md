@@ -584,11 +584,24 @@ therefore supplies the application's colors as well. This also works with
 custom terminal palettes and remote terminal sessions. The sidebar shares the
 main background in Auto, Light, and Dark appearances.
 
+In Auto, accent highlights use the terminal's reported cursor color when it is
+different from its foreground and background. This matches the accent in themes
+such as Rex's Newsprint Fog, rather than always choosing the theme's cyan slot.
+If the terminal does not report a distinct cursor color, highlights fall back to
+ANSI cyan. The title, favorite indicator, focused borders, message selection and
+rail icons share that accent. Terminals have no universal separate accent-color
+query; the cursor color is used as the theme signal, not an operating-system tint.
+
 OpenTUI queries the terminal's colors and handles theme-change notifications
 when the terminal supports them. Changes to the terminal's default and palette
 colors are used by the automatic appearance. This does not read macOS or
 Windows desktop widget styles directly; fonts, window decorations, and native
 desktop controls remain features of the terminal application.
+Queries use the standard OSC string terminator so Rex reports its active theme's
+default and cursor colors, rather than only a fallback ANSI palette.
+Auto also refreshes colors when the terminal regains focus, so a theme changed
+while using terminal settings can be picked up without restarting ode. Explicit
+Light/Dark appearances retain their own colors.
 
 Choose **Auto**, **Light**, or **Dark** from the command palette to override the
 appearance for the current session. Retired theme and key-mapping fields in

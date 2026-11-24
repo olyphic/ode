@@ -72,7 +72,7 @@ fn observe_persistence(
 }
 
 pub fn demo() -> opentui::Result<bool> {
-    let app = App::new(appearance::options())?;
+    let app = appearance::new_app()?;
     let navigation = bind_navigation(&app);
     let ui = ui::ClientUi::build(&app, "@you:example.org", None, true);
     ui.receive(&app, model::BackendEvent::Snapshot(demo::snapshot()));
@@ -235,7 +235,7 @@ async fn chat(
     prompt_recovery: bool,
     supervisor: &crate::session_persistence::SessionSupervisor,
 ) -> opentui::Result<ChatOutcome> {
-    let app = App::new(appearance::options())?;
+    let app = appearance::new_app()?;
     let navigation = bind_navigation(&app);
     let mut backend = backend::start(store.clone(), settings.clone(), app.proxy().into());
     let ui = ui::ClientUi::build(&app, settings.user_id.as_str(), Some(backend.tx.clone()), false);

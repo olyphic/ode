@@ -1,11 +1,26 @@
 //! Terminal-native appearance with explicit light and dark overrides.
 //!
-//! Auto keeps ANSI/default color intent instead of copying RGB snapshots. The terminal can then
-//! change its palette while the app is running, including when it follows the OS appearance.
+//! Auto keeps ANSI/default intent for ordinary colors and uses a distinct reported cursor color
+//! for its accent. Palette refreshes update derived pixels and accent styles while the app runs.
 //! This also works over SSH without querying the appearance of the machine hosting ode.
 
 use opentui::app::{App, AppOptions};
+use opentui::style::{Color, Intent};
 use opentui::theme::Theme;
+
+/// Resolve a palette snapshot for pixels and contrast calculations. Keep ordinary widget colors
+/// indexed so their ANSI output continues to follow the terminal directly.
+pub(super) fn color_snapshot(app: &App, color: Color) -> Color {
+    match color.intent() {
+        Intent::Indexed(index) => {
+            app.palette()
+                .and_then(|palette| palette.colors.get(index as usize).copied().flatten())
+                .map(|snapshot| snapshot.with_alpha(color.a))
+                .unwrap_or(color)
+        },
+        _ => color,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -40,6 +55,16 @@ pub fn options() -> AppOptions {
     }
 }
 
+/// Read startup colors before widgets capture their initial styles.
+pub fn new_app() -> opentui::Result<App> {
+    let app = App::new(options())?;
+    apply(&app, Appearance::Auto);
+    // A newly attached terminal may not answer the synchronous startup probe in time. Retry
+    // once after the event loop starts, when native output and all recoloring handlers are ready.
+    app.set_timeout(std::time::Duration::ZERO, |cx| cx.refresh_palette());
+    Ok(app)
+}
+
 pub fn theme(appearance: Appearance) -> Theme {
     match appearance {
         Appearance::Auto => Theme::terminal(),
@@ -51,7 +76,31 @@ pub fn theme(appearance: Appearance) -> Theme {
 /// Update the app's colors. The caller must also recolor or rebuild existing widgets: OpenTUI
 /// widgets capture their theme at creation time.
 pub fn apply(app: &App, appearance: Appearance) {
-    app.set_theme(theme(appearance));
+    let mut colors = theme(appearance);
+    if appearance == Appearance::Auto &&
+        let Some(palette) = app.palette() &&
+        let Some(cursor) = palette.cursor
+    {
+        let different =
+            |other: Color| (cursor.r, cursor.g, cursor.b) != (other.r, other.g, other.b);
+        // There is no portable terminal "accent" query. The cursor is the theme accent in Rex
+        // and many terminal themes; a foreground/background-colored cursor supplies no accent.
+        if cursor.a != 0 &&
+            palette.foreground.is_none_or(different) &&
+            palette.background.is_none_or(different)
+        {
+            colors.accent = cursor;
+            colors.focus = cursor;
+        }
+    }
+    app.set_theme(colors);
+}
+
+/// Login has no appearance override; preserve explicit themes supplied by embedding callers.
+pub(super) fn refresh_auto(app: &App) {
+    if app.theme().foreground.intent() == Intent::Default {
+        apply(app, Appearance::Auto);
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +180,45 @@ mod tests {
                     contrast(foreground, background) >= 4.5,
                     "{appearance:?} text contrast is too low"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_uses_a_distinct_reported_cursor_as_accent_and_preserves_explicit_overrides() {
+        use opentui::input::OscColor;
+        let app = TestApp::with_options(20, 4, options());
+        let foreground = Color::hex(0x333331);
+        let background = Color::hex(0xf2f2f0);
+        for cursor in [
+            Color::hex(0xb3402e),
+            Color::hex(0x6182ab),
+            foreground,
+            background,
+        ] {
+            app.refresh_palette();
+            for index in 0..16 {
+                app.event(Event::Color(OscColor::Palette(index, Color::indexed(index))));
+            }
+            app.event(Event::Color(OscColor::Foreground(foreground)));
+            app.event(Event::Color(OscColor::Background(background)));
+            app.event(Event::Color(OscColor::Cursor(cursor)));
+            apply(&app, Appearance::Auto);
+            let expected = if cursor == foreground || cursor == background {
+                Color::CYAN
+            } else {
+                cursor
+            };
+            assert_eq!(app.theme().accent, expected);
+            assert_eq!(app.theme().foreground.intent(), Intent::Default);
+            assert_eq!(app.theme().background.a, 0);
+            if expected == cursor {
+                assert_eq!(app.theme().focus, cursor);
+            }
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                apply(&app, appearance);
+                refresh_auto(&app);
+                assert_eq!(app.theme(), theme(appearance));
             }
         }
     }

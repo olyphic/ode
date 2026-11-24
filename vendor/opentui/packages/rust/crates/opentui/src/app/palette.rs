@@ -3,7 +3,6 @@
 
 use super::{App, Cx, TimerId};
 use crate::input::OscColor;
-use crate::native::Control;
 use crate::term::TerminalPalette;
 use std::time::Duration;
 
@@ -34,14 +33,14 @@ impl App {
             return;
         }
         if self.0.terminal_active.get() {
-            let mut request: Vec<u8> =
-                (0..size).flat_map(|index| format!("\x1b]4;{index};?\x07").into_bytes()).collect();
-            request.extend_from_slice(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07");
+            let request = crate::term::palette_request(size);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a terminal that refuses the query answers nothing, and the wait ends the refresh"
             )]
-            let _ = self.0.session.control(Control::PaletteQuery(&request));
+            // The pinned native palette control accepts BEL-terminated queries only. These
+            // generated ST queries contain no application input and fit its bounded output queue.
+            let _ = self.0.session.write(&request);
         }
         let timer = self.set_timeout(REFRESH_WAIT, |cx| cx.app().finish_palette_refresh());
         let palette = TerminalPalette { colors: vec![None; usize::from(size)], ..TerminalPalette::default() };

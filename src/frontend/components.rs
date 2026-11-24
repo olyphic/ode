@@ -21,14 +21,7 @@ pub(super) fn surface(theme: &Theme) -> Color {
 }
 
 fn contrasting_foreground(app: &App, background: Color) -> Color {
-    let color = match background.intent() {
-        opentui::style::Intent::Indexed(index) => {
-            app.palette()
-                .and_then(|palette| palette.colors.get(index as usize).copied().flatten())
-                .unwrap_or(background)
-        },
-        _ => background,
-    };
+    let color = super::appearance::color_snapshot(app, background);
     let linear = |channel: u8| {
         let n = f64::from(channel) / 255.0;
         if n <= 0.04045 {

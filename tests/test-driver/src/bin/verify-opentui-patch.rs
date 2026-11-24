@@ -16,10 +16,13 @@ use ode_test_driver::vendor::{
 use serde::Deserialize;
 
 const MAX_ARCHIVE: usize = 32 * 1024 * 1024;
-const PATCHABLE: [&str; 3] = [
+const PATCHABLE: [&str; 6] = [
     "packages/rust/crates/opentui/src/widget/mod.rs",
     "packages/rust/crates/opentui/src/widget/text.rs",
     "packages/rust/crates/opentui/src/widget/view.rs",
+    "packages/rust/crates/opentui/src/native/session.rs",
+    "packages/rust/crates/opentui/src/app/palette.rs",
+    "packages/rust/crates/opentui/src/term/mod.rs",
 ];
 
 #[derive(Deserialize)]
@@ -118,7 +121,7 @@ fn validate(pin: &Pin) -> Result<()> {
         relative(path)?;
         ensure!(
             PATCHABLE.iter().any(|allowed| path == Path::new(allowed)),
-            "Patch exceeds reviewed Rust widget scope"
+            "Patch exceeds reviewed Rust binding scope"
         );
     }
     for (path, reason) in &pin.omitted_files {
@@ -350,6 +353,16 @@ mod tests {
         assert!(validate(&pin).is_err());
         pin.omitted_files.clear();
         pin.paths.push("packages/rust".into());
+        assert!(validate(&pin).is_err());
+    }
+
+    #[test]
+    fn reviewed_session_and_color_query_paths_do_not_allow_unrelated_binding_changes() {
+        let (_, mut pin) = fixture();
+        pin.patched_files.extend(PATCHABLE[3..].iter().map(PathBuf::from));
+        validate(&pin).unwrap();
+        pin.patched_files
+            .insert("packages/rust/crates/opentui/src/input.rs".into());
         assert!(validate(&pin).is_err());
     }
 }

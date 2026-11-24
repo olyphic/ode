@@ -517,3 +517,29 @@ Temporary static focus tracing was removed before final checks.
 Native evidence is macOS only. S7 richer media and optional S8 remain open; server-history search,
 custom-image emoji rendering, edit history and authoritative thread totals remain explicitly scoped
 follow-ups. Overall core effort is estimated at about 75%, not protocol coverage.
+
+
+## Terminal accent follow-up — 2026-11-24
+
+Auto appearance previously used ANSI cyan for its accent, which can differ from the terminal
+scheme's accent. Newsprint Fog demonstrates this: its cursor/accent is red (`#b3402e`), while
+cyan remains green (`#4d7f7c`). Auto now uses a distinct reported cursor color for accent and
+focus, with ANSI cyan as the fallback when no useful cursor color is reported. Explicit Light
+and Dark remain fixed. Focus gain refreshes the terminal palette without changing drafts or
+message selection. Title, composer border, message focus bar, favorite and rail icons share
+the refreshed colors; image tint snapshots and cache invalidation now follow palette changes.
+
+The local OpenTUI binding patch uses ST-terminated color queries, waits past early device
+attributes replies, and sends live refresh queries through the existing bounded native output
+queue. The pinned native palette control accepts BEL-only requests, so routing ST requests
+through that control would silently lose them. This requires no native ABI change. The patch
+inventory and verifier explicitly cover the reviewed Rust binding paths.
+
+Incremental validation: **503 frontend tests**, **one ST-only protocol regression**, **five
+vendor verifier tests**, and **three focused native scenarios** pass. Pinned vendor reproduction,
+strict workspace/all-target Clippy and formatting pass. An initial native failure exposed an
+outdated Help background expectation: the harness already reports a theme background, now
+successfully read by the ST query. The corrected assertion checks that exact reported color.
+The live isolated Rex demo rendered its reported Roasted Umber accent (`#c98a4b`) in the title;
+Newsprint Fog's exact red is covered by protocol and widget regressions. These are incremental
+macOS checks, not a repeat of the full S6 workspace/server/native acceptance run above.

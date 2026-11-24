@@ -641,14 +641,26 @@ impl LoginUi {
         let ui = self.clone();
         app.on_resize(move |cx, _, _| ui.responsive(cx));
         let ui = self.clone();
-        app.on_theme_mode(move |cx, _| ui.retheme(cx));
-        let ui = self.clone();
-        app.on_color_scheme(move |cx| {
-            cx.refresh_palette();
+        app.on_theme_mode(move |cx, _| {
+            appearance::refresh_auto(cx);
             ui.retheme(cx);
         });
         let ui = self.clone();
-        app.on_palette(move |cx, _| ui.retheme(cx));
+        app.on_color_scheme(move |cx| {
+            cx.refresh_palette();
+            appearance::refresh_auto(cx);
+            ui.retheme(cx);
+        });
+        let ui = self.clone();
+        app.on_palette(move |cx, _| {
+            appearance::refresh_auto(cx);
+            ui.retheme(cx);
+        });
+        app.on_terminal_focus(|cx, focused| {
+            if focused {
+                cx.refresh_palette();
+            }
+        });
     }
 
     fn action_button(
@@ -1483,7 +1495,7 @@ pub async fn authenticate(
 ) -> std::result::Result<LoginOutcome, String> {
     let accounts = accounts::load(cli)?;
     let selected = accounts.selected.clone();
-    let app = App::new(appearance::options()).map_err(|error| error.to_string())?;
+    let app = appearance::new_app().map_err(|error| error.to_string())?;
     let return_to = active.as_ref().map(|connection| connection.settings.profile_name.clone());
     let ui = LoginUi::build_with_active(&app, accounts, return_to, active);
     ui.supervisor.replace(supervisor.clone());

@@ -197,13 +197,28 @@ Both vendored components retain their upstream licenses and copyright notices.
 [anomalyco/opentui](https://github.com/anomalyco/opentui), pinned to commit
 `3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80` (bindings 0.9.2). The upstream MIT
 license is retained. The native OpenTUI library remains the same pinned 0.9.2
-artifact; this patch changes no native ABI or runtime behavior.
+artifact; the Rust patches change no native ABI and require no native rebuild.
 
 `opentui.patch` adds typed `WeakView` and `WeakText` handles so widget callbacks
 can update their owners without creating reference cycles. Existing generic
 weak handles remain unchanged. `opentui-pin.json` records the sparse source
 inventory and explains omitted upstream fixture generators. Generated fixtures
 are retained; the generators are unnecessary to build or test these bindings.
+The existing session patch also exposes the last accepted image resolution,
+shared by session clones, for correctly proportioned terminal image placement.
+
+The color-query patch uses OSC string terminators (`ESC \\`) for startup theme
+queries and live palette refresh. Rex can otherwise answer BEL-terminated OSC 4
+from a fallback palette without reporting its active default/cursor colors.
+Startup and refresh share one bounded query builder. A fake-terminal regression
+requires correctly terminated requests and returns distinct palette/cursor
+colors through the actual reply parser, including split reads and an early
+capabilities reply. Color queries wait for their expected colors (or the existing
+deadline), rather than stopping at that capabilities reply. Live refresh queues
+only these generated, bounded ST queries through the existing session output
+API: the pinned native palette-control validator accepts BEL only. No arbitrary
+application input enters that query builder. Response parsing continues to accept
+both terminators, and the native artifact/ABI is unchanged.
 
 Verify against a clean checkout at the pinned commit:
 

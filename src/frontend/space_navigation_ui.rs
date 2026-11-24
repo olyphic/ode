@@ -13,6 +13,7 @@ fn rail_background(app: &App) -> Color {
 type RailIcon = (ImageView, &'static [u8]);
 
 fn tint_rail_icon(app: &App, icon: &RailIcon, color: Color) {
+    let color = appearance::color_snapshot(app, color);
     let Ok(image) = image::load_from_memory(icon.1) else {
         return;
     };
@@ -52,6 +53,7 @@ pub(super) struct State {
     rendered_scope: Option<sidebar::Scope>,
     hover_restore: Option<(String, String)>,
     theme: Option<Theme>,
+    icon_colors: Option<(Color, Color)>,
     protocol: Option<opentui::native::ImageProtocol>,
     resolution: Option<(u32, u32, u32, u32)>,
     rail_controls: Vec<(sidebar::Scope, View)>,
@@ -344,9 +346,14 @@ impl ClientUi {
             },
         };
         self.scope_heading.set_text(label).fg(app.theme().foreground);
+        let icon_colors = (
+            appearance::color_snapshot(app, app.theme().accent),
+            appearance::color_snapshot(app, app.theme().muted),
+        );
         if state.rendered == choices &&
             state.rendered_scope.as_ref() == Some(&scope) &&
             state.theme == Some(app.theme()) &&
+            state.icon_colors == Some(icon_colors) &&
             state.protocol == read_receipts_ui::avatar_protocol(app) &&
             state.resolution == app.session().image_resolution()
         {
@@ -360,6 +367,7 @@ impl ClientUi {
         state.rendered = choices.clone();
         state.rendered_scope = Some(scope.clone());
         state.theme = Some(app.theme());
+        state.icon_colors = Some(icon_colors);
         state.protocol = read_receipts_ui::avatar_protocol(app);
         state.resolution = app.session().image_resolution();
         state.rail_controls.clear();
@@ -753,8 +761,7 @@ mod tile_tests {
 
     use super::*;
 
-    #[test]
-    fn rail_tiles_center_content_and_local_icons_follow_theme_focus_and_modal_visibility() {
+    fn terminal_app() -> TestApp {
         let app = TestApp::with_options(120, 36, appearance::options());
         app.session().setup_terminal(Default::default()).unwrap();
         let mut now = 0;
@@ -770,6 +777,12 @@ mod tile_tests {
                 },
             }
         }
+        app
+    }
+
+    #[test]
+    fn rail_tiles_center_content_and_local_icons_follow_theme_focus_and_modal_visibility() {
+        let app = terminal_app();
         let ui = ClientUi::build(&app, "@you:test", None, true);
         ui.receive(&app, BackendEvent::Snapshot(Snapshot::default()));
         ui.composer.focus();
@@ -833,5 +846,97 @@ mod tile_tests {
         app.click(target.screen_x as u16 + 4, target.screen_y as u16 + 2);
         assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Direct);
         assert_eq!(ui.composer.text(), "Keep this draft");
+    }
+
+    #[test]
+    fn terminal_palette_refresh_retints_icon_pixels_and_preserves_focus_and_draft() {
+        use opentui::input::{Event, OscColor};
+        use opentui::style::Intent;
+
+        fn report_palette(app: &TestApp, accent: Color, cursor: Color) {
+            app.refresh_palette();
+            for index in 0..16 {
+                app.event(Event::Color(OscColor::Palette(
+                    index,
+                    if index == 6 {
+                        accent
+                    } else {
+                        Color::indexed(index)
+                    },
+                )));
+            }
+            app.event(Event::Color(OscColor::Foreground(Color::rgb(220, 220, 220))));
+            app.event(Event::Color(OscColor::Background(Color::rgb(20, 20, 20))));
+            app.event(Event::Color(OscColor::Cursor(cursor)));
+        }
+
+        fn icon_ink(app: &TestApp, ui: &ClientUi, red: bool) -> usize {
+            for picture in &ui.space_navigation.borrow().rail_icons {
+                picture.protocol(ImageProtocol::Blocks);
+            }
+            let frame = app.render();
+            let rect = ui.space_navigation.borrow().rail_controls[0].1.children()[0].rect();
+            (rect.screen_y as u32..(rect.screen_y + f64::from(rect.height)) as u32)
+                .flat_map(|y| {
+                    (rect.screen_x as u32..(rect.screen_x + f64::from(rect.width)) as u32)
+                        .map(move |x| (x, y))
+                })
+                .filter(|(x, y)| {
+                    frame.cell(*x, *y).is_some_and(|cell| {
+                        let color = cell.fg;
+                        if red {
+                            color.r > color.b.saturating_add(30)
+                        } else {
+                            color.b > color.r.saturating_add(30)
+                        }
+                    })
+                })
+                .count()
+        }
+
+        let app = terminal_app();
+        let ui = ClientUi::build(&app, "@you:test", None, true);
+        ui.receive(&app, BackendEvent::Snapshot(Snapshot::default()));
+        app.session()
+            .control(Control::CapabilityResponse(b"\x1b_Gi=31337;OK\x1b\\"))
+            .unwrap();
+        ui.refresh_space_navigation(&app);
+        ui.composer.focus();
+        app.type_text("Keep the current draft");
+        report_palette(&app, Color::rgb(240, 30, 30), Color::rgb(220, 220, 220));
+        assert!(icon_ink(&app, &ui, true) > 0, "icon pixels must use reported red");
+        assert_eq!(icon_ink(&app, &ui, false), 0);
+        assert!(ui.composer.is_focused());
+        let frame = app.render();
+        let rect = ui.composer_frame.rect();
+        assert_eq!(
+            frame
+                .cell(rect.screen_x as u32, rect.screen_y as u32 + 1)
+                .unwrap()
+                .fg
+                .intent(),
+            Intent::Indexed(6),
+            "focused borders must keep terminal palette intent rather than fixed RGB",
+        );
+        ui.space_navigation.borrow().rail_controls[0].1.focus();
+        report_palette(&app, Color::rgb(30, 30, 240), Color::rgb(220, 220, 220));
+        assert!(icon_ink(&app, &ui, false) > 0, "same live icon must follow reported blue");
+        assert_eq!(icon_ink(&app, &ui, true), 0);
+        assert!(ui.space_navigation.borrow().rail_controls[0].1.is_focused());
+        assert_eq!(ui.composer.text(), "Keep the current draft");
+        assert_eq!(app.theme().accent.intent(), Intent::Indexed(6));
+        let cursor_accent = Color::rgb(240, 30, 30);
+        report_palette(&app, Color::rgb(30, 30, 240), cursor_accent);
+        assert_eq!(app.theme().accent, cursor_accent);
+        assert!(icon_ink(&app, &ui, true) > 0, "cursor-derived accent must also retint pixels");
+        assert_eq!(icon_ink(&app, &ui, false), 0);
+        assert!(ui.space_navigation.borrow().rail_controls[0].1.is_focused());
+        assert_eq!(ui.composer.text(), "Keep the current draft");
+
+        assert_eq!(
+            appearance::color_snapshot(&app, Color::hex(0x123456)),
+            Color::hex(0x123456),
+            "explicit RGB appearances must not be replaced by the terminal palette",
+        );
     }
 }

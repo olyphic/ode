@@ -695,3 +695,47 @@ fn closing_pending_logout_cannot_switch_accounts_before_the_result() {
     app.advance(std::time::Duration::ZERO);
     assert!(switched.get());
 }
+
+#[test]
+fn terminal_cursor_accent_refreshes_existing_chrome_panels_and_message_focus() {
+    use opentui::input::{Event, OscColor};
+
+    fn report(app: &TestApp, cursor: Color) {
+        app.event(Event::Focus(false));
+        app.event(Event::Focus(true));
+        for index in 0..16 {
+            app.event(Event::Color(OscColor::Palette(index, Color::indexed(index))));
+        }
+        app.event(Event::Color(OscColor::Foreground(Color::hex(0x333331))));
+        app.event(Event::Color(OscColor::Background(Color::hex(0xf2f2f0))));
+        app.event(Event::Color(OscColor::Cursor(cursor)));
+    }
+
+    fn chrome(app: &TestApp, ui: &ClientUi, accent: Color) {
+        let frame = app.render();
+        let (x, y) = find_text(&frame, "ode");
+        assert_eq!(frame.cell(x.into(), y.into()).unwrap().fg, accent);
+        let rect = ui.favorite_button.rect();
+        assert_eq!(frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32).unwrap().fg, accent);
+    }
+
+    let (app, ui) = demo_app(120, 36);
+    app.type_text("A draft through terminal theme changes");
+    let red = Color::hex(0xb3402e);
+    report(&app, red);
+    chrome(&app, &ui, red);
+    assert!(ui.composer.is_focused());
+    let frame = app.render();
+    let rect = ui.composer_frame.rect();
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, red);
+    app.press("ctrl+k");
+    let original = ui.invoking_message_target(&app).unwrap();
+    let blue = Color::hex(0x6182ab);
+    report(&app, blue);
+    chrome(&app, &ui, blue);
+    assert_eq!(ui.invoking_message_target(&app).as_ref(), Some(&original));
+    let frame = app.render();
+    let rect = app.focused().unwrap().rect();
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, blue);
+    assert_eq!(ui.composer.text(), "A draft through terminal theme changes");
+}

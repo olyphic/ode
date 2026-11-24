@@ -1,3 +1,236 @@
+--- a/packages/rust/crates/opentui/src/app/palette.rs
++++ b/packages/rust/crates/opentui/src/app/palette.rs
+@@ -3,7 +3,6 @@
+ 
+ use super::{App, Cx, TimerId};
+ use crate::input::OscColor;
+-use crate::native::Control;
+ use crate::term::TerminalPalette;
+ use std::time::Duration;
+ 
+@@ -34,14 +33,14 @@
+             return;
+         }
+         if self.0.terminal_active.get() {
+-            let mut request: Vec<u8> =
+-                (0..size).flat_map(|index| format!("\x1b]4;{index};?\x07").into_bytes()).collect();
+-            request.extend_from_slice(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07");
++            let request = crate::term::palette_request(size);
+             #[expect(
+                 clippy::let_underscore_must_use,
+                 reason = "a terminal that refuses the query answers nothing, and the wait ends the refresh"
+             )]
+-            let _ = self.0.session.control(Control::PaletteQuery(&request));
++            // The pinned native palette control accepts BEL-terminated queries only. These
++            // generated ST queries contain no application input and fit its bounded output queue.
++            let _ = self.0.session.write(&request);
+         }
+         let timer = self.set_timeout(REFRESH_WAIT, |cx| cx.app().finish_palette_refresh());
+         let palette = TerminalPalette { colors: vec![None; usize::from(size)], ..TerminalPalette::default() };
+--- a/packages/rust/crates/opentui/src/native/session.rs
++++ b/packages/rust/crates/opentui/src/native/session.rs
+@@ -562,6 +562,7 @@
+ struct SessionInner {
+     context: Context,
+     handle: sys::ot_handle,
++    image_resolution: std::cell::Cell<Option<(u32, u32, u32, u32)>>,
+ }
+ 
+ impl Drop for SessionInner {
+@@ -614,7 +615,11 @@
+         };
+         let mut handle = sys::ot_handle::default();
+         check("ot_session_create", unsafe { sys::ot_session_create(context.as_raw(), &raw, &mut handle) })?;
+-        Ok(Self(Rc::new(SessionInner { context: context.clone(), handle })))
++        Ok(Self(Rc::new(SessionInner {
++            context: context.clone(),
++            handle,
++            image_resolution: std::cell::Cell::new(None),
++        })))
+     }
+ 
+     pub fn context(&self) -> &Context {
+@@ -1025,7 +1030,15 @@
+         let (context, session) = self.raw();
+         check("ot_session_set_image_resolution", unsafe {
+             sys::ot_session_set_image_resolution(context, session, columns, rows, pixel_width, pixel_height)
+-        })
++        })?;
++        self.0.image_resolution.set(if columns == 0 { None } else { Some((columns, rows, pixel_width, pixel_height)) });
++        Ok(())
++    }
++
++    /// Last accepted terminal image resolution: columns, rows, pixel width, pixel height.
++    /// Shared by clones and cleared when the host invalidates it on resize.
++    pub fn image_resolution(&self) -> Option<(u32, u32, u32, u32)> {
++        self.0.image_resolution.get()
+     }
+ 
+     pub fn renderer_state(&self) -> Result<RendererState> {
+--- a/packages/rust/crates/opentui/src/term/mod.rs
++++ b/packages/rust/crates/opentui/src/term/mod.rs
+@@ -59,8 +59,9 @@
+ /// Asks the terminal for its default foreground and background colors (OSC 10 and 11) and waits up to `timeout` for
+ /// the answer.
+ ///
+-/// A device attributes query follows the color queries; every terminal answers it, so the wait usually lasts one
+-/// round trip, and colors a terminal does not report stay `None`. Returns `Ok(None)` when stdin or stdout is not a
++/// A device attributes query follows the color queries, but its reply is not a color-completion barrier.
++/// Returns as soon as both colors arrive, or at the deadline with missing colors still `None`.
++/// Returns `Ok(None)` when stdin or stdout is not a
+ /// terminal. Call it while nothing else reads the terminal, such as before [`App::run`](crate::App::run): keys
+ /// typed meanwhile are discarded. [`App::new`](crate::App::new) calls it when
+ /// [`AppOptions::light_theme`](crate::AppOptions::light_theme) is set.
+@@ -73,10 +74,13 @@
+ pub(crate) fn colors_on(port: &mut impl QueryPort, timeout: Duration) -> io::Result<TerminalColors> {
+     use crate::input::{ThemeColor, theme_color};
+     let mut colors = TerminalColors::default();
+-    query(port, b"\x1b]10;?\x07\x1b]11;?\x07", timeout, |reply| match theme_color(reply) {
+-        Some(ThemeColor::Foreground(color)) => colors.foreground = Some(color),
+-        Some(ThemeColor::Background(color)) => colors.background = Some(color),
+-        None => {}
++    query(port, b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\", timeout, |reply| {
++        match theme_color(reply) {
++            Some(ThemeColor::Foreground(color)) => colors.foreground = Some(color),
++            Some(ThemeColor::Background(color)) => colors.background = Some(color),
++            None => {}
++        }
++        colors.foreground.is_some() && colors.background.is_some()
+     })?;
+     Ok(colors)
+ }
+@@ -109,21 +113,35 @@
+ pub(crate) fn palette_on(port: &mut impl QueryPort, size: u16, timeout: Duration) -> io::Result<TerminalPalette> {
+     use crate::input::{OscColor, osc_color};
+     let size = size.min(256);
+-    let mut request: Vec<u8> = (0..size).flat_map(|index| format!("\x1b]4;{index};?\x07").into_bytes()).collect();
+-    request.extend_from_slice(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07");
++    let request = palette_request(size);
+     let mut palette = TerminalPalette { colors: vec![None; usize::from(size)], ..Default::default() };
+-    query(port, &request, timeout, |reply| match osc_color(reply) {
+-        Some(OscColor::Palette(index, color)) => {
+-            if let Some(slot) = palette.colors.get_mut(usize::from(index)) {
+-                *slot = Some(color);
+-            }
+-        }
+-        Some(OscColor::Foreground(color)) => palette.foreground = Some(color),
+-        Some(OscColor::Background(color)) => palette.background = Some(color),
+-        Some(OscColor::Cursor(color)) => palette.cursor = Some(color),
+-        None => {}
++    query(port, &request, timeout, |reply| {
++        match osc_color(reply) {
++            Some(OscColor::Palette(index, color)) => {
++                if let Some(slot) = palette.colors.get_mut(usize::from(index)) {
++                    *slot = Some(color);
++                }
++            }
++            Some(OscColor::Foreground(color)) => palette.foreground = Some(color),
++            Some(OscColor::Background(color)) => palette.background = Some(color),
++            Some(OscColor::Cursor(color)) => palette.cursor = Some(color),
++            None => {}
++        }
++        palette.colors.iter().all(Option::is_some)
++            && palette.foreground.is_some()
++            && palette.background.is_some()
++            && palette.cursor.is_some()
+     })?;
+     Ok(palette)
++}
++
++/// Use the standard OSC string terminator for both startup and live refresh. Some terminals
++/// answer BEL queries from a fallback palette but route ST queries through the active theme.
++pub(crate) fn palette_request(size: u16) -> Vec<u8> {
++    let mut request: Vec<u8> =
++        (0..size.min(256)).flat_map(|index| format!("\x1b]4;{index};?\x1b\\").into_bytes()).collect();
++    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\");
++    request
+ }
+ 
+ /// Where a terminal query goes: the local terminal, or a [`RemoteTerminal`](crate::remote::RemoteTerminal).
+@@ -167,12 +185,14 @@
+ }
+ 
+ /// Writes `request` followed by a device attributes query, then hands each reply to `on_reply` until the terminal
+-/// answers that query or `timeout` passes. Other input is discarded.
++/// supplies the expected colors, closes input, or `timeout` passes. Device-attributes replies
++/// may arrive before asynchronously resolved theme colors and are not a completion barrier.
++/// Other input is discarded.
+ fn query(
+     port: &mut impl QueryPort,
+     request: &[u8],
+     timeout: Duration,
+-    mut on_reply: impl FnMut(&[u8]),
++    mut on_reply: impl FnMut(&[u8]) -> bool,
+ ) -> io::Result<()> {
+     use crate::input::{Expectations, Input, Parser, is_device_attributes};
+     // No Session exists yet. A reply split across reads waits for its rest instead of being cut short.
+@@ -199,9 +219,11 @@
+         for input in inputs.drain(..) {
+             let Input::Reply(reply) = input else { continue };
+             if is_device_attributes(&reply) {
++                continue;
++            }
++            if on_reply(&reply) {
+                 return Ok(());
+             }
+-            on_reply(&reply);
+         }
+     }
+ }
+@@ -318,6 +340,53 @@
+ pub(crate) mod tests {
+     use super::*;
+ 
++    #[test]
++    fn color_queries_obtain_theme_colors_from_an_st_only_terminal() {
++        #[derive(Default)]
++        struct StPort {
++            replies: std::collections::VecDeque<u8>,
++        }
++        impl QueryPort for StPort {
++            fn write_all(&mut self, bytes: &[u8], _: Option<Instant>) -> io::Result<()> {
++                if bytes == b"\x1b[c" {
++                    self.replies.extend(b"\x1b[?1;2c");
++                } else if !bytes.contains(&7) && bytes.ends_with(b"\x1b\\") {
++                    // Terminal capabilities can be answered before the client resolves theme colors.
++                    self.replies.extend(b"\x1b[?1;2c");
++                    for (query, reply) in [
++                        (b"\x1b]4;6;?\x1b\\".as_slice(), b"\x1b]4;6;rgb:4d4d/7f7f/7c7c\x1b\\".as_slice()),
++                        (b"\x1b]10;?\x1b\\".as_slice(), b"\x1b]10;rgb:3333/3333/3131\x1b\\".as_slice()),
++                        (b"\x1b]11;?\x1b\\".as_slice(), b"\x1b]11;rgb:f2f2/f2f2/f0f0\x1b\\".as_slice()),
++                        (b"\x1b]12;?\x1b\\".as_slice(), b"\x1b]12;rgb:b3b3/4040/2e2e\x1b\\".as_slice()),
++                    ] {
++                        if bytes.windows(query.len()).any(|part| part == query) {
++                            self.replies.extend(reply);
++                        }
++                    }
++                }
++                Ok(())
++            }
++            fn wait_input(&mut self, _: Duration) -> io::Result<bool> {
++                Ok(true)
++            }
++            fn read(&mut self, bytes: &mut [u8]) -> io::Result<Option<usize>> {
++                let n = bytes.len().min(7).min(self.replies.len());
++                for byte in &mut bytes[..n] {
++                    *byte = self.replies.pop_front().unwrap();
++                }
++                Ok(Some(n))
++            }
++        }
++        let palette = palette_on(&mut StPort::default(), 16, Duration::from_secs(1)).unwrap();
++        assert_eq!(palette.colors[6], Some(Color::hex(0x4d7f7c)));
++        assert_eq!(palette.foreground, Some(Color::hex(0x333331)));
++        assert_eq!(palette.background, Some(Color::hex(0xf2f2f0)));
++        assert_eq!(palette.cursor, Some(Color::hex(0xb3402e)));
++        let colors = colors_on(&mut StPort::default(), Duration::from_secs(1)).unwrap();
++        assert_eq!(colors.foreground, palette.foreground);
++        assert_eq!(colors.background, palette.background);
++    }
++
+     /// Serializes tests that redirect the process's stderr.
+     pub(crate) static STDERR_LOCK: Mutex<()> = Mutex::new(());
+ 
 --- a/packages/rust/crates/opentui/src/widget/mod.rs
 +++ b/packages/rust/crates/opentui/src/widget/mod.rs
 @@ -63,11 +63,11 @@
@@ -90,45 +323,3 @@
      pub fn new(app: &App) -> Self {
          Self(build(app, NodeKind::Box, |element| ViewInner { element, border_color_set: Cell::new(false) }))
      }
-diff --git a/packages/rust/crates/opentui/src/native/session.rs b/packages/rust/crates/opentui/src/native/session.rs
-index d6d9ad5..6d85740 100644
---- a/packages/rust/crates/opentui/src/native/session.rs
-+++ b/packages/rust/crates/opentui/src/native/session.rs
-@@ -562,6 +562,7 @@ pub struct Session(Rc<SessionInner>);
- struct SessionInner {
-     context: Context,
-     handle: sys::ot_handle,
-+    image_resolution: std::cell::Cell<Option<(u32, u32, u32, u32)>>,
- }
- 
- impl Drop for SessionInner {
-@@ -614,7 +615,11 @@ impl Session {
-         };
-         let mut handle = sys::ot_handle::default();
-         check("ot_session_create", unsafe { sys::ot_session_create(context.as_raw(), &raw, &mut handle) })?;
--        Ok(Self(Rc::new(SessionInner { context: context.clone(), handle })))
-+        Ok(Self(Rc::new(SessionInner {
-+            context: context.clone(),
-+            handle,
-+            image_resolution: std::cell::Cell::new(None),
-+        })))
-     }
- 
-     pub fn context(&self) -> &Context {
-@@ -1025,7 +1030,15 @@ impl Session {
-         let (context, session) = self.raw();
-         check("ot_session_set_image_resolution", unsafe {
-             sys::ot_session_set_image_resolution(context, session, columns, rows, pixel_width, pixel_height)
--        })
-+        })?;
-+        self.0.image_resolution.set(if columns == 0 { None } else { Some((columns, rows, pixel_width, pixel_height)) });
-+        Ok(())
-+    }
-+
-+    /// Last accepted terminal image resolution: columns, rows, pixel width, pixel height.
-+    /// Shared by clones and cleared when the host invalidates it on resize.
-+    pub fn image_resolution(&self) -> Option<(u32, u32, u32, u32)> {
-+        self.0.image_resolution.get()
-     }
- 
-     pub fn renderer_state(&self) -> Result<RendererState> {

@@ -1136,6 +1136,9 @@ impl ClientUi {
         let ui = self.clone();
         app.on_terminal_focus(move |cx, focused| {
             ui.model.borrow_mut().focused = focused;
+            if focused && ui.model.borrow().appearance == Appearance::Auto {
+                cx.refresh_palette();
+            }
             ui.emit(cx, Intent::Focus(focused));
             ui.mark_read(cx);
         });
@@ -1166,8 +1169,7 @@ impl ClientUi {
         });
         let ui = self.clone();
         app.on_palette(move |cx, _| {
-            ui.modal.bg(overlay_color(cx));
-            ui.restyle_actions(cx);
+            ui.retheme(cx);
         });
     }
 
@@ -5486,6 +5488,7 @@ impl ClientUi {
         components::restyle_action(app, &self.latest_button, ActionRole::Secondary);
         self.heading.fg(theme.foreground);
         self.brand.fg(theme.accent);
+        self.favorite_button.fg(theme.accent);
         components::restyle_compact_action(app, &self.footer_hint);
         components::restyle_compact_action(app, &self.quick_prompt);
         self.render_connection(app);
