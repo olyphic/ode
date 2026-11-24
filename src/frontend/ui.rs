@@ -4564,6 +4564,8 @@ impl ClientUi {
             self.message_details.borrow_mut().shown = false;
             self.model.borrow_mut().details_open = false;
         }
+        let keep_reactions =
+            self.message_details.borrow().page == message_details_ui::Page::Reactions;
         let read_modal = self.model.borrow().dialog == Some(Dialog::ReadBy);
         let (read_target, restore_message) = {
             let model = self.model.borrow();
@@ -4595,7 +4597,9 @@ impl ClientUi {
             m.image_request = None;
             m.gallery_choices.clear();
             m.reaction_target = None;
-            m.reaction_info = None;
+            if !keep_reactions {
+                m.reaction_info = None;
+            }
             if read_modal {
                 m.read_by_target = None;
                 m.read_by_restore_message = false;

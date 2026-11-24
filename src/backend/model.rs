@@ -1048,7 +1048,7 @@ mod metadata_equality_tests {
         let original = MessageItem::default();
         let mut changed = original.clone();
         changed.metadata.edited = true;
-        assert!(!messages_equal(&[original.clone()], &[changed]));
+        assert!(!messages_equal(std::slice::from_ref(&original), &[changed]));
         let mut changed = original.clone();
         changed.metadata.media = Some(MediaMetadata { size_bytes: Some(42), ..Default::default() });
         assert!(!messages_equal(&[original], &[changed]));

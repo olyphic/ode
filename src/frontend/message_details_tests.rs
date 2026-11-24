@@ -1289,7 +1289,7 @@ fn surface_metadata_gallery_beyond_inline_limit_and_retained_image_action_revali
         app.resize(width, if width < 100 { 20 } else { 32 });
         let image = media::ImageAttachment {
             source: matrix_sdk::ruma::events::room::MediaSource::Plain(
-                "mxc://example.org/sixth".try_into().unwrap(),
+                "mxc://example.org/sixth".into(),
             ),
             width: Some(20),
             height: Some(10),
@@ -1530,5 +1530,45 @@ fn surface_composer_origin_close_preserves_focus_while_retaining_the_participant
                     .any(|intent| matches!(intent, Intent::Send { .. }))
             );
         }
+    }
+}
+
+#[test]
+fn surface_scoped_reactions_retain_their_identity_and_query_after_palette_close() {
+    for width in [120, 76] {
+        let (app, ui, _rx) = setup(true);
+        app.resize(width, 28);
+        let mut shown = surface_message();
+        shown.reactions.push(("🎉".into(), 1));
+        shown.reaction_details.push(ReactionItem {
+            emoji: "🎉".into(),
+            count: 1,
+            own: false,
+            users: vec![MemberItem {
+                user_id: "@eve:example.org".into(),
+                display_name: "Eve".into(),
+                ..Default::default()
+            }],
+        });
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![shown])));
+        ui.open_reaction_info(&app, &view(), REPLY, Some("👍".into()));
+        app.type_text("@alice:example.org");
+        let scope = ui.model.borrow().reaction_info.clone();
+        ui.open_dialog(&app, Dialog::Palette);
+        app.press("escape");
+        assert_eq!(ui.model.borrow().reaction_info, scope);
+        assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
+        if width < 100 {
+            ui.toggle_context_panel(&app);
+        }
+        ui.read_by_filter.set_value("");
+        ui.render_read_by(&app);
+        let frame = app.render().text();
+        assert!(frame.contains("@alice:example.org"));
+        assert!(
+            !frame.contains("@eve:example.org"),
+            "closing a global overlay must not widen the selected emoji scope"
+        );
+        assert_eq!(ui.composer.text(), "Keep current draft");
     }
 }
