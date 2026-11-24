@@ -1377,3 +1377,65 @@ fn surface_custom_reaction_uses_friendly_label_and_shared_themed_controls() {
     }
     assert!(ui.model.borrow().dialog.is_none());
 }
+
+#[test]
+fn surface_narrow_direct_participant_back_returns_to_members_and_the_composer_opener() {
+    for reactions in [false, true] {
+        let (app, ui, mut rx) = setup(true);
+        app.resize(76, 20);
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![surface_message()])));
+        ui.composer.focus();
+        if reactions {
+            ui.open_reaction_info(&app, &view(), REPLY, None);
+        } else {
+            ui.open_read_by(&app, message_interaction::Target { view: view(), event: REPLY.into(), transaction_id: None });
+        }
+        assert_eq!(ui.message_details.borrow().parent, message_details_ui::Page::Members);
+        app.press("down");
+        app.press("b");
+        app.render();
+        assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Members);
+        assert!(ui.model.borrow().dialog.is_none());
+        assert!(ui.model.borrow().read_by_target.is_none());
+        assert!(!ui.model.borrow().read_by_in_panel);
+        assert!(ui.composer.is_focused(), "compact Members parent returns to the conversation opener");
+        assert_eq!(ui.composer.text(), "Keep current draft");
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::Send { .. })));
+    }
+}
+
+#[test]
+fn surface_composer_origin_close_preserves_focus_while_retaining_the_participant_page() {
+    for width in [120, 76] {
+        for reactions in [false, true] {
+            let (app, ui, mut rx) = setup(true);
+            app.resize(width, 24);
+            ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![surface_message()])));
+            ui.composer.focus();
+            if reactions {
+                ui.open_reaction_info(&app, &view(), REPLY, None);
+            } else {
+                ui.open_read_by(&app, message_interaction::Target { view: view(), event: REPLY.into(), transaction_id: None });
+            }
+            app.type_text("alice");
+            if width >= 100 {
+                ui.read_by_close.focus();
+                app.press("enter");
+            } else {
+                app.press("escape");
+                assert!(ui.read_by_filter.value().is_empty());
+                app.press("escape");
+                assert!(ui.modal_body.is_focused());
+                app.press("escape");
+            }
+            app.render();
+            assert!(ui.composer.is_focused(), "width {width}, reactions={reactions}: close must not turn a composer opener into selected-message focus");
+            assert!(!ui.model.borrow().details_open);
+            assert!(ui.model.borrow().dialog.is_none());
+            assert_eq!(ui.message_details.borrow().page, if reactions { message_details_ui::Page::Reactions } else { message_details_ui::Page::Readers });
+            assert_eq!(ui.model.borrow().read_by_target.as_ref().unwrap().event, REPLY);
+            assert_eq!(ui.composer.text(), "Keep current draft");
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::Send { .. })));
+        }
+    }
+}
