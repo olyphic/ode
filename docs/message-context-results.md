@@ -419,3 +419,17 @@ container was absent. Disk space was healthy (over 600 GiB free), so no addition
 filesystem cleanup was necessary. No unrelated Docker resources or personal accounts
 were changed. S5's planned local acceptance gates are now complete; S6 is next.
 This documentation-only update does not require rebuilding the existing release.
+
+
+## S6 coordinator checkpoint (in progress)
+
+`0093d6b` freezes the [message surfaces contract](message-surfaces-contract.md):
+typed current edit/media metadata, ordered gallery descriptors, remote-only loaded
+reply counts, shared context-page navigation, single Close ownership and stale-action
+validation. The contract passes an all-target compile check (`target/s6-contract-check.log`);
+unused-kind warnings are expected until lane implementation uses the new variants.
+This is a contract check, not feature or runtime acceptance.
+
+Fresh `s6-message-backend`, `s6-message-frontend` and `s6-message-fixtures` worktrees
+share the frozen commit. Root owns serialized builds, shared model/module changes,
+registrations and final acceptance. No per-worktree Cargo caches are allocated.

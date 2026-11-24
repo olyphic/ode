@@ -1,6 +1,6 @@
 # Message presentation implementation plan
 
-Status: **S0–S5 implemented and validated locally. S5 application acceptance uses `9b28c8a`; the disposable-server recheck also passes. S6 is next.**.
+Status: **S0–S5 implemented and validated locally. S5 application acceptance uses `9b28c8a`; the disposable-server recheck also passes. S6 is in progress from contract `0093d6b`.**
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
@@ -202,7 +202,8 @@ installed-binary replacement or real-message sending is needed for this work.
 | S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
 | S5 | Implemented and validated locally | Bounded explicit Matrix HTML, theme-safe styled spans and revision-scoped Reveal/Hide share one visible Copy/search/link projection. Workspace: 1,040 passes / zero failures / 75 ignored; all 51 native scenarios pass on fresh `9b28c8a`. Strict Clippy, headless and formatting/catalog checks pass; release built. Disposable Tuwunel recheck passes after Docker recovery, with private-profile cleanup verified and the owned container independently confirmed absent. [Exact S5 evidence](baselines/2026-11-23-message-presentation-s5.json) |
-| S6–S7 | Not started | No implementation/runtime evidence yet |
+| S6 | In progress from `0093d6b` | [Shared surface contract](message-surfaces-contract.md) compiles across all targets. Fresh backend/frontend/fixture worktrees share this exact base; runtime acceptance is pending |
+| S7 | Not started | No implementation/runtime evidence yet |
 | S8 | Deferred | Feature-specific scope required |
 
 **Next completion gate:** S6 Message/Readers/Reactions context surfaces and detail parity.
