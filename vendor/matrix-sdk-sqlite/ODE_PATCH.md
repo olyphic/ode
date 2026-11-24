@@ -31,15 +31,15 @@ and missing-vault protection. Its manifest authenticates account/generation,
 not absolute paths, so intact relocated stores remain usable with their keys.
 The sole user's retained profile was converted and verified before retiring the
 one-time plaintext converter; the completed operational gate and removal record
-belong to `../../docs/cache-converter-retirement.md` and the hardening results.
+belong to `../../docs/history/results/cache-converter-retirement.md` and the hardening results.
 Ordinary upstream SDK schema migrations remain dependency behavior; they are
 not removed with Ode's retired plaintext-to-encrypted conversion path.
 
 This is SDK record encryption and keyed lookups, not SQLCipher/full-file
 protection. Operational SQLite metadata, file sizes, some ordering/retention
 fields, user exports, logs and active decoder inputs remain outside the encrypted
-record boundary. See `../../docs/cache-privacy-policy.md` and
-`../../docs/secrets.md`. Plaintext deletion is not forensic erasure.
+record boundary. See `../../docs/architecture/cache-privacy-policy.md` and
+`../../docs/guides/accounts-and-security.md`. Plaintext deletion is not forensic erasure.
 
 Coverage includes fresh initialization, encrypted state/event/media reopening,
 queue/dependent-request and protected-media restoration, wrong keys, malformed

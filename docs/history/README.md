@@ -1,0 +1,44 @@
+---
+kind: index
+status: current
+---
+
+# History and evidence
+
+These records describe their stated dates and source revisions. They retain
+failed runs and superseded plans; use [Planning](../planning/README.md) for active
+work and [Guides](../guides/README.md) for current user behavior.
+
+## Message presentation
+
+Read [message implementation results](results/message-context-results.md) for the
+latest S6 closure, then follow exact proofs in
+[baseline manifests](baselines/README.md).
+
+- [Original Matrix rendering audit](audits/matrix-rendering-audit.md): stable
+  audit IDs, baseline gaps and their current dispositions.
+- [Initial gallery implementation](results/gallery-rendering-followup.md).
+- [Binary-size investigation](audits/binary-size-audit.md): measured probes,
+  recommendations and the decision to retain current settings.
+
+## Backend hardening
+
+- [Completed plan and execution history](results/backend-hardening-plan.md):
+  Waves 0–8, original worktree instructions, reviews and corrections. Open work
+  is maintained in the [maintenance queue](../planning/maintenance.md).
+- [Independent review](reviews/hardening-review.md).
+- [Timeline hardening results](results/timeline-hardening-results.md).
+- [Cache converter retirement](results/cache-converter-retirement.md).
+- [Focused-thread server protocol validation](results/focused-thread-protocol-validation.md).
+- [Platform validation](results/wave4-platform-validation.md).
+
+## Measurements
+
+- [Initial hardening baseline](performance/backend-hardening-baseline.md).
+- [Navigation retention profile](performance/navigation-retention-profile.md).
+- [Wave 3 performance results](performance/wave3-performance.md).
+- [Numeric baselines and acceptance manifests](baselines/README.md).
+
+Counts, timings, platform results and artifact paths are historical evidence,
+not promises about the latest checkout. Local `target/` and `/tmp` artifacts may
+be cleaned up after tracked records are committed.

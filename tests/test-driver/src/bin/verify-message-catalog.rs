@@ -67,8 +67,9 @@ fn entry() -> Result<()> {
         .parent()
         .and_then(Path::parent)
         .context("Missing workspace")?;
-    let catalog: Catalog =
-        serde_json::from_slice(&read_bounded(&root.join("docs/matrix-event-catalog.json"))?)?;
+    let catalog: Catalog = serde_json::from_slice(&read_bounded(
+        &root.join("docs/architecture/matrix-event-catalog.json"),
+    )?)?;
     let metadata: serde_json::Value = serde_json::from_slice(&read_bounded(&metadata)?)?;
     let packages = metadata["packages"].as_array().context("Missing packages")?;
     let candidates: Vec<_> = packages.iter().filter(|p| p["name"] == "ruma-events").collect();

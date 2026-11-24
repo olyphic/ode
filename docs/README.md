@@ -1,38 +1,57 @@
-# Documentation guide
+---
+kind: index
+status: current
+---
 
-Current planning status, reviewed 2026-11-24: **message presentation S0–S6 is
-implemented and validated locally; S7 richer media has not started.** The accepted
-application checkpoint is `b11d8f0`. Later documentation commits do not change
-that tested application identity.
+# Documentation
 
-## Start here
+Start with the section that matches your task:
 
-| Need | Reference |
-| --- | --- |
-| Use the app; find current shortcuts, media support and theme behavior | [Interface guide](opentui.md) |
-| Choose the next implementation task or check what remains | [Message presentation plan](message-implementation-plan.md#remaining-work) |
-| Understand intended presentation and progressive disclosure | [Interaction design](message-disclosure-design.md); its status table separates delivered and future behavior |
-| Check executed tests, revisions, failures and platform limits | [Implementation results](message-context-results.md); [S6 acceptance manifest](baselines/2026-11-23-message-presentation-s6.json) |
-| Change rich-content or context-surface behavior | [S5 rich-text contract](message-rich-text-contract.md), [S6 surface contract](message-surfaces-contract.md), [surface parity map](message-surface-parity.md) |
-| Trace original gaps and stable audit IDs | [2026-11-22 baseline audit](matrix-rendering-audit.md), [protocol catalog](matrix-event-catalog.json) |
-| Understand backend architecture and completed hardening waves | [Backend plan and execution record](backend-hardening-plan.md), [independent review](hardening-review.md), [library boundaries](backend-library-boundaries.md) |
-| Review binary-size measurements and the decision to retain current settings | [Size investigation](binary-size-audit.md) |
+| Section | What you will find | Read first |
+| --- | --- | --- |
+| [Guides](guides/README.md) | Using and configuring the app | [Interface and shortcuts](guides/interface.md) |
+| [Architecture](architecture/README.md) | Current ownership, storage, protocol and UI contracts | [Timeline ownership](architecture/timeline-contract.md) |
+| [Planning](planning/README.md) | Active queues and intended interactions | [Remaining message work](planning/message-presentation.md#remaining-work) |
+| [History](history/README.md) | Dated audits, reviews, measurements and execution evidence | [Latest message acceptance](history/results/message-context-results.md) |
 
-## Document roles
+Current milestone: **S0–S6 is implemented and validated locally; S7 richer media
+has not started.** The accepted application checkpoint is `b11d8f0`. Later
+documentation commits do not change that tested identity. The
+[S6 manifest](history/baselines/2026-11-23-message-presentation-s6.json) records
+actual checks and platform limits; it does not imply exhaustive Matrix coverage.
 
-The implementation plan owns the current message-work queue. The interface guide
-describes implemented behavior. Design documents may also contain unimplemented
-intent; their status sections and the plan identify that boundary. Contracts
-specify behavior but do not by themselves prove runtime acceptance.
+## Reading paths
 
-Audits, dated results and baseline manifests preserve evidence from their stated
-revision. A historical failure or missing feature is not automatically present in
-the latest app. Read the current status before using an old row as a new task.
-Keep those records and stable links; mark them historical rather than rewriting
-old results as successes.
+- **Using ode:** interface guide → [account security](guides/accounts-and-security.md).
+- **Building a feature:** planning queue → relevant architecture contract → prior
+  results and fixture coverage → [contribution workflow](../CONTRIBUTING.md).
+- **Investigating a decision or regression:** history index → dated record →
+  baseline manifest. Old failures remain evidence, not automatically current bugs.
 
-S6's latest local acceptance includes 1,057 passing workspace tests and all 55
-registered native scenarios. This is not exhaustive Matrix protocol coverage or
-evidence of executing the latest source on every platform. Follow the manifests
-for exact scope. Local `target/` and `/tmp` logs are disposable; tracked manifests
-retain their measurements and dispositions after artifact cleanup.
+The planning documents own active queues. Guides describe implemented behavior;
+designs may also describe future intent. Historical records preserve original
+revisions and outcomes instead of being rewritten as current plans.
+
+## Metadata and maintenance
+
+Markdown documents use small YAML frontmatter blocks:
+
+- `kind`: index, guide, architecture, contract, decision, plan, design, audit,
+  review, results or measurement.
+- `status`: current (maintained reference), active (work queue), accepted
+  (implemented contract/decision), partial (design with delivered and future
+  portions), or historical (evidence at a stated revision).
+
+Metadata is navigation help, not test evidence. Dates and source revisions stay
+in the body where their meaning can be explained. Each section index should link
+to new documents; historical documents should point to the current queue rather
+than acquire a second active backlog.
+
+Man pages and packaged assets remain at `ode.1`, `ode.5`, `ode.svg` and
+`ode.metainfo.xml` to preserve packaging paths. The protocol catalog lives in
+[architecture](architecture/matrix-event-catalog.json); immutable numeric evidence
+lives in [history/baselines](history/baselines/README.md).
+
+The folder migration updated repository links and code references. External
+bookmarks to old file paths need the new paths; document headings and explicit
+legacy anchors were retained. Historical JSON provenance paths remain unchanged.

@@ -51,7 +51,7 @@ Useful shortcuts:
 | Ctrl+U / Ctrl+D | Half-page navigation while messages are focused |
 | Ctrl+Q | Quit |
 
-See [the interface guide](docs/opentui.md) for full shortcuts, media behavior,
+See [the interface guide](docs/guides/interface.md) for full shortcuts, media behavior,
 configuration, and the current feature scope. The optional `ffmpeg` executable
 generates video posters and outgoing thumbnails; native playback does not
 require launching an external player.
@@ -106,7 +106,7 @@ Data, encryption stores, sessions, and media caches live under the platform's
 
 Saved sessions and private Matrix encryption records are encrypted using an
 account key held in the OS credential store. An explicit storage-passphrase
-option is available. See [local account secrets](docs/secrets.md) for unlock,
+option is available. See [local account secrets](docs/guides/accounts-and-security.md) for unlock,
 compatibility, and backup behavior.
 
 This fork does not automatically import or reuse an `iamb` installation. Its

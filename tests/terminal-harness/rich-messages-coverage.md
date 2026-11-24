@@ -44,6 +44,6 @@ Earlier runs with no emulated remote capability failed the hyperlink assertion;
 those runs remain failures rather than evidence of actual OSC8 support.
 
 Final closure also passes all three scenarios within the same fresh-binary **51-case** native
-run: `target/s5-closure-native-driver.log`. The [S5 manifest](../../docs/baselines/2026-11-23-message-presentation-s5.json)
+run: `target/s5-closure-native-driver.log`. The [S5 manifest](../../docs/history/baselines/2026-11-23-message-presentation-s5.json)
 records source/binary hashes and per-case proofs. The 1,040 passing workspace tests supply the
 complementary widget/protocol evidence listed above; native execution was macOS only.

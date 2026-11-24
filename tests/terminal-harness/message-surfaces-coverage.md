@@ -42,7 +42,7 @@ Root must register all four exact names in `cases.json` after integration.
 ## Executed local acceptance
 
 All four cases pass within the full **55-case** registered native run on macOS:
-`target/s6-acceptance-native-driver.log`. The [S6 manifest](../../docs/baselines/2026-11-23-message-presentation-s6.json)
+`target/s6-acceptance-native-driver.log`. The [S6 manifest](../../docs/history/baselines/2026-11-23-message-presentation-s6.json)
 records exact application hashes and every per-case proof. Complementary workspace tests cover
 accepted edits, notification payloads, actual pinned SDK bundle provenance, pending sends,
 pre-queue stale-media rejection, detached controls, painted compact filters, unique Tab order,

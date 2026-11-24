@@ -4,15 +4,15 @@
 Start with the [documentation guide](docs/README.md) for current status and the
 roles of plans, contracts, user documentation and historical evidence.
 
-The [message presentation plan](docs/message-implementation-plan.md) owns the
+The [message presentation plan](docs/planning/message-presentation.md) owns the
 current queue: S0–S6 is locally validated; S7 richer media is next. The
-[disclosure design](docs/message-disclosure-design.md) separates delivered core
-interactions from future design intent. The [baseline rendering audit](docs/matrix-rendering-audit.md)
+[disclosure design](docs/planning/progressive-disclosure.md) separates delivered core
+interactions from future design intent. The [baseline rendering audit](docs/history/audits/matrix-rendering-audit.md)
 preserves original findings and stable audit IDs; its old gap rows are not the
-current backlog. The [event catalog](docs/matrix-event-catalog.json) records pinned
+current backlog. The [event catalog](docs/architecture/matrix-event-catalog.json) records pinned
 protocol types and feature gates.
 
-The [backend hardening plan](docs/backend-hardening-plan.md) records completed
+The [backend hardening plan](docs/history/results/backend-hardening-plan.md) records completed
 architecture waves, worktree boundaries, execution evidence and remaining
 platform/maintenance limits. Use current integration checkpoints for new work;
 old branch names and bases are historical execution examples.
@@ -84,12 +84,12 @@ The `timeline` terminal target checks server order despite clock skew, live edit
 and redactions, reconnect gaps with overlapping pagination, and local-echo
 reconciliation. Production SDK/model tests additionally cover delayed-key thread
 routing, cache clearing, subscription lag, and receipt projection. These tests
-exercise the ownership boundaries in [the timeline contract](docs/timeline-contract.md).
+exercise the ownership boundaries in [the timeline contract](docs/architecture/timeline-contract.md).
 
 Commands, events, projections, and media/recovery services live in `src/backend`.
 The direct OpenTUI publisher adapter is `src/frontend/publisher.rs`, and native
 picture construction remains in `src/frontend/media.rs`. Keep native UI types
-out of backend production code; see [the library boundary record](docs/backend-library-boundaries.md).
+out of backend production code; see [the library boundary record](docs/architecture/backend-library-boundaries.md).
 
 CI also reproduces both vendored Matrix SDK trees from checksum-pinned published
 archives. See [the patch inventory and rebase workflow](vendor/README.md#reproducing-and-reviewing-the-patches)

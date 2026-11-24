@@ -3,7 +3,7 @@
 # through the native sign-in screen; no configuration file is required.
 # Save as $XDG_CONFIG_HOME/ode/config.toml (defaults to ~/.config/ode/config.toml).
 # macOS Application Support/ode and Windows AppData/ode override the XDG file.
-# See ode(5) and docs/opentui.md.
+# See ode(5) and docs/guides/interface.md.
 
 [profiles.default]
 user_id = "@user:matrix.org"

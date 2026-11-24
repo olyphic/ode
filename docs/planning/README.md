@@ -1,0 +1,27 @@
+---
+kind: index
+status: current
+---
+
+# Planning
+
+These are the authoritative queues for new work:
+
+| Queue | Status | Next step |
+| --- | --- | --- |
+| [Message presentation](message-presentation.md#remaining-work) | S0–S6 accepted locally | Scope S7 audio/voice, static locations and non-image gallery interactions |
+| [Maintenance and platform validation](maintenance.md) | Open items have separate scopes | Confirm current runner availability and execute the unverified platform checks |
+
+[Progressive disclosure](progressive-disclosure.md) describes the interaction
+model. Its status table separates implemented behavior from future design intent.
+Optional calls, live locations, polls, pins and gallery composition need their own
+scope; they are not implied by S7.
+
+For a new slice, freeze a contract from current integration before assigning fresh
+worktrees. The original branch names and bases in older plans are historical
+examples. Reuse the serialized build and validation pattern, not an old checkout.
+
+Completed hardening plans and execution logs live in
+[History](../history/README.md). They preserve earlier checklists; this directory
+owns current priorities. The binary-size investigation is complete and the user
+chose to retain current build settings; it is not an active optimization task.

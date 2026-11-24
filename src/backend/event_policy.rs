@@ -106,7 +106,8 @@ mod tests {
     #[test]
     fn every_room_message_branch_decodes_and_has_an_explicit_content_disposition() {
         let catalog: Value =
-            serde_json::from_str(include_str!("../../docs/matrix-event-catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../docs/architecture/matrix-event-catalog.json"))
+                .unwrap();
         let mut tested = Vec::new();
         for branch in catalog["room_message_types"].as_array().unwrap() {
             let wire = branch["msgtype"].as_str().unwrap();
@@ -154,7 +155,8 @@ mod tests {
     #[test]
     fn every_named_message_family_has_an_intentional_receive_policy() {
         let catalog: Value =
-            serde_json::from_str(include_str!("../../docs/matrix-event-catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../docs/architecture/matrix-event-catalog.json"))
+                .unwrap();
         let mut count = 0;
         for entry in catalog["event_types"]
             .as_array()

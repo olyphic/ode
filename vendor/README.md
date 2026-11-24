@@ -82,7 +82,7 @@ do not recreate an already released cache. These operations retain durable data.
 Focused thread pagination uses the room `/messages` continuation associated with
 its `/context` cursor and filters by an explicit known thread root. It does not
 assume a server's `/relations` accepts another endpoint's opaque cursor. See
-[the real-server protocol checks](../docs/focused-thread-protocol-validation.md).
+[the real-server protocol checks](../docs/history/results/focused-thread-protocol-validation.md).
 Thread latest views refresh through a genuine newest `/relations` page, and a
 limited room sync invalidates cached threads even when its aggregator omits
 them. Generation checks reject concurrent stale refreshes. Explicit SDK room
@@ -94,7 +94,7 @@ existing encrypted event-cache record. Network `/sync`, `/context`, `/messages`,
 `/event`, and `/relations` results strip the reserved unsigned field before cache
 use. No original body or reaction emoji survives in the hint; unknown cold
 redactions stay unknown. Focused network-only windows have distinct offline
-limits documented in [the projection/retention contract](../docs/projection-retention-contract.md).
+limits documented in [the projection/retention contract](../docs/architecture/projection-retention-contract.md).
 
 Upstream behavior is preserved without these opt-in features. When updating the
 SDK, reapply these decisions (or replace them with upstream APIs), then run:
