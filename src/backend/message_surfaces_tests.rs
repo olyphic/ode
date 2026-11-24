@@ -5,12 +5,15 @@ use serde_json::{Value, json};
 use super::*;
 use crate::tests::*;
 
-fn event(id: &str, content: Value) -> RoomMessageEvent {
-    serde_json::from_value(json!({
+fn event_json(id: &str, content: Value) -> Value {
+    json!({
         "type":"m.room.message", "room_id":TEST_ROOM1_ID.as_str(), "event_id":id,
         "sender":TEST_USER1.as_str(), "origin_server_ts":100, "content":content
-    }))
-    .unwrap()
+    })
+}
+
+fn event(id: &str, content: Value) -> RoomMessageEvent {
+    serde_json::from_value(event_json(id, content)).unwrap()
 }
 
 fn gallery(source: &str) -> Value {
@@ -46,7 +49,10 @@ fn current_message_metadata_tracks_accepted_edits_and_last_edit_redaction() {
         ("$forged-surface-edit", TEST_USER2.as_str(), "Forged"),
         ("$accepted-surface-edit", TEST_USER1.as_str(), "Accepted"),
     ] {
-        let mut incoming = serde_json::to_value(event(edit, json!({"msgtype":"m.text","body":format!("* {body}"),"m.new_content":{"msgtype":"m.text","body":body},"m.relates_to":{"rel_type":"m.replace","event_id":id}}))).unwrap();
+        let mut incoming = event_json(
+            edit,
+            json!({"msgtype":"m.text","body":format!("* {body}"),"m.new_content":{"msgtype":"m.text","body":body},"m.relates_to":{"rel_type":"m.replace","event_id":id}}),
+        );
         incoming["sender"] = json!(author);
         info.insert_message(serde_json::from_value(incoming).unwrap(), &settings);
         let projected = message_item(info.get_event(&id).unwrap(), &info, &settings);
@@ -113,10 +119,15 @@ async fn loaded_reply_count_ignores_bundle_total_and_pending_but_keeps_retained_
     queue.set_enabled(false);
     let content: RoomMessageEventContent = serde_json::from_value(json!({"msgtype":"m.text","body":"Pending thread reply","m.relates_to":{"rel_type":"m.thread","event_id":"$surface-root","is_falling_back":true}})).unwrap();
     let handle = queue.send(content.clone().into()).await.unwrap();
-    let transaction = handle.transaction_id().to_owned();
-    let mut root =
-        serde_json::to_value(event("$surface-root", json!({"msgtype":"m.text","body":"Root"})))
-            .unwrap();
+    let transaction = fixture
+        .client
+        .state_store()
+        .load_send_queue_requests(&TEST_ROOM1_ID)
+        .await
+        .unwrap()[0]
+        .transaction_id
+        .clone();
+    let mut root = event_json("$surface-root", json!({"msgtype":"m.text","body":"Root"}));
     root["unsigned"] = json!({"m.relations":{"m.thread":{"count":99,"current_user_participated":false,"latest_event":{"type":"m.room.message","event_id":"$not-loaded","sender":TEST_USER2.as_str(),"origin_server_ts":101,"content":{"msgtype":"m.text","body":"Not admitted","m.relates_to":{"rel_type":"m.thread","event_id":"$surface-root","is_falling_back":true}}}}}});
     let mut info = crate::base::RoomInfo::default();
     info.insert_message(serde_json::from_value(root).unwrap(), &fixture.settings);
@@ -171,7 +182,7 @@ async fn retained_media_descriptors_reject_changed_ordinals_redactions_and_other
     let message = program
         .application
         .rooms
-        .get(&TEST_ROOM1_ID)
+        .get(TEST_ROOM1_ID.as_str())
         .unwrap()
         .get_event(&id)
         .unwrap();
@@ -201,7 +212,7 @@ async fn retained_media_descriptors_reject_changed_ordinals_redactions_and_other
         &program
             .application
             .rooms
-            .get(&TEST_ROOM1_ID)
+            .get(TEST_ROOM1_ID.as_str())
             .unwrap()
             .get_event(&id)
             .unwrap()
@@ -379,4 +390,103 @@ async fn pinned_sdk_bundle_snapshots_room_diffs_and_persisted_relations_have_dis
     assert!(!projected.metadata.edited);
     assert_eq!(projected.replies, 0);
     assert!(projected.reaction_details.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stale_media_is_rejected_before_service_queue_admission_and_valid_images_still_enqueue() {
+    let fixture = tests::reaction_fixture(false).await;
+    let app = opentui::testing::TestApp::new(80, 24);
+    let service = super::super::media::Service::start(fixture.client.clone(), app.proxy().into());
+    let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+    let selection = Mutex::new(Selection { view: Some(view.clone()), limit: PAGE_SIZE });
+    let id: OwnedEventId = "$queued-surface-gallery".try_into().unwrap();
+    let ordinary: OwnedEventId = "$queued-surface-image".try_into().unwrap();
+    let (stale, current, ordinary_image) = {
+        let mut locked = fixture.store.lock().await;
+        let info = locked.application.get_room_info(TEST_ROOM1_ID.clone());
+        info.insert_message(
+            event(id.as_str(), gallery("mxc://example.com/old-queued-image")),
+            &fixture.settings,
+        );
+        let stale =
+            super::super::media::current_image(&info.get_event(&id).unwrap().event, Some(0), true)
+                .unwrap();
+        info.insert_message(event("$queued-surface-edit",json!({"msgtype":"m.text","body":"* Updated","m.new_content":gallery("mxc://example.com/current-queued-image"),"m.relates_to":{"rel_type":"m.replace","event_id":id}})),&fixture.settings);
+        let current =
+            super::super::media::current_image(&info.get_event(&id).unwrap().event, Some(0), true)
+                .unwrap();
+        info.insert_message(event(ordinary.as_str(),json!({"msgtype":"m.image","body":"ordinary.png","url":"mxc://example.com/current-ordinary-image"})),&fixture.settings);
+        let ordinary_image = super::super::media::current_image(
+            &info.get_event(&ordinary).unwrap().event,
+            None,
+            false,
+        )
+        .unwrap();
+        (stale, current, ordinary_image)
+    };
+    let target = ImageTarget {
+        room: view.room.clone(),
+        event: id.to_string(),
+        item: Some(0),
+    };
+    // The current-thread test never yields after these uncontended guards. The worker
+    // cannot drain the actual bounded mailbox between the admission and capacity checks.
+    assert_eq!(service.queued_image_requests(), 0);
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &target, &stale, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.queued_image_requests(), 0);
+    selection.lock().await.view = Some(ViewKey {
+        thread: Some("$wrong-thread".into()),
+        ..view.clone()
+    });
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &target, &current, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.queued_image_requests(), 0);
+    selection.lock().await.view = Some(ViewKey { room: "!other:example.com".into(), thread: None });
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &target, &current, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.queued_image_requests(), 0);
+    selection.lock().await.view = Some(view);
+    let held_selection = selection.lock().await;
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &target, &current, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(service.queued_image_requests(), 0);
+    // This also proves failed selection admission released the store guard.
+    assert!(futures::FutureExt::now_or_never(fixture.store.lock()).is_some());
+    drop(held_selection);
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &target, &current, true)
+            .await
+            .is_ok()
+    );
+    assert_eq!(service.queued_image_requests(), 1);
+    let ordinary_target = ImageTarget::new(TEST_ROOM1_ID.to_string(), ordinary.to_string());
+    assert!(
+        admit_image(&fixture.store, &selection, &service, &ordinary_target, &ordinary_image, false)
+            .await
+            .is_ok()
+    );
+    assert_eq!(service.queued_image_requests(), 2);
+    assert!(
+        !fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, _)| path.contains("/media/")),
+        "no network job ran during admission checks"
+    );
+    drop(service);
 }

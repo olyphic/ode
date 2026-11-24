@@ -789,6 +789,11 @@ impl Service {
         Self { tx, avatar_tx, task }
     }
 
+    #[cfg(test)]
+    pub(super) fn queued_image_requests(&self) -> usize {
+        MAX_PENDING - self.tx.capacity()
+    }
+
     pub fn load_avatar(&self, uri: String) -> Result<(), String> {
         let image = avatar_attachment(&uri)?;
         self.avatar_tx
