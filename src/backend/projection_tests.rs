@@ -476,3 +476,45 @@ async fn snapshot_publication_never_waits_for_selection_while_owning_store() {
     drop(selected);
     assert!(received.try_recv().is_err());
 }
+
+#[test]
+fn prepared_source_budget_prioritizes_newest_primary_content_over_repeated_large_quotes() {
+    use serde_json::json;
+    let settings = crate::tests::mock_settings();
+    let event = |id: &str, reply: bool| {
+        let mut content = json!({"msgtype":"m.text","body":"p".repeat(30_000),"format":"org.matrix.custom.html","formatted_body":format!("<b>{}</b>","x".repeat(30_000))});
+        if reply {
+            content["m.relates_to"] = json!({"m.in_reply_to":{"event_id":"$large-quote-target"}});
+        }
+        serde_json::from_value::<crate::prelude::OriginalRoomMessageEvent>(json!({"type":"m.room.message","room_id":crate::tests::TEST_ROOM1_ID.as_str(),"event_id":id,"sender":settings.user_id,"origin_server_ts":1,"content":content})).unwrap()
+    };
+    let mut info = crate::base::RoomInfo::default();
+    info.insert_message(event("$large-quote-target", false).into(), &settings);
+    let messages: Vec<_> = (0..20)
+        .map(|index| Message::from(event(&format!("$large-reply-{index}"), true)))
+        .collect();
+    let shown = messages.iter().collect::<Vec<_>>();
+    let mut prepared = PreparedRich::default();
+    prepared.collect_shown(&shown, &info);
+    assert_eq!(
+        prepared
+            .messages
+            .iter()
+            .filter(|(_, source)| matches!(source, super::super::formatted::Source::Html { .. }))
+            .count(),
+        17
+    );
+    assert!(prepared.messages.iter().any(|(index, source)| {
+        *index == 19 && matches!(source, super::super::formatted::Source::Html { .. })
+    }));
+    assert!(prepared.messages.iter().any(|(index, source)| {
+        *index == 0 && matches!(source, super::super::formatted::Source::Rejected)
+    }));
+    assert!(
+        prepared
+            .replies
+            .iter()
+            .all(|(_, source)| matches!(source, super::super::formatted::Source::Rejected))
+    );
+    assert!(prepared.remaining < super::super::formatted::MAX_INPUT);
+}

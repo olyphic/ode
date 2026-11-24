@@ -1195,10 +1195,12 @@ impl Default for PreparedRich {
     }
 }
 impl PreparedRich {
-    fn collect(&mut self, index: usize, message: &Message, info: &crate::base::RoomInfo) {
+    fn collect_primary(&mut self, index: usize, message: &Message) {
         if let Some(source) = super::formatted::source(&message.event, &mut self.remaining) {
             self.messages.push((index, source));
         }
+    }
+    fn collect_reply(&mut self, index: usize, message: &Message, info: &crate::base::RoomInfo) {
         if let Some(target) = reply_context::target(&message.event) &&
             let Some(original) = info.get_event(&target) &&
             let Some(source) = super::formatted::source(&original.event, &mut self.remaining)
@@ -1206,10 +1208,20 @@ impl PreparedRich {
             self.replies.push((index, source));
         }
     }
-    fn shift(&mut self) {
-        for (index, _) in self.messages.iter_mut().chain(&mut self.replies) {
-            *index += 1;
+    fn collect_shown(&mut self, shown: &[&Message], info: &crate::base::RoomInfo) {
+        // Primary visible content has priority over repeated quotes. On exceptionally large
+        // windows, keep the newest primary bodies before spending the remaining quote budget.
+        for (index, message) in shown.iter().enumerate().rev() {
+            self.collect_primary(index, message);
         }
+        for (index, message) in shown.iter().enumerate().rev() {
+            self.collect_reply(index, message, info);
+        }
+    }
+    #[cfg(test)]
+    fn collect(&mut self, index: usize, message: &Message, info: &crate::base::RoomInfo) {
+        self.collect_primary(index, message);
+        self.collect_reply(index, message, info);
     }
     fn finish(self, mut snapshot: Snapshot, cache: &mut super::formatted::Cache) -> Snapshot {
         cache.select(snapshot.view.as_ref());
@@ -1359,16 +1371,13 @@ fn snapshot_cached(
     } else {
         limit.min(app.history_window_limit())
     };
+    let mut selected_messages = Vec::new();
     if let Some(messages) = info.get_thread(thread) {
         let count = messages.len();
-        snapshot.messages = messages
-            .values()
-            .skip(count.saturating_sub(limit))
-            .enumerate()
-            .map(|(index, message)| {
-                rich.collect(index, message, info);
-                message_item(message, info, &app.settings)
-            })
+        selected_messages.extend(messages.values().skip(count.saturating_sub(limit)));
+        snapshot.messages = selected_messages
+            .iter()
+            .map(|message| message_item(message, info, &app.settings))
             .collect();
         if !info.history_is_historical {
             let shown = || messages.values().skip(count.saturating_sub(limit));
@@ -1391,10 +1400,10 @@ fn snapshot_cached(
         snapshot.can_load_more = !info.reached_timeline_start;
     }
     if let Some(root) = thread.and_then(|event| info.get_event(event)) {
-        rich.shift();
-        rich.collect(0, root, info);
+        selected_messages.insert(0, root);
         snapshot.messages.insert(0, message_item(root, info, &app.settings));
     }
+    rich.collect_shown(&selected_messages, info);
     if app.settings.tunables.read_receipt_display {
         project_read_receipts(&mut snapshot.messages, info, thread, &app.settings.user_id);
     }
