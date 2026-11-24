@@ -171,7 +171,7 @@ fn latest_markers_are_compact_right_aligned_once_and_click_opens_names_without_n
     );
     app.click(rect.screen_x as u16 + 2, rect.screen_y as u16);
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));
-    assert_eq!(ui.modal_title.text(), "Who has read");
+    assert_eq!(ui.modal_title.text(), "Readers");
     assert!(body(&app, &ui).contains("@alice:example.org"));
     assert!(rx.try_recv().is_err(), "opening readers must not fetch or send receipts");
     assert!(ui.read_by_filter.is_focused());

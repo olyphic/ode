@@ -1097,3 +1097,177 @@ fn inspector_removed_control_falls_back_locally_but_never_takes_composer_focus()
         }
     }
 }
+
+fn surface_message() -> MessageItem {
+    let mut result = message(REPLY, "Surface anchor");
+    let alice = MemberItem { user_id: "@alice:example.org".into(), display_name: "Same name".into(), ..Default::default() };
+    let bob = MemberItem { user_id: "@bob:example.org".into(), display_name: "Same name".into(), ..Default::default() };
+    result.reactions = vec![("👍".into(), 2)];
+    result.reaction_details = vec![ReactionItem { emoji: "👍".into(), count: 2, own: false, users: vec![alice.clone(), bob.clone()] }];
+    result.read_by = vec![alice, bob].into();
+    result
+}
+
+#[test]
+fn surface_reactions_filter_hide_reopen_resize_and_back_keep_the_anchored_message() {
+    for initial_width in [120, 76] {
+        let (app, ui, mut rx) = setup(true);
+        app.resize(initial_width, 24);
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![surface_message()])));
+        app.press("ctrl+k");
+        app.press("i");
+        ui.open_reaction_info(&app, &view(), REPLY, None);
+        assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Reactions);
+        assert_eq!(ui.message_details.borrow().parent, message_details_ui::Page::Message);
+        assert!(ui.read_by_filter.is_focused());
+        app.type_text("@alice:example.org");
+        let text = app.render().text();
+        assert!(text.contains("@alice:example.org"));
+        assert!(!text.contains("@bob:example.org"), "filter uses stable identity despite duplicate names");
+        ui.close_context_surface(&app);
+        app.render();
+        assert!(!ui.model.borrow().details_open);
+        assert!(ui.model.borrow().dialog.is_none());
+        assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
+        assert!(ui.details_body.children().is_empty(), "closed participant widgets are released");
+        ui.toggle_context_panel(&app);
+        app.render();
+        assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
+        app.resize(if initial_width == 120 { 76 } else { 120 }, 20);
+        app.render();
+        assert_eq!(ui.read_by_filter.value(), "@alice:example.org");
+        assert_eq!(ui.model.borrow().read_by_target.as_ref().unwrap().event, REPLY);
+        app.press("escape");
+        assert!(ui.read_by_filter.value().is_empty());
+        app.press("escape");
+        let body = if ui.model.borrow().read_by_in_panel { &ui.details_body } else { &ui.modal_body };
+        assert!(body.is_focused());
+        app.press("b");
+        app.render();
+        assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Message);
+        assert_eq!(ui.message_details.borrow().target.as_ref().unwrap().event, REPLY);
+        assert_eq!(ui.composer.text(), "Keep current draft");
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::Send { .. } | Intent::ToggleReaction { .. } | Intent::React { .. })));
+    }
+}
+
+#[test]
+fn surface_direct_participants_return_to_members_and_never_inherit_a_hidden_inspector_parent() {
+    let (app, ui, _rx) = setup(true);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![surface_message()])));
+    app.press("ctrl+k");
+    app.press("i");
+    ui.close_context_surface(&app);
+    ui.open_reaction_info(&app, &view(), REPLY, None);
+    assert_eq!(ui.message_details.borrow().parent, message_details_ui::Page::Members);
+    app.press("down");
+    app.press("b");
+    app.render();
+    assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Members);
+    assert!(!ui.inspector_visible());
+    assert!(!ui.model.borrow().read_by_in_panel);
+    assert_eq!(ui.composer.text(), "Keep current draft");
+}
+
+#[test]
+fn surface_context_rejects_same_event_from_a_different_thread_and_clears_on_navigation() {
+    let (app, ui, mut rx) = setup(true);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![surface_message()])));
+    let thread = ViewKey { room: ROOM.into(), thread: Some("$other-thread".into()) };
+    ui.open_reaction_info(&app, &thread, REPLY, None);
+    assert_ne!(ui.message_details.borrow().page, message_details_ui::Page::Reactions);
+    ui.open_reaction_info(&app, &view(), REPLY, None);
+    app.type_text("alice");
+    ui.select_view(&app, thread);
+    app.render();
+    assert_eq!(ui.message_details.borrow().page, message_details_ui::Page::Members);
+    assert!(ui.model.borrow().read_by_target.is_none());
+    assert!(ui.model.borrow().reaction_info.is_none());
+    assert!(!ui.details_body.children().iter().any(|node| node.is_focused()));
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::Send { .. })));
+}
+
+fn surface_control(app: &TestApp, ui: &ClientUi, label: &str) -> AnyWidget {
+    let frame = app.render();
+    let body = if ui.model.borrow().dialog == Some(Dialog::MessageDetails) { &ui.modal_body } else { &ui.details_body };
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let mut found = String::new();
+            for column in x..frame.width {
+                found.push_str(&frame.cell(column, y).unwrap().symbol);
+                if found == label {
+                    return body.children().into_iter().find(|node| {
+                        let rect = node.rect();
+                        f64::from(x) >= rect.screen_x && f64::from(x) < rect.screen_x + f64::from(rect.width) && f64::from(y) >= rect.screen_y && f64::from(y) < rect.screen_y + f64::from(rect.height)
+                    }).expect("visible control belongs to inspector");
+                }
+                if !label.starts_with(&found) { break; }
+            }
+        }
+    }
+    panic!("missing {label}");
+}
+
+#[test]
+fn surface_metadata_gallery_beyond_inline_limit_and_retained_image_action_revalidate_content() {
+    for width in [120, 76] {
+        let (app, ui, mut rx) = setup(true);
+        app.resize(width, 32);
+        let image = media::ImageAttachment { source: matrix_sdk::ruma::events::room::MediaSource::Plain("mxc://example.org/sixth".try_into().unwrap()), width: Some(20), height: Some(10), mime: Some("image/png".into()), size: Some(100) };
+        let mut shown = surface_message();
+        shown.metadata = MessageMetadata { edited: true, event_type: "m.room.message".into(), message_type: Some("m.gallery".into()), media: None };
+        shown.replies = 2;
+        shown.gallery = (0..6).map(|index| GalleryItem { index, label: format!("file-{index}"), image: (index == 5).then(|| image.clone()), full_image: (index == 5).then(|| image.clone()), metadata: Some(MediaMetadata { kind: if index == 5 { MediaKind::Image } else { MediaKind::File }, mime: Some(if index == 5 { "image/png" } else { "application/pdf" }.into()), size_bytes: Some(100), width: (index == 5).then_some(20), height: (index == 5).then_some(10), duration_ms: None }) }).collect();
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![shown.clone()])));
+        app.press("ctrl+k");
+        app.press("i");
+        app.render();
+        let body = if width < 100 { &ui.modal_body } else { &ui.details_body };
+        let nodes = body.children();
+        assert!(nodes.iter().filter(|node| node.is_focusable()).count() >= 6);
+        body.perform(ScrollAction::Top);
+        let text = app.render().text();
+        assert!(text.contains("Edited"));
+        assert!(text.contains("2 loaded replies"));
+        assert!(!text.contains("m.gallery"), "technical type stays behind More details");
+        body.perform(ScrollAction::Bottom);
+        app.render();
+        let control = surface_control(&app, &ui, "View image 6");
+        control.focus();
+        app.press("enter");
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::LoadFullImage { target, .. } if target.item == Some(5))));
+        ui.close_dialog(&app);
+        ui.inspect_message(&app, message_interaction::Target { view: view(), event: REPLY.into(), transaction_id: None });
+        body.perform(ScrollAction::Bottom);
+        app.render();
+        let stale = surface_control(&app, &ui, "View image 6");
+        shown.gallery[5].full_image = None;
+        shown.gallery[5].image = None;
+        shown.metadata.edited = false;
+        ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![shown])));
+        while rx.try_recv().is_ok() {}
+        stale.focus();
+        app.press("enter");
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::LoadFullImage { .. })));
+        assert_eq!(ui.composer.text(), "Keep current draft");
+    }
+}
+
+#[test]
+fn surface_custom_reaction_uses_friendly_label_and_shared_themed_controls() {
+    let (app, ui, _rx) = setup(true);
+    let mut shown = surface_message();
+    shown.reactions = vec![("mxc://example.org/custom".into(), 1)];
+    shown.reaction_details = vec![ReactionItem { emoji: "mxc://example.org/custom".into(), count: 1, own: false, users: vec![] }];
+    ui.receive(&app, BackendEvent::Snapshot(snapshot(&ui, vec![shown])));
+    ui.open_reaction_info(&app, &view(), REPLY, None);
+    let text = app.render().text();
+    assert!(text.contains("Custom emoji"));
+    let panel = ui.details.rect();
+    let capture = app.render();
+    for y in panel.screen_y as usize..(panel.screen_y as usize + panel.height as usize).min(capture.height as usize) {
+        let line: String = (panel.screen_x as usize..(panel.screen_x as usize + panel.width as usize).min(capture.width as usize)).map(|x| capture.cell(x as u32, y as u32).unwrap().symbol.clone()).collect();
+        assert!(!line.contains("mxc://"), "custom URI is not a friendly display label");
+    }
+    assert!(ui.model.borrow().dialog.is_none());
+}

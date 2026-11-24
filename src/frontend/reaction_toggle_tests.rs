@@ -214,7 +214,7 @@ fn tab_and_enter_toggle_a_chip_while_alt_enter_shows_its_participants_without_to
     ack(&ui, &app, Ok(true));
     focus_chip(&app, "👍 2");
     app.press("alt+enter");
-    assert!(matches!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo)));
+    assert!(ui.model.borrow().read_by_in_panel && ui.model.borrow().details_open);
     let text = app.render().text();
     assert!(text.contains("Alice") && text.contains("@alice:example.org"));
     assert!(text.contains(ME));
@@ -232,10 +232,12 @@ fn selected_message_opens_participants_with_plain_and_modified_keys_without_send
     for key in ["a", "alt+enter"] {
         app.press("ctrl+k");
         app.press(key);
-        assert_eq!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo));
+        assert!(ui.model.borrow().read_by_in_panel && ui.model.borrow().details_open);
         let text = app.render().text();
         assert!(text.contains("@alice:example.org") && text.contains("@bob:example.org"));
         app.press("escape");
+        app.press("escape");
+        assert!(!ui.model.borrow().details_open);
         assert_eq!(ui.composer.text(), DRAFT);
         assert!(toggles(&mut rx).is_empty());
     }
@@ -254,7 +256,7 @@ fn hover_names_reactors_and_right_click_opens_read_only_details() {
     assert!(!ui.status.text().contains("to see people"));
     app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
     app.mouse(MouseEventKind::Up(MouseButton::Right), x, y);
-    assert!(matches!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo)));
+    assert!(ui.model.borrow().read_by_in_panel && ui.model.borrow().details_open);
     assert!(app.render().text().contains("@alice:example.org"));
     app.press("enter");
     assert!(toggles(&mut rx).is_empty(), "participant lists are read-only");
@@ -273,7 +275,7 @@ fn who_reacted_message_action_shows_all_emoji_groups_and_preserves_the_draft() {
     app.click(x, y);
     let (x, y) = find(&app.render(), "Who reacted");
     app.click(x, y);
-    assert!(matches!(ui.model.borrow().dialog, Some(Dialog::ReactionInfo)));
+    assert!(ui.model.borrow().read_by_in_panel && ui.model.borrow().details_open);
     let text = app.render().text();
     assert!(text.contains("@alice:example.org") && text.contains("@bob:example.org"));
     app.press("escape");
