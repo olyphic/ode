@@ -175,6 +175,7 @@ impl Redactor {
 struct Queries {
     tail: Vec<u8>,
     unknown_pixel_size: bool,
+    hyperlinks: bool,
 }
 
 impl Queries {
@@ -187,7 +188,7 @@ impl Queries {
     ) -> Vec<Vec<u8>> {
         let previous = self.tail.len();
         self.tail.extend_from_slice(bytes);
-        let requests: &[(&[u8], Vec<u8>)] = &[
+        let mut requests: Vec<(&[u8], Vec<u8>)> = vec![
             (b"\x1b[6n", format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).into_bytes()),
             (b"\x1b[c", b"\x1b[?1;2c".to_vec()),
             (b"\x1b[>c", b"\x1b[>0;0;0c".to_vec()),
@@ -198,8 +199,14 @@ impl Queries {
             (b"\x1b]10;?\x1b\\", b"\x1b]10;rgb:dddd/dddd/dddd\x1b\\".to_vec()),
             (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:1111/1111/1111\x1b\\".to_vec()),
         ];
+        if self.hyperlinks {
+            // Emulate the remote client, preserving SSH isolation. OpenTUI
+            // discovers remote hyperlink support through XTVERSION.
+            requests.push((b"\x1b[>0q", b"\x1bP>|ghostty 1.1.3\x1b\\".to_vec()));
+            requests.push((b"\x1b[>q", b"\x1bP>|ghostty 1.1.3\x1b\\".to_vec()));
+        }
         let mut found = Vec::new();
-        for (request, reply) in requests {
+        for (request, reply) in &requests {
             if self.unknown_pixel_size && *request == b"\x1b[14t" {
                 continue;
             }
@@ -333,9 +340,6 @@ impl Terminal {
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        if options.hyperlinks {
-            command.env("FORCE_HYPERLINK", "1");
-        }
         command.env("LANG", "C.UTF-8");
         #[cfg(target_os = "linux")]
         let virtual_audio = options
@@ -389,6 +393,7 @@ impl Terminal {
             redactor: Redactor::default(),
             queries: Queries {
                 unknown_pixel_size: options.unknown_pixel_size,
+                hyperlinks: options.hyperlinks,
                 ..Default::default()
             },
             kitty: (options.image_protocol == ImageProtocol::Kitty)
@@ -892,6 +897,17 @@ mod tests {
         let mut queries = Queries::default();
         assert!(queries.responses(b"\x1b[", 24, 80, (0, 0)).is_empty());
         assert_eq!(queries.responses(b"6n", 24, 80, (0, 0)), vec![b"\x1b[1;1R".to_vec()]);
+        assert!(queries.responses(b"text", 24, 80, (0, 0)).is_empty());
+    }
+
+    #[test]
+    fn remote_hyperlink_capability_requires_an_enabled_complete_version_query() {
+        assert!(Queries::default().responses(b"\x1b[>0q", 24, 80, (0, 0)).is_empty());
+        let mut queries = Queries { hyperlinks: true, ..Default::default() };
+        assert!(queries.responses(b"\x1b[>0", 24, 80, (0, 0)).is_empty());
+        assert_eq!(queries.responses(b"q", 24, 80, (0, 0)), vec![
+            b"\x1bP>|ghostty 1.1.3\x1b\\".to_vec()
+        ]);
         assert!(queries.responses(b"text", 24, 80, (0, 0)).is_empty());
     }
 
