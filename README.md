@@ -56,6 +56,9 @@ configuration, and the current feature scope. The optional `ffmpeg` executable
 generates video posters and outgoing thumbnails; native playback does not
 require launching an external player.
 
+For development status, current plans and historical validation records, start
+with the [documentation guide](docs/README.md).
+
 ## Configuration and storage
 
 ode loads configuration in this order, with later values overriding earlier ones:

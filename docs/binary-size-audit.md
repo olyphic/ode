@@ -5,6 +5,11 @@ Measured on macOS arm64 with Rust 1.96.1, using application source `56d44b8`
 flags or dependencies were changed. The original `target/release/ode` was restored
 byte-for-byte; the installed executable was not touched.
 
+Disposition (2026-11-24): **investigation complete; the user chose to retain
+current build settings.** The recommendations below are evaluated options, not
+approved changes. Local experiment artifacts have been removed; tracked
+measurements remain. This work is not an active optimization milestone.
+
 ## Findings
 
 The accepted local release is **53.38 MiB** (55,969,568 bytes), already stripped.

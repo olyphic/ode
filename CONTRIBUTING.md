@@ -1,18 +1,21 @@
 <!-- Modified for ode in 2026; derived from iamb. See NOTICE for attribution. -->
 # Contributing to ode
 
-The [backend hardening plan](docs/backend-hardening-plan.md) records the phased
-architecture work, agent ownership, worktree boundaries, and acceptance checks.
+Start with the [documentation guide](docs/README.md) for current status and the
+roles of plans, contracts, user documentation and historical evidence.
 
-The [Matrix rendering audit](docs/matrix-rendering-audit.md) inventories received
-event types, presentation and interaction gaps, existing test evidence, and
-proposed implementation priorities. Its companion
-[event catalog](docs/matrix-event-catalog.json) records the pinned protocol types
-and feature gates. Consult both when planning message-rendering work.
-The proposed [message disclosure design](docs/message-disclosure-design.md)
-defines presentation levels, context-panel behavior, and scoped shortcuts.
-Start implementation from the [message presentation plan](docs/message-implementation-plan.md),
-which defines worktree ownership, merge order, implementation slices, and acceptance checks.
+The [message presentation plan](docs/message-implementation-plan.md) owns the
+current queue: S0–S6 is locally validated; S7 richer media is next. The
+[disclosure design](docs/message-disclosure-design.md) separates delivered core
+interactions from future design intent. The [baseline rendering audit](docs/matrix-rendering-audit.md)
+preserves original findings and stable audit IDs; its old gap rows are not the
+current backlog. The [event catalog](docs/matrix-event-catalog.json) records pinned
+protocol types and feature gates.
+
+The [backend hardening plan](docs/backend-hardening-plan.md) records completed
+architecture waves, worktree boundaries, execution evidence and remaining
+platform/maintenance limits. Use current integration checkpoints for new work;
+old branch names and bases are historical execution examples.
 
 ## Building
 

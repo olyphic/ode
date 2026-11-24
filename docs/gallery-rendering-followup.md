@@ -3,6 +3,15 @@
 Implemented and validated in isolation and after integration, 2026-11-22.
 Sending a gallery remains outside this change.
 
+Current update (2026-11-24): S6 adds a complete ordered attachment list and media
+facts in the inspector, including non-images beyond the four inline previews.
+S4 provides deliberate invalid-content fallbacks when typed ingestion fails.
+Per-item non-image playback/download remains S7; sending galleries remains S8.
+See the [current plan](message-implementation-plan.md#remaining-work) and
+[S6 acceptance](baselines/2026-11-23-message-presentation-s6.json).
+The contracts, limitations and validation below describe the initial gallery
+implementation at its stated revision; they are historical, not today's backlog.
+
 ## Format and original report
 
 The user reported that a multiple-photo message appeared as a gallery in Element

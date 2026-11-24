@@ -5,7 +5,7 @@ Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](matrix-rendering-audit.md),
 [event catalog](matrix-event-catalog.json), and [progressive disclosure design](message-disclosure-design.md).
-The audit describes current behavior; the design describes intended interactions;
+The audit preserves behavior at its stated baseline; the design describes intended interactions;
 this plan defines ordered deliverables, worktree ownership, and completion checks.
 The [execution record](message-context-results.md) lists actual checks and results;
 planning acceptance statements below are not themselves evidence of a pass.
@@ -54,6 +54,11 @@ Pending-message inspection uses local transaction identity and follows its remot
 echo; enable original navigation only when a valid reply relation is available.
 
 ## Parallel execution with Git worktrees
+
+The branch names and bases below record the completed execution pattern, not an
+active assignment to restart from `060b475`. S6 used frozen contract `0093d6b` and
+closed on `b11d8f0`. S7 has no active lanes: establish its scoped contract from the
+current reviewed integration checkpoint before creating fresh worktrees.
 
 Use **one coordinator and three implementation lanes**. Parallelize backend,
 frontend and fixture work after freezing a small common contract. Do not split
@@ -196,7 +201,7 @@ installed-binary replacement or real-message sending is needed for this work.
 | Work | Status | Evidence / next action |
 | --- | --- | --- |
 | Audit, catalog and interaction design | Documented | Static review; not feature validation |
-| Worktree execution plan | Active | Backend, frontend and fixture worktrees from `060b475` |
+| Worktree execution pattern | Completed through S6; reusable for S7 | Original lanes used `060b475`; S6 used `0093d6b`. Create new lanes only after freezing the next scoped contract |
 | S0 / W0 | Implemented and checked | Shared contract, snapshot/rejection identity, receive-policy fixtures, and catalog gate against 114 events / 12 message branches |
 | S1–S3 | Implemented and validated locally | Workspace 913 passes plus historical regression; all 44 unique native terminal cases validated; real Tuwunel passes. Exact runs, corrections and platform limits are in the execution record |
 | S4 | Implemented and validated locally | Final workspace: 1,000 passes / zero failures / 72 ignored; all 48 registered native cases pass on fresh `434ba25`, including all three received fallback scenarios. Strict Clippy, pinned formatting, headless/catalog and disposable Tuwunel checks pass. Redaction scrubbing and semantic inspector focus have dedicated wide/narrow regressions. Exact evidence and retained failures are in the execution record |
@@ -215,9 +220,34 @@ Overall core-plan effort is estimated at roughly **75% complete**. S0–S6 are
 implemented and validated locally. This is a planning estimate, not measured
 Matrix protocol coverage. Optional S8 is excluded.
 
-Next implementation priorities:
+## Remaining work
+
+This section is the current queue; the baseline audit's original “First”/“Next”
+priorities and older execution checkpoints are historical.
 
 1. **S7:** audio/voice playback, useful location actions, and keyboard-complete
    mixed-media gallery behavior with explicit loading and failure states.
 2. **S8, separately scoped:** poll interactions, calling/call history, live
    locations, gallery composition and pinned-message UI.
+
+Additional follow-ups require explicit scope; they are not implied by S6 completion:
+
+- Server-history message search; current Find searches loaded messages.
+- Animated image/sticker playback and custom-image emoji rendering.
+- Edit history and authoritative server thread totals; current details expose
+  accepted edited state and retained remote **loaded replies**.
+- Broader reply-aware notification presentation, event-linked verification/poll
+  interactions, and remaining pinned-content behavior from audit P05/P07.
+- Design refinements without acceptance yet: three reaction chips plus `+N`
+  (current timeline renders all reaction groups), and a timeline edited badge
+  (current edited status is in the inspector). These are presentation follow-ups,
+  not missing S6 acceptance gates.
+
+Platform and maintenance work retains its own evidence and priorities in the
+[backend record](backend-hardening-plan.md#remaining-validation-and-maintenance).
+Do not infer latest-source Linux/Windows execution from an older passing run.
+
+The [binary-size investigation](binary-size-audit.md) is complete. At the user's
+2026-11-24 decision, build settings stay unchanged and local experiment artifacts
+were removed. Its optimization recommendations are research findings, not an
+approved implementation queue.

@@ -63,6 +63,9 @@ fixtures cannot independently prove them.
 
 ## Lanes and acceptance
 
+This section records the completed S6 execution arrangement. It is not an active
+worktree assignment; new slices freeze a new contract from current integration.
+
 - Coordinator: shared model, module/registry wiring, docs, integration and all heavy builds.
 - Backend: runtime/media/message/edit/notification projection and backend regressions. No frontend
   or shared-model edits without a separate coordinator contract update.

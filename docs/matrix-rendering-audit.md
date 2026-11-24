@@ -17,18 +17,41 @@ metadata, ordered galleries and loaded-count semantics now pass local acceptance
 the [S6 manifest](baselines/2026-11-23-message-presentation-s6.json). Richer media (S7)
 and separately scoped optional features remain open; baseline findings below are historical.
 
-The immediate reply report is explained by a confirmed projection gap: ode
-removes the plain-text quoted fallback but supplies no reply target or preview to
-the frontend. More generally, protocol handling is stronger than presentation
+At the audit baseline, the reply report was explained by a confirmed projection
+gap: ode removed the plain-text quoted fallback but supplied no reply target or
+preview to the frontend. S1–S3 subsequently addressed that gap. At baseline,
+protocol handling was stronger than presentation
 coverage. Several supported events lose useful information before rendering;
 other event families are deliberately aggregated, rendered as text, or skipped.
 
-The proposed [message presentation and progressive disclosure spec](message-disclosure-design.md)
-defines how these capabilities could fit a minimal timeline, context panel, and
-keyboard model. It is a design proposal, not additional implementation evidence.
+The [progressive disclosure design](message-disclosure-design.md) now distinguishes
+delivered S0–S6 interactions from future media/optional-feature intent. Design
+statements alone are not implementation evidence.
 
 The [implementation plan](message-implementation-plan.md) turns these findings into
 ordered slices, exclusive worktree lanes, and milestone acceptance checks.
+
+## Current disposition of original priorities
+
+Reviewed 2026-11-24. The [plan's remaining-work section](message-implementation-plan.md#remaining-work)
+owns the current queue. This table maps the original P-IDs without rewriting the
+dated content/relation/fixture findings below as if they described today's source.
+
+| Original priority | Current disposition |
+| --- | --- |
+| P01: disposition contract | Delivered within S0/S4 scope; catalog coverage does not mean every event has full interactive support |
+| P02: replies/navigation | Delivered in S1–S3 with explicit resolution, follow/back and draft preservation |
+| P03: fallbacks/capabilities | Delivered in S4's accepted scope |
+| P04: formatting/spoilers | Delivered in S5's bounded terminal subset |
+| P05: surface parity | Accepted S5/S6 surfaces and safe notifications delivered; pinned UI, poll-pin behavior and broader reply-aware notification presentation remain separately scoped |
+| P06: richer media | S6 supplies metadata and complete gallery inspection; audio/voice, static-location and non-image gallery actions are S7; animation policy remains a follow-up |
+| P07: relations/summaries | Accepted edited state, loaded-only counts and executed SDK bundle probe delivered in S6; edit history, authoritative totals, custom-image emoji and broader event-linked interactions remain scoped follow-ups |
+| P08: optional communication | Deferred S8/product scope; calls and live locations are not implemented |
+| P09: validation | Executed per accepted slice; latest S6 native/visual evidence is macOS, not universal platform coverage |
+
+All baseline inventories and original planning recommendations in the following
+sections are historical. Use acceptance manifests and the interface guide for
+current behavior, and preserve C/R/F/L/P identifiers when recording future changes.
 
 ## Scope and confidence
 
@@ -262,9 +285,11 @@ media × encryption × edits; formatting × spoilers × secondary surfaces. Ever
 known omission should have an expected fallback fixture so unsupported content
 cannot silently regress to a blank card.
 
-## Recommended planning order
+<a id="recommended-planning-order"></a>
 
-The priorities below are recommendations for planning, not approved release
+## Original recommended planning order (historical)
+
+The priorities below were recommendations at `b7e014c`, not the current queue or approved release
 scope. “Complete” means the stated acceptance evidence exists, not just a new UI.
 
 | Work item | Priority | Scope and acceptance | Dependencies |
@@ -285,7 +310,9 @@ unavailable target from an ordinary body and retaining the real target event ID.
 Do not copy reply fallback text as authoritative target content when a target
 event is available; define honest behavior when it is not.
 
-### Decisions to settle before implementation
+<a id="decisions-to-settle-before-implementation"></a>
+
+### Original decisions to settle (historical)
 
 1. Quote size and media summaries; preview expansion versus direct jump; return
    affordance; treatment of replies within threads and thread fallback relations.
@@ -299,8 +326,10 @@ event is available; define honest behavior when it is not.
 
 ## Keeping the audit current
 
-Update this document and catalog when changing event dispatch, Ruma/SDK versions
+Update the current disposition above, the implementation plan and catalog when changing event dispatch, Ruma/SDK versions
 or feature flags, message projection, rendering/actions, or secondary surfaces.
+Keep the original baseline findings and historical evidence intact; add explicit
+supersession and new-source evidence rather than silently changing their meaning.
 The catalog snapshot records source version, baseline revision, aliases, feature
 requirements, resolved features, and timeline disposition. Its non-timeline
 entries are inventory only, not implementation verdicts.

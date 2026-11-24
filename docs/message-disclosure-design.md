@@ -1,12 +1,24 @@
 # Message presentation and progressive disclosure
 
-Status: **proposed interaction spec**, 2026-11-22, based on source `b7e014c`.
-This document defines intended behavior for planning. New controls, panel modes,
-and shortcuts below describe the complete proposal. A first subset is now
-implemented; its [execution record](message-context-results.md) distinguishes
-shipped code, runtime checks and deferred portions. Existing behavior is identified in the
-shortcut tables and migration notes. See the [rendering audit](matrix-rendering-audit.md)
-for implementation gaps and evidence.
+Status (reviewed 2026-11-24): **core interactions delivered through S6; broader
+media and optional-feature rows remain design intent.** Originally proposed
+2026-11-22 from `b7e014c`; latest local acceptance is `b11d8f0`. The
+[execution record](message-context-results.md) and acceptance manifests establish
+what was actually tested; this design alone does not.
+
+| Design area | Current status |
+| --- | --- |
+| Anchored inspector, reply preview/resolution/follow/back, scoped `i`/`o`/`b` | Delivered S1–S3 |
+| Deliberate unsupported/invalid fallbacks and capability gating | Delivered S4 |
+| Bounded rich formatting and explicit spoiler disclosure | Delivered S5 |
+| Message/Readers/Reactions navigation, complete gallery details and accepted edited/media facts | Delivered S6 |
+| Audio/voice, static locations and non-image gallery actions | Planned S7; media rows below describe intended controls |
+| Interactive polls, calls/live locations, gallery sending and pins | Optional S8/product scope |
+| Reaction-chip `+N` cap and timeline edited badge | Design follow-ups; current timeline shows all reaction groups, and Edited is in the inspector |
+
+Use the [current remaining-work list](message-implementation-plan.md#remaining-work)
+for priorities, rather than treating every sentence below as a delivered feature.
+The [audit](matrix-rendering-audit.md) preserves the original gap inventory.
 
 Use the [implementation plan](message-implementation-plan.md) for worktree lanes,
 dependencies, initial resource/layout defaults, and completion checks. Its defaults
@@ -39,7 +51,7 @@ it must be visible on every message.
 | Poll | Question, concise choices and progress/result summary respecting poll kind | Full choices/results and supported vote/end controls | Expanded poll if too large; never imply hidden results are known |
 | Reaction | Compact chips, as today; own state marked | Reactions subpage with people and optional emoji filter | Chip activates own toggle; participant details are a separate action |
 | Read status | Existing compact public receipt markers | Readers subpage with Here/Further ahead and filtering | No unread/delivered claims inferred from missing receipts |
-| Edit | Small muted `edited` label | Available edit information; history only if actually available | No fabricated earlier versions |
+| Edit | Small muted `edited` label remains a design follow-up | Accepted edited status is delivered; history only if actually available | No fabricated earlier versions |
 | Undecryptable / unavailable | Brief honest label in place of content | Reason when known; applicable recovery/retry action | No diagnostic dump in the timeline |
 | Unsupported user content | `Unsupported message` with useful type-specific fallback when possible | Friendly explanation and available alternative action | Technical type/ID under an explicit disclosure |
 | Membership / room change | One quiet human-readable line | Relevant change details | Relevant room/member actions; signalling remains hidden or aggregated |
@@ -95,6 +107,9 @@ Existing reaction chips and public receipt indicators remain compact. Large
 reaction lists collapse behind a `+N` control opening Reactions; do not silently
 omit them. The exact chip/preview layout can adapt to width, but the full content
 must remain reachable by keyboard. Expanded details never require hover.
+
+The `+N` cap above is still design intent. The current timeline renders all
+reaction groups; S6 delivered the shared participant surface, not that cap.
 
 Plain bodies remain literal. Rich formatting is driven by explicit Matrix
 format metadata and a supported sanitized terminal subset. Use typography and
@@ -152,7 +167,7 @@ again in its inspector is acceptable; duplicating the entire thread is not.
 - Returning focus to chat preserves panel content and filter/scroll position.
   Replacing a detached widget must restore focus by stable event identity.
 
-Readers/Reactions pages have a visible Back control. In the proposed model,
+Readers/Reactions pages have a visible Back control. In the accepted S6 model,
 Escape closes the current details surface and returns to its opener; **Back**
 changes its content. Neither key cancels a reply/edit draft in the composer.
 If a panel closes, retain its content until conversation/account change; reopening
@@ -182,14 +197,16 @@ New actions also appear in More and `Ctrl+P`; no shortcut is the only route.
 | `Ctrl+J` | Focus composer | Existing; no change |
 | `Ctrl+H` | Focus rooms from chat; return to prior chat focus from panel | Existing; no change; visible Back/Return controls cover terminals without distinct Ctrl+H |
 | `Ctrl+L` | Focus an already visible right panel; otherwise existing composer fallback | Existing; Inspect opens a hidden panel explicitly |
-| `Ctrl+\` | Show/hide context panel, retaining its current content; reopening does not steal chat focus | Existing convention; extend preservation to Message/Reactions |
+| `Ctrl+\` | Show/hide context panel, retaining its current content; reopening does not steal chat focus | Delivered S6; preserves Message/Reactions as well |
 | `Ctrl+P` | Command palette | Short contextual defaults; type to search all available commands |
 | `Ctrl+R` | Room/Space picker | Separate destinations from command discovery |
 | `Tab` / `Shift+Tab` | Traverse controls in active surface | Existing; preserve logical order |
 | `↑` / `↓`, `k` / `j` | Move message selection; scroll when panel body is focused | Existing convention; do not move selection while editing a filter |
 | `Ctrl+U` / `Ctrl+D` | Half-viewport movement in messages; existing page movement in panel | Existing; scope unchanged |
 
-### Focused message: keep existing keys and add three
+<a id="focused-message-keep-existing-keys-and-add-three"></a>
+
+### Focused message shortcuts
 
 | Key | Behavior | Status |
 | --- | --- | --- |
@@ -200,9 +217,9 @@ New actions also appear in More and `Ctrl+P`; no shortcut is the only route.
 | `Enter` / `Shift+F10` / `Menu` | More actions | Existing; do not repurpose Enter as Inspect or Play |
 | `Space` on card | Move into its action controls | Existing; do not repurpose as global media playback |
 | `x` on failed queued send | Cancel queued send | Existing; no meaning on ordinary messages |
-| **`i`** | **Inspect message: open and focus Message** | **New** |
-| **`o`** | **Follow original: resolve and jump to replied-to event** | **New; reply relation only** |
-| **`b`** | **Back to the source of the last explicit message-reference jump** | **New; only when return history exists** |
+| **`i`** | **Inspect message: open and focus Message** | **Delivered S1** |
+| **`o`** | **Follow original: resolve and jump to replied-to event** | **Delivered S3; reply relation only** |
+| **`b`** | **Back to the source of the last explicit message-reference jump** | **Delivered S3; only when return history exists** |
 | `Escape` | Return to composer, preserving draft | Existing; does not also hide an unrelated open panel |
 
 On a message without a reply target, `o` does not open a file, browser, thread,
@@ -239,7 +256,7 @@ also cancel a composer draft at another. `Ctrl+P` remains available; destructive
 or sending actions still require their existing interaction and validation.
 
 The right context panel has one shared **Close** control at its top right in
-room details, Message, and Readers. Closing hides the panel and returns focus to
+room details, Message, Readers and Reactions. Closing hides the panel and returns focus to
 the conversation without clearing the current draft or panel context;
 **Ctrl+\\** reopens that retained context.
 
@@ -281,7 +298,12 @@ hide the help hint rather than clipping its label; F1 and the palette still work
 5. **Unavailable original:** `o` attempts explicit resolution; offline feedback
    appears with Retry; current messages and focus remain. No false “deleted” label.
 
-## Implementation slices and acceptance
+<a id="implementation-slices-and-acceptance"></a>
+
+## Original implementation slices and acceptance (historical)
+
+These slices motivated S0–S6. Their acceptance is recorded in the implementation
+results; future media/poll/location controls are still separately scoped.
 
 1. **Inspector foundation:** explicit panel state for Members/Message/Readers/
    Reactions, stable target, focus return, narrow-dialog parity; `i` and named
@@ -305,7 +327,9 @@ drafts. Reuse existing widget/PTY fixtures and register new terminal cases.
 Opening an inspector must not claim that its quote or off-screen historical
 target was read; only the actual visible conversation observation feeds receipts.
 
-### Compatibility notes
+<a id="compatibility-notes"></a>
+
+### Compatibility notes from the original proposal (historical)
 
 This proposal retains existing global pane shortcuts, message Enter/Space,
 `r`/`e`/`y`/`v`, and failed-send `r`/`x`. It adds `i`/`o`/`b` in limited scopes.
@@ -313,13 +337,14 @@ Panel identity and content preservation extend the current Members/Readers
 implementation. **Changed behavior to test explicitly:** Readers close retains
 its context for reopening; filter Escape becomes clear/leave; reaction participant
 details use the panel/dialog model; selected-card strips are capped at Reply/
-React/More instead of including every contextual media action. This document
-does not change the current interface guide's implemented-key claims.
+React/More instead of including every contextual media action. S6 acceptance
+records the implemented migration; use the interface guide for current behavior.
 
 Decisions for first visual review: one-row reply truncation, inspector width and
 narrow breakpoint, collapsed reaction limit, and whether Message shows its body
 in full or initially bounded with Expand. These affect layout, not the proposed
-shortcut meanings. No UI, shortcut, or runtime behavior changed in this draft.
+shortcut meanings. These were planning choices at the original baseline, not
+unresolved prerequisites for the already accepted S0–S6 implementation.
 
 
 ### Progressive command discovery

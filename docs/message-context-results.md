@@ -1,11 +1,22 @@
 # Message context: implementation and validation
 
-Milestone 1 is **implemented and validated locally** on `codex/message-context`.
-The record below distinguishes individual runs, corrective checks and scope limits. The
+Current status (reviewed 2026-11-24): **S0–S6 is implemented and validated locally**
+on `codex/message-context`. Latest application acceptance is `b11d8f0`: 1,057
+workspace passes, 79 ignored, and all 55 native scenarios pass. The
+[S6 closure](#s6-closure-message-surface-parity) and
+[manifest](baselines/2026-11-23-message-presentation-s6.json) record exact identities,
+checks and platform limits. S7 is next; use the [current queue](message-implementation-plan.md#remaining-work).
+
+The entries below are a chronological execution record. “Remaining,” “next,”
+failures and blockers describe each checkpoint, unless explicitly identified as
+current. Later closures supersede earlier status; they do not erase failed runs.
+Milestone 1 and S4/S5 checkpoints remain historical evidence. The
 [execution plan](message-implementation-plan.md), [interaction design](message-disclosure-design.md),
 and [baseline audit](matrix-rendering-audit.md) remain the planning references.
 
-## Delivered behavior
+<a id="delivered-behavior"></a>
+
+## Delivered behavior at Milestone 1 (historical)
 
 - Received `m.room.message` replies and local sends carry typed reply context;
   thread continuity fallbacks do not masquerade as explicitly selected quotes.
@@ -118,7 +129,9 @@ These records are not replaced by later successful checks:
   exact sets remain checked. The two avatar cases and corrected public-reader
   case all pass on the same application hash.
 
-## Scope still open
+<a id="scope-still-open"></a>
+
+## Scope still open at Milestone 1 (historical)
 
 This completes a first message-context slice, not the full Matrix feature audit.
 Broad unsupported/invalid-content rendering, a unified context-page model,
@@ -421,7 +434,9 @@ were changed. S5's planned local acceptance gates are now complete; S6 is next.
 This documentation-only update does not require rebuilding the existing release.
 
 
-## S6 coordinator checkpoint (in progress)
+<a id="s6-coordinator-checkpoint-in-progress"></a>
+
+## S6 coordinator checkpoint (historical; acceptance later completed)
 
 `0093d6b` freezes the [message surfaces contract](message-surfaces-contract.md):
 typed current edit/media metadata, ordered gallery descriptors, remote-only loaded

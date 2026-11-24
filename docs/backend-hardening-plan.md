@@ -1,12 +1,17 @@
 # Backend hardening plan
 
-Status: Waves 0, 1, 1.5, 2, 3, and 4 are implemented and validated locally.
-Wave 3 results and its remaining steady-idle CPU target miss are recorded in
-[the performance report](wave3-performance.md). Wave 4 has resumed in bounded
-slices: shared production libraries, the command/publishing boundary, and
-trust/account UX are complete. Native macOS and isolated Linux validation pass;
-Windows execution remains a configured CI check, not a local result. The
-[platform record](wave4-platform-validation.md) distinguishes these boundaries.
+Status (reviewed 2026-11-24): **Waves 0–8, including Wave 1.5, are implemented
+locally; personal cache cutover and converter-free macOS rollout are verified.**
+The [Waves 5–8 record](#waves-5-onward) and
+[remaining validation/maintenance](#remaining-validation-and-maintenance) contain
+the later execution evidence and unresolved limits. Post-removal native Tuwunel
+and Linux40 runtime checks pass; standalone Linux store/unit profiles remain
+unverified. Windows execution is a configured CI check, not a local result.
+
+Earlier sections retain their original wave checkpoints and planning instructions;
+they are not active assignments. Wave 3's steady-idle CPU target miss remains in
+[the performance report](wave3-performance.md), and the
+[platform record](wave4-platform-validation.md) distinguishes measured scope.
 An independent review of all waves and its corrective follow-ups are recorded in
 [the review record](hardening-review.md).
 Original measurements, limits, and acceptance
