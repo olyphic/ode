@@ -2464,16 +2464,16 @@ impl ClientUi {
                             ui.open_message_image(cx, &room, &event)
                         }));
                     } else {
-                        card.add(
-                            &Text::new(
+                        if let Some(target) = message_interaction::Target::new(view, message) {
+                            card.add(&components::action_text(
                                 app,
-                                format!(
-                                    "{} more gallery items · open in another client",
-                                    message.gallery.len() - 4
-                                ),
-                            )
-                            .fg(theme.muted),
-                        );
+                                &format!("Inspect all {} attachments", message.gallery.len()),
+                                ActionRole::Secondary,
+                                move |cx| {
+                                    ui.inspect_message(cx, target.clone());
+                                },
+                            ));
+                        }
                     }
                 }
             }

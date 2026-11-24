@@ -186,7 +186,10 @@ fn latest_markers_are_compact_right_aligned_once_and_click_opens_names_without_n
     app.press("end");
     assert!(body(&app, &ui).contains("@dora:example.org"));
     app.press("tab");
-    assert!(ui.modal_body.children().iter().any(|control| control.is_focused()), "Back is reachable before Close in the compact surface");
+    assert!(
+        ui.modal_body.children().iter().any(|control| control.is_focused()),
+        "Back is reachable before Close in the compact surface"
+    );
     app.press("tab");
     assert!(ui.modal_buttons.children()[0].is_focused());
     app.press("escape");
@@ -1173,7 +1176,6 @@ fn hidden_or_unpinned_rail_releases_placements_and_reuses_source_cache_when_rest
     );
 }
 
-
 #[test]
 fn participant_back_focus_and_unique_controls_survive_live_refresh_at_both_widths() {
     for width in [120, 76] {
@@ -1183,28 +1185,64 @@ fn participant_back_focus_and_unique_controls_survive_live_refresh_at_both_width
             let mut initial = ui.model.borrow().snapshot.clone();
             initial.messages[1].reactions = vec![("👍".into(), 1)];
             initial.messages[1].reaction_details = vec![ReactionItem {
-                emoji: "👍".into(), count: 1, own: false, users: vec![member("Alice Adams", "alice")],
+                emoji: "👍".into(),
+                count: 1,
+                own: false,
+                users: vec![member("Alice Adams", "alice")],
             }];
             ui.receive(&app, BackendEvent::Snapshot(initial));
-            if reactions { ui.open_reaction_info(&app, &target().view, EVENT, None); }
-            else { ui.open_read_by(&app, target()); }
+            if reactions {
+                ui.open_reaction_info(&app, &target().view, EVENT, None);
+            } else {
+                ui.open_read_by(&app, target());
+            }
             app.press("down");
             app.press("tab");
-            let surface = if width < 100 { &ui.modal_body } else { &ui.details_body };
-            assert!(surface.children().iter().find(|control| control.is_focusable()).unwrap().is_focused(), "Back owns focus before live update");
+            let surface = if width < 100 {
+                &ui.modal_body
+            } else {
+                &ui.details_body
+            };
+            assert!(
+                surface
+                    .children()
+                    .iter()
+                    .find(|control| control.is_focusable())
+                    .unwrap()
+                    .is_focused(),
+                "Back owns focus before live update"
+            );
             let mut updated = ui.model.borrow().snapshot.clone();
             updated.messages[1].read_by.push(member("Live Reader", "live"));
-            updated.messages[1].reaction_details[0].users.push(member("Live Reactor", "live"));
+            updated.messages[1].reaction_details[0]
+                .users
+                .push(member("Live Reactor", "live"));
             updated.messages[1].reaction_details[0].count = 2;
             updated.messages[1].reactions[0].1 = 2;
             ui.receive(&app, BackendEvent::Snapshot(updated));
             app.render();
-            assert!(surface.children().iter().find(|control| control.is_focusable()).unwrap().is_focused(), "Back keeps semantic focus after live update at width {width}, reactions={reactions}");
+            assert!(
+                surface
+                    .children()
+                    .iter()
+                    .find(|control| control.is_focusable())
+                    .unwrap()
+                    .is_focused(),
+                "Back keeps semantic focus after live update at width {width}, reactions={reactions}"
+            );
             if width < 100 {
                 let controls = ui.dialog_controls.borrow();
                 let unique: HashSet<_> = controls.iter().map(|control| control.id()).collect();
-                assert_eq!(unique.len(), controls.len(), "compact participant controls contain no duplicates");
-                assert_eq!(controls.len(), 4, "filter, body, Back and Close are each reachable once");
+                assert_eq!(
+                    unique.len(),
+                    controls.len(),
+                    "compact participant controls contain no duplicates"
+                );
+                assert_eq!(
+                    controls.len(),
+                    4,
+                    "filter, body, Back and Close are each reachable once"
+                );
             }
             app.press("enter");
             app.render();
@@ -1212,7 +1250,12 @@ fn participant_back_focus_and_unique_controls_survive_live_refresh_at_both_width
             assert!(!ui.model.borrow().read_by_in_panel);
             assert!(ui.model.borrow().read_by_target.is_none());
             assert_eq!(ui.composer.text(), "Keep participant navigation draft");
-            assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| matches!(intent, Intent::Send { .. } | Intent::React { .. } | Intent::ToggleReaction { .. })));
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|intent| {
+                matches!(
+                    intent,
+                    Intent::Send { .. } | Intent::React { .. } | Intent::ToggleReaction { .. }
+                )
+            }));
         }
     }
 }

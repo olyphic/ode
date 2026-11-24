@@ -275,6 +275,59 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
             rich_body: Some(rich),
             ..Default::default()
         });
+        // Keep the canonical Studio fixture stable; Design demonstrates richer details.
+        let gallery = [
+            ("layout-notes.pdf", MediaKind::File, "application/pdf", 8192, None),
+            ("voice-note.ogg", MediaKind::Audio, "audio/ogg", 64000, Some(45000)),
+            ("walkthrough.mp4", MediaKind::Video, "video/mp4", 240000, Some(12000)),
+            ("palette.txt", MediaKind::File, "text/plain", 2048, None),
+            ("review-checklist.md", MediaKind::File, "text/markdown", 4096, None),
+            ("release-notes.txt", MediaKind::File, "text/plain", 6144, None),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, kind, mime, size, duration))| {
+            GalleryItem {
+                index,
+                label: name.into(),
+                metadata: Some(MediaMetadata {
+                    kind,
+                    mime: Some(mime.into()),
+                    size_bytes: Some(size),
+                    duration_ms: duration,
+                    ..Default::default()
+                }),
+                image: None,
+                full_image: None,
+            }
+        })
+        .collect();
+        messages.push(MessageItem {
+            id: Some("$demo-attachments-design".into()),
+            sender: "Alex Rivera".into(),
+            sender_id: "@alex:example.org".into(),
+            time: "09:47".into(),
+            body: "Files for the next review. Inspect this message to see every attachment.".into(),
+            metadata: MessageMetadata {
+                edited: true,
+                event_type: "m.room.message".into(),
+                message_type: Some("dm.filament.gallery".into()),
+                ..Default::default()
+            },
+            gallery,
+            reactions: vec![("👍".into(), 1)],
+            reaction_details: vec![ReactionItem {
+                emoji: "👍".into(),
+                count: 1,
+                own: false,
+                users: vec![MemberItem {
+                    user_id: "@maya:example.org".into(),
+                    display_name: "Maya Chen".into(),
+                    avatar_url: None,
+                }],
+            }],
+            ..Default::default()
+        });
     }
     messages
 }
