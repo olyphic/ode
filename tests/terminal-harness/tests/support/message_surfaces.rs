@@ -151,7 +151,7 @@ pub fn context_lines(screen: &vt100::Screen) -> Vec<String> {
             if !(header.starts_with("Context") ||
                 ["Message", "Readers", "Reactions"]
                     .iter()
-                    .any(|title| header == *title || header.starts_with(&format!("{title} "))))
+                    .any(|title| header == *title || header.starts_with(&format!("{title} · "))))
             {
                 continue;
             }

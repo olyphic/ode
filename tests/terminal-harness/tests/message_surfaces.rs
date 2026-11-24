@@ -52,7 +52,7 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
     wait_context_without(&mut terminal, BOB)?;
     terminal.send(b"\x1c")?;
     terminal.wait("hiding context removes the full reader surface", |screen| {
-        context_text(screen).is_empty()
+        context_text(screen).is_empty() && !screen.contents().contains("Filter readers…")
     })?;
     terminal.send(b"\x1c")?;
     wait_context(&mut terminal, CAROL)?;
