@@ -490,7 +490,10 @@ fn prepared_source_budget_prioritizes_newest_primary_content_over_repeated_large
     };
     let mut info = crate::base::RoomInfo::default();
     info.insert_message(
-        crate::prelude::RoomMessageEvent::Original(event("$large-quote-target", false)),
+        matrix_sdk::ruma::events::room::message::RoomMessageEvent::Original(event(
+            "$large-quote-target",
+            false,
+        )),
         &settings,
     );
     let messages: Vec<_> = (0..20)
