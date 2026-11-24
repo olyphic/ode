@@ -47,7 +47,11 @@ fallbacks, never automatic media fetches. No syntax highlighter or raw HTML/term
 
 Prepare bounded owned sources under the store lock, release it, parse using an account-scoped,
 byte-accounted cache, then recheck store invalidation and selection identity before publishing.
-The snapshot task owns the cache and final prepared snapshot, including retries. Do not add a
+Every mailbox retry revalidates store invalidation and selection identity before enqueueing;
+stale pending content and its cache are discarded. Selection acquisition is nonblocking while
+holding the store, avoiding a lock-order inversion. Newest primary messages receive source
+budget before repeated reply excerpts, without changing timeline order. The snapshot task owns
+the cache and final prepared snapshot, including retries. Do not add a
 plaintext persistent cache or storage migration. Notification work must release store locks before
 awaiting member lookup and use concealed display projection; push-rule matching keeps Matrix's
 original body semantics.
