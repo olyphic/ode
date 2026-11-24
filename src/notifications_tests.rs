@@ -323,7 +323,6 @@ fn rich_notifications_conceal_spoiler_text_and_destinations_and_strip_only_real_
     );
 }
 
-
 #[test]
 fn mixed_gallery_notification_counts_kinds_without_captions_names_or_extension_payloads() {
     let event: AnySyncTimelineEvent = serde_json::from_value(json!({
@@ -340,7 +339,10 @@ fn mixed_gallery_notification_counts_kinds_without_captions_names_or_extension_p
         ]}
     })).unwrap();
     let preview = event_notification_body(&event, "Sender").unwrap();
-    assert_eq!(preview, "Thread: Sender sent a gallery: 2 images, 1 video, 1 audio file, 1 file, 1 unsupported item.");
+    assert_eq!(
+        preview,
+        "Thread: Sender sent a gallery: 2 images, 1 video, 1 audio file, 1 file, 1 unsupported item."
+    );
     assert!(!preview.contains("PRIVATE"));
     assert!(!preview.contains("mxc://"));
     let empty: AnySyncTimelineEvent = serde_json::from_value(json!({

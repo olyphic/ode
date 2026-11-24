@@ -216,38 +216,84 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
     let Some(MessageType::Gallery(gallery)) = event.msgtype() else {
         return Vec::new();
     };
-    gallery.itemtypes.iter().enumerate().map(|(index, item)| {
-        let (label, image, full_image, facts) = match item {
-            GalleryItemType::Image(image) => (
-                format!("[Image: {}]", bounded_metadata(image.filename())),
-                Some(metadata(image.source.clone(), image.info.as_deref())),
-                Some(original_metadata(image.source.clone(), image.info.as_deref())),
-                Some(image_facts(image.info.as_deref())),
-            ),
-            GalleryItemType::Video(video) => (
-                format!("[Video: {} · open in another client]", bounded_metadata(video.filename())),
-                None, None, Some(video_facts(video.info.as_deref())),
-            ),
-            GalleryItemType::File(file) => (
-                format!("[File: {} · open in another client]", bounded_metadata(file.filename())),
-                None, None, Some(file_facts(file.info.as_deref())),
-            ),
-            GalleryItemType::Audio(audio) => (
-                format!("[Audio: {} · open in another client]", bounded_metadata(audio.filename())),
-                None, None, Some(audio_facts(audio.info.as_deref())),
-            ),
-            item => (format!("[Unsupported gallery item: {}]", bounded_metadata(item.itemtype())), None, None, None),
-        };
-        GalleryItem { metadata: facts, index, label, image, full_image }
-    }).collect()
+    gallery
+        .itemtypes
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let (label, image, full_image, facts) = match item {
+                GalleryItemType::Image(image) => {
+                    (
+                        format!("[Image: {}]", bounded_metadata(image.filename())),
+                        Some(metadata(image.source.clone(), image.info.as_deref())),
+                        Some(original_metadata(image.source.clone(), image.info.as_deref())),
+                        Some(image_facts(image.info.as_deref())),
+                    )
+                },
+                GalleryItemType::Video(video) => {
+                    (
+                        format!(
+                            "[Video: {} · open in another client]",
+                            bounded_metadata(video.filename())
+                        ),
+                        None,
+                        None,
+                        Some(video_facts(video.info.as_deref())),
+                    )
+                },
+                GalleryItemType::File(file) => {
+                    (
+                        format!(
+                            "[File: {} · open in another client]",
+                            bounded_metadata(file.filename())
+                        ),
+                        None,
+                        None,
+                        Some(file_facts(file.info.as_deref())),
+                    )
+                },
+                GalleryItemType::Audio(audio) => {
+                    (
+                        format!(
+                            "[Audio: {} · open in another client]",
+                            bounded_metadata(audio.filename())
+                        ),
+                        None,
+                        None,
+                        Some(audio_facts(audio.info.as_deref())),
+                    )
+                },
+                item => {
+                    (
+                        format!(
+                            "[Unsupported gallery item: {}]",
+                            bounded_metadata(item.itemtype())
+                        ),
+                        None,
+                        None,
+                        None,
+                    )
+                },
+            };
+            GalleryItem { metadata: facts, index, label, image, full_image }
+        })
+        .collect()
 }
 
 /// Resolve only the current requested descriptor, without allocating an entire gallery.
-pub(super) fn current_image(event: &MessageEvent, item: Option<usize>, full: bool) -> Option<ImageAttachment> {
+pub(super) fn current_image(
+    event: &MessageEvent,
+    item: Option<usize>,
+    full: bool,
+) -> Option<ImageAttachment> {
     if let Some(index) = item {
         use matrix_sdk::ruma::events::room::message::GalleryItemType;
-        let MessageType::Gallery(gallery) = event.msgtype()? else { return None; };
-        let GalleryItemType::Image(image) = gallery.itemtypes.get(index)? else { return None; };
+        let MessageType::Gallery(gallery) = event.msgtype()? else {
+            return None;
+        };
+        let GalleryItemType::Image(image) = gallery.itemtypes.get(index)? else {
+            return None;
+        };
         return Some(if full {
             original_metadata(image.source.clone(), image.info.as_deref())
         } else {

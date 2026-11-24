@@ -401,9 +401,7 @@ pub fn event_notification_body(event: &AnySyncTimelineEvent, sender_name: &str) 
                 MessageType::File(_) => {
                     format!("{sender_name} sent a file.")
                 },
-                MessageType::Gallery(content) => {
-                    gallery_notification_body(&content, sender_name)
-                },
+                MessageType::Gallery(content) => gallery_notification_body(&content, sender_name),
                 MessageType::Image(_) => {
                     format!("{sender_name} sent an image.")
                 },
@@ -465,9 +463,12 @@ fn gallery_notification_body(
         counts[index] += 1;
     }
     let kinds = ["image", "video", "audio file", "file", "unsupported item"];
-    let parts: Vec<_> = counts.iter().zip(kinds).filter(|(count, _)| **count > 0).map(|(count, kind)| {
-        format!("{count} {kind}{}", if *count == 1 { "" } else { "s" })
-    }).collect();
+    let parts: Vec<_> = counts
+        .iter()
+        .zip(kinds)
+        .filter(|(count, _)| **count > 0)
+        .map(|(count, kind)| format!("{count} {kind}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
     if parts.is_empty() {
         format!("{sender_name} sent an empty gallery.")
     } else {

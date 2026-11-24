@@ -604,7 +604,10 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::LoadImage { target, image } => {
-                            if let Err(error) = admit_image(&store, &selection, &media, &target, &image, false).await {
+                            if let Err(error) =
+                                admit_image(&store, &selection, &media, &target, &image, false)
+                                    .await
+                            {
                                 deliver(&proxy, BackendEvent::ImageLoaded {
                                     target,
                                     image,
@@ -625,7 +628,9 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::LoadFullImage { target, image } => {
-                            if let Err(error) = admit_image(&store, &selection, &media, &target, &image, true).await {
+                            if let Err(error) =
+                                admit_image(&store, &selection, &media, &target, &image, true).await
+                            {
                                 deliver(&proxy, BackendEvent::FullImageLoaded {
                                     target,
                                     image,
@@ -1692,9 +1697,12 @@ fn message_item(
         reaction_details,
         read_markers: Vec::new(),
         read_by: ReadBy::default(),
-        replies: event
-            .and_then(|event| info.get_thread(Some(event)))
-            .map_or(0, |messages| messages.values().filter(|message| message.event.event_id().is_some()).count()),
+        replies: event.and_then(|event| info.get_thread(Some(event))).map_or(0, |messages| {
+            messages
+                .values()
+                .filter(|message| message.event.event_id().is_some())
+                .count()
+        }),
     }
 }
 
@@ -1709,7 +1717,9 @@ async fn admit_image(
     full: bool,
 ) -> Result<(), String> {
     let locked = store.lock().await;
-    let selected = selection.try_lock().map_err(|_| "The conversation is changing. Try again.")?;
+    let selected = selection
+        .try_lock()
+        .map_err(|_| "The conversation is changing. Try again.")?;
     validate_image(&locked, selected.view.as_ref(), target, image, full)?;
     if full {
         media.load_full(target.clone(), image.clone())
@@ -1730,12 +1740,22 @@ fn validate_image(
     let room: OwnedRoomId = target.room.as_str().try_into().map_err(|_| STALE)?;
     let event: OwnedEventId = target.event.as_str().try_into().map_err(|_| STALE)?;
     let info = store.application.rooms.get(&room).ok_or(STALE)?;
-    let thread: Option<OwnedEventId> = view.thread.as_deref().map(TryInto::try_into).transpose().map_err(|_| STALE)?;
+    let thread: Option<OwnedEventId> = view
+        .thread
+        .as_deref()
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(|_| STALE)?;
     let message = if thread.as_ref() == Some(&event) {
         info.get_event(&event)
     } else {
-        info.get_thread(thread.as_deref()).and_then(|messages| messages.values().find(|message| message.event.event_id() == Some(event.as_ref())))
-    }.ok_or(STALE)?;
+        info.get_thread(thread.as_deref()).and_then(|messages| {
+            messages
+                .values()
+                .find(|message| message.event.event_id() == Some(event.as_ref()))
+        })
+    }
+    .ok_or(STALE)?;
     if super::media::current_image(&message.event, target.item, full).as_ref() != Some(image) {
         return Err(STALE.into());
     }
@@ -1744,8 +1764,12 @@ fn validate_image(
 
 fn message_metadata(event: &MessageEvent) -> MessageMetadata {
     let event_type = match event {
-        MessageEvent::Original(..) | MessageEvent::Local(..) | MessageEvent::Redacted(..) => "m.room.message".to_owned(),
-        MessageEvent::EncryptedOriginal(..) | MessageEvent::EncryptedRedacted(..) => "m.room.encrypted".to_owned(),
+        MessageEvent::Original(..) | MessageEvent::Local(..) | MessageEvent::Redacted(..) => {
+            "m.room.message".to_owned()
+        },
+        MessageEvent::EncryptedOriginal(..) | MessageEvent::EncryptedRedacted(..) => {
+            "m.room.encrypted".to_owned()
+        },
         MessageEvent::Sticker(..) => "m.sticker".to_owned(),
         MessageEvent::State(event) => event.event_type().to_string(),
         MessageEvent::Poll(..) => "m.poll.start".to_owned(),
@@ -1755,11 +1779,16 @@ fn message_metadata(event: &MessageEvent) -> MessageMetadata {
     MessageMetadata {
         edited: matches!(event, MessageEvent::Original(_, edits) if !edits.is_empty()),
         event_type: super::media::bounded_metadata(&event_type),
-        message_type: event.msgtype().map(|kind| super::media::bounded_metadata(kind.msgtype())).or_else(|| {
-            if let MessageEvent::ContentFallback(event) = event {
-                event.message_type.as_deref().map(super::media::bounded_metadata)
-            } else { None }
-        }),
+        message_type: event
+            .msgtype()
+            .map(|kind| super::media::bounded_metadata(kind.msgtype()))
+            .or_else(|| {
+                if let MessageEvent::ContentFallback(event) = event {
+                    event.message_type.as_deref().map(super::media::bounded_metadata)
+                } else {
+                    None
+                }
+            }),
         media: super::media::facts(event),
     }
 }
