@@ -20,6 +20,21 @@ impl ClientUi {
             return;
         }
         let opening = !self.model.borrow().details_open;
+        let page = self.message_details.borrow().page;
+        if !opening && page != message_details_ui::Page::Members {
+            self.close_context_surface(app);
+            return;
+        }
+        if opening && app.size().0 < 100 {
+            if matches!(page, message_details_ui::Page::Readers | message_details_ui::Page::Reactions) {
+                if let Some(target) = self.model.borrow().read_by_target.clone() { self.mount_participant_page(app, target); }
+                return;
+            }
+            if page == message_details_ui::Page::Message {
+                if let Some(target) = self.message_details.borrow().target.clone() { self.inspect_message(app, target); }
+                return;
+            }
+        }
         if opening && self.message_details.borrow().target.is_some() {
             self.message_details.borrow_mut().shown = true;
         }

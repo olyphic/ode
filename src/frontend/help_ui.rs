@@ -27,7 +27,7 @@ impl ClientUi {
         } else if self.invoking_message_target(app).is_some() {
             HelpContext::Message
         } else if self.details_focused(app) ||
-            matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy))
+            matches!(self.model.borrow().dialog, Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo))
         {
             HelpContext::Details
         } else if self.model.borrow().dialog.is_some() {

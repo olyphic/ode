@@ -472,7 +472,7 @@ impl ClientUi {
         let ui = self.clone();
         self.read_by_filter.on_key(move |cx, key| {
             if key.matches("down") || key.matches("enter") {
-                if ui.model.borrow().dialog == Some(Dialog::ReadBy) {
+                if matches!(ui.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) {
                     ui.modal_body.focus();
                 } else {
                     ui.details_body.focus();
@@ -494,6 +494,14 @@ impl ClientUi {
     }
 
     pub(super) fn open_read_by(&self, app: &App, target: message_interaction::Target) {
+        let same = self.message_details.borrow().page == message_details_ui::Page::Readers && self.model.borrow().read_by_target.as_ref() == Some(&target);
+        self.begin_participant_page(app, message_details_ui::Page::Readers, &target);
+        self.model.borrow_mut().reaction_info = None;
+        if !same { self.read_by_filter.set_value(""); }
+        self.mount_participant_page(app, target);
+    }
+
+    pub(super) fn mount_participant_page(&self, app: &App, target: message_interaction::Target) {
         if self
             .resolve_message_target(&target)
             .is_none_or(|(_, message)| message.id.is_none() || message.pending)
@@ -508,6 +516,8 @@ impl ClientUi {
                 app.focused().map(|control| control.downgrade());
         }
         let panel = app.size().0 >= 100;
+        let reactions = self.message_details.borrow().page == message_details_ui::Page::Reactions;
+        self.read_by_filter.placeholder(if reactions { "Filter reactions…" } else { "Filter readers…" });
         {
             let mut model = self.model.borrow_mut();
             model.read_by_target = Some(target);
@@ -526,7 +536,7 @@ impl ClientUi {
         if panel {
             self.modal_body.clear();
             self.mount_read_by_filter(false);
-            self.read_by_header.visible(true);
+            self.read_by_header.visible(false);
             self.details_body.focusable(true);
             if !same {
                 self.details_body.scroll_to(0.0, 0.0);
@@ -535,13 +545,15 @@ impl ClientUi {
             self.responsive(app);
         } else {
             self.details_body.clear();
-            self.open_dialog(app, Dialog::ReadBy);
+            self.open_dialog(app, if reactions { Dialog::ReactionInfo } else { Dialog::ReadBy });
             // Preserve the original conversation control when a wide panel becomes a modal.
             *self.dialog_return_focus.borrow_mut() = self.read_by_return_focus.borrow().clone();
             self.mount_read_by_filter(true);
             self.dialog_controls.borrow_mut().insert(0, self.read_by_filter.as_any());
             self.responsive(app);
         }
+        let position = self.message_details.borrow().participant_scroll;
+        if panel { self.details_body.scroll_to(position.0, position.1); } else { self.modal_body.scroll_to(position.0, position.1); }
         self.read_by_filter.focus();
     }
 
@@ -561,30 +573,7 @@ impl ClientUi {
     }
 
     pub(super) fn close_read_by_panel(&self, app: &App) {
-        let (target, restore) = {
-            let mut model = self.model.borrow_mut();
-            let target = model.read_by_target.take();
-            let restore = model.read_by_restore_message;
-            model.read_by_in_panel = false;
-            model.read_by_restore_message = false;
-            model.details_open = false;
-            (target, restore)
-        };
-        self.read_by_header.visible(false);
-        self.read_by_filter.visible(false);
-        self.details_body.clear();
-        let previous = self.read_by_return_focus.borrow_mut().take();
-        let existed = previous.as_ref().and_then(WeakWidget::upgrade).is_some_and(|control| {
-            control.is_shown() && control.is_focusable() && dialog::is_attached(app, &control)
-        });
-        dialog::restore_focus(app, previous, &self.composer);
-        if restore &&
-            !existed &&
-            let Some(target) = target
-        {
-            self.focus_message_target(app, &target);
-        }
-        self.responsive(app);
+        self.close_context_surface(app);
     }
 
     pub(super) fn handle_read_by_panel_key(&self, app: &App, key: &KeyEvent) -> bool {
@@ -658,7 +647,7 @@ impl ClientUi {
             (
                 model.read_by_target.clone(),
                 model.read_by_in_panel,
-                model.dialog == Some(Dialog::ReadBy),
+                matches!(model.dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)),
             )
         };
         if app.size().0 < 100 &&
@@ -666,13 +655,15 @@ impl ClientUi {
             self.model.borrow().details_open &&
             let Some(target) = target
         {
+            self.message_details.borrow_mut().participant_scroll = self.details_body.scroll_position();
             self.details_body.clear();
             self.read_by_header.visible(false);
-            self.open_read_by(app, target);
+            self.mount_participant_page(app, target);
         } else if app.size().0 >= 100 &&
             modal &&
             let Some(target) = target
         {
+            self.message_details.borrow_mut().participant_scroll = self.modal_body.scroll_position();
             {
                 let mut model = self.model.borrow_mut();
                 model.dialog = None;
@@ -685,11 +676,17 @@ impl ClientUi {
             self.dialog_controls.borrow_mut().clear();
             self.dialog_return_focus.borrow_mut().take();
             self.sync_inline_image_opacity();
-            self.open_read_by(app, target);
+            self.mount_participant_page(app, target);
         }
     }
 
     pub(super) fn render_read_by(&self, app: &App) {
+        if self.model.borrow().read_by_in_panel && !self.model.borrow().details_open { return; }
+        if !self.model.borrow().read_by_in_panel && !matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) { return; }
+        if self.message_details.borrow().page == message_details_ui::Page::Reactions {
+            self.render_reaction_info(app);
+            return;
+        }
         let (target, panel) = {
             let model = self.model.borrow();
             (model.read_by_target.clone(), model.read_by_in_panel)
@@ -717,12 +714,15 @@ impl ClientUi {
         } else {
             &self.modal_body
         };
+        let position = body.scroll_position();
+        let had_body_focus = body.is_focused();
         body.clear().content_gap(1);
-        if self.message_details.borrow().target.is_some() {
+        if panel { body.add(&Text::new(app, "Readers").bold().shrink(0.0)); }
+        {
             let ui = self.clone();
             let back = components::action_text(
                 app,
-                "Back to message · b",
+                "Back · b",
                 ActionRole::Secondary,
                 move |cx| ui.return_from_readers(cx),
             );
@@ -812,6 +812,9 @@ impl ClientUi {
                 .shrink(0.0),
             );
         }
+        body.scroll_to(position.0, position.1);
+        if had_body_focus { body.focus(); }
+
     }
 }
 
