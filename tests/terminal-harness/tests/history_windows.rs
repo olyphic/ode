@@ -47,7 +47,7 @@ fn room(label: char, range: std::ops::Range<usize>) -> Room {
 }
 
 fn command(terminal: &mut Terminal, name: &str) -> Result<()> {
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste(name)?;
     terminal.send(b"\r")?;
@@ -57,7 +57,7 @@ fn command(terminal: &mut Terminal, name: &str) -> Result<()> {
 }
 
 fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
-    terminal.send(b"\x12")?; // Ctrl+R opens the dedicated room picker.
+    terminal.send(b"\x10")?; // Ctrl+P opens the dedicated room picker.
     terminal.wait_text("Rooms ·")?;
     terminal.paste(&format!("History {label}"))?;
     terminal.send(b"\r")?;

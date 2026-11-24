@@ -34,7 +34,7 @@ fn find_text(frame: &Capture, text: &str) -> (u16, u16) {
 }
 
 fn palette_command(app: &TestApp, query: &str) {
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text(query);
     app.press("enter");
 }
@@ -136,7 +136,7 @@ fn command_palette_opens_room_picker_and_leaves_the_composer_draft_alone() {
     assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!maya:example.org");
     assert!(ui.model.borrow().dialog.is_none());
     assert!(ui.composer.is_focused());
-    app.press("ctrl+r");
+    app.press("ctrl+p");
     app.type_text("The studio");
     app.press("enter");
     assert_eq!(ui.composer.text(), "Do not lose this");
@@ -292,7 +292,7 @@ fn modal_focus_and_background_clicks_cannot_activate_the_conversation() {
     let (app, ui) = demo_app(120, 36);
     app.type_text("Untouched room draft");
     let current = ui.model.borrow().view.clone();
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.render();
     for key in [
         "tab",
@@ -410,7 +410,7 @@ fn clicking_a_message_exposes_actions_and_reply_focuses_the_composer() {
 #[test]
 fn palette_up_and_down_choose_commands_while_the_search_input_has_focus() {
     let (app, ui) = demo_app(120, 36);
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Appearance");
     assert!(ui.modal_input.is_focused());
     assert_eq!(ui.modal_list.option_count(), 3);
@@ -593,7 +593,7 @@ fn recovery_supports_explicit_retry_and_existing_device_verification() {
 #[test]
 fn palette_is_narrow_on_wide_terminals_and_clamps_to_small_viewports() {
     let (app, ui) = demo_app(160, 40);
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.render();
     assert!(ui.modal.rect().width <= 74.0);
     assert!(ui.modal.rect().screen_x > 40.0);

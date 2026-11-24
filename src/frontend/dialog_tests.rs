@@ -78,7 +78,7 @@ fn escape_restores_the_visible_invoking_input_and_preserves_its_value_and_draft(
     let (app, ui) = setup(100, 32);
     ui.composer.set_text("Unsent conversation draft");
     ui.room_filter.set_value("Studio").focus();
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
     app.press("escape");
     assert!(ui.room_filter.is_focused());

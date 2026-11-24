@@ -230,7 +230,7 @@ pub fn activate(terminal: &mut Terminal, label: &str) -> Result<()> {
 }
 
 pub fn palette(terminal: &mut Terminal, query: &str) -> Result<()> {
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste(query)?;
     terminal.wait_text(query)?;

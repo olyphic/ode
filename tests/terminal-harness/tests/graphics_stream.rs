@@ -92,7 +92,7 @@ fn native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching() -> Re
     terminal.paste("Graphics observer unsent draft")?;
     account_flow::wait_draft(&mut terminal, "Graphics observer unsent draft")?;
     let previous = terminal.kitty().unwrap().stats();
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.wait_state("a cell dialog explicitly deletes native image placements", |terminal| {
         terminal.kitty().is_some_and(|kitty| {

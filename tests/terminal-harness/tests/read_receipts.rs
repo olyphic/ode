@@ -385,7 +385,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     terminal.send(b"\x0c")?;
     filter_readers(&mut terminal, "", "Bob")?;
     wait_readers(&mut terminal, &all)?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Show members")?;
     terminal.wait_text("Show members")?;
@@ -625,7 +625,7 @@ fn receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_c
         "modal suppression starts from a real visible avatar placement",
     )?;
     let sequence = terminal.kitty().unwrap().event_sequence();
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.wait_state(
         "palette explicitly deletes all existing avatar placements",

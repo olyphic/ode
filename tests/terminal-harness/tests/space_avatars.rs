@@ -181,7 +181,7 @@ fn sidebar_right(screen: &Screen) -> Option<u16> {
     sidebar_bounds(screen).map(|(_, right)| right)
 }
 fn select_fixture_scope(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Switch space")?;
     terminal.send(b"\r")?;
@@ -533,7 +533,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
         },
     )?;
     let deletion = terminal.kitty().unwrap().stats().deletions;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.wait_state(
         "cell modal explicitly removes Space and reader placements",
@@ -550,7 +550,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
             rail_avatar(terminal) &&
             read_avatar(terminal)
     })?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Switch space")?;
     terminal.send(b"\r")?;

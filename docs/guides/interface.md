@@ -78,7 +78,7 @@ The picker shows saved accounts as clickable cards; choose **Add account** to
 connect a new account. A saved account without an active session opens its
 password step directly.
 
-To log out, press `Ctrl+P`, choose **Log out**, and confirm. This signs out the
+To log out, press `Ctrl+Shift+P`, choose **Log out**, and confirm. This signs out the
 current account and returns to the account picker. It preserves the account
 profile, saved device information, and local encryption store; other accounts'
 saved sessions stay available. Cancelling the confirmation returns to your
@@ -135,7 +135,7 @@ selected **Space** shows only its explicitly linked rooms and nested Spaces.
 Nested headings retain their expand/collapse controls. On wide terminals a
 six-column rail contains Home, DMs, pinned Spaces and a Lucide overflow icon.
 The sidebar scope name is a plain heading, without a duplicate selector. At
-narrow widths the rail disappears; use **Ctrl+P → Switch space…**. **Ctrl+R**
+narrow widths the rail disappears; use **Ctrl+Shift+P → Switch space…**. **Ctrl+P**
 continues to open the scope-aware room picker.
 
 Space rail images load from the authenticated avatar cache on Kitty-capable
@@ -351,8 +351,8 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+P` | Open the command palette |
-| `Ctrl+R` | Find rooms, prioritizing the current navigation scope |
+| `Ctrl+Shift+P` | Open the command palette |
+| `Ctrl+P` | Find rooms, prioritizing the current navigation scope (`Ctrl+R` also works) |
 | `F1` | Open keyboard help from any field |
 | `?` | Open keyboard help outside text fields |
 | `Ctrl+Space` | Move between the room list and composer |
@@ -379,6 +379,10 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `PageUp` / `PageDown` | Scroll the conversation |
 | `Escape` | Close the current overlay or cancel the active message action |
 | `Ctrl+Q` | Quit |
+
+`Ctrl+Shift+P` requires a terminal that reports Shift with Control distinctly (such as
+Rex). Legacy terminals may send the same byte as `Ctrl+P`; use the Commands button
+or open help with `F1` in that case.
 
 When the room list has focus, `j`/`k` also move the selection and `h`/`l`
 collapse or expand folders, alongside the arrow keys. Press `/` to search rooms;
@@ -421,7 +425,7 @@ focus. Type to search all available commands, including appearance settings.
 Inspection and reference keys (`i`, `o`, `b`) also work while a message’s
 Reply/React/More control has focus; Enter and Space retain the control’s action.
 Individual rooms never appear among command results. **Go to room…**
-opens the same picker as **Ctrl+R**. Empty input prioritizes the selected
+opens the same picker as **Ctrl+P**. Empty input prioritizes the selected
 scope; Home starts with recent, favorite and unread conversations. **Browse all
 rooms…** expands the list. Typing searches room names and Matrix IDs across all
 Spaces: in-scope matches appear first, followed by **Other Spaces**, labeled with
@@ -445,7 +449,7 @@ are preserved.
 Ode keeps a bounded in-memory conversation window and recently visited rooms.
 Use **Load earlier messages** at the top of the timeline to move backward;
 historical views offer **Newer** and **Latest** controls, also available through
-`Ctrl+P`. Loading history keeps the visible anchor and draft in place. A failed
+`Ctrl+Shift+P`. Loading history keeps the visible anchor and draft in place. A failed
 request leaves the displayed conversation available to retry.
 
 Optional global or per-profile settings control these counts:

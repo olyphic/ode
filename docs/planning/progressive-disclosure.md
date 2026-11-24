@@ -192,7 +192,7 @@ remain separate overlays and return to the control that opened them.
 Letter shortcuts act **only when a message card or a non-editable context-panel
 body has focus**, as specified below. They never intercept composer/search/filter
 input, selected-text operations, or viewer keys. Controls retain their own keys.
-New actions also appear in More and `Ctrl+P`; no shortcut is the only route.
+New actions also appear in More and `Ctrl+Shift+P`; no shortcut is the only route.
 
 ### Keep established navigation
 
@@ -203,8 +203,8 @@ New actions also appear in More and `Ctrl+P`; no shortcut is the only route.
 | `Ctrl+H` | Focus rooms from chat; return to prior chat focus from panel | Existing; no change; visible Back/Return controls cover terminals without distinct Ctrl+H |
 | `Ctrl+L` | Focus an already visible right panel; otherwise existing composer fallback | Existing; Inspect opens a hidden panel explicitly |
 | `Ctrl+\` | Show/hide context panel, retaining its current content; reopening does not steal chat focus | Delivered S6; preserves Message/Reactions as well |
-| `Ctrl+P` | Command palette | Short contextual defaults; type to search all available commands |
-| `Ctrl+R` | Room/Space picker | Separate destinations from command discovery |
+| `Ctrl+Shift+P` | Command palette | Short contextual defaults; type to search all available commands |
+| `Ctrl+P` | Room/Space picker | Separate destinations from command discovery |
 | `Tab` / `Shift+Tab` | Traverse controls in active surface | Existing; preserve logical order |
 | `↑` / `↓`, `k` / `j` | Move message selection; scroll when panel body is focused | Existing convention; do not move selection while editing a filter |
 | `Ctrl+U` / `Ctrl+D` | Half-viewport movement in messages; existing page movement in panel | Existing; scope unchanged |
@@ -257,7 +257,7 @@ that distinction implicit. In editable fields neither meaning applies.
 
 For Escape, process the innermost active surface once: viewer/menu → filter →
 details surface → ordinary chat behavior. A key handled at one layer must not
-also cancel a composer draft at another. `Ctrl+P` remains available; destructive
+also cancel a composer draft at another. `Ctrl+Shift+P` remains available; destructive
 or sending actions still require their existing interaction and validation.
 
 The right context panel has one shared **Close** control at its top right in
@@ -274,7 +274,7 @@ sentence. The user requested this simpler footer after trying the interface.
 
 Press **?** outside editable text fields to open the existing keyboard-help view.
 Inside a composer, search, or filter, `?` remains literal punctuation. **F1** opens
-help from text fields as well; **Ctrl+P → Keyboard shortcuts** remains available.
+help from text fields as well; **Ctrl+Shift+P → Keyboard shortcuts** remains available.
 **Ctrl+Q** continues to quit. Full help lists message inspection, reply navigation,
 reactions, readers, and the existing editing and pane shortcuts.
 
@@ -359,14 +359,14 @@ lingering selected message must not add message actions while composing.
 Attachment is offered in composer context, and room details when a room is open.
 Typing searches all available command metadata, including appearance settings;
 rooms are destinations in a dedicated picker rather than command entries.
-The shared Go to room… action and Ctrl+R open that picker. Space
+The shared Go to room… action and Ctrl+P open that picker. Space
 navigation uses known children, with Escape/Alt+Left restoring the parent query
 and selection. Closing either surface restores focus and leaves current drafts
 intact. Existing direct shortcuts remain available in their established scope.
 
 
 This picker is a small action-boundary experiment: `rooms.picker` supplies a
-stable ID, label, availability metadata, and shortcut; both Ctrl+R and the
+stable ID, label, availability metadata, and shortcut; both Ctrl+P and the
 palette dispatch `Action::RoomPicker`. Destinations are revalidated against the
 live room list when activated. A future scripting adapter could call the same
 dispatcher; this change adds no Lua runtime or general handler rewrite.

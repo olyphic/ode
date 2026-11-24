@@ -152,7 +152,7 @@ fn failed_message_menu_and_palette_offer_queue_actions_without_server_message_ac
     assert!(matches!(&actions(&mut rx)[0], Intent::CancelQueued { .. }));
     assert!(ui.model.borrow().dialog.is_none());
     ui.model.borrow_mut().pending_queue_actions.clear();
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Retry send");
     assert!(app.render().text().contains("Retry send"));
     app.press("enter");

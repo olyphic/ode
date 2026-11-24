@@ -42,7 +42,8 @@ Useful shortcuts:
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+P | Command palette |
+| Ctrl+Shift+P | Command palette |
+| Ctrl+P | Go to room |
 | Ctrl+H / J / K / L | Rooms / composer / messages / context panel |
 | Ctrl+Space | Toggle rooms/composer focus |
 | Ctrl+\ | Toggle context panel |

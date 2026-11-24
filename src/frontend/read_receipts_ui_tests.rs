@@ -263,7 +263,7 @@ fn reader_menu_palette_and_empty_data_remain_discoverable_without_a_global_v_bin
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));
     app.press("escape");
     assert_eq!(ui.focused_message_target(&app), Some(target()));
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Who has read");
     app.press("enter");
     assert!(ui.model.borrow().dialog == Some(Dialog::ReadBy));

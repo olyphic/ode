@@ -76,7 +76,7 @@ fn gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offlin
     terminal.paste("Keep gallery inspection draft")?;
     account_flow::wait_draft(&mut terminal, "Keep gallery inspection draft")?;
     terminal.send(b"\x0b")?; // Ctrl+K: focus messages.
-    terminal.send(b"\x10")?; // Ctrl+P: command palette.
+    terminal.send(b"\x1b[112;6u")?; // Ctrl+Shift+P: command palette.
     terminal.wait_text("Command palette")?;
     terminal.paste("View image")?;
     terminal.wait_text("View image")?;

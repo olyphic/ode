@@ -198,7 +198,7 @@ fn kitty_image_retry_original_pan_modal_cleanup_and_cached_restore() -> Result<(
     let before_palette = terminal.kitty().unwrap().event_sequence();
 
     // 2. A cell modal explicitly deletes the prior image IDs, rather than painting over graphics.
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.wait_state("palette deletes every inline image ID", |t| {
         t.kitty().unwrap().placements().is_empty() && explicitly_deleted(t, before_palette, &ids)

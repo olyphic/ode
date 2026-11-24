@@ -22,13 +22,13 @@ alongside `widget_client::login_validation_masks_pasted_password_and_saves_no_cr
 | Two accounts sign in; saved switch needs no new password login | Same test: exact per-user login counts remain one |
 | Drafts restore to correct account | Same test: composer-scoped Alice/Bob drafts; other draft absent |
 | Metadata contains no password; sessions encrypted | Same test: envelope schema, no access_token field, credential-byte scan across every fixture file |
-| Cancel Ctrl+P logout preserves chat/draft | Same test: Cancel, composer-scoped draft, no logout requests and identical encrypted session bytes |
+| Cancel Ctrl+Shift+P logout preserves chat/draft | Same test: Cancel, composer-scoped draft, no logout requests and identical encrypted session bytes |
 | Confirmed logout revokes only current session, preserves profile/device/crypto | Same test: exact Alice logout/token removal, session absent; vault/device/actual SDK crypto DB and both profiles retained |
 | Other account retains saved session/draft after logout | Same test: Bob bytes unchanged, reopen Bob without extra login and recover composer draft |
 | Recovery automatically opens for configured secret storage | `recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage`: automatic recovery title and Skip control |
 | Invalid key remains masked and retryable | Same test: visible mask, registered-secret assertion, metadata fetch increments and key field/error returns |
 | Recovery can retry and skip without blocking chat | Same test: second independent fetch, Skip closes and remains closed |
-| Ctrl+P reopens recovery after Skip | Same test: actual palette command and a second explicit Skip |
+| Ctrl+Shift+P reopens recovery after Skip | Same test: actual palette command and a second explicit Skip |
 | Failed recovery preserves secret storage and saves no key | Same test: unchanged sensitive-write count, zero message sends and byte scan for password/passphrase/token/recovery key |
 | Removal initially focuses Cancel; Enter preserves account | `inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft`: Enter leaves exact session bytes and zero revocations |
 | Delete+confirm removes inactive account but retains device/crypto | Same test: keyboard Delete/Tab/Enter, exact Alice revocation, session absent; vault/device/SDK crypto DB retained |

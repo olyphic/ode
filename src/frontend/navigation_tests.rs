@@ -26,7 +26,7 @@ fn connected() -> (TestApp, ClientUi, tokio::sync::mpsc::UnboundedReceiver<Inten
 }
 
 fn command(app: &TestApp, name: &str) {
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text(name);
     app.press("enter");
 }

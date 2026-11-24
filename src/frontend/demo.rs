@@ -130,7 +130,7 @@ pub fn messages(room: &str) -> Vec<MessageItem> {
                 "Maya Chen",
                 "@maya:example.org",
                 "09:45",
-                "Exactly. Try clicking a message to reply, react, or open a thread.\n\nThe command palette is under Ctrl+P. You can find rooms, attach a file, and change the appearance there.",
+                "Exactly. Try clicking a message to reply, react, or open a thread.\n\nThe command palette is under Ctrl+Shift+P. You can find rooms, attach a file, and change the appearance there.",
                 false,
             ),
             (

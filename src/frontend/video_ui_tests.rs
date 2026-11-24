@@ -317,7 +317,7 @@ fn message_action_menu_exposes_play_video_and_the_loading_viewer_closes_when_rep
     app.press("enter");
     assert!(ui.model.borrow().dialog.is_none(), "disabled Play is skipped so Tab reaches Close");
     ui.open_message_video(&app, &room, "$video");
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
     assert!(ui.videos.borrow().target.is_none());
     assert!(drain(&mut rx).iter().all(|intent| !matches!(intent, Intent::Send { .. })));

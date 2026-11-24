@@ -201,7 +201,7 @@ const DEFINITIONS: &[Definition] = &[
         "Search available commands",
         "Navigation",
     )
-    .shortcut("Ctrl+P", &["ctrl+p"])
+    .shortcut("Ctrl+Shift+P", &["ctrl+shift+p"])
     .global()
     .hidden(),
     Definition::new(
@@ -211,7 +211,7 @@ const DEFINITIONS: &[Definition] = &[
         "Find rooms in this scope first, with matches from other Spaces",
         "Navigation",
     )
-    .shortcut("Ctrl+R", &["ctrl+r"]),
+    .shortcut("Ctrl+P", &["ctrl+p", "ctrl+r"]),
     Definition::new(
         Action::SpacePicker,
         "spaces.picker",
@@ -1006,7 +1006,8 @@ mod tests {
     #[test]
     fn established_shortcuts_keep_global_and_base_scope_separate() {
         for (binding, action) in [
-            ("ctrl+p", Action::Palette),
+            ("ctrl+shift+p", Action::Palette),
+            ("ctrl+p", Action::RoomPicker),
             ("ctrl+r", Action::RoomPicker),
             ("f1", Action::Help),
             ("ctrl+k", Action::Messages),

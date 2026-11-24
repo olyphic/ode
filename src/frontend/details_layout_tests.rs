@@ -29,7 +29,7 @@ fn setup_mode(demo: bool) -> (TestApp, ClientUi) {
         }),
     );
     app.type_text("Keep the composer draft");
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Room details and members");
     app.press("enter");
     app.render();
@@ -147,7 +147,7 @@ fn responsive_hiding_and_keyboard_toggle_preserve_the_draft_and_reveal_the_same_
     assert_outline(&app, &ui);
     assert_eq!(ui.model.borrow().view, view);
     for expected in [false, true] {
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         app.type_text("Toggle context panel");
         app.press("enter");
         app.render();
@@ -333,7 +333,7 @@ fn readers_entry_focuses_filter_and_modal_shortcuts_cannot_escape_into_the_panel
     assert!(ui.details_body.scroll_position().1 > 0.0);
     app.press("/");
     assert!(ui.read_by_filter.is_focused());
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
     for key in ["ctrl+h", "ctrl+l"] {
         app.press(key);

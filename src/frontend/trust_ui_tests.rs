@@ -175,7 +175,7 @@ fn expired_session_is_persistent_and_sign_in_palette_preserves_drafts() {
             seen.set(true);
         }
     });
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Sign in again");
     app.press("enter");
     app.advance(Duration::ZERO);

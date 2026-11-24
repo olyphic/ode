@@ -195,7 +195,7 @@ fn historical_navigation_has_keyboard_actions_and_palette_return_without_sending
         std::iter::from_fn(|| rx.try_recv().ok())
             .any(|intent| matches!(intent, Intent::LoadNewer(current) if current == view()))
     );
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Jump to latest");
     app.press("enter");
     assert!(
@@ -834,7 +834,7 @@ fn earlier_history_has_a_message_key_and_searchable_command_guarded_by_live_avai
     );
     assert_eq!(ui.focused_message_target(&app), Some(target.clone()));
     assert_eq!(ui.composer.text(), DRAFT);
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Load earlier messages");
     app.press("enter");
     assert!(
@@ -850,7 +850,7 @@ fn earlier_history_has_a_message_key_and_searchable_command_guarded_by_live_avai
         !std::iter::from_fn(|| rx.try_recv().ok())
             .any(|intent| matches!(intent, Intent::LoadMore(_)))
     );
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Load earlier messages");
     assert!(!ui.model.borrow().palette_actions.contains(&Action::LoadOlder));
     app.press("escape");

@@ -594,7 +594,7 @@ fn inspector_palette_disclosure_keeps_its_target_state_revision_and_parent_surfa
         install(&app, &ui, vec![message.clone(), other.clone()]);
         ui.inspect_message(&app, target(&ui, &message));
         app.render();
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         ui.modal_input.set_value("Inspect message");
         ui.render_palette(&app);
         assert!(
@@ -623,7 +623,7 @@ fn inspector_palette_disclosure_keeps_its_target_state_revision_and_parent_surfa
         } else {
             ui.details_focused(&app)
         });
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         ui.modal_input.set_value("Hide spoilers");
         ui.render_palette(&app);
         let index = ui
@@ -637,7 +637,7 @@ fn inspector_palette_disclosure_keeps_its_target_state_revision_and_parent_surfa
         ui.submit_dialog(&app);
         app.render();
         assert!(!ui.spoilers_revealed(&message));
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         ui.modal_input.set_value("Reveal spoilers");
         ui.render_palette(&app);
         let index = ui

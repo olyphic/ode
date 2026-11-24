@@ -19,7 +19,7 @@ The following records current native coverage, including the replacement Space-s
 | Python checkpoint | Rust case and retained proof |
 | --- | --- |
 | Unread navigation crosses scopes | `demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts`: DM body, Design body, and previous DM body appear, with no Space rooms leaked into the DM list. |
-| Space switcher, scoped room list, global picker and per-room drafts | Same case: Commands opens Workspace, its two rooms appear without the DM; Ctrl+R finds the outside DM and switches scope; returning to Workspace restores its room/draft across narrow/wide resize. |
+| Space switcher, scoped room list, global picker and per-room drafts | Same case: Commands opens Workspace, its two rooms appear without the DM; Ctrl+P finds the outside DM and switches scope; returning to Workspace restores its room/draft across narrow/wide resize. |
 | Typing shortcode+Tab/Enter inserts without send | `demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts`: painted popup and expected emoji remain inside the composer. |
 | Arrows choose nonfirst emoji and click chooses painted row | Same case: parse2–6 actual visible choices by native cell coordinates, select a distinct nonfirst value and pointer-activate tada. |
 | Escape keeps literal draft; typed exact closing colon converts | Same case: popup closes with literal intact; typed thumbsup becomes👍 and leaves no shortcode. |

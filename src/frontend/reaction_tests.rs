@@ -212,7 +212,7 @@ fn removed_target_and_room_switch_cannot_react_to_a_different_message() {
 fn palette_react_and_literal_skin_tone_zwj_search_use_the_same_picker() {
     let (app, ui, mut rx) = setup();
     select_target(&app);
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("React");
     app.press("enter");
     assert!(matches!(ui.model.borrow().dialog, Some(Dialog::Reaction)));

@@ -340,7 +340,7 @@ fn hydrate_profile_history(
             .contents()
             .contains(&format!("Historical room {index:02} event 000"))
     })?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Jump to latest messages")?;
     terminal.send(b"\r")?;

@@ -222,7 +222,7 @@ fn playback(data: &[u8], filename: &str, thumbnail: bool) -> Result<()> {
         "modal suppression must start with a real video poster placement",
     )?;
     let before_palette = terminal.kitty().unwrap().event_sequence();
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.wait_state("palette explicitly deletes every inline video placement", |terminal| {
         terminal.kitty().unwrap().placements().is_empty() &&
@@ -308,7 +308,7 @@ fn mov_generated_poster_and_native_playback_controls_preserve_the_draft() -> Res
 fn pick_room(terminal: &mut Terminal, label: &str) -> Result<()> {
     // Home/Recent intentionally omits unvisited rooms. Search the joined-room
     // inventory instead of requiring the destination to occupy a sidebar row.
-    terminal.send(b"\x12")?;
+    terminal.send(b"\x10")?;
     terminal.wait_text("Rooms ·")?;
     terminal.paste(label)?;
     terminal.wait_text(label)?;

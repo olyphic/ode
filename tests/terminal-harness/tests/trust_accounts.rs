@@ -54,7 +54,7 @@ fn room(name: &str, writable: bool) -> Room {
 }
 
 fn command(terminal: &mut Terminal, query: &str) -> Result<()> {
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste(query)?;
     terminal.send(b"\r")?;
@@ -64,7 +64,7 @@ fn command(terminal: &mut Terminal, query: &str) -> Result<()> {
 }
 
 fn open_room(terminal: &mut Terminal, name: &str) -> Result<()> {
-    terminal.send(b"\x12")?;
+    terminal.send(b"\x10")?;
     terminal.wait_text("Rooms ·")?;
     terminal.paste(name)?;
     terminal.send(b"\r")?;

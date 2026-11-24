@@ -1801,7 +1801,7 @@ impl ClientUi {
                 self.set_status(if result.is_ok() {
                     "Encryption keys restored"
                 } else {
-                    "Could not restore encrypted history. You can try again from Ctrl+P."
+                    "Could not restore encrypted history. You can try again from Ctrl+Shift+P."
                 });
                 if should_close {
                     self.close_dialog(app);

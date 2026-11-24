@@ -653,7 +653,7 @@ fn message_action_children_keep_context_and_reference_keys_without_stealing_ente
     assert_eq!(ui.help.borrow().origin.context, commands::HelpContext::Message);
     app.press("escape");
     assert!(more.is_focused());
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().palette_actions.contains(&Action::Original));
     assert!(ui.model.borrow().palette_actions.contains(&Action::Inspect));
     app.press("escape");

@@ -105,7 +105,7 @@ fn palette_help_keeps_original_message_context_and_search_does_not_replace_the_d
     let (app, ui) = setup(120);
     app.press("ctrl+k");
     let target = ui.focused_message_target(&app).unwrap();
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Keyboard shortcuts");
     app.press("enter");
     assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));

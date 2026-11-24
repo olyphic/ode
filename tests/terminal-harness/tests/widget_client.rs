@@ -205,7 +205,7 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.send(b"\x00!")?; // Rooms -> composer, then literal text.
     wait_draft(&mut terminal, "Rust PTY unsent canary!")?;
 
-    terminal.send(b"\x10")?; // Ctrl+P.
+    terminal.send(b"\x1b[112;6u")?; // Ctrl+Shift+P.
     terminal.wait_text("Command palette")?;
     terminal.paste("Appearance: Light")?;
     terminal.send(b"\r")?;
@@ -215,12 +215,12 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     })?;
     wait_draft(&mut terminal, "Rust PTY unsent canary!")?;
 
-    terminal.send(b"\x12")?; // Ctrl+R invokes the shared room-picker action.
+    terminal.send(b"\x10")?; // Ctrl+P invokes the shared room-picker action.
     terminal.wait_text("Rooms ·")?;
     terminal.paste("Maya Chen")?;
     terminal.send(b"\r")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Go to room")?;
     terminal.send(b"\r")?;
@@ -333,7 +333,7 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
             !sidebar.contains("Engineering") &&
             !sidebar.contains("Design & ideas")
     })?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Switch space")?;
     terminal.send(b"\r")?;
@@ -353,7 +353,7 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
     terminal.resize(82, 28)?;
     terminal.wait_text("Workspace")?;
     wait_draft(&mut terminal, "Scoped sidebar draft")?;
-    terminal.send(b"\x12")?;
+    terminal.send(b"\x10")?;
     terminal.wait_text("Rooms · Workspace")?;
     terminal.paste("Maya Chen")?;
     terminal.wait_text("Other Spaces")?;
@@ -365,7 +365,7 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
             .contains("Scoped sidebar draft"),
         "cross-scope room jump leaked the previous room draft",
     )?;
-    terminal.send(b"\x10")?;
+    terminal.send(b"\x1b[112;6u")?;
     terminal.wait_text("Command palette")?;
     terminal.paste("Switch space")?;
     terminal.send(b"\r")?;

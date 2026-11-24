@@ -108,7 +108,7 @@ fn scope_heading_and_keyboard_picker_keep_spaces_reachable_when_the_rail_is_hidd
     let rect = ui.scope_heading.rect();
     app.click(rect.screen_x as u16, rect.screen_y as u16);
     assert_eq!(ui.model.borrow().dialog, None, "scope heading is informational");
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     app.type_text("Switch space");
     app.press("enter");
     assert_eq!(ui.model.borrow().dialog, Some(Dialog::RoomPicker));

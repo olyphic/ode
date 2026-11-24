@@ -156,7 +156,7 @@ fn chrome_stays_one_row_while_composer_grows_and_pane_hotkeys_preserve_drafts_ac
         if width < 72 {
             assert!(!ui.sidebar.is_visible());
         }
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
         app.press("escape");
         assert!(ui.composer.is_focused());
@@ -323,7 +323,7 @@ fn footer_help_hint_is_right_aligned_compact_and_never_duplicates_context() {
     assert!(ui.footer_hint.is_shown());
     assert_eq!(ui.footer_hint.rect().screen_x + f64::from(ui.footer_hint.rect().width), 118.0);
     assert_eq!(footer_text(&app).matches("F1 Help").count(), 1);
-    ui.set_status("Use Ctrl+P to choose a command");
+    ui.set_status("Use Ctrl+Shift+P to choose a command");
     app.render();
     assert!(ui.footer_hint.is_shown());
     assert_eq!(footer_text(&app).matches("F1 Help").count(), 1);
@@ -379,7 +379,7 @@ fn compact_footer_preserves_meaningful_status_and_opens_full_help_by_click_or_qu
         app.press("ctrl+k");
         let footer = footer_text(&app);
         assert!(footer.contains("? Help"));
-        assert!(!footer.contains("r reply") && !footer.contains("Ctrl+P commands"));
+        assert!(!footer.contains("r reply") && !footer.contains("Ctrl+Shift+P commands"));
         assert_eq!(ui.status.text(), "Could not save session");
         app.press("?");
         assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));

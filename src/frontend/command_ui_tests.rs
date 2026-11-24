@@ -15,7 +15,7 @@ fn setup() -> (TestApp, ClientUi) {
 fn room_picker_refresh_preserves_a_room_target_by_id_when_other_rooms_are_inserted() {
     let (app, ui) = setup();
     app.type_text("Keep my draft");
-    app.press("ctrl+r");
+    app.press("ctrl+p");
     let target = "!maya:example.org".to_string();
     let index = ui
         .room_picker
@@ -36,7 +36,7 @@ fn room_picker_refresh_preserves_a_room_target_by_id_when_other_rooms_are_insert
     assert_eq!(ui.room_picker.borrow().entries[ui.modal_list.selected()], target);
     app.press("enter");
     assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!maya:example.org");
-    app.press("ctrl+r");
+    app.press("ctrl+p");
     app.type_text("The studio");
     app.press("enter");
     assert_eq!(ui.composer.text(), "Keep my draft");
@@ -62,7 +62,7 @@ fn base_shortcuts_do_not_escape_the_dialog_but_global_palette_remains_available(
         assert!(!ui.search.is_visible());
         assert!(!ui.rooms.is_focused());
     }
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
     app.type_text("Focus rooms");
     app.press("enter");
@@ -73,7 +73,7 @@ fn base_shortcuts_do_not_escape_the_dialog_but_global_palette_remains_available(
 }
 
 #[test]
-fn raw_ctrl_p_and_ctrl_space_have_the_same_effect_in_legacy_and_enhanced_terminals() {
+fn raw_picker_keys_distinguish_rooms_from_commands_and_preserve_the_draft() {
     let (app, ui) = setup();
     app.type_text("Keyboard draft");
     for toggle in [b"\x00".as_slice(), b"\x1b[32;5u".as_slice()] {
@@ -83,13 +83,24 @@ fn raw_ctrl_p_and_ctrl_space_have_the_same_effect_in_legacy_and_enhanced_termina
         assert!(ui.composer.is_focused());
         assert_eq!(ui.composer.text(), "Keyboard draft");
     }
-    for palette in [b"\x10".as_slice(), b"\x1b[112;5u".as_slice()] {
+    for rooms in [
+        b"\x10".as_slice(),
+        b"\x1b[112;5u".as_slice(),
+        b"\x12".as_slice(),
+    ] {
+        app.feed(rooms);
+        assert!(ui.model.borrow().dialog == Some(Dialog::RoomPicker));
+        app.press("escape");
+        assert!(ui.composer.is_focused());
+    }
+    for palette in [b"\x1b[112;6u".as_slice(), b"\x1b[27;6;112~".as_slice()] {
         app.feed(palette);
         assert!(ui.model.borrow().dialog == Some(Dialog::Palette));
         app.feed(b"\x00");
         assert!(ui.modal_input.is_focused(), "focus switching stays inside an open dialog");
         app.press("escape");
         assert!(ui.composer.is_focused());
+        assert_eq!(ui.composer.text(), "Keyboard draft");
     }
     app.press("f6");
     assert!(ui.composer.is_focused(), "F6 is no longer bound to application focus switching");
@@ -101,7 +112,7 @@ fn command_palette_is_a_top_anchored_single_line_quick_pick_that_shrinks_with_re
         let (app, ui) = setup();
         app.resize(width, height);
         app.type_text("Preserved quick-pick draft");
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         app.render();
         let full_height = ui.modal.rect().height;
         assert!(!ui.modal_buttons.is_shown());
@@ -113,7 +124,7 @@ fn command_palette_is_a_top_anchored_single_line_quick_pick_that_shrinks_with_re
         assert!(ui.modal_list.option(0).unwrap().name.starts_with("Go to ro"));
         assert_eq!(ui.modal_input.rect().height, 1.0);
         if width >= 44 {
-            assert!(ui.modal_list.option(0).unwrap().name.ends_with("Ctrl+R"));
+            assert!(ui.modal_list.option(0).unwrap().name.ends_with("Ctrl+P"));
         }
         app.type_text("Appearance: Auto");
         app.render();
@@ -141,7 +152,7 @@ fn palette_defaults_follow_actual_focus_and_search_commands_never_rooms() {
     app.type_text("My current draft");
     app.press("ctrl+k");
     app.press("ctrl+j"); // Keep a selected message, while composing.
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     let actions = ui.model.borrow().palette_actions.clone();
     assert!(actions.len() <= 6);
     assert!(actions.contains(&Action::RoomPicker));
@@ -169,7 +180,7 @@ fn palette_defaults_follow_actual_focus_and_search_commands_never_rooms() {
     assert_eq!(ui.composer.text(), "My current draft");
     app.press("ctrl+k");
     let target = ui.focused_message_target(&app).unwrap();
-    app.press("ctrl+p");
+    app.press("ctrl+shift+p");
     assert!(ui.model.borrow().palette_actions.contains(&Action::Inspect));
     assert!(!ui.model.borrow().palette_actions.contains(&Action::React));
     assert!(!ui.model.borrow().palette_actions.contains(&Action::ReadBy));
@@ -223,7 +234,7 @@ fn space_picker_and_global_room_results_preserve_scopes_and_conversation_drafts(
         assert!(ui.pinned_space_ids().contains(&"!space:test".to_string()));
         app.press("enter");
         assert_eq!(ui.current_navigation_scope(), sidebar::Scope::Space("!space:test".into()));
-        app.press("ctrl+r");
+        app.press("ctrl+p");
         app.type_text("Child room");
         app.press("enter");
         assert_eq!(ui.model.borrow().view.as_ref().unwrap().room, "!child:test");
@@ -233,7 +244,7 @@ fn space_picker_and_global_room_results_preserve_scopes_and_conversation_drafts(
             "shared descendant keeps current scope"
         );
         app.type_text("Child draft");
-        app.press("ctrl+r");
+        app.press("ctrl+p");
         app.type_text("Maya Chen");
         assert!(ui.room_picker.borrow().entries.iter().any(|id| id == "group:other"));
         app.press("enter");
@@ -246,7 +257,7 @@ fn space_picker_and_global_room_results_preserve_scopes_and_conversation_drafts(
         assert_eq!(ui.model.borrow().view.as_ref(), Some(&original));
         assert_eq!(ui.composer.text(), "Leave my draft intact");
         let invoking = app.focused().unwrap().id();
-        app.press("ctrl+r");
+        app.press("ctrl+p");
         let all = ui
             .room_picker
             .borrow()
@@ -278,7 +289,7 @@ fn show_members_is_idempotent_and_focuses_the_existing_panel() {
     let (app, ui) = setup();
     app.type_text("Keep the members draft");
     for _ in 0..2 {
-        app.press("ctrl+p");
+        app.press("ctrl+shift+p");
         app.type_text("Show members");
         app.press("enter");
         assert!(ui.model.borrow().details_open);
