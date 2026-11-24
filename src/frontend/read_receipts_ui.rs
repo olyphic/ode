@@ -564,7 +564,7 @@ impl ClientUi {
             // Preserve the original conversation control when a wide panel becomes a modal.
             *self.dialog_return_focus.borrow_mut() = self.read_by_return_focus.borrow().clone();
             self.mount_read_by_filter(true);
-            self.dialog_controls.borrow_mut().insert(0, self.read_by_filter.as_any());
+            self.rebuild_participant_controls();
             self.responsive(app);
         }
         let position = self.message_details.borrow().participant_scroll;
@@ -730,7 +730,8 @@ impl ClientUi {
         };
         let position = body.scroll_position();
         let had_body_focus = body.is_focused();
-        body.clear().content_gap(1);
+        let had_control_focus = body.children().iter().any(|control| control.is_focused());
+        body.clear().content_gap(0);
         if panel {
             body.add(&Text::new(app, "Readers").bold().shrink(0.0));
         }
@@ -825,10 +826,36 @@ impl ClientUi {
                 .shrink(0.0),
             );
         }
+        if !panel {
+            self.rebuild_participant_controls();
+        }
         body.scroll_to(position.0, position.1);
-        if had_body_focus {
+        if had_control_focus {
+            if let Some(control) =
+                body.children().into_iter().find(|control| control.is_focusable())
+            {
+                control.focus();
+            }
+        } else if had_body_focus {
             body.focus();
         }
+    }
+
+    pub(super) fn rebuild_participant_controls(&self) {
+        let mut controls = vec![self.read_by_filter.as_any(), self.modal_body.as_any()];
+        controls.extend(
+            self.modal_body
+                .children()
+                .into_iter()
+                .filter(|control| control.is_shown() && control.is_focusable()),
+        );
+        controls.extend(
+            self.modal_buttons
+                .children()
+                .into_iter()
+                .filter(|control| control.is_shown() && control.is_focusable()),
+        );
+        *self.dialog_controls.borrow_mut() = controls;
     }
 }
 

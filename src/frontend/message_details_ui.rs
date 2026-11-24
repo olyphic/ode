@@ -735,9 +735,17 @@ impl ClientUi {
             let state = self.message_details.borrow();
             (state.return_focus.clone(), state.return_message.clone())
         };
-        dialog::restore_focus(app, saved, &self.composer);
-        if let Some(target) = target {
-            self.focus_message_target(app, &target);
+        if let Some(saved) = saved.and_then(|saved| saved.upgrade()).filter(|saved| {
+            saved.is_shown() && saved.is_focusable() && dialog::is_attached(app, saved)
+        }) {
+            saved.focus();
+        } else if target
+            .as_ref()
+            .is_some_and(|target| self.focus_message_target(app, target))
+        {
+            // A live rebuild replaced the invoker: recover its stable message identity.
+        } else {
+            self.composer.focus();
         }
         self.responsive(app);
     }
@@ -794,7 +802,8 @@ impl ClientUi {
             state.participant_scroll = (0.0, 0.0);
             if !from_message {
                 state.return_focus = app.focused().map(|control| control.downgrade());
-                state.return_message = self.focused_message_target(app);
+                state.return_message =
+                    self.focused_message_target(app).or_else(|| self.focused_read_marker(app));
             }
         }
     }

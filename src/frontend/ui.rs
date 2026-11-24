@@ -4722,9 +4722,9 @@ impl ClientUi {
             &self.modal_body
         };
         let position = body.scroll_position();
-        let had_focus =
-            body.is_focused() || body.children().iter().any(|control| control.is_focused());
-        body.clear().content_gap(1);
+        let had_focus = body.is_focused();
+        let had_control_focus = body.children().iter().any(|control| control.is_focused());
+        body.clear().content_gap(0);
         if panel {
             body.add(&Text::new(app, "Reactions").bold().shrink(0.0));
         }
@@ -4822,17 +4822,16 @@ impl ClientUi {
             );
         }
         if !panel {
-            let mut controls = vec![self.read_by_filter.as_any(), body.as_any(), back.as_any()];
-            controls.extend(
-                self.modal_buttons
-                    .children()
-                    .into_iter()
-                    .filter(|control| control.is_focusable()),
-            );
-            *self.dialog_controls.borrow_mut() = controls;
+            self.rebuild_participant_controls();
         }
         body.scroll_to(position.0, position.1);
-        if had_focus {
+        if had_control_focus {
+            if let Some(control) =
+                body.children().into_iter().find(|control| control.is_focusable())
+            {
+                control.focus();
+            }
+        } else if had_focus {
             body.focus();
         }
     }

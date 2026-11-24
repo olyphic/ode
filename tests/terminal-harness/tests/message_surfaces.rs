@@ -9,7 +9,7 @@ use ode_terminal_harness::{Fixture, Terminal};
 use serde_json::json;
 
 #[path = "support/account_flow.rs"]
-mod account_flow;
+pub mod account_flow;
 #[path = "support/message_surfaces.rs"]
 mod surfaces;
 use surfaces::*;
