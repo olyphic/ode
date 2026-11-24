@@ -1710,7 +1710,9 @@ fn message_item(
 }
 
 /// Retained callbacks cannot fetch changed or removed media under an old ordinal/source.
-/// Never wait on selection while owning the store; enqueue is synchronous and bounded.
+/// Selection precedes store ownership; snapshot publication only tries selection under
+/// the store guard. Coordination contention must not become a permanent image error.
+/// Validation and bounded enqueue remain synchronous under both guards.
 async fn admit_image(
     store: &AsyncProgramStore,
     selection: &Mutex<Selection>,
@@ -1719,10 +1721,8 @@ async fn admit_image(
     image: &super::media::ImageAttachment,
     full: bool,
 ) -> Result<(), String> {
+    let selected = selection.lock().await;
     let locked = store.lock().await;
-    let selected = selection
-        .try_lock()
-        .map_err(|_| "The conversation is changing. Try again.")?;
     validate_image(&locked, selected.view.as_ref(), target, image, full)?;
     if full {
         media.load_full(target.clone(), image.clone())

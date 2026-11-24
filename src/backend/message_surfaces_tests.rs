@@ -455,22 +455,51 @@ async fn stale_media_is_rejected_before_service_queue_admission_and_valid_images
             .is_err()
     );
     assert_eq!(service.queued_image_requests(), 0);
-    selection.lock().await.view = Some(view);
-    let held_selection = selection.lock().await;
-    assert!(
-        admit_image(&fixture.store, &selection, &service, &target, &current, true)
-            .await
-            .is_err()
-    );
+    selection.lock().await.view = Some(view.clone());
+    // A view changed while admission waits must be validated after acquiring selection.
+    let mut held_selection = selection.lock().await;
+    let mut changed_view =
+        Box::pin(admit_image(&fixture.store, &selection, &service, &target, &current, true));
+    assert!(futures::FutureExt::now_or_never(changed_view.as_mut()).is_none());
     assert_eq!(service.queued_image_requests(), 0);
-    // This also proves failed selection admission released the store guard.
+    held_selection.view = Some(ViewKey {
+        thread: Some("$changed-during-admission".into()),
+        ..view.clone()
+    });
+    drop(held_selection);
+    assert!(changed_view.await.is_err());
+    assert_eq!(service.queued_image_requests(), 0);
+    selection.lock().await.view = Some(view);
+
+    // Waiting on selection must leave store writers free; a descriptor changed in
+    // that interval is rejected before enqueue, even though the view remains valid.
+    let held_selection = selection.lock().await;
+    let mut changed_descriptor =
+        Box::pin(admit_image(&fixture.store, &selection, &service, &target, &current, true));
+    assert!(futures::FutureExt::now_or_never(changed_descriptor.as_mut()).is_none());
+    let newest = {
+        let mut writer = futures::FutureExt::now_or_never(fixture.store.lock())
+            .expect("selection waiter must not own store");
+        let info = writer.application.get_room_info(TEST_ROOM1_ID.clone());
+        info.insert_message(event("$queued-surface-edit-afterwait",json!({"msgtype":"m.text","body":"* Updated while waiting","m.new_content":gallery("mxc://example.com/newest-queued-image"),"m.relates_to":{"rel_type":"m.replace","event_id":id}})),&fixture.settings);
+        super::super::media::current_image(&info.get_event(&id).unwrap().event, Some(0), true)
+            .unwrap()
+    };
+    assert_ne!(newest, current);
+    drop(held_selection);
+    assert!(changed_descriptor.await.is_err());
+    assert_eq!(service.queued_image_requests(), 0);
+
+    // Ordinary contention does not become a permanent preview error. Polling the
+    // same future after the guard is released admits the still-current image once.
+    let held_selection = selection.lock().await;
+    let mut waiting =
+        Box::pin(admit_image(&fixture.store, &selection, &service, &target, &newest, true));
+    assert!(futures::FutureExt::now_or_never(waiting.as_mut()).is_none());
+    assert_eq!(service.queued_image_requests(), 0);
     assert!(futures::FutureExt::now_or_never(fixture.store.lock()).is_some());
     drop(held_selection);
-    assert!(
-        admit_image(&fixture.store, &selection, &service, &target, &current, true)
-            .await
-            .is_ok()
-    );
+    assert!(waiting.await.is_ok());
     assert_eq!(service.queued_image_requests(), 1);
     let ordinary_target = ImageTarget::new(TEST_ROOM1_ID.to_string(), ordinary.to_string());
     assert!(
