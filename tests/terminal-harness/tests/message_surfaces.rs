@@ -276,8 +276,7 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
         60,
     )?;
     terminal.set_session_timeout(Duration::from_secs(120));
-    account_flow::wait_connected(&mut terminal, &server, &credentials)?;
-    terminal.wait_text_for(WAIT, "Thread summary root ECHO")?;
+    account_flow::wait_text(&mut terminal, &server, &credentials, "Thread summary root ECHO")?;
     terminal.require(
         !terminal.text().contains("37 replies") && !terminal.text().contains("37 loaded replies"),
         "restart promoted a bundle hint into a loaded total",
