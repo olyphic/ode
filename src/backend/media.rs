@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::image_cache;
-use super::model::{BackendEvent, GalleryItem, ImageTarget};
+use super::model::{BackendEvent, GalleryItem, ImageTarget, MediaKind, MediaMetadata};
 use super::publish::{Publisher, deliver};
 use crate::message::MessageEvent;
 
@@ -136,50 +136,129 @@ fn thumbnail_metadata(
     }
 }
 
-/// Project ordered image items without inventing separate Matrix events.
-/// Other media stays visible as a labeled fallback until it has per-item controls.
+/// Bounded technical facts and filenames, never terminal controls or raw payloads.
+pub(super) fn bounded_metadata(value: &str) -> String {
+    let mut result = String::new();
+    for ch in value.chars().filter(|ch| !ch.is_control()) {
+        if result.len() + ch.len_utf8() > 128 {
+            break;
+        }
+        result.push(ch);
+    }
+    result
+}
+
+fn mime(value: Option<&str>) -> Option<String> {
+    value.map(bounded_metadata).filter(|value| !value.is_empty())
+}
+
+fn image_facts(info: Option<&ImageInfo>) -> MediaMetadata {
+    MediaMetadata {
+        kind: MediaKind::Image,
+        mime: mime(info.and_then(|info| info.mimetype.as_deref())),
+        size_bytes: info.and_then(|info| info.size).map(u64::from),
+        width: info.and_then(|info| info.width).map(u64::from),
+        height: info.and_then(|info| info.height).map(u64::from),
+        duration_ms: None,
+    }
+}
+
+fn duration_ms(value: Option<Duration>) -> Option<u64> {
+    value.and_then(|value| u64::try_from(value.as_millis()).ok())
+}
+
+fn video_facts(info: Option<&matrix_sdk::ruma::events::room::message::VideoInfo>) -> MediaMetadata {
+    MediaMetadata {
+        kind: MediaKind::Video,
+        mime: mime(info.and_then(|info| info.mimetype.as_deref())),
+        size_bytes: info.and_then(|info| info.size).map(u64::from),
+        width: info.and_then(|info| info.width).map(u64::from),
+        height: info.and_then(|info| info.height).map(u64::from),
+        duration_ms: duration_ms(info.and_then(|info| info.duration)),
+    }
+}
+
+fn audio_facts(info: Option<&matrix_sdk::ruma::events::room::message::AudioInfo>) -> MediaMetadata {
+    MediaMetadata {
+        kind: MediaKind::Audio,
+        mime: mime(info.and_then(|info| info.mimetype.as_deref())),
+        size_bytes: info.and_then(|info| info.size).map(u64::from),
+        duration_ms: duration_ms(info.and_then(|info| info.duration)),
+        ..MediaMetadata::default()
+    }
+}
+
+fn file_facts(info: Option<&matrix_sdk::ruma::events::room::message::FileInfo>) -> MediaMetadata {
+    MediaMetadata {
+        kind: MediaKind::File,
+        mime: mime(info.and_then(|info| info.mimetype.as_deref())),
+        size_bytes: info.and_then(|info| info.size).map(u64::from),
+        ..MediaMetadata::default()
+    }
+}
+
+pub(super) fn facts(event: &MessageEvent) -> Option<MediaMetadata> {
+    if let MessageEvent::Sticker(sticker) = event {
+        return Some(image_facts(Some(&sticker.content.info)));
+    }
+    match event.msgtype()? {
+        MessageType::Image(content) => Some(image_facts(content.info.as_deref())),
+        MessageType::Video(content) => Some(video_facts(content.info.as_deref())),
+        MessageType::Audio(content) => Some(audio_facts(content.info.as_deref())),
+        MessageType::File(content) => Some(file_facts(content.info.as_deref())),
+        _ => None,
+    }
+}
+
+/// Project every ordered item under its real parent event. S7 owns non-image actions.
 pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
     use matrix_sdk::ruma::events::room::message::GalleryItemType;
     let Some(MessageType::Gallery(gallery)) = event.msgtype() else {
         return Vec::new();
     };
-    gallery
-        .itemtypes
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let (label, image, full_image) = match item {
-                GalleryItemType::Image(image) => {
-                    (
-                        format!("[Image: {}]", image.filename()),
-                        Some(metadata(image.source.clone(), image.info.as_deref())),
-                        Some(original_metadata(image.source.clone(), image.info.as_deref())),
-                    )
-                },
-                GalleryItemType::Video(video) => {
-                    (format!("[Video: {} · open in another client]", video.filename()), None, None)
-                },
-                GalleryItemType::File(file) => {
-                    (format!("[File: {} · open in another client]", file.filename()), None, None)
-                },
-                GalleryItemType::Audio(audio) => {
-                    (format!("[Audio: {} · open in another client]", audio.filename()), None, None)
-                },
-                item => {
-                    (
-                        format!(
-                            "[Unsupported gallery item: {} · {}]",
-                            item.itemtype(),
-                            item.body()
-                        ),
-                        None,
-                        None,
-                    )
-                },
-            };
-            GalleryItem { metadata: None, index, label, image, full_image }
-        })
-        .collect()
+    gallery.itemtypes.iter().enumerate().map(|(index, item)| {
+        let (label, image, full_image, facts) = match item {
+            GalleryItemType::Image(image) => (
+                format!("[Image: {}]", bounded_metadata(image.filename())),
+                Some(metadata(image.source.clone(), image.info.as_deref())),
+                Some(original_metadata(image.source.clone(), image.info.as_deref())),
+                Some(image_facts(image.info.as_deref())),
+            ),
+            GalleryItemType::Video(video) => (
+                format!("[Video: {} · open in another client]", bounded_metadata(video.filename())),
+                None, None, Some(video_facts(video.info.as_deref())),
+            ),
+            GalleryItemType::File(file) => (
+                format!("[File: {} · open in another client]", bounded_metadata(file.filename())),
+                None, None, Some(file_facts(file.info.as_deref())),
+            ),
+            GalleryItemType::Audio(audio) => (
+                format!("[Audio: {} · open in another client]", bounded_metadata(audio.filename())),
+                None, None, Some(audio_facts(audio.info.as_deref())),
+            ),
+            item => (format!("[Unsupported gallery item: {}]", bounded_metadata(item.itemtype())), None, None, None),
+        };
+        GalleryItem { metadata: facts, index, label, image, full_image }
+    }).collect()
+}
+
+/// Resolve only the current requested descriptor, without allocating an entire gallery.
+pub(super) fn current_image(event: &MessageEvent, item: Option<usize>, full: bool) -> Option<ImageAttachment> {
+    if let Some(index) = item {
+        use matrix_sdk::ruma::events::room::message::GalleryItemType;
+        let MessageType::Gallery(gallery) = event.msgtype()? else { return None; };
+        let GalleryItemType::Image(image) = gallery.itemtypes.get(index)? else { return None; };
+        return Some(if full {
+            original_metadata(image.source.clone(), image.info.as_deref())
+        } else {
+            metadata(image.source.clone(), image.info.as_deref())
+        });
+    }
+    if full {
+        original_attachment(event)
+    } else {
+        attachment(event).or_else(|| super::video::attachment(event)?.thumbnail)
+    }
 }
 
 /// Extract image/sticker media from the latest message content, including encrypted sources.

@@ -201,7 +201,7 @@ fn gallery_notification_describes_content_without_exposing_its_payload() {
             "itemtypes":[{"itemtype":"m.image","body":"private filename","url":"mxc://example.org/private-media"}]}
     })).unwrap();
     let preview = event_notification_body(&event, "Sender").unwrap();
-    assert_eq!(preview, "Sender sent a gallery.");
+    assert_eq!(preview, "Sender sent a gallery: 1 image.");
     assert!(!preview.contains("private"));
     assert!(!preview.contains("mxc://"));
 }
@@ -321,4 +321,31 @@ fn rich_notifications_conceal_spoiler_text_and_destinations_and_strip_only_real_
         ),
         "[Formatted message]"
     );
+}
+
+
+#[test]
+fn mixed_gallery_notification_counts_kinds_without_captions_names_or_extension_payloads() {
+    let event: AnySyncTimelineEvent = serde_json::from_value(json!({
+        "type":"m.room.message", "event_id":"$mixed-gallery-notification", "sender":"@sender:example.org",
+        "origin_server_ts":1, "content":{"msgtype":"dm.filament.gallery", "body":"PRIVATE_PARENT",
+        "m.relates_to":{"rel_type":"m.thread","event_id":"$root","is_falling_back":true},
+        "itemtypes":[
+          {"itemtype":"m.image","body":"PRIVATE_IMAGE","url":"mxc://example.org/private-image"},
+          {"itemtype":"m.image","body":"PRIVATE_IMAGE_2","url":"mxc://example.org/private-image-2"},
+          {"itemtype":"m.video","body":"PRIVATE_VIDEO","url":"mxc://example.org/private-video"},
+          {"itemtype":"m.audio","body":"PRIVATE_AUDIO","url":"mxc://example.org/private-audio"},
+          {"itemtype":"m.file","body":"PRIVATE_FILE","url":"mxc://example.org/private-file"},
+          {"itemtype":"org.example.PRIVATE_CUSTOM","body":"PRIVATE_CUSTOM_BODY","private":"PRIVATE_EXTENSION"}
+        ]}
+    })).unwrap();
+    let preview = event_notification_body(&event, "Sender").unwrap();
+    assert_eq!(preview, "Thread: Sender sent a gallery: 2 images, 1 video, 1 audio file, 1 file, 1 unsupported item.");
+    assert!(!preview.contains("PRIVATE"));
+    assert!(!preview.contains("mxc://"));
+    let empty: AnySyncTimelineEvent = serde_json::from_value(json!({
+        "type":"m.room.message", "event_id":"$empty-gallery-notification", "sender":"@sender:example.org",
+        "origin_server_ts":1,"content":{"msgtype":"dm.filament.gallery","body":"PRIVATE_EMPTY","itemtypes":[]}
+    })).unwrap();
+    assert_eq!(event_notification_body(&empty, "Sender").unwrap(), "Sender sent an empty gallery.");
 }

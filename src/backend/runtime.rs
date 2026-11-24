@@ -604,7 +604,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::LoadImage { target, image } => {
-                            if let Err(error) = media.load(target.clone(), image.clone()) {
+                            if let Err(error) = admit_image(&store, &selection, &media, &target, &image, false).await {
                                 deliver(&proxy, BackendEvent::ImageLoaded {
                                     target,
                                     image,
@@ -625,7 +625,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::LoadFullImage { target, image } => {
-                            if let Err(error) = media.load_full(target.clone(), image.clone()) {
+                            if let Err(error) = admit_image(&store, &selection, &media, &target, &image, true).await {
                                 deliver(&proxy, BackendEvent::FullImageLoaded {
                                     target,
                                     image,
@@ -1640,7 +1640,7 @@ fn message_item(
         text_edit_supported(kind) && kind.body().len() <= super::formatted::MAX_INPUT
     });
     MessageItem {
-        metadata: Default::default(),
+        metadata: message_metadata(&message.event),
         rich_body: None,
         edit_body: (message.sender == settings.user_id && can_edit).then(|| {
             super::rich_text::EditBody::new(message.event.msgtype().unwrap().body().to_owned())
@@ -1694,7 +1694,73 @@ fn message_item(
         read_by: ReadBy::default(),
         replies: event
             .and_then(|event| info.get_thread(Some(event)))
-            .map_or(0, |messages| messages.len()),
+            .map_or(0, |messages| messages.values().filter(|message| message.event.event_id().is_some()).count()),
+    }
+}
+
+/// Retained callbacks cannot fetch changed or removed media under an old ordinal/source.
+/// Never wait on selection while owning the store; enqueue is synchronous and bounded.
+async fn admit_image(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    media: &super::media::Service,
+    target: &ImageTarget,
+    image: &super::media::ImageAttachment,
+    full: bool,
+) -> Result<(), String> {
+    let locked = store.lock().await;
+    let selected = selection.try_lock().map_err(|_| "The conversation is changing. Try again.")?;
+    validate_image(&locked, selected.view.as_ref(), target, image, full)?;
+    if full {
+        media.load_full(target.clone(), image.clone())
+    } else {
+        media.load(target.clone(), image.clone())
+    }
+}
+
+fn validate_image(
+    store: &ProgramStore,
+    view: Option<&ViewKey>,
+    target: &ImageTarget,
+    image: &super::media::ImageAttachment,
+    full: bool,
+) -> Result<(), String> {
+    const STALE: &str = "This attachment changed or is no longer available in this conversation.";
+    let view = view.filter(|view| view.room == target.room).ok_or(STALE)?;
+    let room: OwnedRoomId = target.room.as_str().try_into().map_err(|_| STALE)?;
+    let event: OwnedEventId = target.event.as_str().try_into().map_err(|_| STALE)?;
+    let info = store.application.rooms.get(&room).ok_or(STALE)?;
+    let thread: Option<OwnedEventId> = view.thread.as_deref().map(TryInto::try_into).transpose().map_err(|_| STALE)?;
+    let message = if thread.as_ref() == Some(&event) {
+        info.get_event(&event)
+    } else {
+        info.get_thread(thread.as_deref()).and_then(|messages| messages.values().find(|message| message.event.event_id() == Some(event.as_ref())))
+    }.ok_or(STALE)?;
+    if super::media::current_image(&message.event, target.item, full).as_ref() != Some(image) {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+fn message_metadata(event: &MessageEvent) -> MessageMetadata {
+    let event_type = match event {
+        MessageEvent::Original(..) | MessageEvent::Local(..) | MessageEvent::Redacted(..) => "m.room.message".to_owned(),
+        MessageEvent::EncryptedOriginal(..) | MessageEvent::EncryptedRedacted(..) => "m.room.encrypted".to_owned(),
+        MessageEvent::Sticker(..) => "m.sticker".to_owned(),
+        MessageEvent::State(event) => event.event_type().to_string(),
+        MessageEvent::Poll(..) => "m.poll.start".to_owned(),
+        MessageEvent::UnstablePoll(..) => "org.matrix.msc3381.poll.start".to_owned(),
+        MessageEvent::ContentFallback(event) => event.event_type.clone(),
+    };
+    MessageMetadata {
+        edited: matches!(event, MessageEvent::Original(_, edits) if !edits.is_empty()),
+        event_type: super::media::bounded_metadata(&event_type),
+        message_type: event.msgtype().map(|kind| super::media::bounded_metadata(kind.msgtype())).or_else(|| {
+            if let MessageEvent::ContentFallback(event) = event {
+                event.message_type.as_deref().map(super::media::bounded_metadata)
+            } else { None }
+        }),
+        media: super::media::facts(event),
     }
 }
 
