@@ -1,3 +1,4 @@
+diff --git a/packages/rust/crates/opentui/src/app/palette.rs b/packages/rust/crates/opentui/src/app/palette.rs
 --- a/packages/rust/crates/opentui/src/app/palette.rs
 +++ b/packages/rust/crates/opentui/src/app/palette.rs
 @@ -3,7 +3,6 @@
@@ -27,6 +28,7 @@
          }
          let timer = self.set_timeout(REFRESH_WAIT, |cx| cx.app().finish_palette_refresh());
          let palette = TerminalPalette { colors: vec![None; usize::from(size)], ..TerminalPalette::default() };
+diff --git a/packages/rust/crates/opentui/src/native/session.rs b/packages/rust/crates/opentui/src/native/session.rs
 --- a/packages/rust/crates/opentui/src/native/session.rs
 +++ b/packages/rust/crates/opentui/src/native/session.rs
 @@ -562,6 +562,7 @@
@@ -67,6 +69,7 @@
      }
  
      pub fn renderer_state(&self) -> Result<RendererState> {
+diff --git a/packages/rust/crates/opentui/src/term/mod.rs b/packages/rust/crates/opentui/src/term/mod.rs
 --- a/packages/rust/crates/opentui/src/term/mod.rs
 +++ b/packages/rust/crates/opentui/src/term/mod.rs
 @@ -59,8 +59,9 @@
@@ -99,7 +102,7 @@
      })?;
      Ok(colors)
  }
-@@ -109,21 +113,35 @@
+@@ -109,21 +113,37 @@
  pub(crate) fn palette_on(port: &mut impl QueryPort, size: u16, timeout: Duration) -> io::Result<TerminalPalette> {
      use crate::input::{OscColor, osc_color};
      let size = size.min(256);
@@ -139,15 +142,17 @@
 +
 +/// Use the standard OSC string terminator for both startup and live refresh. Some terminals
 +/// answer BEL queries from a fallback palette but route ST queries through the active theme.
++/// Reset the application cursor override first: the renderer writes OSC 12, so querying it
++/// directly would return our own editor cursor instead of the configured terminal cursor.
 +pub(crate) fn palette_request(size: u16) -> Vec<u8> {
 +    let mut request: Vec<u8> =
 +        (0..size.min(256)).flat_map(|index| format!("\x1b]4;{index};?\x1b\\").into_bytes()).collect();
-+    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\");
++    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]112\x1b\\\x1b]12;?\x1b\\");
 +    request
  }
  
  /// Where a terminal query goes: the local terminal, or a [`RemoteTerminal`](crate::remote::RemoteTerminal).
-@@ -167,12 +185,14 @@
+@@ -167,12 +187,14 @@
  }
  
  /// Writes `request` followed by a device attributes query, then hands each reply to `on_reply` until the terminal
@@ -164,7 +169,7 @@
  ) -> io::Result<()> {
      use crate::input::{Expectations, Input, Parser, is_device_attributes};
      // No Session exists yet. A reply split across reads waits for its rest instead of being cut short.
-@@ -199,9 +219,11 @@
+@@ -199,9 +221,11 @@
          for input in inputs.drain(..) {
              let Input::Reply(reply) = input else { continue };
              if is_device_attributes(&reply) {
@@ -177,7 +182,7 @@
          }
      }
  }
-@@ -318,6 +340,53 @@
+@@ -318,6 +342,63 @@
  pub(crate) mod tests {
      use super::*;
  
@@ -192,6 +197,16 @@
 +                if bytes == b"\x1b[c" {
 +                    self.replies.extend(b"\x1b[?1;2c");
 +                } else if !bytes.contains(&7) && bytes.ends_with(b"\x1b\\") {
++                    let reset = b"\x1b]112\x1b\\";
++                    let cursor_query = b"\x1b]12;?\x1b\\";
++                    if bytes.windows(cursor_query.len()).any(|part| part == cursor_query) {
++                        let reset_at = bytes.windows(reset.len()).position(|part| part == reset);
++                        let query_at = bytes.windows(cursor_query.len()).position(|part| part == cursor_query);
++                        assert!(
++                            reset_at.is_some() && reset_at < query_at,
++                            "query must clear the renderer cursor override first"
++                        );
++                    }
 +                    // Terminal capabilities can be answered before the client resolves theme colors.
 +                    self.replies.extend(b"\x1b[?1;2c");
 +                    for (query, reply) in [
@@ -231,6 +246,7 @@
      /// Serializes tests that redirect the process's stderr.
      pub(crate) static STDERR_LOCK: Mutex<()> = Mutex::new(());
  
+diff --git a/packages/rust/crates/opentui/src/widget/mod.rs b/packages/rust/crates/opentui/src/widget/mod.rs
 --- a/packages/rust/crates/opentui/src/widget/mod.rs
 +++ b/packages/rust/crates/opentui/src/widget/mod.rs
 @@ -63,11 +63,11 @@
@@ -247,6 +263,7 @@
  
  // Native types that widget methods take or return, so the widget layer needs no `native` imports.
  pub use crate::native::{
+diff --git a/packages/rust/crates/opentui/src/widget/text.rs b/packages/rust/crates/opentui/src/widget/text.rs
 --- a/packages/rust/crates/opentui/src/widget/text.rs
 +++ b/packages/rust/crates/opentui/src/widget/text.rs
 @@ -4,7 +4,7 @@
@@ -284,6 +301,7 @@
      pub fn new(app: &App, content: impl Into<Content>) -> Self {
          let theme = app.theme();
          let text = Self(build(app, NodeKind::Text, |element| TextInner {
+diff --git a/packages/rust/crates/opentui/src/widget/view.rs b/packages/rust/crates/opentui/src/widget/view.rs
 --- a/packages/rust/crates/opentui/src/widget/view.rs
 +++ b/packages/rust/crates/opentui/src/widget/view.rs
 @@ -3,7 +3,7 @@

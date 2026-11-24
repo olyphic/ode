@@ -81,6 +81,9 @@ pub fn apply(app: &App, appearance: Appearance) {
         let Some(palette) = app.palette() &&
         let Some(cursor) = palette.cursor
     {
+        // Keep editors on the detected cursor color too; native rendering otherwise installs
+        // DEFAULT_FOREGROUND as an explicit RGB cursor override (often white).
+        colors.cursor = cursor;
         let different =
             |other: Color| (cursor.r, cursor.g, cursor.b) != (other.r, other.g, other.b);
         // There is no portable terminal "accent" query. The cursor is the theme accent in Rex
@@ -210,6 +213,7 @@ mod tests {
                 cursor
             };
             assert_eq!(app.theme().accent, expected);
+            assert_eq!(app.theme().cursor, cursor);
             assert_eq!(app.theme().foreground.intent(), Intent::Default);
             assert_eq!(app.theme().background.a, 0);
             if expected == cursor {

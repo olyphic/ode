@@ -233,3 +233,8 @@ directory, and compares the complete maintained tree. It does not run upstream
 code or trust dirty checkout contents. CI runs this alongside the Matrix patch
 checks. When changing the bindings, update the patch and exact inventory together
 and rerun the widget collectability regressions in the application tests.
+
+Palette queries reset the application cursor override (OSC 112) before OSC 12. The native
+renderer sets the editor cursor via OSC 12; without resetting it, a later refresh would
+read that application override back as the terminal accent. The ST-only protocol regression
+requires the reset to precede the cursor query.

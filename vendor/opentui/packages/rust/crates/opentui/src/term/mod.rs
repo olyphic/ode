@@ -137,10 +137,12 @@ pub(crate) fn palette_on(port: &mut impl QueryPort, size: u16, timeout: Duration
 
 /// Use the standard OSC string terminator for both startup and live refresh. Some terminals
 /// answer BEL queries from a fallback palette but route ST queries through the active theme.
+/// Reset the application cursor override first: the renderer writes OSC 12, so querying it
+/// directly would return our own editor cursor instead of the configured terminal cursor.
 pub(crate) fn palette_request(size: u16) -> Vec<u8> {
     let mut request: Vec<u8> =
         (0..size.min(256)).flat_map(|index| format!("\x1b]4;{index};?\x1b\\").into_bytes()).collect();
-    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\");
+    request.extend_from_slice(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]112\x1b\\\x1b]12;?\x1b\\");
     request
 }
 
@@ -351,6 +353,16 @@ pub(crate) mod tests {
                 if bytes == b"\x1b[c" {
                     self.replies.extend(b"\x1b[?1;2c");
                 } else if !bytes.contains(&7) && bytes.ends_with(b"\x1b\\") {
+                    let reset = b"\x1b]112\x1b\\";
+                    let cursor_query = b"\x1b]12;?\x1b\\";
+                    if bytes.windows(cursor_query.len()).any(|part| part == cursor_query) {
+                        let reset_at = bytes.windows(reset.len()).position(|part| part == reset);
+                        let query_at = bytes.windows(cursor_query.len()).position(|part| part == cursor_query);
+                        assert!(
+                            reset_at.is_some() && reset_at < query_at,
+                            "query must clear the renderer cursor override first"
+                        );
+                    }
                     // Terminal capabilities can be answered before the client resolves theme colors.
                     self.replies.extend(b"\x1b[?1;2c");
                     for (query, reply) in [

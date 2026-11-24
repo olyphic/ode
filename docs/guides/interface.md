@@ -598,7 +598,9 @@ colors are used by the automatic appearance. This does not read macOS or
 Windows desktop widget styles directly; fonts, window decorations, and native
 desktop controls remain features of the terminal application.
 Queries use the standard OSC string terminator so Rex reports its active theme's
-default and cursor colors, rather than only a fallback ANSI palette.
+default and cursor colors, rather than only a fallback ANSI palette. Before querying
+the cursor, ode resets its application cursor override so the reply describes the
+terminal theme, not the editor cursor that ode last rendered.
 Auto also refreshes colors when the terminal regains focus, so a theme changed
 while using terminal settings can be picked up without restarting ode. Explicit
 Light/Dark appearances retain their own colors.

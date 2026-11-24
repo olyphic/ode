@@ -737,5 +737,23 @@ fn terminal_cursor_accent_refreshes_existing_chrome_panels_and_message_focus() {
     let frame = app.render();
     let rect = app.focused().unwrap().rect();
     assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, blue);
+    // Explicit application appearances must also recolor existing focused widgets, and returning
+    // to Auto must recover the terminal accent instead of an editor's explicit cursor color.
+    for mode in [Appearance::Light, Appearance::Dark, Appearance::Auto] {
+        ui.execute_action(&app, Action::Appearance(mode));
+        ui.composer.focus();
+        let expected = if mode == Appearance::Auto {
+            blue
+        } else {
+            appearance::theme(mode).accent
+        };
+        chrome(&app, &ui, expected);
+        let frame = app.render();
+        let rect = ui.composer_frame.rect();
+        assert_eq!(
+            frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg,
+            expected
+        );
+    }
     assert_eq!(ui.composer.text(), "A draft through terminal theme changes");
 }

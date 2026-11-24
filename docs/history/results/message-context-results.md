@@ -543,3 +543,22 @@ successfully read by the ST query. The corrected assertion checks that exact rep
 The live isolated Rex demo rendered its reported Roasted Umber accent (`#c98a4b`) in the title;
 Newsprint Fog's exact red is covered by protocol and widget regressions. These are incremental
 macOS checks, not a repeat of the full S6 workspace/server/native acceptance run above.
+
+
+### Cursor override feedback correction
+
+A subsequent user report exposed a gap in the initial live check: after the composer rendered,
+the native renderer installed its editor cursor with OSC 12. A later palette refresh read that
+application override back as the theme cursor, which could turn the accent white. Querying only
+the initial launch was insufficient evidence of stability.
+
+Palette queries now reset the application cursor override with OSC 112 before asking OSC 12,
+and Auto supplies the detected cursor to its editors. An isolated Rex probe confirmed the
+sequence: configured cursor `#d1603d`, explicit white override returned white, then reset returned
+`#d1603d` again. The final live demo retained that accent and an unsent composer draft after
+terminal focus left and returned. The widget regression also exercises Auto → Light → Dark →
+Auto on existing focused composer chrome. The protocol regression requires reset-before-query.
+
+Validation repeated after the correction: 503 frontend tests, the ST-only query regression,
+pinned vendor reproduction, strict workspace/all-target Clippy, formatting and all three focused
+native scenarios pass. No full S6 acceptance rerun is claimed.
