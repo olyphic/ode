@@ -232,10 +232,11 @@ inventory, not a current bug list.
 
 ## Implementation progress
 
-The [maintained coverage inventory](keyboard-foundation-inventory.md) records the
-F0 source ledger, surface families and frozen dispatch policies. F1 core is under
-implementation; production routing and native-map activation are not yet migrated.
-No slice acceptance is claimed until its widget and terminal checks are recorded.
+The [maintained coverage inventory](keyboard-foundation-inventory.md) records F0's
+source ledger, surface families and dispatch policies. F0 is complete. The F1
+registry, composer, lifecycle and cross-surface activation APIs pass 18 focused
+core/actual-widget tests. Surface integration and discovery are being validated
+in F2–F5; final acceptance remains open until their runtime evidence is recorded.
 
 ## Implementation slices
 
