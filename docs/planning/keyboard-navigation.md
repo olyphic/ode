@@ -15,10 +15,12 @@ below is delivered merely because a key is listed here.
 ## First implementation pass
 
 The current pass delivers the core navigation experiment; later proposals below
-remain separately scoped. The implementation checkpoint passes 514 frontend tests. Final native
-acceptance, full workspace recheck and release identity are recorded separately
-after completion. The prior full workspace checkpoint passed 1,069 tests; this
-is not a claim that the later focus guard has already completed native acceptance.
+remain separately scoped. The implementation checkpoint passes 1,072 workspace
+tests, including 514 frontend tests, with zero failures and 80 intentionally
+ignored tests. All 56 registered native scenarios have passing evidence: the
+full sweep passed 55, and the one onboarding fixture failure passed after an
+explicit control-readiness wait. Exact runs, corrections and release identity
+are recorded in the [implementation results](../history/results/keyboard-navigation-results.md).
 
 | Area | Delivered in this pass | Remaining |
 | --- | --- | --- |
@@ -67,7 +69,7 @@ bindings. Host Command shortcuts may never reach the application.
 | Destination picker | Ctrl+P Quick Open | No built-in IDE-style file picker | Room picker is our Quick Open analogue; Space picker need not get another key immediately |
 | Pane focus | Ctrl+1/2/3 editor groups | Ctrl+W then h/j/k/l | Directional Ctrl+H/J/K/L is our convenience mapping, not a Neovim default |
 | Sidebar visibility | Ctrl+B | Window commands, not a sidebar default | Keep current Ctrl+B; do not also promise Vim Ctrl+B page-back |
-| Bottom panel / split | Ctrl+J toggles panel; Ctrl+\ splits | Ctrl+W window commands | Our composer-focus and context-toggle bindings differ; label them honestly |
+| Bottom panel / split | Ctrl+J toggles panel; Ctrl+\ splits | Ctrl+W window commands | Our directional Ctrl+J and context-toggle bindings differ; label them honestly |
 | Search | Ctrl+F; F3/Shift+F3 next/previous | `/`, `?`, `n/N` | Keep Ctrl+F; add `/` and `n/N` only outside text fields; keep `?` Help as a deliberate difference |
 | Larger search scope | Ctrl+Shift+F across files | Configurable/plugin workflow | Reserve for a real larger search scope; current message search is loaded/local only |
 | Back / forward | Alt+Left/Right | Ctrl+O / Ctrl+I jump list | Prefer semantic Alt+Left first; Ctrl+O is already Attach, Ctrl+I can be Tab |
@@ -188,11 +190,13 @@ exists. Treat those as separate capabilities, not unbound existing commands.
 | K4 — search and Back | K12/K13/K15; slash, n/N/F3, source/parent Back; explicit picker replacement policy | Preview vs jump preserved; query/draft/source restored; stale scope/target rejected; no fake forward action |
 | K5 — profile refinement | K04/K16/K18/K19/K20; review i/K, completion focus-toggle, editor shortcuts; optional configuration later | Agreed scope map, discoverable conflicts and migration notes; no blanket letter capture, no accidental send or destructive command |
 
-K0/K1 are the first implementation candidates. K2 follows the shared focus model;
-K3 can use an isolated worktree once the action/dispatch contract is frozen.
-Reintegrate after implementation and review. Serialize native builds and release
-verification and clean owned worktrees/probes after reintegration. The audit does
-not authorize implementing every proposed mapping in one large change.
+The first pass implements the core K0–K3 behavior and search cycling from K4;
+the delivered/remaining table above is authoritative for partial slices. Scope
+remaining K3/K4 behavior and K5 separately. Isolated worktrees can be used once
+a slice’s action/dispatch contract is frozen; reintegrate after implementation
+and review. Serialize native builds and release verification and clean owned
+worktrees/probes after reintegration. The audit does not authorize every
+proposed mapping automatically.
 
 For each slice, use targeted actual-widget dispatch tests and a small native PTY
 scenario covering drafts, focus, selection, modal capture and raw terminal input.

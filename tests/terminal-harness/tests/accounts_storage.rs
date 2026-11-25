@@ -159,6 +159,8 @@ fn onboarding_and_returning_account_use_native_forms_without_writes() -> Result<
         )?;
         if demo {
             terminal.wait_text("OFFLINE DEMO")?;
+            // The header can arrive in an earlier PTY read than the footer control.
+            terminal.wait_text("Sign in / Accounts")?;
             terminal.click("Sign in / Accounts")?;
         }
         terminal.wait_text("Matrix ID")?;

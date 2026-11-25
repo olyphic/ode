@@ -9,7 +9,7 @@ These are the authoritative queues for new work:
 
 | Queue | Status | Next step |
 | --- | --- | --- |
-| [Keyboard navigation](keyboard-navigation.md) | Source audit complete; mapping proposals await implementation | Correct discovery/lifecycle gaps, then directional pane focus |
+| [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Review remaining Back/history, generated Help and editor-profile decisions |
 | [Message presentation](message-presentation.md#remaining-work) | S0–S6 accepted locally | Scope S7 audio/voice, static locations and non-image gallery interactions |
 | [Maintenance and platform validation](maintenance.md) | Open items have separate scopes | Confirm current runner availability and execute the unverified platform checks |
 

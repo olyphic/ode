@@ -23,6 +23,8 @@ latest S6 closure, then follow exact proofs in
 
 ## Keyboard interactions
 
+- [First keyboard implementation results](results/keyboard-navigation-results.md):
+  delivered mappings, focus-race correction and acceptance evidence.
 - [Keyboard and interaction audit](audits/keyboard-interactions-audit.md): complete
   registry/local/native binding inventory at `d14c7c9`, unbound controls and
   discovery/precedence findings. The [active plan](../planning/keyboard-navigation.md)

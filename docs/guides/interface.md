@@ -253,7 +253,9 @@ Non-image playback and new per-item download actions remain future work. Thread 
 Members includes **Copy room ID**. Click it, or focus it with `Tab` and press
 `Enter`, to copy the full Matrix room ID while keeping your draft.
 From chat, `Ctrl+L` focuses the open right panel; `Ctrl+H` returns to the previous
-composer or message focus. `Ctrl+J` always focuses the composer. Within the panel,
+composer or message focus. From messages, `Ctrl+J` focuses the composer; from the
+right panel it stays in that pane. **Write a message** in the command palette
+focuses the composer directly. Within the panel,
 `j`/`k`, PageUp/PageDown, and Home/End scroll; Tab moves between its controls.
 `Ctrl+\` shows or hides the context panel, preserving its page, participant
 filter, and scroll position. Reopening keeps focus in chat; `Ctrl+L`
@@ -330,7 +332,8 @@ An attachment rejected for its size or format stays failed while later valid
 attachments and text messages continue sending. It does not need to be retried
 or cancelled to unblock those later messages. Connection and account errors
 still pause sending until they are resolved.
-Press `Ctrl+K` to focus messages, select the failed item with Up/Down, then
+From the composer, press `Ctrl+K` to focus messages (or choose **Focus messages**
+in the command palette from another pane), select the failed item with Up/Down, then
 press `r` to retry or `x` to cancel the queued send. Its message actions offer
 the same controls. Cancelling removes the local queued item. If the server
 rejects an attachment as too large, cancel it and attach a smaller file.
@@ -715,7 +718,8 @@ remains complete. Up/Down chooses a result; Enter or a result click focuses its
 real timeline message with surrounding context. **Back to source** (or Alt+Left
 from the finder/timeline) returns to the source and viewport, preserving any
 draft changes made after jumping. Escape/Close keeps the query for Ctrl+F to
-reopen; changing conversation resets it. Ctrl+L returns focus to wide Search.
+reopen; changing conversation resets it. From chat, Ctrl+L focuses wide Search
+when the panel is open.
 Previewing results does not mark messages read; an explicit timeline jump uses
 the normal read eligibility rules.
 
