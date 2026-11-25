@@ -1,16 +1,17 @@
 ---
 kind: plan
-status: active
+status: current
 ---
 
 # Keyboard foundation coverage inventory
 
-Source checkpoint: `0e4c245` (clean main, 2026-11-24). This is a migration
-inventory, not an acceptance claim. F0–F5 implementation ownership is resolved
-in the sprint worktree; final workspace, native PTY and integration acceptance is
-still pending. The source ledger preserves the starting owners, including native
-maps. The [execution record](../history/results/keyboard-foundation-results.md)
-separates final verification from the historical focused checkpoints below.
+Baseline source checkpoint: `0e4c245` (clean main, 2026-11-24).
+Implementation checkpoint: `0d3a347` (2026-11-25), accepted locally on macOS arm64.
+All F0–F5 surface ownership and source-ledger dispositions below are resolved.
+The ledger preserves the starting owners, including native maps; the
+[execution record](../history/results/keyboard-foundation-results.md) and
+[manifest](../history/baselines/2026-11-25-keyboard-foundation.json) distinguish
+final verification from historical focused checkpoints and state platform limits.
 
 ## Frozen composition and lifetime contracts
 
@@ -57,19 +58,19 @@ or serialization syntax is introduced.
 
 | Context family | Operations / capability owner after migration | Disposition |
 | --- | --- | --- |
-| `app`, `chat` | Shared named commands in `keyboard_client`; explicit app/login focus, quit, clipboard and cancel operations | R; final acceptance pending |
-| `space_rail`, `room_list`, `room_search` | Imported scroll/selection/editing maps; `sidebar_list` and canonical navigation tree/filter operations | R + N; final acceptance pending |
-| `timeline`, `message`, `message_actions`, `message.reaction`, `message.attachment` | Message target registry, menu/palette/native control adapters, single union chord engine | R; final acceptance pending |
-| `composer`, `composer.completion` | Composer editing/send/newline and completion eligibility in `keyboard_client` | R + N; final acceptance pending |
-| `room_picker.query`, `.results`, `space_picker.query`, `.results` | Canonical shared picker rules with distinct semantic selectors; editor/selection adapters | R + N; final acceptance pending |
-| `palette.query`, `.results` | Captured discovery origin; live query/selection adapters and common action invocation | R + N; final acceptance pending |
-| `help.query`, `.body` | Effective generation queries and live availability; explicit query half-page exception | R + N; final acceptance pending |
-| `conversation_search.query`, `.results` | Finder adapter and captured source; retained-chat actions require `finder.shown` | R + N; final acceptance pending |
-| `details`, `message_details`, `readers`, `reactions`, child `.query`/`.body` contexts | Parent/filter/close/row/page/half-page operations, independent of wide/narrow placement | R + N; final acceptance pending |
-| `dialog`, `.query`, `.results`, focused controls | Generic native adapters and declared control activation; operation ownership follows the specific surface | R + N; final acceptance pending |
-| Login, account picker/removal, unlock, recovery | Login and account state rules, isolated secret operations, native ordinary field adapters | R + N; final acceptance pending |
-| `secret`, applicable secret subcontexts | Restricted `secret.*` operations; raw character/paste insertion only at the input boundary | R + N + A; final acceptance pending |
-| `image`, `gallery`, `video`, canvas/control subcontexts | Image/gallery/video rules, explicit pan/zoom/page/play/seek/mute and toolbar activation | R + A; final acceptance pending |
+| `app`, `chat` | Shared named commands in `keyboard_client`; explicit app/login focus, quit, clipboard and cancel operations | R |
+| `space_rail`, `room_list`, `room_search` | Imported scroll/selection/editing maps; `sidebar_list` and canonical navigation tree/filter operations | R + N |
+| `timeline`, `message`, `message_actions`, `message.reaction`, `message.attachment` | Message target registry, menu/palette/native control adapters, single union chord engine | R |
+| `composer`, `composer.completion` | Composer editing/send/newline and completion eligibility in `keyboard_client` | R + N |
+| `room_picker.query`, `.results`, `space_picker.query`, `.results` | Canonical shared picker rules with distinct semantic selectors; editor/selection adapters | R + N |
+| `palette.query`, `.results` | Captured discovery origin; live query/selection adapters and common action invocation | R + N |
+| `help.query`, `.body` | Effective generation queries and live availability; explicit query half-page exception | R + N |
+| `conversation_search.query`, `.results` | Finder adapter and captured source; retained-chat actions require `finder.shown` | R + N |
+| `details`, `message_details`, `readers`, `reactions`, child `.query`/`.body` contexts | Parent/filter/close/row/page/half-page operations, independent of wide/narrow placement | R + N |
+| `dialog`, `.query`, `.results`, focused controls | Generic native adapters and declared control activation; operation ownership follows the specific surface | R + N |
+| Login, account picker/removal, unlock, recovery | Login and account state rules, isolated secret operations, native ordinary field adapters | R + N |
+| `secret`, applicable secret subcontexts | Restricted `secret.*` operations; raw character/paste insertion only at the input boundary | R + N + A |
+| `image`, `gallery`, `video`, canvas/control subcontexts | Image/gallery/video rules, explicit pan/zoom/page/play/seek/mute and toolbar activation | R + A |
 
 Ordinary text insertion, IME/native editing storage and bracketed paste are input
 adapters, but supported editing operations must be registered and remappable.
@@ -79,19 +80,18 @@ focus defaults must be audited alongside the explicit app bindings.
 
 ## Current implementation ownership
 
-All declared operations are now registered or explicitly classified below. This
-is an implementation disposition, not a final runtime acceptance claim. Root
-records exact final commands, source/binary identity, outcomes and platform limits
+All declared operations are registered or explicitly classified below. Acceptance
+is complete on macOS arm64; exact source/binary identities, checks and limits live
 in the [execution record](../history/results/keyboard-foundation-results.md).
 
 | Slice | Implemented ownership | Acceptance status |
 | --- | --- | --- |
-| F0 | Surface/owner ledger; semantic selector, precedence, scoped removal, origin and lifetime contracts | Implementation complete; final residual source audit pending |
-| F1 | Registry/typed arguments; canonical composer; App/control/session identity; prepared cross-surface activation; one union OpenTUI sequence engine | Earlier focused evidence retained below; final expanded acceptance pending |
-| F2 | Message/menu/palette invocation; unavailable/stale entity checks; composer/native editing/send/completion | Implemented; final actual-widget/native acceptance pending |
-| F3 | Navigation, tree/list/filter/search, dialogs, details/readers/reactions, focus and activation; exact-body/local default copies | Implemented; final wide/narrow/fresh/reopened acceptance pending |
-| F4 | Login/accounts/unlock/recovery; restricted secret editing; image/gallery/video; native app defaults disabled in favor of registered operations | Implemented; final account/secret/media PTY acceptance pending |
-| F5 | Effective Help/palette/hints; captured origin and live availability; context inspector; residual adapter classification | Implemented; final independent review and acceptance pending |
+| F0 | Surface/owner ledger; semantic selector, precedence, scoped removal, origin and lifetime contracts | Complete; residual source audit and independent review closed |
+| F1 | Registry/typed arguments; canonical composer; App/control/session identity; prepared cross-surface activation; one union OpenTUI sequence engine | Accepted: 41 focused contracts and current frontend/native coverage |
+| F2 | Message/menu/palette invocation; unavailable/stale entity checks; composer/native editing/send/completion | Accepted: actual-client, frontend and native checks |
+| F3 | Navigation, tree/list/filter/search, dialogs, details/readers/reactions, focus and activation; exact-body/local default copies | Accepted: actual-widget and native wide/narrow/fresh/reopened checks |
+| F4 | Login/accounts/unlock/recovery; restricted secret editing; image/gallery/video; native app defaults disabled in favor of registered operations | Accepted: login/secret and all registered account/media native cases |
+| F5 | Effective Help/palette/hints; captured origin and live availability; context inspector; residual adapter classification | Accepted: effective discovery, source audit and independent review closed |
 
 The finite selector registry lives in `keyboard::CONTEXTS`. Current adapters use
 `palette`, `readers`, `reactions`, `image`, `gallery` and `video` as their canonical
@@ -105,7 +105,7 @@ placement alone must not silently change effective bindings.
 ## Raw input and native adapter boundaries
 
 The current residual categories are classified below and under the residual audit.
-Final acceptance must repeat the source search against its exact revision. The
+The final source search was repeated at `0d3a347`; no unclassified shortcut owner remains. The
 dispositions are: **R**, a registered named operation/default; **N**, native text,
 paste, IME or storage handling; and **A**, an explicit parsing/transport/library
 adapter boundary. A category does not authorize an alternate shortcut dispatcher.
@@ -895,8 +895,8 @@ below describe implementation disposition rather than imply validation success.
 Implementation remains format independent with Rust defaults/providers. User
 configuration syntax, script runtimes, multi-action sequences/macros, file watching
 and hot reload remain deferred. No unimplemented Matrix operation was added to
-make the inventory appear complete. Final acceptance remains open until the
-[results record](../history/results/keyboard-foundation-results.md) has exact
+make the inventory appear complete. The accepted
+[results record](../history/results/keyboard-foundation-results.md) contains exact
 source/binary identity, check outcomes, independent review disposition and limits.
 
 **KF21 — reject unreachable cancellation continuations.** Plain Escape cancels a

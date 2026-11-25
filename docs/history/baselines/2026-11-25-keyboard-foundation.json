@@ -1,0 +1,599 @@
+{
+  "schema": 1,
+  "scope": "Configurable keyboard foundation F0\u2013F5",
+  "date": "2026-11-25",
+  "planning_base": "0e4c245",
+  "source_revision": "0d3a347648b8ff57194e865130cee13dfa874274",
+  "binary": {
+    "path": "target/debug/ode",
+    "sha256": "74d57f664450b32b09982c01d40c89f4ad8543a00157f93451f84db35972b2cd",
+    "build_worktree": "clean"
+  },
+  "host": {
+    "os": "macOS",
+    "architecture": "arm64",
+    "rust": "1.96.1",
+    "rustfmt": "nightly-2026-11-20"
+  },
+  "checks": [
+    {
+      "name": "workspace",
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 1128,
+      "failed": 0,
+      "ignored": 81,
+      "log": "target/keyboard-sprint-workspace.log",
+      "source_note": "Integrated worktree before final media/controller delta; all final frontend changes covered by committed-source frontend run below."
+    },
+    {
+      "name": "final_frontend",
+      "command": "cargo test --locked --bin ode frontend:: -- --test-threads=1",
+      "passed": 574,
+      "failed": 0,
+      "ignored": 0,
+      "source_revision": "0d3a347",
+      "log": "target/keyboard-sprint-frontend-final.log"
+    },
+    {
+      "name": "keyboard_contracts",
+      "command": "cargo test --locked --bin ode frontend::keyboard -- --test-threads=1",
+      "passed": 41,
+      "failed": 0,
+      "log": "target/keyboard-sprint-foundation.log"
+    },
+    {
+      "name": "captured_origins",
+      "command": "cargo test --locked --bin ode captured_ -- --test-threads=1",
+      "passed": 6,
+      "failed": 0,
+      "log": "target/keyboard-sprint-captured.log"
+    },
+    {
+      "name": "media_discovery",
+      "command": "cargo test --locked --bin ode media_discovery_rejects_replaced_dialog_and_session_origins -- --test-threads=1",
+      "passed": 1,
+      "failed": 0,
+      "log": "target/keyboard-sprint-media-discovery.log"
+    },
+    {
+      "name": "login",
+      "command": "cargo test --locked --bin ode frontend::login -- --test-threads=1",
+      "passed": 41,
+      "failed": 0,
+      "log": "target/keyboard-sprint-login.log"
+    },
+    {
+      "name": "client",
+      "command": "cargo test --locked --bin ode frontend::ui::keyboard_client::tests -- --test-threads=1",
+      "passed": 6,
+      "failed": 0,
+      "log": "target/keyboard-sprint-client-final.log"
+    },
+    {
+      "name": "clippy",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "log": "target/keyboard-sprint-clippy.log"
+    },
+    {
+      "name": "format",
+      "command": "cargo +nightly-2026-11-20 fmt --all -- --check",
+      "passed": true
+    },
+    {
+      "name": "native_terminal",
+      "command": "cargo run -p ode-test-driver --locked -- terminal --binary \"$PWD/target/debug/ode\" --artifacts \"$PWD/target/keyboard-sprint-terminal\"",
+      "passed": 57,
+      "failed": 0,
+      "exit_code": 0,
+      "artifacts": "target/keyboard-sprint-terminal",
+      "inventory_sha256": "8f257d80db93ae51d7ca60061a7b5eeafad0f58338b6f15b0f623e517f5725fe"
+    },
+    {
+      "name": "tuwunel",
+      "command": "cargo run -p ode-test-driver --locked -- tuwunel --artifacts \"$PWD/target/keyboard-sprint-tuwunel\"",
+      "passed": 1,
+      "failed": 0,
+      "cleanup_verified": true,
+      "artifacts": "target/keyboard-sprint-tuwunel"
+    },
+    {
+      "name": "vendor_focus",
+      "command": "CARGO_TARGET_DIR=\"$PWD/target\" cargo test --manifest-path vendor/opentui/packages/rust/Cargo.toml --locked -p opentui --test widgets focus_generation_tracks_transitions_before_deferred_notifications -- --exact --test-threads=1",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "name": "vendor_reproduction",
+      "command": "cargo run -p ode-test-driver --locked --bin verify-opentui-patch -- --source \"$PWD/target/keyboard-sprint-opentui-source.git\"",
+      "passed": true
+    },
+    {
+      "name": "driver",
+      "command": "cargo test -p ode-test-driver --locked",
+      "passed": 38,
+      "failed": 0,
+      "ignored": 2
+    }
+  ],
+  "terminal_cases": [
+    {
+      "target": "widget_client",
+      "name": "demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 3631,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "login_validation_masks_pasted_password_and_saves_no_credentials",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 1797,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 2034,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5505,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 2432,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6380,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_message_search_finds_without_filtering_jumps_and_restores_context",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 1869,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "config_layers",
+      "name": "xdg_discovery_preserves_location_and_restores_saved_session",
+      "platform": "linux-macos",
+      "passed": true,
+      "elapsed_ms": 7350,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "terminal_state",
+      "name": "independent_stdio_flags_and_termios_are_restored_after_demo_and_signin",
+      "platform": "unix",
+      "passed": true,
+      "elapsed_ms": 1075,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "graphics_stream",
+      "name": "native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5596,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "images_blocks",
+      "name": "blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 9871,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "images_kitty",
+      "name": "kitty_image_retry_original_pan_modal_cleanup_and_cached_restore",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 9062,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "read_receipts",
+      "name": "public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 18185,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "read_receipts",
+      "name": "receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 10152,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "read_receipts",
+      "name": "receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6307,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "space_avatars",
+      "name": "kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 12460,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "space_avatars",
+      "name": "text_space_rows_keep_initials_and_drafts_without_loading_avatar_media",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 7348,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "accounts_storage",
+      "name": "onboarding_and_returning_account_use_native_forms_without_writes",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 1992,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "accounts_storage",
+      "name": "accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 18062,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "accounts_storage",
+      "name": "inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 13967,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "accounts_storage",
+      "name": "recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6467,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "accounts_storage",
+      "name": "vault_setup_retry_restart_and_process_lock_preserve_private_credentials",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 9989,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "upload_queue",
+      "name": "preflight_limit_blocks_upload_and_send_without_losing_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5925,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "upload_queue",
+      "name": "permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 13029,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "upload_queue",
+      "name": "multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 16012,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "upload_queue",
+      "name": "genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 33341,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "config_layers",
+      "name": "native_override_relative_include_preserves_lower_layers_and_restores_session",
+      "platform": "macos",
+      "passed": true,
+      "elapsed_ms": 6837,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "videos",
+      "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 9189,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "videos",
+      "name": "mov_generated_poster_and_native_playback_controls_preserve_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 8952,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "videos",
+      "name": "fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 11627,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "videos",
+      "name": "failed_optional_encoder_retains_a_paused_native_video_poster",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6168,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "videos",
+      "name": "unsupported_video_offers_external_fallback_without_activating_it",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5747,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "video_uploads",
+      "name": "video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6925,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "video_uploads",
+      "name": "optional_video_encoder_failure_preserves_one_clean_video_only_send",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6344,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_preserves_server_order_and_reconciles_edits_redactions",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6261,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_reconnects_and_paginates_overlapping_limited_history",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 7359,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_reconciles_local_echo_once_in_server_order",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6219,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "history_windows",
+      "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 12169,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "trust_accounts",
+      "name": "readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft",
+      "platform": "linux-macos",
+      "passed": true,
+      "elapsed_ms": 6531,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "trust_accounts",
+      "name": "expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft",
+      "platform": "linux-macos",
+      "passed": true,
+      "elapsed_ms": 9632,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "galleries",
+      "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 10001,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "outgoing_receipts",
+      "name": "outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 21593,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_context",
+      "name": "received_reply_inspection_follow_back_and_resize_preserve_current_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 8032,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_context",
+      "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 7796,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_context",
+      "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6326,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5124,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 7822,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 5640,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "rich_messages",
+      "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6294,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "rich_messages",
+      "name": "spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 10809,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "rich_messages",
+      "name": "bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6767,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_message_readers_reactions_navigation_preserves_anchor_and_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 10043,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_mixed_gallery_details_include_every_item_and_reject_changed_targets",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 8384,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_thread_bundles_and_loaded_children_keep_truthful_counts",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 10871,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_reaction_participants_follow_live_changes_and_identity",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6885,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 1225,
+      "owned_descendants_cleaned": 0
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft",
+      "platform": "all",
+      "passed": true,
+      "elapsed_ms": 6832,
+      "owned_descendants_cleaned": 0
+    }
+  ],
+  "review": {
+    "independent_agent": true,
+    "unresolved_findings": [],
+    "resolved": [
+      "KF21 reserved Escape continuation validation",
+      "KF22 staged registration and failed-generation retention",
+      "KF23 stale login/media/controller invocation ownership",
+      "Final authenticated scene identity guard independently reviewed"
+    ]
+  },
+  "fixture_policy": "Serialized Cargo/native builds; disposable HOME/XDG trees, synthetic accounts/passphrase providers, bounded owned-process cleanup; no personal accounts or OS credential store used as fixtures.",
+  "limits": [
+    "Native runtime acceptance is macOS arm64 only; Linux/Windows were not executed in this sprint.",
+    "Hardware keyboard layouts and terminal capabilities beyond the recorded legacy/enhanced PTY fixtures are not exhaustively verified.",
+    "Native desktop credential-service integration was not revalidated; account keyboard fixtures use isolated synthetic providers."
+  ],
+  "deferred": [
+    "User configuration syntax",
+    "Script runtimes",
+    "Multi-action sequences/macros",
+    "Hot reload/file watching"
+  ]
+}

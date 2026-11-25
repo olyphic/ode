@@ -20,6 +20,12 @@ incremental UI changes have focused checks recorded separately; they do not
 replace that full acceptance identity. The [S6 manifest](history/baselines/2026-11-23-message-presentation-s6.json) records
 actual checks and platform limits; it does not imply exhaustive Matrix coverage.
 
+Keyboard foundation F0–F5 is accepted locally at `0d3a347`. Its
+[results](history/results/keyboard-foundation-results.md) and
+[manifest](history/baselines/2026-11-25-keyboard-foundation.json) record final
+frontend/native validation and limits. Configuration syntax, scripts, macros and
+hot reload remain deferred.
+
 ## Reading paths
 
 - **Using ode:** interface guide → [account security](guides/accounts-and-security.md).

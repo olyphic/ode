@@ -24,7 +24,7 @@ latest S6 closure, then follow exact proofs in
 ## Keyboard interactions
 
 - [Keyboard foundation execution record](results/keyboard-foundation-results.md):
-  integration evidence being assembled; final acceptance remains pending.
+  F0–F5 acceptance, 57 native cases, source/binary identity and independent review closure.
 - [First keyboard implementation results](results/keyboard-navigation-results.md):
   delivered mappings, focus-race correction and acceptance evidence.
 - [Keyboard and interaction audit](audits/keyboard-interactions-audit.md): complete

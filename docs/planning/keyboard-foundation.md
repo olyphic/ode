@@ -1,6 +1,6 @@
 ---
 kind: plan
-status: active
+status: accepted
 ---
 
 # Configurable keyboard foundation
@@ -232,15 +232,21 @@ inventory, not a current bug list.
 
 ## Implementation progress
 
-F0's inventory/contracts were committed as `90575e9`, and the first focused core
-checkpoint as `de5239c`. F0–F5 implementation is now present in the sprint
-worktree. The [maintained inventory](keyboard-foundation-inventory.md) resolves
-surface ownership and every historical source-ledger group to registered
-operations, native text/paste handling or explicit adapter boundaries. The
-[execution record](../history/results/keyboard-foundation-results.md) is being
-assembled; final workspace/native/integration acceptance and independent review
-closure remain pending. Earlier focused counts are historical checkpoints and
-must not be treated as acceptance of the full integrated implementation.
+F0–F5 is complete and locally accepted on macOS arm64. Inventory/contracts were
+committed as `90575e9`, the initial core checkpoint as `de5239c`, and the integrated
+implementation as `0d3a347`; all were pushed to main. The
+[maintained inventory](keyboard-foundation-inventory.md) resolves every surface
+and baseline source-ledger group to registered operations, native text/paste
+handling or explicit adapters. The [execution record](../history/results/keyboard-foundation-results.md)
+and [manifest](../history/baselines/2026-11-25-keyboard-foundation.json) record 574
+final frontend tests, all 57 native PTY cases, workspace integration, vendor
+reproduction, disposable-server validation and closed independent review findings.
+They distinguish the workspace checkpoint from final focused/frontend deltas.
+
+The accepted foundation uses Rust defaults and vendored `opentui::keymap`.
+Configuration syntax, script runtimes, multi-action sequences and hot reload
+remain separate subsequent scopes. Linux/Windows runtime and hardware-layout
+limits are explicit in the execution record, not implied by local acceptance.
 
 ## Implementation slices
 
