@@ -230,6 +230,13 @@ vendored OpenTUI input/widget/app defaults. Use the
 [historical audit](../history/audits/keyboard-interactions-audit.md) as a search
 inventory, not a current bug list.
 
+## Implementation progress
+
+The [maintained coverage inventory](keyboard-foundation-inventory.md) records the
+F0 source ledger, surface families and frozen dispatch policies. F1 core is under
+implementation; production routing and native-map activation are not yet migrated.
+No slice acceptance is claimed until its widget and terminal checks are recorded.
+
 ## Implementation slices
 
 | Slice | Work | Exit criteria |
