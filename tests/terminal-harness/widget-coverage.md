@@ -7,7 +7,7 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test -p ode-terminal-harness --locked --test widget_client -- --ignored --test-threads=1
 ```
 
-The target has seven cases. All use temporary HOME/XDG/config paths. The six demo
+The target has nine cases. All use temporary HOME/XDG/config paths. The eight demo
 cases never authenticate or contact a homeserver; the form case enters only a
 synthetic registered password and never submits authentication. Mouse operations
 use actual SGR press/release bytes, including the Continue button's blank upper
@@ -41,9 +41,35 @@ The following records current native coverage, including the replacement Space-s
 
 `login_validation_masks_pasted_password_and_saves_no_credentials` also retains
 MatrixID/URL validation, one-transition Continue padding activation (no accidental
-empty-password submit), masked paste, Tab/Shift+Tab masking, and unchanged
+empty-password submit), masked paste, Kitty release ignored, Home/Delete and End/legacy Backspace removing exactly two masked graphemes, Ctrl+A/Backspace clear and safe re-paste, Tab/Shift+Tab masking, and unchanged
 configuration with no credential profile created.
 
 All six widget cases and the independent-stdio case passed locally on macOS
 before the Python demo/form scenarios were removed. The shared Python PTY helper
 was subsequently retired after the video scenarios also moved to this Rust harness.
+
+
+## Keyboard foundation acceptance
+
+`demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft`
+adds bounded native input proof for the foundation migration. It uses the existing
+isolated demo fixture and synthetic messages; clipboard assertions inspect only
+expected synthetic OSC52 values while remote-session transport leaves the host
+clipboard untouched. The routine case is registered in `cases.json`.
+
+| Contract | Native assertion |
+| --- | --- |
+| Chord timeout | A second g after the declared one-second deadline starts a new pending chord, Escape cancels it, and copying still yields the last synthetic message. The 1.2-second bounded terminal pump is the timeout under test, not readiness polling. |
+| Chord mismatch and cancellation | `g z g Escape` keeps the same message; `gg` then copies the first known message, proving successful sequence dispatch separately. Enhanced Escape avoids legacy Alt-prefix ambiguity. |
+| Unavailable selected action | F2 on the first remote message reports unavailability; the next copy still yields the same target and the draft remains unchanged. Competing lower bindings/native insertion are separately covered by actual-widget tests. |
+| Focus lifetime | `g`, enhanced Ctrl+J, legacy Ctrl+K, `g Escape` keeps the original selected message and unsent draft. Same-context different-message instance changes have additional actual-widget/core coverage. |
+| Enhanced event kinds | Kitty g press/repeat/release does not complete gg from one physical press. Copying afterward still yields the original message. |
+| Help origin versus live query focus | Help's searchable Context inspector reports message and composer origins while its own query receives text, including repeated F1. |
+| Fresh/reopened picker and layout | At 120 and 70 columns, Help reports `room_picker.query` on a fresh picker and `room_picker.results` after explicit Tab focus on a reopened picker; the original draft survives. |
+| Native completion | The existing completion case already covers Tab/Enter/arrows/pointer, dismissal, pasted closed shortcode, literal input exclusions, and mentions after emoji completion. No duplicate scenario was added. |
+| Legacy/enhanced direction bytes | The existing directional case already covers distinct enhanced Ctrl+H/J and legacy Ctrl+K/L, clipboard Ctrl+C, palette invocation and unsent draft retention. Its undo check now compares shortcut case-insensitively against effective Help. |
+
+Root records execution results against the rebuilt binary. Rust-provider override,
+unbinding and coherent replacement are tested through the actual-widget API;
+there is no fixture configuration syntax to exercise. Account/secret/media input
+remains in the registered account, form, image and video terminal targets.

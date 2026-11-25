@@ -4,7 +4,7 @@ use crate::input::{KeyEvent, Keymap, MouseButton, MouseEvent, MouseEventKind};
 use crate::native::{Hooks, NodeKind};
 use crate::style::{Color, Style};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// One choice in a [`Select`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -285,7 +285,23 @@ pub struct Select(Rc<SelectInner>);
 
 handle!(Select, SelectInner);
 
+/// A typed handle that does not keep a Select or its callbacks alive.
+#[derive(Clone)]
+pub struct WeakSelect(Weak<SelectInner>);
+
+impl WeakSelect {
+    /// Upgrade while another owner keeps the widget alive.
+    pub fn upgrade(&self) -> Option<Select> {
+        self.0.upgrade().map(Select)
+    }
+}
+
 impl Select {
+    /// Capture this widget in callbacks without creating a strong reference cycle.
+    pub fn downgrade_typed(&self) -> WeakSelect {
+        WeakSelect(Rc::downgrade(&self.0))
+    }
+
     pub fn new(app: &App) -> Self {
         let theme = app.theme();
         let select = Self(build(app, NodeKind::Box, |element| SelectInner {

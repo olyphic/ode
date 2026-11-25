@@ -3118,3 +3118,23 @@ fn tables_ignore_out_of_range_selections_and_take_body_colors() {
     assert_eq!(capture.cell(5, 2).unwrap().bg, Color::BLUE);
     assert_ne!(capture.cell(5, 1).unwrap().bg, Color::BLUE);
 }
+
+#[test]
+fn focus_generation_tracks_transitions_before_deferred_notifications() {
+    let app = TestApp::new(20, 4);
+    let first = Input::new(&app);
+    let second = Input::new(&app);
+    app.root().add(&first).add(&second);
+    first.focus();
+    let before = app.focus_generation();
+    first.focus();
+    assert_eq!(app.focus_generation(), before, "refocusing the same control is not a transition");
+    second.focus();
+    first.focus();
+    assert_eq!(app.focus_generation(), before + 2);
+    assert!(first.is_focused());
+    app.blur();
+    assert_eq!(app.focus_generation(), before + 3);
+    app.blur();
+    assert_eq!(app.focus_generation(), before + 3);
+}

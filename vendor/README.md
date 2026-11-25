@@ -199,9 +199,15 @@ Both vendored components retain their upstream licenses and copyright notices.
 license is retained. The native OpenTUI library remains the same pinned 0.9.2
 artifact; the Rust patches change no native ABI and require no native rebuild.
 
-`opentui.patch` adds typed `WeakView` and `WeakText` handles so widget callbacks
-can update their owners without creating reference cycles. Existing generic
-weak handles remain unchanged. `opentui-pin.json` records the sparse source
+`opentui.patch` adds typed `WeakView`, `WeakText`, `WeakInput`, `WeakSelect` and
+`WeakScrollBox` handles so widget callbacks can update their owners without
+creating reference cycles. `WeakApp` likewise lets discovery and inline hints
+query live application state without retaining an application or its callbacks.
+The App patch exposes a unique application-lifetime identity and synchronous
+focus-transition generation for stale invocation/chord rejection. UI-local
+`defer_message` delivers generation notifications after coherent activation even
+when the cross-thread proxy mailbox is full.
+Existing generic weak handles remain unchanged. `opentui-pin.json` records the sparse source
 inventory and explains omitted upstream fixture generators. Generated fixtures
 are retained; the generators are unnecessary to build or test these bindings.
 The existing session patch also exposes the last accepted image resolution,

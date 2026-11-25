@@ -278,5 +278,10 @@
     "target": "widget_client",
     "name": "demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft",
+    "platform": "all"
   }
 ]

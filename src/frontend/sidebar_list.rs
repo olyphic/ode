@@ -5,6 +5,14 @@ use std::rc::Rc;
 
 use opentui::prelude::*;
 
+use super::super::keyboard::Interaction;
+use super::super::keyboard_surfaces::{
+    BindingSpec,
+    Selection,
+    SurfaceBindings,
+    select_action_name,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::frontend) struct SpaceOption {
     pub name: String,
@@ -37,11 +45,13 @@ struct Inner {
     scroll: ScrollBox,
     rows: RefCell<Vec<Row>>,
     selected: Cell<usize>,
+    selection_generation: Cell<u64>,
     options_generation: Cell<u64>,
     colors: Cell<(Color, Color)>,
     focused_colors: Cell<(Color, Color)>,
     selected_colors: Cell<(Color, Color)>,
-    keymap: RefCell<Keymap<SelectAction>>,
+    bindings: SurfaceBindings<SelectAction>,
+    session: u64,
     change: RefCell<Vec<ChoiceHandler>>,
     choose: RefCell<Vec<ChoiceHandler>>,
     visible: RefCell<Vec<VisibleHandler>>,
@@ -77,11 +87,25 @@ impl SidebarList {
             scroll,
             rows: RefCell::new(Vec::new()),
             selected: Cell::new(0),
+            selection_generation: Cell::new(0),
             options_generation: Cell::new(0),
             colors: Cell::new((theme.foreground, theme.background)),
             focused_colors: Cell::new((theme.foreground, theme.background)),
             selected_colors: Cell::new((theme.highlight_fg, theme.highlight_bg)),
-            keymap: RefCell::new(Select::default_keymap()),
+            bindings: SurfaceBindings::new(
+                Select::default_keymap()
+                    .iter()
+                    .filter(|(_, action)| *action != SelectAction::SelectCurrent)
+                    .map(|(key, action)| {
+                        BindingSpec::new(
+                            "room_list",
+                            select_action_name(action),
+                            key.to_string(),
+                            action,
+                        )
+                    }),
+            ),
+            session: app.instance_id(),
             change: RefCell::new(Vec::new()),
             choose: RefCell::new(Vec::new()),
             visible: RefCell::new(Vec::new()),
@@ -92,16 +116,28 @@ impl SidebarList {
             reveal_pending: Cell::new(false),
             pressed: RefCell::new(None),
         }));
+        list.0.bindings.set_app_instance(app.instance_id());
         let weak = Rc::downgrade(&list.0);
         list.0.scroll.on_key(move |cx, key| {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
             let list = SidebarList(inner);
-            let action = list.0.keymap.borrow().get(key);
-            // Enter/Space belong to the app's folder/room activation handler.
-            if let Some(action) = action.filter(|action| *action != SelectAction::SelectCurrent) {
-                list.perform(cx, action);
+            // Enter/Space belong to the app's folder/room activation adapter.
+            let target =
+                list.0.rows.borrow().get(list.selected()).map(|row| row.option.key.clone());
+            let selection = list.0.bindings.dispatch(key, Interaction {
+                path: vec!["app".into(), "chat".into(), "room_list".into()],
+                instance: cx.focus_generation().rotate_left(32) ^ u64::from(list.id()),
+                session: list.0.session,
+                app_instance: list.0.session,
+                target,
+                ..Default::default()
+            });
+            if selection.consumed() {
+                if let Selection::Action(action) = selection {
+                    list.perform(cx, action);
+                }
                 cx.prevent_default();
                 cx.stop_propagation();
             }
@@ -122,7 +158,7 @@ impl SidebarList {
                 MouseEventKind::Down(MouseButton::Left) if mouse.modifiers == Modifiers::NONE => {
                     if let Some(index) = list.hit(mouse.x, mouse.y) {
                         let key = list.0.rows.borrow()[index].option.key.clone();
-                        list.0.selected.set(index);
+                        list.set_selected(index);
                         *list.0.pressed.borrow_mut() = Some((key, mouse.x, mouse.y));
                         list.paint();
                         // Pointer folder disclosure does not take focus from the composer.
@@ -144,7 +180,7 @@ impl SidebarList {
                         && cx.selected_text().is_none()
                         && list.0.rows.borrow()[index].option.key == key
                     {
-                        list.0.selected.set(index);
+                        list.set_selected(index);
                         list.paint();
                         list.emit(cx, true);
                     }
@@ -286,7 +322,7 @@ impl SidebarList {
             .as_ref()
             .and_then(|key| rows.iter().position(|row| &row.option.key == key));
         let selected = preserved_index.unwrap_or(self.selected().min(rows.len().saturating_sub(1)));
-        self.0.selected.set(selected);
+        self.set_selected(selected);
         self.0.scroll.clear();
         for row in &rows {
             self.0.scroll.add(&row.view);
@@ -428,6 +464,27 @@ impl SidebarList {
         });
     }
 
+    fn set_selected(&self, index: usize) -> bool {
+        let changed = self.0.selected.replace(index) != index;
+        if changed {
+            self.0
+                .selection_generation
+                .set(self.0.selection_generation.get().wrapping_add(1));
+        }
+        changed
+    }
+
+    pub(super) fn interaction_target(&self) -> String {
+        let key = self
+            .0
+            .rows
+            .borrow()
+            .get(self.selected())
+            .map(|row| row.option.key.clone())
+            .unwrap_or_default();
+        format!("{}:{}:{}", self.0.options_generation.get(), self.0.selection_generation.get(), key)
+    }
+
     pub fn selected(&self) -> usize {
         self.0.selected.get()
     }
@@ -436,7 +493,7 @@ impl SidebarList {
     }
     pub fn select(&self, index: usize) -> Self {
         let next = index.min(self.option_count().saturating_sub(1));
-        if self.0.selected.replace(next) != next {
+        if self.set_selected(next) {
             self.0.reveal_pending.set(true);
         }
         self.paint();
@@ -465,11 +522,13 @@ impl SidebarList {
             self.0.reveal_pending.set(false);
         }
     }
-    pub fn bind(&self, key: impl opentui::input::IntoShortcut, action: SelectAction) -> Self {
-        let keymap = self.0.keymap.borrow().clone().bind(key, action);
-        *self.0.keymap.borrow_mut() = keymap;
-        self.clone()
+    pub(super) fn effective_bindings(
+        &self,
+        origin: &Interaction,
+    ) -> Vec<super::super::keyboard::Rule> {
+        self.0.bindings.effective(origin)
     }
+
     pub fn colors(&self, fg: Color, bg: Color) -> Self {
         self.0.colors.set((fg, bg));
         self.paint();

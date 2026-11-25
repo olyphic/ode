@@ -615,7 +615,6 @@ fn control_k_selects_the_latest_message_and_arrow_r_replies_without_changing_the
     assert!(ui.composer.is_focused());
     assert_eq!(ui.model.borrow().draft.reply.as_deref(), Some(EVENT));
     assert_eq!(ui.composer.text(), DRAFT);
-    assert_ne!(ui.status.text(), message_interaction::KEYBOARD_HINT);
     no_sends(&mut rx);
 }
 

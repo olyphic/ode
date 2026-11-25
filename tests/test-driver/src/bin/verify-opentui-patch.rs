@@ -16,13 +16,18 @@ use ode_test_driver::vendor::{
 use serde::Deserialize;
 
 const MAX_ARCHIVE: usize = 32 * 1024 * 1024;
-const PATCHABLE: [&str; 6] = [
+const PATCHABLE: [&str; 11] = [
     "packages/rust/crates/opentui/src/widget/mod.rs",
     "packages/rust/crates/opentui/src/widget/text.rs",
     "packages/rust/crates/opentui/src/widget/view.rs",
     "packages/rust/crates/opentui/src/native/session.rs",
     "packages/rust/crates/opentui/src/app/palette.rs",
     "packages/rust/crates/opentui/src/term/mod.rs",
+    "packages/rust/crates/opentui/src/app/mod.rs",
+    "packages/rust/crates/opentui/src/widget/input.rs",
+    "packages/rust/crates/opentui/src/widget/select.rs",
+    "packages/rust/crates/opentui/src/widget/scroll.rs",
+    "packages/rust/crates/opentui/tests/widgets.rs",
 ];
 
 #[derive(Deserialize)]
@@ -357,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_session_and_color_query_paths_do_not_allow_unrelated_binding_changes() {
+    fn reviewed_keyboard_session_and_color_paths_do_not_allow_unrelated_binding_changes() {
         let (_, mut pin) = fixture();
         pin.patched_files.extend(PATCHABLE[3..].iter().map(PathBuf::from));
         validate(&pin).unwrap();

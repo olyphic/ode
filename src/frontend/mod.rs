@@ -10,9 +10,9 @@ mod dialog;
 mod emoji_completion;
 mod image_viewer;
 mod keyboard;
-mod keyboard_surfaces;
 #[cfg(test)]
 mod keyboard_activation;
+mod keyboard_surfaces;
 mod links;
 mod login;
 pub(crate) mod media;

@@ -273,12 +273,17 @@ badge is the room's unread count, not a count of messages after the current
 history window; threads omit that room-wide badge. It hides at the live bottom.
 The bottom row shows a connection dot and label separately from contextual
 notices, with a clickable Help action at the right when space permits. It shows
-`F1 Help` while composing and `? Help` elsewhere, with hover/focus highlighting. Press `?`
+the effective Help binding for the focused interaction, with hover/focus
+highlighting (`F1 Help` in editable fields and `? Help` where that key is bound). Press `?`
 outside text fields or `F1` from any field to open keyboard help; typing `?` in
 the composer or a search/filter remains literal. Focus shortcuts live in Help
 instead of a persistent footer sentence. Help opens with the invoking pane’s
-shortcuts first, followed by global shortcuts and the remaining contexts. Its
-search filters every group. Ctrl+U / Ctrl+D scroll the results half a page,
+effective shortcuts first. The list keeps the interaction that opened Help,
+including whether a picker query or its results had focus; typing in Help does
+not change that origin. Unavailable actions explain why they cannot run, and
+other actions are listed separately as unbound in that origin. The Context
+inspector shows the origin, matching and shadowed bindings, and their sources.
+Its search filters every group. Ctrl+U / Ctrl+D scroll the results half a page,
 including while the search field is focused, without editing its query.
 Escape clears a search before closing Help and
 returning to the original control. The draft stays unchanged. The outlined
@@ -451,8 +456,10 @@ their destination. Enter opens a room and adjusts the navigation scope where
 needed. Escape/Alt+Left leaves Browse all; Escape at the top closes the picker
 and restores invoking focus without changing drafts. **Switch space…** is a
 separate action; choosing a Space changes the sidebar and restores its last room.
-The palette, shortcut dispatch, and keyboard help share the same action
-definitions; the established shortcuts above remain unchanged.
+The palette, shortcut dispatch, and keyboard help share action identities and
+query the effective binding generation. The established shortcuts above remain
+unchanged. User configuration syntax is not available yet; this foundation uses
+Rust-supplied defaults.
 
 Dialogs use a shared compact layout that fits the terminal. Longer content
 scrolls, and **Tab / Shift+Tab** moves between dialog controls and actions,
@@ -495,7 +502,9 @@ Image messages can show inline previews, including encrypted Matrix media.
 The native renderer automatically selects a graphics protocol supported by the
 terminal, such as Kitty or Sixel, and falls back to colored half-blocks.
 Click a preview to inspect the original in a larger viewer. Use the **mouse wheel**
-or **+ / −** to zoom, **click and drag** or the **arrow keys** to pan,
+or **+ / −** to zoom, **click and drag** or the **arrow keys** to pan.
+With the image canvas focused, **h/j/k/l** also pan and **Home/End** move to
+the top/bottom. Use
 **0** or **Fit** to reset, and **Esc** or **Close**
 to return to the conversation. The message’s **View image** action and the
 command palette also open the selected image. The viewer fetches the original
@@ -678,8 +687,11 @@ Upstream package-manager or crates.io releases differ from this checkout.
 
 Frontend changes share control styling and activation in
 [`components.rs`](../../src/frontend/components.rs), dialog layout and focus
-restoration in [`dialog.rs`](../../src/frontend/dialog.rs), and action metadata,
-shortcuts, palette entries, and help in [`commands.rs`](../../src/frontend/commands.rs).
+restoration in [`dialog.rs`](../../src/frontend/dialog.rs), and action metadata
+in [`commands.rs`](../../src/frontend/commands.rs). The contextual registry and
+validated binding generations live in [`keyboard.rs`](../../src/frontend/keyboard.rs);
+[`keyboard_surfaces.rs`](../../src/frontend/keyboard_surfaces.rs) composes native
+adapters and supplies effective Help and palette bindings.
 
 ```sh
 cargo test -p ode-opentui-setup --locked
@@ -727,6 +739,11 @@ the normal read eligibility rules.
 ## Keyboard refinement pass
 
 Lists and read-only context bodies accept `gg` / `G` for their loaded top/bottom.
+Complete `gg` within one second. Escape, paste, a focus or conversation change,
+and a successful binding-generation replacement cancel a pending chord. A wrong
+second key is handled normally; the first `g` is not inserted or replayed.
+When the terminal reports base-layout positions, non-Latin shortcuts can use
+the corresponding Latin key; ordinary Latin layouts keep the typed key.
 `j/k` moves items (or one context-body row), `Ctrl+U/D` moves half a viewport,
 and PageUp/PageDown moves a full viewport. These motions do not capture letters
 or deletion keys while an ordinary search/path field is focused. Help retains
@@ -750,5 +767,6 @@ Secret fields retain their separate masked editing rules and do not gain a
 secret-copy or undo-history path. Login now has a themed F1 Help control;
 Escape dismisses that help before backing out of the sign-in step. Media keys
 are searchable from authenticated Help. The active
-[keyboard plan](../planning/keyboard-navigation.md) records later refinements;
-this is not a full Vim editing mode or general configurable keymap.
+[foundation plan](../planning/keyboard-foundation.md) owns keyboard migration.
+Defaults are supplied in Rust; a user binding-file syntax, scripting runtime,
+macros and hot reload are not offered by this foundation.

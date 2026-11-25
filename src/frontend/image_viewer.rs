@@ -1,5 +1,5 @@
 //! Full-window original-image viewing. Loading and media validation belong to the media service.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,7 +8,69 @@ use image::ImageReader;
 use opentui::prelude::*;
 
 use super::components::{self, ActionRole};
+use super::keyboard::{Argument, Interaction, Invocation};
+use super::keyboard_surfaces::{BindingSpec, Selection, SurfaceBindings};
 use super::media;
+
+#[derive(Clone, Copy)]
+enum ImageAction {
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+    Close,
+}
+
+/// Shortcut labels come from the active generation, including removals/blocks.
+pub(super) fn shortcut_hints(origin: &Interaction) -> std::collections::BTreeMap<String, String> {
+    let mut hints: std::collections::BTreeMap<String, String> = Default::default();
+    for rule in super::keyboard_surfaces::query_winners(origin) {
+        let Some(action) = rule.action else {
+            continue;
+        };
+        let modified = rule.key.contains('+');
+        let label = rule
+            .key
+            .split('+')
+            .map(|part| {
+                match part {
+                    "ctrl" => "Ctrl".into(),
+                    "shift" => "Shift".into(),
+                    "alt" | "meta" => "Alt".into(),
+                    "escape" => "Esc".into(),
+                    "space" => "Space".into(),
+                    "plus" => "+".into(),
+                    "left" => "←".into(),
+                    "right" => "→".into(),
+                    "up" => "↑".into(),
+                    "down" => "↓".into(),
+                    part if modified && part.chars().count() == 1 => part.to_uppercase(),
+                    part => part.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("+");
+        hints
+            .entry(action)
+            .and_modify(|current| {
+                if label.chars().count() < current.chars().count() ||
+                    (label.chars().count() == current.chars().count() &&
+                        label.as_str() < current.as_str())
+                {
+                    *current = label.clone();
+                }
+            })
+            .or_insert(label);
+    }
+    hints
+}
 
 struct Picture {
     widget: ImageView,
@@ -31,6 +93,7 @@ struct Drag {
 }
 
 type Close = Rc<dyn Fn(&mut Cx<'_>)>;
+type OriginGuard = Rc<dyn Fn(&Invocation) -> Result<(), String>>;
 
 #[derive(Clone)]
 pub(super) struct ImageViewer {
@@ -45,6 +108,9 @@ pub(super) struct ImageViewer {
     state: Rc<RefCell<State>>,
     close: Close,
     buttons: Vec<Text>,
+    bindings: SurfaceBindings<ImageAction>,
+    generation: Rc<Cell<u64>>,
+    origin_guard: Rc<RefCell<OriginGuard>>,
 }
 
 fn control(app: &App, label: &'static str, action: impl Fn(&mut Cx<'_>) + 'static) -> Text {
@@ -74,7 +140,7 @@ impl ImageViewer {
         let caption = Text::new(app, "Image").bold().grow(1.0).height(1).selectable(false);
         let zoom_label = Text::new(app, "Fit").fg(theme.muted).height(1).shrink(0.0);
         let status = Text::new(app, "").fg(theme.muted).height(1).visible(false);
-        let hint = Text::new(app, "Wheel/+− zoom · drag/arrows pan · 0 fit · Esc close")
+        let hint = Text::new(app, "Wheel zoom · drag pan")
             .fg(theme.muted)
             .height(1)
             .selectable(false);
@@ -86,6 +152,7 @@ impl ImageViewer {
             .scrollbars(true)
             .scrollbar_arrows(false)
             .focusable(true);
+        canvas.set_keymap(opentui::input::Keymap::new());
         canvas.content_view().align_items(Align::Center).justify(Justify::Center);
         let root = View::new(app)
             .absolute()
@@ -111,18 +178,93 @@ impl ImageViewer {
             state: Rc::new(RefCell::new(State::default())),
             close: Rc::new(on_close),
             buttons: vec![],
+            generation: Rc::new(Cell::new(0)),
+            origin_guard: Rc::new(RefCell::new(Rc::new(|_| {
+                Err("The originating image interaction is no longer available.".into())
+            }))),
+            bindings: SurfaceBindings::new([
+                BindingSpec::new("image", "image.zoom_in", "plus", ImageAction::ZoomIn),
+                BindingSpec::new("image", "image.zoom_in", "=", ImageAction::ZoomIn),
+                BindingSpec::new("image", "image.zoom_in", "shift+plus", ImageAction::ZoomIn),
+                BindingSpec::new("image", "image.zoom_in", "shift+=", ImageAction::ZoomIn),
+                BindingSpec::new("image", "image.zoom_out", "-", ImageAction::ZoomOut),
+                BindingSpec::new("image", "image.zoom_out", "_", ImageAction::ZoomOut),
+                BindingSpec::new("image", "image.zoom_out", "shift+_", ImageAction::ZoomOut),
+                BindingSpec::new("image", "image.zoom_out", "shift+-", ImageAction::ZoomOut),
+                BindingSpec::new("image", "image.fit", "0", ImageAction::Fit),
+                BindingSpec::new("image", "image.pan_left", "left", ImageAction::Left),
+                BindingSpec::new("image", "image.pan_left", "h", ImageAction::Left)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.pan_right", "l", ImageAction::Right)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.pan_up", "k", ImageAction::Up)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.pan_down", "j", ImageAction::Down)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.top", "home", ImageAction::Top)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.bottom", "end", ImageAction::Bottom)
+                    .when("image.canvas"),
+                BindingSpec::new("image", "image.pan_right", "right", ImageAction::Right),
+                BindingSpec::new("image", "image.pan_up", "up", ImageAction::Up),
+                BindingSpec::new("image", "image.pan_down", "down", ImageAction::Down),
+                BindingSpec::new("image", "image.page_up", "pageup", ImageAction::PageUp),
+                BindingSpec::new("image", "image.page_down", "pagedown", ImageAction::PageDown),
+                BindingSpec::new("image", "image.close", "escape", ImageAction::Close),
+            ]),
         };
+        viewer.bindings.set_app_instance(app.instance_id());
+        let state = Rc::downgrade(&viewer.state);
+        let generation = Rc::downgrade(&viewer.generation);
+        let origin_guard = Rc::downgrade(&viewer.origin_guard);
+        let root = viewer.root.downgrade_typed();
+        let root_id = viewer.root.id();
+        let owner = app.downgrade();
+        viewer.bindings.set_availability(move |operation, invocation| {
+            let owner = owner.upgrade().ok_or_else(|| {
+                "The originating image application is no longer available.".to_owned()
+            })?;
+            if invocation.origin.app_instance != owner.instance_id() {
+                return Err("The originating image application has changed.".into());
+            }
+            let root = root
+                .upgrade()
+                .ok_or_else(|| "The image viewer is no longer available.".to_owned())?;
+            if !root.is_shown() || !super::dialog::is_attached(&owner, &root) {
+                return Err("The image viewer is no longer open.".into());
+            }
+            let generation = generation
+                .upgrade()
+                .ok_or_else(|| "The image target is no longer available.".to_owned())?;
+            let identity = format!("image.generation:{root_id}:{}", generation.get());
+            if !invocation.origin.facts.contains(&identity) {
+                return Err("The original image has been replaced.".into());
+            }
+            if invocation.origin.target.as_deref() != Some(identity.as_str()) {
+                let guard = origin_guard.upgrade().ok_or_else(|| {
+                    "The originating image interaction is no longer available.".to_owned()
+                })?;
+                (guard.borrow())(invocation)?;
+            }
+            if matches!(operation, ImageAction::Close) ||
+                state.upgrade().is_some_and(|state| state.borrow().picture.is_some())
+            {
+                Ok(())
+            } else {
+                Err("The image is not available yet.".into())
+            }
+        });
         let zoom_out = control(app, "−", {
             let viewer = viewer.clone();
-            move |cx| viewer.zoom(cx, false)
+            move |cx| viewer.invoke_named(cx, "image.zoom_out")
         });
         let zoom_in = control(app, "+", {
             let viewer = viewer.clone();
-            move |cx| viewer.zoom(cx, true)
+            move |cx| viewer.invoke_named(cx, "image.zoom_in")
         });
         let reset = control(app, "Fit", {
             let viewer = viewer.clone();
-            move |cx| viewer.reset_zoom(cx)
+            move |cx| viewer.invoke_named(cx, "image.fit")
         });
         let close = control(app, "Close", {
             let close = viewer.close.clone();
@@ -171,6 +313,14 @@ impl ImageViewer {
         viewer
     }
 
+    pub fn set_origin_guard(&self, guard: impl Fn(&Invocation) -> Result<(), String> + 'static) {
+        *self.origin_guard.borrow_mut() = Rc::new(guard);
+    }
+
+    pub fn binding_identity(&self) -> String {
+        format!("image.generation:{}:{}", self.root.id(), self.generation.get())
+    }
+
     pub fn set_caption(&self, caption: &str) {
         self.caption.set_text(caption.replace(['\n', '\r', '\t'], " "));
     }
@@ -181,6 +331,8 @@ impl ImageViewer {
 
     /// Drop both original bytes and native decoded pixels before opening another attachment.
     pub fn reset(&self, app: &App) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.bindings.cancel_pending();
         self.canvas.clear().scroll_to(0.0, 0.0);
         *self.state.borrow_mut() = State::default();
         self.set_status("");
@@ -195,6 +347,8 @@ impl ImageViewer {
         _width: u32,
         _height: u32,
     ) -> std::result::Result<(), String> {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.bindings.cancel_pending();
         let pixels = ImageReader::new(Cursor::new(bytes.as_slice()))
             .with_guessed_format()
             .map_err(|_| "Could not read this image.".to_owned())?
@@ -239,6 +393,7 @@ impl ImageViewer {
     }
 
     pub fn resize(&self, app: &App) {
+        self.refresh_key_hint(app);
         let theme = app.theme();
         self.root.border_color(theme.border).bg(components::surface(&theme));
         self.caption.fg(theme.foreground);
@@ -373,35 +528,89 @@ impl ImageViewer {
         true
     }
 
+    fn interaction(&self, app: &App) -> Interaction {
+        let identity = self.binding_identity();
+        let mut facts = std::collections::BTreeSet::from([identity.clone()]);
+        if self.canvas.is_focused() {
+            facts.insert("image.canvas".into());
+        }
+        Interaction {
+            path: vec!["app".into(), "dialog".into(), "image".into()],
+            instance: app.focus_generation().rotate_left(32) ^
+                app.focused()
+                    .map_or(u64::from(self.canvas.id()), |control| u64::from(control.id())),
+            app_instance: app.instance_id(),
+            session: app.instance_id(),
+            facts,
+            target: Some(identity),
+            ..Default::default()
+        }
+    }
+
+    fn refresh_key_hint(&self, app: &App) {
+        let hints = shortcut_hints(&self.interaction(app));
+        let key = |action: &str| hints.get(action).cloned().unwrap_or_else(|| "unbound".into());
+        self.hint.set_text(format!(
+            "Wheel/{}/{} zoom · drag/{}/{}/{}/{} pan · {} fit · {} close",
+            key("image.zoom_in"),
+            key("image.zoom_out"),
+            key("image.pan_left"),
+            key("image.pan_right"),
+            key("image.pan_up"),
+            key("image.pan_down"),
+            key("image.fit"),
+            key("image.close")
+        ));
+    }
+
+    fn invoke_named(&self, app: &App, action: &str) {
+        let selection = self.bindings.invoke(action, Argument::None, self.interaction(app));
+        self.perform_selection(app, selection);
+    }
+
     /// The parent calls this before its generic dialog shortcuts and stops propagation on `true`.
     pub fn key(&self, app: &App, key: &KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char('+' | '=') => self.zoom(app, true),
-            KeyCode::Char('-' | '_') => self.zoom(app, false),
-            KeyCode::Char('0') => self.reset_zoom(app),
-            _ if key.matches("left") => {
+        self.refresh_key_hint(app);
+        let selection = self.bindings.dispatch(key, self.interaction(app));
+        self.perform_selection(app, selection)
+    }
+
+    fn perform_selection(&self, app: &App, selection: Selection<ImageAction>) -> bool {
+        match selection {
+            Selection::Action(ImageAction::ZoomIn) => self.zoom(app, true),
+            Selection::Action(ImageAction::ZoomOut) => self.zoom(app, false),
+            Selection::Action(ImageAction::Fit) => self.reset_zoom(app),
+            Selection::Action(ImageAction::Left) => {
                 self.canvas.perform(ScrollAction::Left);
             },
-            _ if key.matches("right") => {
+            Selection::Action(ImageAction::Right) => {
                 self.canvas.perform(ScrollAction::Right);
             },
-            _ if key.matches("up") => {
+            Selection::Action(ImageAction::Up) => {
                 self.canvas.perform(ScrollAction::Up);
             },
-            _ if key.matches("down") => {
+            Selection::Action(ImageAction::Down) => {
                 self.canvas.perform(ScrollAction::Down);
             },
-            _ if key.matches("pageup") => {
+            Selection::Action(ImageAction::PageUp) => {
                 self.canvas.scroll_by(0.0, -f64::from(self.canvas.rect().height));
             },
-            _ if key.matches("pagedown") => {
+            Selection::Action(ImageAction::PageDown) => {
                 self.canvas.scroll_by(0.0, f64::from(self.canvas.rect().height));
             },
-            _ if key.matches("escape") => {
+            Selection::Action(ImageAction::Top) => {
+                self.canvas.perform(ScrollAction::Top);
+            },
+            Selection::Action(ImageAction::Bottom) => {
+                self.canvas.perform(ScrollAction::Bottom);
+            },
+            Selection::Action(ImageAction::Close) => {
                 let close = self.close.clone();
                 app.defer(move |cx| close(cx));
             },
-            _ => return false,
+            Selection::Unavailable(reason) => self.set_status(&reason),
+            Selection::NoMatch => return false,
+            _ => {},
         }
         true
     }
@@ -658,5 +867,61 @@ mod tests {
             let (width, height) = fit(pixels, (80, 20), 0);
             assert!(width <= 80 && height <= 20);
         }
+    }
+    #[test]
+    fn remapping_pan_removes_the_native_default_and_modified_zoom_is_exact() {
+        use crate::frontend::keyboard::{Removal, Rule};
+        let (app, viewer, _) = setup();
+        app.press("=");
+        app.render();
+        let level = viewer.state.borrow().level;
+        app.press("ctrl+=");
+        assert_eq!(viewer.state.borrow().level, level);
+        let origin = Interaction { path: vec!["image".into()], ..Default::default() };
+        let mut rules = viewer.bindings.effective(&origin);
+        let mut remap = Rule::new("image", "alt+right", "image.pan_right");
+        remap.provider = 1;
+        rules.push(remap);
+        viewer
+            .bindings
+            .replace(rules, vec![Removal {
+                context: "image".into(),
+                provider: 1,
+                action: "image.pan_right".into(),
+                key: Some("right".into()),
+            }])
+            .unwrap();
+        let before = viewer.canvas.scroll_position();
+        app.press("right");
+        assert_eq!(viewer.canvas.scroll_position(), before);
+        assert_eq!(viewer.canvas.keymap().iter().count(), 0);
+        app.press("alt+right");
+        assert!(viewer.canvas.scroll_position().0 > before.0);
+    }
+    #[test]
+    fn captured_image_origin_rejects_replacement_even_with_a_surviving_dialog() {
+        let (app, viewer, _) = setup();
+        let captured = viewer.interaction(&app);
+        assert!(viewer.bindings.availability("image.close", captured.clone()).is_ok());
+        viewer.reset(&app);
+        assert!(viewer.bindings.availability("image.close", captured).is_err());
+        viewer.set_image(&app, bytes(), 256, 128).unwrap();
+        let mut root_origin = viewer.interaction(&app);
+        root_origin.target = Some("dialog:7".into());
+        viewer.set_origin_guard(|_| Err("The originating dialog has been replaced.".into()));
+        assert!(viewer.bindings.availability("image.close", root_origin.clone()).is_err());
+        viewer.set_origin_guard(|_| Ok(()));
+        assert!(viewer.bindings.availability("image.close", root_origin.clone()).is_ok());
+        viewer.set_image(&app, bytes(), 256, 128).unwrap();
+        assert!(
+            viewer.bindings.availability("image.close", root_origin).is_err(),
+            "the local image generation is checked independently of the root dialog guard"
+        );
+        assert!(
+            viewer
+                .bindings
+                .availability("image.zoom_in", viewer.interaction(&app))
+                .is_ok()
+        );
     }
 }

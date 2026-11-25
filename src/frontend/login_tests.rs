@@ -66,7 +66,8 @@ fn password_paste_and_grapheme_editing_never_put_the_secret_in_the_native_scene(
     let app = TestApp::new(40, 4);
     let password = Custom::new(
         &app,
-        PasswordField::new(Rc::new(Cell::new(true)), app.theme(), "Enter your password"),
+        PasswordField::new(Rc::new(Cell::new(true)), app.theme(), "Enter your password")
+            .with_app_instance(app.instance_id()),
     )
     .height(1)
     .focusable(true);
@@ -880,4 +881,87 @@ fn help_is_available_without_exposing_or_cancelling_the_secret() {
     assert!(!ui.keyboard_help.is_visible());
     assert_eq!(ui.step.get(), Step::Password);
     assert_eq!(ui.password.with(|field| field.secret.text.clone()), "private keyboard canary");
+}
+
+#[test]
+fn effective_login_help_keeps_secret_origin_and_uses_replaced_bindings() {
+    use crate::frontend::keyboard::{Removal, Rule};
+    use crate::frontend::keyboard_surfaces::prepare_all;
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(candidate) = prepare_all(&[], &[]) {
+                let _ = candidate.activate();
+            }
+        }
+    }
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    let _restore = Restore;
+    ui.password.focus();
+    app.paste("private keyboard origin canary");
+    app.press("f1");
+    let origin = ui.help_origin.borrow().clone().unwrap();
+    assert!(origin.path.iter().any(|context| context == "secret"));
+    assert!(ui.keyboard_help.text().contains("Ctrl+U"));
+    let mut rule = Rule::new("secret", "alt+x", "secret.clear");
+    rule.provider = 2;
+    rule.source = "test secret Rust provider".into();
+    prepare_all(&[rule], &[Removal {
+        context: "secret".into(),
+        provider: 2,
+        action: "secret.clear".into(),
+        key: Some("ctrl+u".into()),
+    }])
+    .unwrap()
+    .activate()
+    .unwrap();
+    app.press("tab");
+    assert_eq!(ui.help_origin.borrow().as_ref(), Some(&origin));
+    assert!(ui.keyboard_help.text().contains("Alt+X"));
+    assert!(!ui.keyboard_help.text().contains("Ctrl+U"));
+    assert!(!ui.keyboard_help.text().contains("private keyboard origin canary"));
+    app.press("alt+x");
+    assert!(
+        !ui.password.with(|field| field.secret.text.is_empty()),
+        "Help discovery does not redirect live key dispatch to its origin"
+    );
+    ui.password.focus();
+    app.press("alt+x");
+    assert!(ui.password.with(|field| field.secret.text.is_empty()));
+    assert_eq!(ui.help_origin.borrow().as_ref(), Some(&origin));
+}
+
+#[test]
+fn busy_browser_callback_retains_ordinary_editing_while_identity_fields_are_locked() {
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    ui.busy.set(true);
+    ui.browser_group.visible(true);
+    ui.callback_group.visible(true);
+    ui.redirect.focus();
+    ui.redirect.set_value("abc");
+    app.press("home");
+    app.type_text("X");
+    assert_eq!(ui.redirect.value(), "Xabc");
+    assert!(ui.task.borrow().is_none(), "local callback editing must not start authentication");
+}
+
+#[test]
+fn unlock_enter_validates_the_prompt_while_the_authentication_task_is_waiting() {
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    ui.busy.set(true);
+    ui.receive(
+        &app,
+        &AuthEvent::Unlock(auth_backend::UnlockPrompt {
+            kind: auth_backend::UnlockPromptKind::UnlockPassphrase,
+            error: None,
+        }),
+    );
+    assert!(ui.unlock.passphrase.is_focused());
+    app.press("enter");
+    assert!(ui.status.text().contains("Enter your storage passphrase"));
+    assert!(ui.unlock.passphrase.with(|field| field.secret.text.is_empty()));
+    assert!(ui.task.borrow().is_none(), "prompt validation does not start authentication");
 }

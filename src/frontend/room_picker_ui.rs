@@ -35,6 +35,10 @@ fn destination_label(rooms: &[RoomItem], room: &RoomItem) -> String {
 }
 
 impl ClientUi {
+    pub(super) fn room_picker_all_rooms(&self) -> bool {
+        self.room_picker.borrow().all_rooms
+    }
+
     pub(super) fn space_picker_is_open(&self) -> bool {
         self.model.borrow().dialog == Some(Dialog::RoomPicker) &&
             self.room_picker.borrow().mode == Mode::Spaces
@@ -378,21 +382,27 @@ impl ClientUi {
         if self.model.borrow().dialog != Some(Dialog::RoomPicker) {
             return false;
         }
-        if key.matches("ctrl+enter") && self.room_picker.borrow().mode == Mode::Spaces {
+        let operation = self.navigation_action(
+            app,
+            key,
+            "room_picker.controls",
+            "room_picker",
+            super::keyboard_ui::navigation_defaults("room_picker.controls"),
+        );
+        if operation == Some("space.pin.toggle") && self.room_picker.borrow().mode == Mode::Spaces {
             self.activate_picker_prompt(app);
             return true;
         }
-        if (key.matches("escape") || key.matches("alt+left")) && self.room_picker.borrow().all_rooms
-        {
+        if (operation == Some("picker.back")) && self.room_picker.borrow().all_rooms {
             self.room_picker.borrow_mut().all_rooms = false;
             self.render_room_picker(app);
             self.modal_input.focus();
             return true;
         }
-        if key.matches("down") || key.matches("up") {
+        if operation == Some("selection.next") || operation == Some("selection.previous") {
             let count = self.room_picker.borrow().entries.len();
             for _ in 0..count {
-                self.modal_list.perform(if key.matches("down") {
+                self.modal_list.perform(if operation == Some("selection.next") {
                     SelectAction::MoveDown
                 } else {
                     SelectAction::MoveUp

@@ -6,39 +6,137 @@ pub(super) struct State {
     chat_focus: Option<WeakWidget>,
     chat_message: Option<message_interaction::Target>,
     chat_view: Option<ViewKey>,
-    top_prefix: Option<WeakWidget>,
+    bindings: std::collections::HashMap<
+        &'static str,
+        super::super::keyboard_surfaces::SurfaceBindings<&'static str>,
+    >,
     pub(super) links: Option<(message_interaction::Target, Vec<String>)>,
 }
 
 impl ClientUi {
-    pub(super) fn bind_keyboard_editing(&self) {
-        self.composer
-            .bind("ctrl+z", EditorAction::Undo)
-            .bind("ctrl+shift+z", EditorAction::Redo);
-        for input in [
-            &self.room_filter,
-            &self.search,
-            &self.modal_input,
-            &self.read_by_filter,
-        ] {
-            input
-                .bind("ctrl+z", EditorAction::Undo)
-                .bind("ctrl+shift+z", EditorAction::Redo);
+    pub(super) fn cancel_navigation_pending(&self) {
+        for bindings in self.keyboard.borrow().bindings.values() {
+            bindings.cancel_pending();
         }
-        for control in [
-            self.rooms.as_any(),
-            self.modal_list.as_any(),
-            self.finder_results.as_any(),
-            self.details_body.as_any(),
-            self.modal_body.as_any(),
-        ] {
-            let ui = self.clone();
-            control.on_focus(move |_, focused| {
-                if !focused {
-                    ui.keyboard.borrow_mut().top_prefix = None;
-                }
-            });
+    }
+
+    /// Resolve a surface's named operations through the shared generation compiler.
+    /// The runtime is owned by this UI, so chords cannot leak into another client.
+    pub(super) fn navigation_action(
+        &self,
+        app: &App,
+        key: &KeyEvent,
+        keyset: &'static str,
+        context: &'static str,
+        defaults: &[(&str, &'static str)],
+    ) -> Option<&'static str> {
+        use super::super::keyboard_surfaces::Selection;
+        let mut interaction = self.keyboard_interaction(app);
+        // The caller has established the surface boundary before asking for keys.
+        if !interaction.path.iter().any(|part| part == context) {
+            interaction.path.push(context.into());
         }
+        self.navigation_facts(app, &mut interaction);
+        let bindings = {
+            let mut state = self.keyboard.borrow_mut();
+            state
+                .bindings
+                .entry(keyset)
+                .or_insert_with(|| navigation_bindings(keyset, context, defaults))
+                .clone()
+        };
+        bindings.set_app_instance(app.instance_id());
+        match bindings.dispatch(key, interaction) {
+            Selection::Action(operation) => Some(operation),
+            Selection::Pending | Selection::Blocked => Some("input.consume"),
+            Selection::Unavailable(reason) => {
+                self.set_status(reason);
+                Some("input.consume")
+            },
+            Selection::NoMatch => None,
+        }
+    }
+
+    /// Snapshot only descriptors/booleans; no draft, query, or secret text is retained.
+    pub(super) fn navigation_facts(
+        &self,
+        app: &App,
+        interaction: &mut super::super::keyboard::Interaction,
+    ) {
+        let body = self.details_body.is_focused() || self.modal_body.is_focused();
+        let non_editor = !app.focused().is_some_and(|focus| focus.element().is_editor());
+        let finder_focus = self.search.is_focused() || self.finder_results.is_focused();
+        let finder_context = finder_focus ||
+            self.details_focused(app) ||
+            self.model.borrow().dialog == Some(Dialog::MessageFind);
+        let panel_focused = self.read_by_filter.is_focused() ||
+            self.details_focused(app) ||
+            matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo));
+        let draft_editing =
+            self.model.borrow().draft.reply.is_some() || self.model.borrow().draft.edit.is_some();
+        for (fact, eligible) in [
+            ("surface.body", body),
+            (
+                "surface.list",
+                self.rooms.is_focused() ||
+                    self.modal_list.is_focused() ||
+                    self.finder_results.is_focused(),
+            ),
+            ("surface.non_editor", non_editor),
+            ("chat.non_editor", non_editor && self.model.borrow().dialog.is_none()),
+            (
+                "readers.modal",
+                matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)),
+            ),
+            ("readers.filter", self.read_by_filter.is_focused()),
+            ("recovery.secret_focused", self.recovery_field.is_focused()),
+            ("help.query.nonempty", !self.modal_input.value().is_empty()),
+            ("picker.spaces", self.space_picker_is_open()),
+            ("picker.all", self.room_picker_all_rooms()),
+            ("finder.focused", finder_focus),
+            ("finder.shown", self.finder.borrow().shown),
+            (
+                "readers.panel.open",
+                self.model.borrow().read_by_in_panel &&
+                    self.model.borrow().details_open &&
+                    self.model.borrow().dialog.is_none(),
+            ),
+            ("finder.context", finder_context),
+            ("finder.source", finder_context || self.invoking_message_target(app).is_some()),
+            ("details.members", !self.model.borrow().read_by_in_panel),
+            ("details.readers.body", self.model.borrow().read_by_in_panel && body),
+            ("readers.close.eligible", panel_focused || !draft_editing),
+        ] {
+            if eligible {
+                interaction.facts.insert(fact.into());
+            }
+        }
+    }
+
+    pub(super) fn navigation_effective(
+        &self,
+        origin: &super::super::keyboard::Interaction,
+    ) -> Vec<super::super::keyboard::Rule> {
+        {
+            let mut state = self.keyboard.borrow_mut();
+            for &(keyset, context) in NAVIGATION_CONTEXTS {
+                state.bindings.entry(keyset).or_insert_with(|| {
+                    let bindings =
+                        navigation_bindings(keyset, context, navigation_defaults(keyset));
+                    bindings.set_app_instance(origin.app_instance);
+                    bindings
+                });
+            }
+        }
+        let mut bindings: Vec<_> = self
+            .keyboard
+            .borrow()
+            .bindings
+            .values()
+            .flat_map(|runtime| runtime.effective(origin))
+            .collect();
+        bindings.extend(self.rooms.effective_bindings(origin));
+        bindings
     }
 
     fn within(&self, app: &App, root: &impl Widget) -> bool {
@@ -134,10 +232,14 @@ impl ClientUi {
         if key.kind == opentui::input::KeyEventKind::Release {
             return false;
         }
-        if !key.matches("g") {
-            self.keyboard.borrow_mut().top_prefix = None;
-        }
-        if key.matches("ctrl+c") {
+        let routing = self.navigation_action(
+            app,
+            key,
+            "chat.routing",
+            "app",
+            super::keyboard_ui::navigation_defaults("chat.routing"),
+        );
+        if routing == Some("selection.copy") {
             let mut text = app.selected_text().unwrap_or_default();
             if self.composer.is_focused() {
                 text = self.composer.selected_text();
@@ -152,53 +254,24 @@ impl ClientUi {
                     text = input.selected_text();
                 }
             }
-            if !text.is_empty() {
-                app.copy_to_clipboard(&text);
+            if !text.is_empty() && !app.copy_to_clipboard(&text) {
+                self.set_status("Clipboard is unavailable.");
             }
             return true;
         }
         // Legacy Ctrl+J arrives as linefeed. Outside editors it can move down; inside
         // a text editor it must remain the native newline/submit event.
-        if key.matches("linefeed") &&
+        if routing == Some("pane.focus.down") &&
             self.model.borrow().dialog.is_none() &&
             !app.focused().is_some_and(|focus| focus.element().is_editor())
         {
             self.focus_pane(app, &Action::PaneDown);
             return true;
         }
-        if let Some(
-            action @ (Action::PaneLeft | Action::PaneDown | Action::PaneUp | Action::PaneRight),
-        ) = commands::shortcut_action(key) &&
-            self.model.borrow().dialog.is_none()
-        {
-            self.focus_pane(app, &action);
-            return true;
-        }
         // A text field owns deletion/editing, except Help's documented half-page shortcut.
         if app.focused().is_some_and(|focus| focus.element().is_editor()) {
             return false;
         }
-        let half = key.matches("ctrl+u") || key.matches("ctrl+d");
-        let first = if key.matches("g") {
-            let focused = app.focused();
-            let previous = self
-                .keyboard
-                .borrow_mut()
-                .top_prefix
-                .take()
-                .and_then(|focus| focus.upgrade());
-            let second = previous
-                .as_ref()
-                .zip(focused.as_ref())
-                .is_some_and(|(a, b)| a.id() == b.id());
-            if !second {
-                self.keyboard.borrow_mut().top_prefix = focused.map(|focus| focus.downgrade());
-            }
-            second
-        } else {
-            false
-        };
-        let last = key.matches("shift+g");
         let list = if self.rooms.is_focused() {
             Some(self.rooms.as_any())
         } else if self.modal_list.is_focused() {
@@ -208,13 +281,49 @@ impl ClientUi {
         } else {
             None
         };
+        let body_focused = self.details_body.is_focused() || self.modal_body.is_focused();
+        let body_within = self.details_focused(app) ||
+            matches!(
+                self.model.borrow().dialog,
+                Some(Dialog::Help | Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
+            );
+        if list.is_none() && !body_within && !body_focused {
+            return false;
+        }
+        let (keyset, context) = if self.rooms.is_focused() {
+            ("navigation.room_list", "room_list")
+        } else if self.finder_results.is_focused() {
+            ("navigation.finder", "conversation_search")
+        } else if list.is_some() {
+            match self.model.borrow().dialog {
+                Some(Dialog::Palette) => ("navigation.palette", "palette"),
+                Some(Dialog::RoomPicker) => ("navigation.room_picker", "room_picker"),
+                Some(Dialog::MessageActions) => ("navigation.message_actions", "message_actions"),
+                _ => ("navigation.dialog_list", "dialog"),
+            }
+        } else {
+            match self.model.borrow().dialog {
+                Some(Dialog::Help) => ("navigation.help_body", "help"),
+                Some(Dialog::MessageDetails) => ("navigation.inspector_body", "message_details"),
+                Some(Dialog::ReadBy) => ("navigation.readers_body", "readers"),
+                Some(Dialog::ReactionInfo) => ("navigation.reactions_body", "reactions"),
+                _ if self.model.borrow().read_by_in_panel => ("navigation.readers_body", "readers"),
+                _ if self.inspector_visible() => ("navigation.inspector_body", "message_details"),
+                _ => ("navigation.details_body", "details"),
+            }
+        };
+        let operation =
+            self.navigation_action(app, key, keyset, context, navigation_defaults(keyset));
+        let half = matches!(operation, Some("scroll.half_page.up" | "scroll.half_page.down"));
+        let first = matches!(operation, Some("selection.first" | "scroll.first"));
+        let last = matches!(operation, Some("selection.last" | "scroll.last"));
         if let Some(list) = list {
             if half || first || last {
                 let action = if first {
                     SelectAction::First
                 } else if last {
                     SelectAction::Last
-                } else if key.matches("ctrl+u") {
+                } else if operation == Some("scroll.half_page.up") {
                     SelectAction::MoveUp
                 } else {
                     SelectAction::MoveDown
@@ -235,9 +344,9 @@ impl ClientUi {
                 }
                 return true;
             }
-            return key.matches("g");
+            return operation == Some("input.consume");
         }
-        let paging = half || key.matches("pageup") || key.matches("pagedown");
+        let paging = half || matches!(operation, Some("scroll.page.up" | "scroll.page.down"));
         let details = self.details_body.is_focused() || (paging && self.details_focused(app));
         let modal = self.modal_body.is_focused() ||
             (paging &&
@@ -256,11 +365,11 @@ impl ClientUi {
             } else {
                 &self.modal_body
             };
-            if key.matches("pageup") || key.matches("pagedown") {
+            if matches!(operation, Some("scroll.page.up" | "scroll.page.down")) {
                 let distance = f64::from(body.rect().height).max(1.0);
                 body.scroll_by(
                     0.0,
-                    if key.matches("pageup") {
+                    if operation == Some("scroll.page.up") {
                         -distance
                     } else {
                         distance
@@ -268,10 +377,10 @@ impl ClientUi {
                 );
                 return true;
             }
-            if key.matches("j") || key.matches("down") || key.matches("k") || key.matches("up") {
+            if matches!(operation, Some("scroll.row.down" | "scroll.row.up")) {
                 body.scroll_by(
                     0.0,
-                    if key.matches("k") || key.matches("up") {
+                    if operation == Some("scroll.row.up") {
                         -1.0
                     } else {
                         1.0
@@ -283,7 +392,7 @@ impl ClientUi {
                 let distance = (f64::from(body.rect().height) / 2.0).max(1.0);
                 body.scroll_by(
                     0.0,
-                    if key.matches("ctrl+u") {
+                    if operation == Some("scroll.half_page.up") {
                         -distance
                     } else {
                         distance
@@ -299,7 +408,7 @@ impl ClientUi {
                 });
                 return true;
             }
-            return key.matches("g");
+            return operation == Some("input.consume");
         }
         false
     }
@@ -355,5 +464,465 @@ impl ClientUi {
                 let _ = open::that(link);
             });
         }
+    }
+}
+
+/// Canonical Rust defaults also used to prepare discovery before a surface receives input.
+pub(super) fn navigation_defaults(keyset: &str) -> &'static [(&'static str, &'static str)] {
+    match keyset {
+        "room_search.activate" => &[("enter", "room_list.focus"), ("down", "room_list.focus")],
+        "room_list.local" => {
+            &[
+                ("enter", "control.activate"),
+                ("space", "control.activate"),
+                ("left", "tree.collapse"),
+                ("h", "tree.collapse"),
+                ("right", "tree.expand"),
+                ("l", "tree.expand"),
+                ("/", "room_search.focus"),
+            ]
+        },
+        "message_actions.activate" => &[("space", "control.activate")],
+        "dialog.query.selection" => &[("down", "selection.next"), ("up", "selection.previous")],
+        "recovery.submit" => &[("enter", "recovery.submit")],
+        "reaction.activate" => {
+            &[
+                ("alt+enter", "message.reactions.show"),
+                ("enter", "reaction.toggle"),
+                ("space", "reaction.toggle"),
+            ]
+        },
+        "image.activate" => &[("enter", "control.activate"), ("space", "control.activate")],
+        "chat.routing" => {
+            &[
+                ("ctrl+c", "selection.copy"),
+                ("linefeed", "pane.focus.down"),
+            ]
+        },
+        "help.query" => {
+            &[
+                ("ctrl+u", "scroll.half_page.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+                ("escape", "help.query.clear"),
+            ]
+        },
+        "room_picker.controls" => {
+            &[
+                ("ctrl+enter", "space.pin.toggle"),
+                ("escape", "picker.back"),
+                ("alt+left", "picker.back"),
+                ("down", "selection.next"),
+                ("up", "selection.previous"),
+            ]
+        },
+        "conversation_search.controls" => {
+            &[
+                ("f3", "search.next"),
+                ("n", "search.next"),
+                ("shift+f3", "search.previous"),
+                ("shift+n", "search.previous"),
+                ("alt+left", "search.source"),
+                ("escape", "search.close"),
+                ("tab", "focus.next"),
+                ("shift+tab", "focus.previous"),
+                ("down", "selection.next"),
+                ("up", "selection.previous"),
+                ("enter", "search.result.open"),
+            ]
+        },
+        "details.controls" => {
+            &[
+                ("ctrl+h", "context.leave"),
+                ("escape", "context.close"),
+                ("j", "scroll.row.down"),
+                ("down", "scroll.row.down"),
+                ("k", "scroll.row.up"),
+                ("up", "scroll.row.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+                ("pagedown", "scroll.page.down"),
+                ("ctrl+u", "scroll.half_page.up"),
+                ("pageup", "scroll.page.up"),
+                ("home", "scroll.first"),
+                ("end", "scroll.last"),
+                ("shift+g", "scroll.last"),
+                ("/", "context.filter.focus"),
+                ("tab", "focus.next"),
+                ("shift+tab", "focus.previous"),
+            ]
+        },
+        "context.readers" => {
+            &[
+                ("ctrl+h", "context.leave"),
+                ("tab", "focus.next"),
+                ("shift+tab", "focus.previous"),
+                ("escape", "context.filter.leave"),
+                ("escape", "context.close"),
+                ("b", "context.parent"),
+                ("/", "context.filter.focus"),
+                ("j", "scroll.row.down"),
+                ("down", "scroll.row.down"),
+                ("k", "scroll.row.up"),
+                ("up", "scroll.row.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+                ("pagedown", "scroll.page.down"),
+                ("ctrl+u", "scroll.half_page.up"),
+                ("pageup", "scroll.page.up"),
+            ]
+        },
+        "context.inspector" => {
+            &[
+                ("escape", "context.close"),
+                ("b", "context.parent"),
+                ("o", "message.original"),
+                ("j", "scroll.row.down"),
+                ("down", "scroll.row.down"),
+                ("k", "scroll.row.up"),
+                ("up", "scroll.row.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+                ("pagedown", "scroll.page.down"),
+                ("ctrl+u", "scroll.half_page.up"),
+                ("pageup", "scroll.page.up"),
+            ]
+        },
+        "readers.filter" => {
+            &[
+                ("down", "context.body.focus"),
+                ("enter", "context.body.focus"),
+            ]
+        },
+        "readers.controls" => {
+            &[
+                ("ctrl+h", "context.leave"),
+                ("escape", "context.close"),
+                ("pageup", "scroll.page.up"),
+                ("pagedown", "scroll.page.down"),
+                ("home", "scroll.first"),
+                ("end", "scroll.last"),
+                ("up", "scroll.row.up"),
+                ("down", "scroll.row.down"),
+                ("tab", "focus.next"),
+                ("shift+tab", "focus.previous"),
+            ]
+        },
+        "navigation.room_list" |
+        "navigation.finder" |
+        "navigation.palette" |
+        "navigation.room_picker" |
+        "navigation.message_actions" |
+        "navigation.dialog_list" => {
+            &[
+                ("gg", "selection.first"),
+                ("shift+g", "selection.last"),
+                ("ctrl+u", "scroll.half_page.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+            ]
+        },
+        "navigation.help_body" |
+        "navigation.inspector_body" |
+        "navigation.readers_body" |
+        "navigation.reactions_body" |
+        "navigation.details_body" => {
+            &[
+                ("gg", "scroll.first"),
+                ("shift+g", "scroll.last"),
+                ("ctrl+u", "scroll.half_page.up"),
+                ("ctrl+d", "scroll.half_page.down"),
+                ("pageup", "scroll.page.up"),
+                ("pagedown", "scroll.page.down"),
+                ("j", "scroll.row.down"),
+                ("down", "scroll.row.down"),
+                ("k", "scroll.row.up"),
+                ("up", "scroll.row.up"),
+            ]
+        },
+        _ => &[],
+    }
+}
+
+const NAVIGATION_CONTEXTS: &[(&str, &str)] = &[
+    ("navigation.room_list", "room_list"),
+    ("navigation.finder", "conversation_search"),
+    ("navigation.palette", "palette"),
+    ("navigation.room_picker", "room_picker"),
+    ("navigation.message_actions", "message_actions"),
+    ("navigation.dialog_list", "dialog"),
+    ("navigation.help_body", "help"),
+    ("navigation.inspector_body", "message_details"),
+    ("navigation.readers_body", "readers"),
+    ("navigation.reactions_body", "reactions"),
+    ("navigation.details_body", "details"),
+    ("room_search.activate", "room_search"),
+    ("room_list.local", "room_list"),
+    ("message_actions.activate", "message_actions"),
+    ("dialog.query.selection", "dialog.query"),
+    ("recovery.submit", "recovery"),
+    ("reaction.activate", "message.reaction"),
+    ("image.activate", "message.attachment"),
+    ("chat.routing", "app"),
+    ("help.query", "help"),
+    ("room_picker.controls", "room_picker"),
+    ("conversation_search.controls", "conversation_search"),
+    ("details.controls", "details"),
+    ("context.readers", "readers"),
+    ("context.inspector", "message_details"),
+    ("readers.filter", "readers"),
+    ("readers.controls", "readers"),
+];
+
+fn navigation_bindings(
+    keyset: &'static str,
+    context: &'static str,
+    defaults: &[(&str, &'static str)],
+) -> super::super::keyboard_surfaces::SurfaceBindings<&'static str> {
+    use super::super::keyboard_surfaces::{BindingSpec, SurfaceBindings};
+    SurfaceBindings::new(defaults.iter().flat_map(|(key, operation)| {
+        let condition = match (keyset, *operation) {
+            (set, "scroll.first" | "scroll.last" | "scroll.row.down" | "scroll.row.up")
+                if set.ends_with("_body") =>
+            {
+                Some("surface.body")
+            },
+            ("message_actions.activate", _) => Some("surface.list"),
+            ("recovery.submit", _) => Some("recovery.secret_focused"),
+            ("chat.routing", "pane.focus.down") => Some("chat.non_editor"),
+            ("help.query", "help.query.clear") => Some("help.query.nonempty"),
+            ("room_picker.controls", "space.pin.toggle") => Some("picker.spaces"),
+            ("room_picker.controls", "picker.back") => Some("picker.all"),
+            ("details.controls", "context.filter.focus") => Some("details.readers.body"),
+            ("details.controls", "focus.next" | "focus.previous") => Some("details.members"),
+            ("details.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
+            ("conversation_search.controls", _) if matches!(*key, "n" | "shift+n") => {
+                Some("surface.non_editor")
+            },
+            ("conversation_search.controls", "search.source") => Some("finder.source"),
+            ("conversation_search.controls", "search.close" | "focus.next" | "focus.previous") => {
+                Some("finder.context")
+            },
+            (
+                "conversation_search.controls",
+                "selection.next" | "selection.previous" | "search.result.open",
+            ) => Some("finder.focused"),
+            ("context.readers", "context.leave" | "focus.next" | "focus.previous") => {
+                Some("readers.modal")
+            },
+            ("readers.controls", "context.leave") => Some("!readers.modal"),
+            ("context.readers", "context.filter.leave") => Some("readers.filter"),
+            ("context.readers", "context.close") => Some("readers.close.eligible"),
+            ("context.readers", _) => Some("surface.body"),
+            ("context.inspector", "context.close") => None,
+            ("context.inspector", _) => Some("surface.body"),
+            ("readers.filter", _) => Some("readers.filter"),
+            ("readers.controls", "context.close") => Some("readers.close.eligible"),
+            ("readers.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
+            _ => None,
+        };
+        let mut contexts = vec![(context, 1)];
+        if context == "readers" {
+            contexts.push(("reactions", 1));
+        }
+        if context == "room_picker" {
+            contexts.push(("space_picker", 1));
+        }
+        match keyset {
+            "help.query" => contexts.push(("help.query", 1)),
+            "room_picker.controls" => {
+                contexts.push(("room_picker.query", 1));
+                contexts.push(("space_picker.query", 1));
+                contexts.push(("room_picker.results", 1));
+                contexts.push(("space_picker.results", 1));
+            },
+            "navigation.room_picker" => {
+                contexts.push(("room_picker.results", 1));
+                contexts.push(("space_picker.results", 1));
+            },
+            "conversation_search.controls" => {
+                contexts.push(("conversation_search.query", 1));
+                if matches!(*operation, "search.next" | "search.previous" | "search.source") {
+                    contexts.push(("chat", 1));
+                }
+            },
+            "readers.controls" if *operation == "context.close" => contexts.push(("chat", 1)),
+            "readers.filter" => {
+                contexts.push(("readers.query", 1));
+                contexts.push(("reactions.query", 1));
+            },
+            "context.readers" if *operation == "context.filter.leave" => {
+                contexts.push(("readers.query", 1));
+                contexts.push(("reactions.query", 1));
+            },
+            _ => {},
+        }
+        let body_defaults = keyset.ends_with("_body") ||
+            (matches!(
+                keyset,
+                "details.controls" | "readers.controls" | "context.readers" | "context.inspector"
+            ) && operation.starts_with("scroll."));
+        if body_defaults {
+            for (base, _) in contexts.clone() {
+                let body = match base {
+                    "help" => Some("help.body"),
+                    "details" => Some("details.body"),
+                    "readers" => Some("readers.body"),
+                    "reactions" => Some("reactions.body"),
+                    "message_details" => Some("message_details.body"),
+                    _ => None,
+                };
+                if let Some(body) = body {
+                    contexts.push((body, 1));
+                }
+            }
+        }
+        contexts
+            .into_iter()
+            .map(move |(context, provider)| {
+                let spec =
+                    BindingSpec::new(context, *operation, *key, *operation).provider(provider);
+                let spec = if matches!(keyset, "room_list.local" | "message_actions.activate") {
+                    spec.when("!editing")
+                } else {
+                    spec
+                };
+                let spec = if keyset.starts_with("navigation.") {
+                    spec.when("!editing")
+                } else {
+                    spec
+                };
+                let spec = if keyset.starts_with("navigation.") && !keyset.ends_with("_body") {
+                    spec.when("surface.list")
+                } else {
+                    spec
+                };
+                let spec = if condition == Some("surface.body") || context.ends_with(".body") {
+                    spec.when("!editing")
+                } else {
+                    spec
+                };
+                let spec = if context.ends_with(".body") {
+                    spec.when("surface.body")
+                } else {
+                    spec
+                };
+                let spec = if keyset == "readers.filter" {
+                    spec.when("!surface.body")
+                } else {
+                    spec
+                };
+                let spec = if matches!(keyset, "readers.controls" | "context.readers") &&
+                    *operation == "context.close"
+                {
+                    spec.when("!readers.filter")
+                } else {
+                    spec
+                };
+                let spec = if keyset == "readers.controls" && context == "chat" {
+                    spec.when("readers.panel.open")
+                } else {
+                    spec
+                };
+                let spec = if keyset == "conversation_search.controls" {
+                    spec.when("finder.shown")
+                } else {
+                    spec
+                };
+                if let Some(fact) = condition {
+                    spec.when(fact)
+                } else {
+                    spec
+                }
+            })
+            .collect::<Vec<_>>()
+    }))
+}
+
+#[cfg(test)]
+mod foundation_tests {
+    use opentui::testing::TestApp;
+
+    use super::*;
+
+    fn setup() -> (TestApp, ClientUi) {
+        let app = TestApp::with_options(140, 38, appearance::options());
+        let ui = ClientUi::build(&app, "@you:example.org", None, true);
+        ui.receive(&app, BackendEvent::Snapshot(super::super::super::demo::snapshot()));
+        app.render();
+        (app, ui)
+    }
+
+    #[test]
+    fn help_snapshot_keeps_composer_and_picker_instance_after_taking_focus() {
+        let (app, ui) = setup();
+        ui.composer.focus();
+        let composer = ui.keyboard_interaction(&app);
+        ui.open_contextual_help(&app);
+        assert_eq!(ui.help.borrow().origin.interaction, composer);
+        assert!(ui.modal_input.is_focused());
+        app.type_text("gg keyboard");
+        assert_eq!(ui.help.borrow().origin.interaction, composer);
+        ui.close_dialog(&app);
+        ui.open_room_picker(&app);
+        let query = ui.keyboard_interaction(&app);
+        assert!(query.path.iter().any(|context| context == "room_picker.query"));
+        ui.open_contextual_help(&app);
+        assert_eq!(ui.help.borrow().origin.interaction, query);
+        ui.close_dialog(&app);
+        ui.open_room_picker(&app);
+        ui.modal_list.focus();
+        let results = ui.keyboard_interaction(&app);
+        assert!(results.path.iter().any(|context| context == "room_picker.results"));
+        ui.open_contextual_help(&app);
+        assert_eq!(ui.help.borrow().origin.interaction, results);
+        ui.close_dialog(&app);
+        ui.open_space_picker(&app);
+        let spaces = ui.keyboard_interaction(&app);
+        assert!(spaces.path.iter().any(|context| context == "space_picker.query"));
+        assert!(!spaces.path.iter().any(|context| context == "room_picker"));
+        ui.open_contextual_help(&app);
+        assert_eq!(ui.help.borrow().origin.interaction, spaces);
+        ui.close_dialog(&app);
+        ui.open_space_picker(&app);
+        ui.modal_list.focus();
+        let spaces = ui.keyboard_interaction(&app);
+        assert!(spaces.path.iter().any(|context| context == "space_picker.results"));
+        ui.open_contextual_help(&app);
+        assert_eq!(ui.help.borrow().origin.interaction, spaces);
+    }
+
+    #[test]
+    fn help_rechecks_a_vanished_message_without_retargeting_to_the_new_selection() {
+        let (app, ui) = setup();
+        app.press("ctrl+k");
+        let target = ui.focused_message_target(&app).expect("message focus");
+        ui.open_contextual_help(&app);
+        let origin = ui.help.borrow().origin.clone();
+        assert_eq!(origin.message.as_ref(), Some(&target));
+        ui.model.borrow_mut().snapshot.messages.clear();
+        let reason = ui.foundation_action_availability(&app, "message.reply", &origin);
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no longer available"))
+        );
+        ui.modal_input.set_value("message reply");
+        let screen = app.render().text();
+        assert!(screen.contains("unavailable"), "Help must refresh live availability: {screen}");
+        assert_eq!(ui.help.borrow().origin.message.as_ref(), Some(&target));
+    }
+
+    #[test]
+    fn list_chord_is_cancelled_when_editor_takes_focus_then_returns() {
+        let (app, ui) = setup();
+        ui.rooms.focus();
+        let count = ui.rooms.option_count();
+        assert!(count > 1);
+        ui.rooms.select(count - 1);
+        let selected = ui.rooms.selected();
+        assert!(selected > 0);
+        app.press("g");
+        ui.composer.focus();
+        ui.rooms.focus();
+        app.press("g");
+        assert_eq!(ui.rooms.selected(), selected, "returning focus begins a new chord");
+        app.press("g");
+        assert_eq!(ui.rooms.selected(), 0);
     }
 }

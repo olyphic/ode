@@ -299,6 +299,26 @@ fn login_validation_masks_pasted_password_and_saves_no_credentials() -> Result<(
         terminal.text().contains("•••"),
         "the password field did not paint its masking glyphs",
     )?;
+    let masked_before = terminal.text().chars().filter(|glyph| *glyph == '•').count();
+    terminal.require(masked_before >= 3, "the secret has enough masked graphemes for editing")?;
+    // Kitty release must not insert `a`. Home/Delete and End/legacy Backspace
+    // then remove exactly two existing graphemes, without exposing their values.
+    terminal.send(b"\x1b[97;1:3u\x1b[H\x1b[3~\x1b[F\x7f")?;
+    terminal.wait(
+        "registered secret editing ignores releases and deletes two graphemes",
+        |screen| {
+            screen.contents().chars().filter(|glyph| *glyph == '•').count() == masked_before - 2
+        },
+    )?;
+    terminal.assert_masked()?;
+    terminal.send(b"\x01\x7f")?;
+    terminal.wait("select-all and Backspace clear only the masked secret field", |screen| {
+        screen.contents().contains("Enter your password") && !screen.contents().contains('•')
+    })?;
+    terminal.paste(&password)?;
+    terminal.wait("the cleared secret accepts masked paste again", |screen| {
+        screen.contents().chars().filter(|glyph| *glyph == '•').count() == masked_before
+    })?;
     terminal.send(b"\t\x1b[Z")?;
     terminal.pump(Duration::from_millis(100))?;
     terminal.assert_masked()?;
@@ -788,9 +808,110 @@ fn demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft() -> Result
     terminal.send(b"\x03\x1bOP")?;
     terminal.wait_text("Keyboard shortcuts")?;
     terminal.paste("undo")?;
-    terminal.wait_text("Ctrl+Z")?;
+    terminal.wait("effective Help lists the undo binding", |screen| {
+        screen.contents().to_lowercase().contains("ctrl+z")
+    })?;
     terminal.send(b"\x1b")?; // Clear Help search before closing.
     terminal.send(b"\x1b")?;
     wait_draft(&mut terminal, "Directional keyboard canary preserved again")?;
+    terminal.quit_cleanly()
+}
+
+fn foundation_copy_is(terminal: &mut Terminal, expected: &str) -> Result<()> {
+    let checkpoint = terminal.output_checkpoint();
+    terminal.send(b"y")?;
+    terminal
+        .wait_state("the selected synthetic message is copied without retargeting", |terminal| {
+            terminal.clipboard_matches_since(expected, checkpoint)
+        })
+}
+
+fn foundation_help_origin(terminal: &mut Terminal, expected_context: &str) -> Result<()> {
+    terminal.send(b"\x1bOP")?;
+    terminal.wait_text("Keyboard shortcuts")?;
+    terminal.paste("path")?;
+    terminal.wait("Help inspects its captured origin while its own query has focus", |screen| {
+        let text = screen.contents();
+        text.contains("Context inspector") &&
+            text.contains(expected_context) &&
+            text.contains("path app")
+    })?;
+    // F1 refocuses Help's own input, but must not replace its captured origin.
+    terminal.send(b"\x1bOP")?;
+    terminal.wait("refocusing Help retains the original interaction", |screen| {
+        let text = screen.contents();
+        text.contains(expected_context) && text.contains("path app")
+    })?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Escape clears the query before closing Help", |screen| {
+        let text = screen.contents();
+        text.contains("Keyboard shortcuts") && text.contains("Search shortcuts")
+    })?;
+    terminal.send(b"\x1b")?;
+    terminal.wait("Help closes before the next interaction begins", |screen| {
+        !screen.contents().contains("Keyboard shortcuts")
+    })
+}
+
+#[test]
+#[ignore = "prebuilt ode; native foundation chords, enhanced key lifetimes and captured Help origins"]
+fn demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft() -> Result<()> {
+    const LAST: &str = "Foundation terminal chord target";
+    const DRAFT: &str = "Foundation terminal unsent draft";
+    const FIRST: &str = "Hey! This is a direct conversation. Drafts stay with each room, so you can switch back and forth without losing what you were writing.";
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-keyboard-foundation")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.focus_composer()?;
+    terminal.paste(LAST)?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, LAST)?;
+    terminal.focus_composer()?;
+    terminal.paste(DRAFT)?;
+    wait_draft(&mut terminal, DRAFT)?;
+    terminal.focus_messages()?;
+    foundation_copy_is(&mut terminal, LAST)?;
+
+    // This elapsed interval is the contract under test: the declared one-second
+    // chord timeout. Pumping remains bounded and keeps terminal replies serviced.
+    terminal.send(b"g")?;
+    terminal.pump(Duration::from_millis(1200))?;
+    terminal.send(b"g\x1b[27u")?;
+    foundation_copy_is(&mut terminal, LAST)?;
+
+    terminal.send(b"gzg\x1b[27u")?; // A mismatch cancels; the next prefix starts fresh.
+    foundation_copy_is(&mut terminal, LAST)?;
+    terminal.send(b"g\x1b[106;5u\x0b")?; // Pending g, enhanced Ctrl+J, legacy Ctrl+K.
+    terminal.send(b"g\x1b[27u")?;
+    foundation_copy_is(&mut terminal, LAST)?;
+
+    // Kitty press/repeat/release must not complete gg from one physical press.
+    terminal.send(b"\x1b[103;1:1u\x1b[103;1:2u\x1b[103;1:3u\x1b[27u")?;
+    foundation_copy_is(&mut terminal, LAST)?;
+    terminal.send(b"gg")?;
+    foundation_copy_is(&mut terminal, FIRST)?;
+    terminal.send(b"\x1bOQ")?; // F2 selects Edit on a remote message.
+    terminal.wait_text("That action is no longer available for this message.")?;
+    foundation_copy_is(&mut terminal, FIRST)?;
+    foundation_help_origin(&mut terminal, "message")?;
+
+    terminal.focus_composer()?;
+    foundation_help_origin(&mut terminal, "composer")?;
+    wait_draft(&mut terminal, DRAFT)?;
+    for width in [120, 70] {
+        terminal.resize(width, 40)?;
+        terminal.focus_composer()?;
+        terminal.send(b"\x10")?; // Ctrl+P opens a fresh picker query.
+        terminal.wait_text("Find a room")?;
+        foundation_help_origin(&mut terminal, "room_picker.query")?;
+        terminal.focus_composer()?;
+        terminal.send(b"\x10")?;
+        terminal.wait_text("Find a room")?;
+        terminal.send(b"\t")?; // Explicit focus traversal to the result control.
+        foundation_help_origin(&mut terminal, "room_picker.results")?;
+        terminal.focus_composer()?;
+        wait_draft(&mut terminal, DRAFT)?;
+    }
     terminal.quit_cleanly()
 }

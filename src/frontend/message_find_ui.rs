@@ -324,9 +324,11 @@ impl ClientUi {
         self.finder.borrow_mut().navigation_epoch += 1;
         let epoch = self.finder.borrow().navigation_epoch;
         let Some(point) = self.finder.borrow().origin.clone() else {
+            self.set_status("The source message is no longer available.");
             return;
         };
         if !self.focus_message_target(app, &point.target) {
+            self.set_status("The source message is no longer available.");
             return;
         }
         self.finder.borrow_mut().return_target = Some(point.target.clone());
@@ -474,9 +476,15 @@ impl ClientUi {
             return false;
         }
         let focused = self.search.is_focused() || self.finder_results.is_focused();
-        let editing = app.focused().is_some_and(|focus| focus.element().is_editor());
-        let next = key.matches("f3") || (!editing && key.matches("n"));
-        let previous = key.matches("shift+f3") || (!editing && key.matches("shift+n"));
+        let operation = self.navigation_action(
+            app,
+            key,
+            "conversation_search.controls",
+            "conversation_search",
+            super::keyboard_ui::navigation_defaults("conversation_search.controls"),
+        );
+        let next = operation == Some("search.next");
+        let previous = operation == Some("search.previous");
         if next || previous {
             let input_focused = self.search.is_focused();
             if self.finder.borrow().narrow && self.model.borrow().dialog.is_none() {
@@ -501,7 +509,7 @@ impl ClientUi {
             return true;
         }
 
-        if key.matches("alt+left") &&
+        if operation == Some("search.source") &&
             (focused || self.details_focused(app) || self.invoking_message_target(app).is_some())
         {
             self.back_from_find(app);
@@ -509,11 +517,13 @@ impl ClientUi {
         }
         let panel_focus =
             self.details_focused(app) || self.model.borrow().dialog == Some(Dialog::MessageFind);
-        if key.matches("escape") && (focused || panel_focus) {
+        if operation == Some("search.close") && (focused || panel_focus) {
             self.close_message_find(app);
             return true;
         }
-        if (key.matches("tab") || key.matches("shift+tab")) && (focused || panel_focus) {
+        if (operation == Some("focus.next") || operation == Some("focus.previous")) &&
+            (focused || panel_focus)
+        {
             let body = if self.model.borrow().dialog == Some(Dialog::MessageFind) {
                 &self.modal_body
             } else {
@@ -529,7 +539,7 @@ impl ClientUi {
                 controls.push(self.read_by_close.as_any());
             }
             let current = controls.iter().position(|control| control.is_focused()).unwrap_or(0);
-            let next = if key.matches("shift+tab") {
+            let next = if operation == Some("focus.previous") {
                 (current + controls.len() - 1) % controls.len()
             } else {
                 (current + 1) % controls.len()
@@ -540,19 +550,19 @@ impl ClientUi {
         if !focused {
             return false;
         }
-        if key.matches("escape") {
+        if operation == Some("search.close") {
             self.close_message_find(app);
             return true;
         }
-        if key.matches("down") || key.matches("up") {
-            self.finder_results.perform(if key.matches("down") {
+        if operation == Some("selection.next") || operation == Some("selection.previous") {
+            self.finder_results.perform(if operation == Some("selection.next") {
                 SelectAction::MoveDown
             } else {
                 SelectAction::MoveUp
             });
             return true;
         }
-        if key.matches("enter") {
+        if operation == Some("search.result.open") {
             self.jump_find_result(app);
             return true;
         }

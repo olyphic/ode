@@ -383,8 +383,14 @@ fn compact_footer_preserves_meaningful_status_and_opens_full_help_by_click_or_qu
         assert_eq!(ui.status.text(), "Could not save session");
         app.press("?");
         assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
-        assert!(commands::help_text().contains("Focused message: inspect"));
-        assert!(commands::help_text().contains("Focused message: follow original"));
+        let origin = ui.help.borrow().origin.interaction.clone();
+        let effective = ui.foundation_effective(&origin);
+        for action in ["message.inspect", "message.original"] {
+            assert!(
+                effective.iter().any(|rule| rule.action.as_deref() == Some(action)),
+                "Help must query the real originating binding for {action}"
+            );
+        }
         app.press("escape");
         let rect = ui.footer_hint.rect();
         app.click(rect.screen_x as u16, rect.screen_y as u16);
@@ -404,11 +410,12 @@ fn question_is_literal_in_text_fields_and_f1_opens_help_without_changing_the_dra
     assert!(ui.model.borrow().dialog.is_none());
     app.press("f1");
     assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
-    assert!(commands::help_text().contains("Ctrl+Q"));
-    assert_eq!(
-        commands::shortcut_action(&KeyEvent::from_shortcut("ctrl+q").unwrap()),
-        Some(Action::Quit)
-    );
+    let origin = ui.help.borrow().origin.interaction.clone();
+    assert!(ui.foundation_effective(&origin).iter().any(|rule| {
+        rule.action.as_deref() == Some("app.quit") &&
+            super::super::keyboard::canonical_key(&rule.key) ==
+                super::super::keyboard::canonical_key("ctrl+q")
+    }));
     app.press("escape");
     assert!(ui.composer.is_focused());
     assert_eq!(ui.composer.text(), "Can we ship?");

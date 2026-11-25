@@ -1,8 +1,20 @@
 //! Shared terminal-native control styling and activation.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opentui::prelude::*;
+
+thread_local! {
+    static ACTIVATION_TARGETS: RefCell<std::collections::HashMap<u32, opentui::widget::WeakWidget>> = RefCell::new(std::collections::HashMap::new());
+}
+
+pub(super) fn is_activatable(widget: &AnyWidget) -> bool {
+    ACTIVATION_TARGETS.with(|targets| {
+        let mut targets = targets.borrow_mut();
+        targets.retain(|_, target| target.upgrade().is_some());
+        targets.contains_key(&widget.id())
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ActionRole {
@@ -151,6 +163,9 @@ fn action_label_with_decoration(app: &App, label: &str, role: ActionRole, decora
 
 /// Disable a bound action with `focusable(false)` (or `set_action_enabled` for Text controls).
 pub(super) fn activate(widget: &impl Widget, action: impl Fn(&mut Cx<'_>) + 'static) {
+    ACTIVATION_TARGETS.with(|targets| {
+        targets.borrow_mut().insert(widget.id(), widget.downgrade());
+    });
     let action = Rc::new(action);
     let click = action.clone();
     let target = widget.downgrade();
@@ -165,9 +180,28 @@ pub(super) fn activate(widget: &impl Widget, action: impl Fn(&mut Cx<'_>) + 'sta
         cx.stop_propagation();
     });
     let target = widget.downgrade();
+    use super::keyboard_surfaces::{BindingSpec, SurfaceBindings};
+    let bindings =
+        SurfaceBindings::new(["enter", "space"].into_iter().map(|key| {
+            BindingSpec::new("app", "control.activate", key, ()).capability("activatable")
+        }));
+    bindings.set_target(widget.downgrade());
+    bindings.set_app_instance(widget.element().app_instance_id().unwrap_or_default());
     widget.on_key(move |cx, key| {
-        if key.matches("enter") || key.matches("space") {
-            if target.upgrade().is_some_and(|target| target.is_focusable()) {
+        let interaction = super::keyboard::Interaction {
+            path: vec!["app".into()],
+            capabilities: ["activatable".into()].into_iter().collect(),
+            instance: cx.focus_generation().rotate_left(32) ^
+                target.upgrade().map_or(0, |control| u64::from(control.id())),
+            session: cx.instance_id(),
+            app_instance: cx.instance_id(),
+            ..Default::default()
+        };
+        let selected = bindings.dispatch(key, interaction);
+        if selected.consumed() {
+            if matches!(selected, super::keyboard_surfaces::Selection::Action(())) &&
+                target.upgrade().is_some_and(|target| target.is_focusable())
+            {
                 action(cx);
             }
             cx.prevent_default();

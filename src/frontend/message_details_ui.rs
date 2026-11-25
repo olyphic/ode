@@ -1010,8 +1010,69 @@ impl ClientUi {
         let readers_modal =
             matches!(self.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo));
         if (self.model.borrow().read_by_in_panel && self.details_focused(app)) || readers_modal {
-            if readers_modal && key.matches("ctrl+h") {
+            let operation = self.navigation_action(
+                app,
+                key,
+                "context.readers",
+                "readers",
+                super::keyboard_ui::navigation_defaults("context.readers"),
+            );
+            if operation == Some("context.close") {
                 self.close_context_surface(app);
+                return true;
+            }
+            if operation == Some("context.leave") {
+                if readers_modal {
+                    self.close_context_surface(app);
+                } else {
+                    self.leave_details(app);
+                }
+                return true;
+            }
+            if matches!(operation, Some("focus.next" | "focus.previous")) {
+                let focus_body = if readers_modal {
+                    &self.modal_body
+                } else {
+                    &self.details_body
+                };
+                let controls: Vec<_> = if readers_modal {
+                    self.dialog_controls
+                        .borrow()
+                        .iter()
+                        .filter(|control| control.is_shown() && control.is_focusable())
+                        .cloned()
+                        .collect()
+                } else {
+                    let mut controls =
+                        vec![self.read_by_filter.as_any(), self.details_body.as_any()];
+                    controls.extend(
+                        self.details_body
+                            .children()
+                            .into_iter()
+                            .filter(|control| control.is_shown() && control.is_focusable()),
+                    );
+                    controls.push(self.read_by_close.as_any());
+                    controls
+                        .into_iter()
+                        .filter(|control| control.is_shown() && control.is_focusable())
+                        .collect()
+                };
+                if controls.is_empty() {
+                    self.set_status("No controls are available in this surface.");
+                    return true;
+                }
+                let current = controls.iter().position(|control| control.is_focused());
+                let next = if operation == Some("focus.previous") {
+                    current.map_or(controls.len() - 1, |index| {
+                        (index + controls.len() - 1) % controls.len()
+                    })
+                } else {
+                    current.map_or(0, |index| (index + 1) % controls.len())
+                };
+                controls[next].focus();
+                if focus_body.children().iter().any(|child| child.id() == controls[next].id()) {
+                    focus_body.scroll_into_view(&controls[next]);
+                }
                 return true;
             }
             let readers_body = if readers_modal {
@@ -1019,7 +1080,7 @@ impl ClientUi {
             } else {
                 &self.details_body
             };
-            if self.read_by_filter.is_focused() && key.matches("escape") {
+            if self.read_by_filter.is_focused() && operation == Some("context.filter.leave") {
                 if self.read_by_filter.value().is_empty() {
                     readers_body.focus();
                 } else {
@@ -1029,21 +1090,25 @@ impl ClientUi {
                 return true;
             }
             if readers_body.is_focused() {
-                if key.matches("b") {
+                if operation == Some("context.parent") {
                     self.return_from_readers(app);
                     return true;
                 }
-                if key.matches("/") {
+                if operation == Some("context.filter.focus") {
                     self.read_by_filter.focus();
                     return true;
                 }
-                let scroll = if key.matches("j") || key.matches("down") {
+                let scroll = if operation == Some("scroll.row.down") {
                     Some(ScrollAction::Down)
-                } else if key.matches("k") || key.matches("up") {
+                } else if operation == Some("scroll.row.up") {
                     Some(ScrollAction::Up)
-                } else if key.matches("ctrl+d") || key.matches("pagedown") {
+                } else if operation == Some("scroll.half_page.down") ||
+                    operation == Some("scroll.page.down")
+                {
                     Some(ScrollAction::PageDown)
-                } else if key.matches("ctrl+u") || key.matches("pageup") {
+                } else if operation == Some("scroll.half_page.up") ||
+                    operation == Some("scroll.page.up")
+                {
                     Some(ScrollAction::PageUp)
                 } else {
                     None
@@ -1059,7 +1124,14 @@ impl ClientUi {
         if (!modal && !panel) || app.selected_text().is_some() {
             return false;
         }
-        if key.matches("escape") {
+        let operation = self.navigation_action(
+            app,
+            key,
+            "context.inspector",
+            "message_details",
+            super::keyboard_ui::navigation_defaults("context.inspector"),
+        );
+        if operation == Some("context.close") {
             self.close_message_inspector(app);
             return true;
         }
@@ -1069,24 +1141,28 @@ impl ClientUi {
             &self.details_body
         };
         if body.is_focused() {
-            if key.matches("b") {
+            if operation == Some("context.parent") {
                 self.show_inspector_members(app);
                 return true;
             }
-            if key.matches("o") {
+            if operation == Some("message.original") {
                 let target = self.message_details.borrow().target.clone();
                 if let Some(target) = target {
                     self.follow_original(app, &target);
                 }
                 return true;
             }
-            let scroll = if key.matches("j") || key.matches("down") {
+            let scroll = if operation == Some("scroll.row.down") {
                 Some(ScrollAction::Down)
-            } else if key.matches("k") || key.matches("up") {
+            } else if operation == Some("scroll.row.up") {
                 Some(ScrollAction::Up)
-            } else if key.matches("ctrl+d") || key.matches("pagedown") {
+            } else if operation == Some("scroll.half_page.down") ||
+                operation == Some("scroll.page.down")
+            {
                 Some(ScrollAction::PageDown)
-            } else if key.matches("ctrl+u") || key.matches("pageup") {
+            } else if operation == Some("scroll.half_page.up") ||
+                operation == Some("scroll.page.up")
+            {
                 Some(ScrollAction::PageUp)
             } else {
                 None

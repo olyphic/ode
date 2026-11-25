@@ -28,14 +28,20 @@ impl UnlockUi {
         let enabled = Rc::new(Cell::new(true));
         let passphrase = Custom::new(
             app,
-            SecretField::new(enabled.clone(), app.theme(), "Enter your storage passphrase"),
+            SecretField::new(enabled.clone(), app.theme(), "Enter your storage passphrase")
+                .with_context("unlock.secret")
+                .with_app_instance(app.instance_id()),
         )
         .height(1)
         .focusable(true);
-        let confirmation =
-            Custom::new(app, SecretField::new(enabled.clone(), app.theme(), "Enter it again"))
-                .height(1)
-                .focusable(true);
+        let confirmation = Custom::new(
+            app,
+            SecretField::new(enabled.clone(), app.theme(), "Enter it again")
+                .with_context("unlock.secret")
+                .with_app_instance(app.instance_id()),
+        )
+        .height(1)
+        .focusable(true);
         let description = Text::new(app, "").fg(app.theme().muted);
         let passphrase_group = components::field_frame(app, "Storage passphrase", &passphrase);
         let confirmation_group = components::field_frame(app, "Confirm passphrase", &confirmation);
@@ -98,6 +104,11 @@ impl UnlockUi {
         } else {
             false
         }
+    }
+
+    /// Availability descriptors contain no passphrase or native widget state.
+    pub fn prompt_state(&self) -> std::rc::Weak<RefCell<Option<UnlockPrompt>>> {
+        Rc::downgrade(&self.prompt)
     }
 
     pub fn ready(&self) -> bool {

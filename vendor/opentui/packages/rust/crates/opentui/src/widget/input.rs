@@ -5,7 +5,7 @@ use crate::app::{App, Cx};
 use crate::input::Keymap;
 use crate::native::SelectionColors;
 use crate::style::Color;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A single-line text field with Core's editing keys, undo, mouse selection, and paste.
 ///
@@ -34,7 +34,23 @@ impl std::fmt::Debug for Input {
     }
 }
 
+/// A typed handle that does not keep a Input or its callbacks alive.
+#[derive(Clone)]
+pub struct WeakInput(Weak<EditorCore>);
+
+impl WeakInput {
+    /// Upgrade while another owner keeps the widget alive.
+    pub fn upgrade(&self) -> Option<Input> {
+        self.0.upgrade().map(Input)
+    }
+}
+
 impl Input {
+    /// Capture this widget in callbacks without creating a strong reference cycle.
+    pub fn downgrade_typed(&self) -> WeakInput {
+        WeakInput(Rc::downgrade(&self.0))
+    }
+
     /// # Panics
     ///
     /// Panics if native code cannot create the edit buffer, which happens only once the app's native limits are

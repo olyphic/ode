@@ -1,13 +1,6 @@
 //! Message action identities and availability, shared by contextual controls and their menu.
 use super::model::{MessageItem, ViewKey};
 
-pub(super) const KEYBOARD_HINT: &str =
-    "↑/↓ select · r reply · e react · i inspect · o original · Enter actions · Esc compose";
-pub(super) const QUEUED_HINT: &str =
-    "↑/↓ select · i inspect · y copy · Enter actions · Esc compose";
-pub(super) const FAILED_HINT: &str =
-    "↑/↓ select · r retry · x cancel send · y copy · Enter actions · Esc compose";
-
 // A card is created as a View, but WeakWidget upgrades to AnyWidget. This adapter gives that
 // known box the public Container operations without retaining a strong card handle in its callbacks.
 #[derive(Clone)]
@@ -112,6 +105,39 @@ impl Action {
             Self::CancelQueued => "Cancel send",
         }
     }
+}
+
+/// One live reason for keys, menus and contextual discovery after binding selection.
+pub(super) fn unavailable_reason(
+    message: &MessageItem,
+    action: Action,
+    reveal: bool,
+) -> Option<String> {
+    if actions_visible(message, reveal).contains(&action) {
+        return None;
+    }
+    let detail = match action {
+        Action::Edit if !message.own => "Only your own messages can be edited.",
+        Action::Edit if message.pending || message.send_queue.is_some() => {
+            "Wait for this message to finish sending before editing."
+        },
+        Action::Edit if !message.can_edit => "Editing is not permitted for this message.",
+        Action::Edit => "This message's contents cannot be edited here.",
+        Action::Reply | Action::React | Action::Thread
+            if message.pending || message.send_queue.is_some() =>
+        {
+            "Wait for this message to finish sending."
+        },
+        Action::RetryQueued | Action::CancelQueued => "This message has no failed send to act on.",
+        Action::ViewImage => "This message has no supported image.",
+        Action::PlayVideo => "This message has no supported video.",
+        _ => "",
+    };
+    Some(if detail.is_empty() {
+        "That action is no longer available for this message.".into()
+    } else {
+        format!("That action is no longer available for this message. {detail}")
+    })
 }
 
 /// One predicate for discovery and execution; an event ID alone does not make a

@@ -19,6 +19,8 @@ use super::components::{
     field_frame as input_frame,
     primary_foreground,
 };
+use super::keyboard::Interaction;
+use super::keyboard_surfaces::{self, BindingSpec, Selection, SurfaceBindings};
 use super::secret_field::SecretField as PasswordField;
 use crate::cli::Ode;
 use crate::session_persistence::SessionSupervisor;
@@ -30,6 +32,130 @@ use std::rc::Rc;
 
 use opentui::prelude::*;
 use unlock_ui::UnlockUi;
+
+#[derive(Clone, Copy)]
+enum LoginAction {
+    Help,
+    CloseHelp,
+    Copy,
+    Quit,
+    Back,
+    Primary,
+    Unlock,
+    Remove,
+    AccountNext,
+    AccountPrevious,
+    FocusNext,
+    FocusPrevious,
+    Editor(EditorAction),
+    Method(TabSelectAction),
+}
+
+fn login_session(app: u64, controller: u32, attempt: u64, epoch: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut session = std::hash::DefaultHasher::new();
+    app.hash(&mut session);
+    controller.hash(&mut session);
+    attempt.hash(&mut session);
+    epoch.hash(&mut session);
+    session.finish()
+}
+
+fn login_bindings(app: &App) -> SurfaceBindings<LoginAction> {
+    let mut specs = vec![
+        BindingSpec::new("login", "help.toggle", "f1", LoginAction::Help),
+        BindingSpec::new("login", "help.close", "escape", LoginAction::CloseHelp)
+            .when("help.visible"),
+        BindingSpec::new("login", "clipboard.copy", "ctrl+c", LoginAction::Copy),
+        BindingSpec::new("login", "app.quit", "ctrl+q", LoginAction::Quit),
+        BindingSpec::new("login", "navigation.back", "escape", LoginAction::Back),
+        BindingSpec::new("login", "focus.next", "tab", LoginAction::FocusNext),
+        BindingSpec::new("login", "focus.previous", "shift+tab", LoginAction::FocusPrevious),
+        BindingSpec::new("secret", "login.submit", "enter", LoginAction::Primary),
+        BindingSpec::new("unlock.secret", "unlock.submit", "enter", LoginAction::Unlock),
+        BindingSpec::new("login.methods", "login.submit", "enter", LoginAction::Primary),
+        BindingSpec::new(
+            "login.methods",
+            "control.activate",
+            "linefeed",
+            LoginAction::Method(TabSelectAction::SelectCurrent),
+        ),
+        BindingSpec::new("login.accounts", "account.remove", "delete", LoginAction::Remove),
+        BindingSpec::new("login.accounts", "account.remove", "backspace", LoginAction::Remove),
+        BindingSpec::new("login.accounts", "selection.next", "down", LoginAction::AccountNext),
+        BindingSpec::new(
+            "login.accounts",
+            "selection.previous",
+            "up",
+            LoginAction::AccountPrevious,
+        ),
+    ];
+    let editors = Input::default_keymap()
+        .bind("ctrl+z", EditorAction::Undo)
+        .bind("ctrl+shift+z", EditorAction::Redo);
+    specs.extend(editors.iter().map(|(key, action)| {
+        BindingSpec::new(
+            "login.query",
+            keyboard_surfaces::editor_action_name(action),
+            key.to_string(),
+            LoginAction::Editor(action),
+        )
+        .capability("editable")
+    }));
+    specs.push(
+        BindingSpec::unbound(
+            "login.query",
+            "editor.paste",
+            LoginAction::Editor(EditorAction::Paste),
+        )
+        .capability("editable"),
+    );
+    for (key, action) in TabSelect::default_keymap()
+        .unbind("[")
+        .unbind("]")
+        .unbind("enter")
+        .unbind("linefeed")
+        .iter()
+    {
+        let name = match action {
+            TabSelectAction::MoveLeft => "selection.previous",
+            TabSelectAction::MoveRight => "selection.next",
+            TabSelectAction::SelectCurrent => "control.activate",
+        };
+        specs.push(BindingSpec::new(
+            "login.methods",
+            name,
+            key.to_string(),
+            LoginAction::Method(action),
+        ));
+    }
+    let bindings = SurfaceBindings::new(specs);
+    bindings.set_app_instance(app.instance_id());
+    bindings
+}
+
+fn shortcut_label(key: &str) -> String {
+    let modified = key.contains('+');
+    key.split('+')
+        .map(|part| {
+            match part {
+                "ctrl" => "Ctrl".into(),
+                "shift" => "Shift".into(),
+                "alt" | "meta" => "Alt".into(),
+                "super" => "Super".into(),
+                "plus" => "+".into(),
+                part if modified && part.chars().count() == 1 => part.to_uppercase(),
+                part => {
+                    let mut chars = part.chars();
+                    chars
+                        .next()
+                        .map_or_else(String::new, |head| head.to_uppercase().chain(chars).collect())
+                },
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
 
 #[derive(Clone)]
 struct Registration {
@@ -56,6 +182,8 @@ struct RemovalMessage {
 #[derive(Clone)]
 struct LoginUi {
     accounts: Rc<RefCell<Accounts>>,
+    bindings: SurfaceBindings<LoginAction>,
+    interaction_epoch: Rc<Cell<u64>>,
     server: Input,
     user: Input,
     profile: Input,
@@ -80,6 +208,9 @@ struct LoginUi {
     redirect: Input,
     status: Text,
     keyboard_help: Text,
+    help_origin: Rc<RefCell<Option<Interaction>>>,
+    help_focus: Rc<RefCell<Option<opentui::widget::WeakWidget>>>,
+    _keyboard_subscription: Rc<opentui::app::AppProxy>,
     account_list: View,
     account_cards: Rc<RefCell<Vec<View>>>,
     account_index: Rc<Cell<usize>>,
@@ -192,10 +323,13 @@ impl LoginUi {
             .child(&connection_toggle)
             .child(&connection_settings);
         let enabled = Rc::new(Cell::new(true));
-        let password =
-            Custom::new(app, PasswordField::new(enabled.clone(), theme, "Enter your password"))
-                .height(1)
-                .focusable(true);
+        let password = Custom::new(
+            app,
+            PasswordField::new(enabled.clone(), theme, "Enter your password")
+                .with_app_instance(app.instance_id()),
+        )
+        .height(1)
+        .focusable(true);
         let password_group = input_frame(app, "Password", &password);
         let summary_id = Text::new(app, "").bold().fg(theme.foreground).max_height(2);
         let summary_detail = Text::new(app, "").fg(theme.muted).max_height(2);
@@ -270,6 +404,8 @@ impl LoginUi {
         let unlock = UnlockUi::new(app);
         let ui = Self {
             accounts: Rc::new(RefCell::new(accounts)),
+            bindings: login_bindings(app),
+            interaction_epoch: Rc::new(Cell::new(0)),
             server,
             user,
             profile,
@@ -293,8 +429,14 @@ impl LoginUi {
             callback_group,
             redirect,
             status,
-            keyboard_help: Text::new(app, "Keyboard shortcuts\nTab / Shift+Tab · move between controls\nEnter / Space · activate a focused button; Enter continues a field\nUp / Down · choose account; Left / Right · choose sign-in method\nDelete / Backspace on account · confirm removal\nCtrl+A / Ctrl+U in a secret · select all / clear\nCtrl+Z / Ctrl+Shift+Z · undo / redo ordinary fields\nCtrl+C · copy selection in ordinary fields; Ctrl+Q · quit\nEscape · close Help, then back/cancel; F1 · toggle Help")
-                .fg(theme.muted).wrap(WrapMode::Word).shrink(0.0).visible(false),
+            keyboard_help: Text::new(app, "Keyboard shortcuts")
+                .fg(theme.muted)
+                .wrap(WrapMode::Word)
+                .shrink(0.0)
+                .visible(false),
+            help_origin: Rc::new(RefCell::new(None)),
+            help_focus: Rc::new(RefCell::new(None)),
+            _keyboard_subscription: keyboard_surfaces::subscribe_generation(app),
             account_list,
             account_cards: Rc::new(RefCell::new(vec![])),
             account_index: Rc::new(Cell::new(0)),
@@ -328,17 +470,132 @@ impl LoginUi {
             removing: Rc::new(RefCell::new(None)),
             supervisor: Rc::new(RefCell::new(SessionSupervisor::default())),
         };
+        let owner = app.downgrade();
+        let panel = ui.panel.downgrade_typed();
+        let controller = ui.panel.id();
+        let attempt = Rc::downgrade(&ui.attempt);
+        let interaction_epoch = Rc::downgrade(&ui.interaction_epoch);
+        let ordinary_inputs: Vec<_> = [&ui.server, &ui.user, &ui.profile, &ui.redirect]
+            .into_iter()
+            .map(|input| (input.id(), input.downgrade()))
+            .collect();
+        let password_target = (ui.password.id(), ui.password.downgrade());
+        let unlock_targets = [
+            (ui.unlock.passphrase.id(), ui.unlock.passphrase.downgrade()),
+            (ui.unlock.confirmation.id(), ui.unlock.confirmation.downgrade()),
+        ];
+        let method_target = (ui.methods.id(), ui.methods.downgrade());
+        let account_targets = Rc::downgrade(&ui.account_cards);
+        let busy = Rc::downgrade(&ui.busy);
+        let redirect_id = ui.redirect.id();
+        let unlock_prompt = ui.unlock.prompt_state();
+        let step = Rc::downgrade(&ui.step);
+        ui.bindings.set_availability(move |operation, invocation| {
+            let owner = owner.upgrade().ok_or_else(|| {
+                "The originating sign-in session is no longer available.".to_owned()
+            })?;
+            let panel = panel.upgrade().ok_or_else(|| {
+                "The originating sign-in controller is no longer available.".to_owned()
+            })?;
+            if !panel.is_shown() || !super::dialog::is_attached(&owner, &panel) {
+                return Err("The originating sign-in controller has been replaced.".into());
+            }
+            let attempt = attempt.upgrade().ok_or_else(|| {
+                "The originating sign-in session is no longer available.".to_owned()
+            })?;
+            let epoch = interaction_epoch.upgrade().ok_or_else(|| {
+                "The originating sign-in session is no longer available.".to_owned()
+            })?;
+            if invocation.origin.app_instance != owner.instance_id() ||
+                invocation.origin.session !=
+                    login_session(owner.instance_id(), controller, attempt.get(), epoch.get())
+            {
+                return Err("The originating sign-in interaction has been replaced.".into());
+            }
+            let id = invocation.origin.instance as u32;
+            let (requires_target, target) = match operation {
+                LoginAction::Editor(_) => {
+                    (
+                        true,
+                        ordinary_inputs
+                            .iter()
+                            .find(|(target, _)| *target == id)
+                            .and_then(|(_, weak)| weak.upgrade()),
+                    )
+                },
+                LoginAction::Primary => {
+                    (
+                        true,
+                        [&password_target, &method_target]
+                            .into_iter()
+                            .find(|(target, _)| *target == id)
+                            .and_then(|(_, weak)| weak.upgrade()),
+                    )
+                },
+                LoginAction::Unlock => {
+                    (
+                        true,
+                        unlock_targets
+                            .iter()
+                            .find(|(target, _)| *target == id)
+                            .and_then(|(_, weak)| weak.upgrade()),
+                    )
+                },
+                LoginAction::Method(_) => {
+                    (true, (method_target.0 == id).then(|| method_target.1.upgrade()).flatten())
+                },
+                LoginAction::Remove | LoginAction::AccountNext | LoginAction::AccountPrevious => {
+                    (
+                        true,
+                        account_targets.upgrade().and_then(|cards| {
+                            cards.borrow().iter().find(|card| card.id() == id).map(Widget::as_any)
+                        }),
+                    )
+                },
+                _ => (false, None),
+            };
+            if requires_target &&
+                target.is_none_or(|control| {
+                    !control.is_shown() ||
+                        !control.is_focusable() ||
+                        !super::dialog::is_attached(&owner, &control)
+                })
+            {
+                return Err("The originating sign-in control is no longer available.".into());
+            }
+            if matches!(operation, LoginAction::Unlock) {
+                return if step.upgrade().is_some_and(|step| step.get() == Step::Unlock) &&
+                    unlock_prompt.upgrade().is_some_and(|prompt| prompt.borrow().is_some())
+                {
+                    Ok(())
+                } else {
+                    Err("This unlock prompt is no longer active.".into())
+                };
+            }
+            let blocked = match operation {
+                LoginAction::Editor(_) => invocation.origin.instance as u32 != redirect_id,
+                LoginAction::Primary |
+                LoginAction::Remove |
+                LoginAction::AccountNext |
+                LoginAction::AccountPrevious |
+                LoginAction::Method(_) => true,
+                _ => false,
+            };
+            if blocked && busy.upgrade().is_some_and(|busy| busy.get()) {
+                Err("Wait for the current account operation to finish.".into())
+            } else {
+                Ok(())
+            }
+        });
         ui.render_accounts(app);
         let header = View::new(app)
             .row()
             .gap(2)
             .align_items(Align::Center)
             .child(&ui.title.grow(1.0))
-            .child(&ui.action_button(app, "F1 Help", {
+            .child(&ui.action_button(app, "Keyboard help", {
                 let ui = ui.clone();
-                move |_| {
-                    ui.keyboard_help.visible(!ui.keyboard_help.is_visible());
-                }
+                move |cx| ui.toggle_keyboard_help(cx)
             }))
             .child(&ui.secondary);
         let actions = View::new(app)
@@ -457,6 +714,8 @@ impl LoginUi {
         } else {
             ui.show_identity(app);
         }
+        keyboard_surfaces::activate_current()
+            .expect("the complete login binding generation must validate");
         ui
     }
 
@@ -518,11 +777,271 @@ impl LoginUi {
         }
     }
 
+    fn toggle_keyboard_help(&self, app: &App) {
+        if self.keyboard_help.is_visible() {
+            self.keyboard_help.visible(false);
+            return;
+        }
+        *self.help_origin.borrow_mut() = Some(self.keyboard_interaction(app));
+        *self.help_focus.borrow_mut() = app.focused().map(|control| control.downgrade());
+        self.render_keyboard_help(app);
+        self.keyboard_help.visible(true);
+    }
+
+    fn render_keyboard_help(&self, app: &App) {
+        let Some(origin) = self.help_origin.borrow().clone() else {
+            return;
+        };
+        let live = self
+            .help_focus
+            .borrow()
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+            .is_some_and(|control| control.is_shown() && super::dialog::is_attached(app, &control)) &&
+            origin.session == self.keyboard_session(app);
+        let mut grouped: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for binding in keyboard_surfaces::query_winners(&origin) {
+            let action = binding.action.unwrap_or_else(|| "input.blocked".into());
+            grouped.entry(action).or_default().push(shortcut_label(&binding.key));
+        }
+        let mut text = format!(
+            "Keyboard shortcuts\nOrigin: {}\nSecrets support restricted editing; secret text never enters undo, clipboard export, or diagnostics.\n",
+            origin.path.join(" → ")
+        );
+        for (action, keys) in grouped {
+            let availability = if !live {
+                " · origin unavailable".to_owned()
+            } else {
+                self.bindings
+                    .availability(&action, origin.clone())
+                    .err()
+                    .filter(|reason| !reason.starts_with("unknown action"))
+                    .map_or(String::new(), |reason| format!(" · {reason}"))
+            };
+            text.push_str(&format!(
+                "{} · {}{}\n",
+                keys.join(" / "),
+                action.replace(['.', '_'], " "),
+                availability
+            ));
+        }
+        self.keyboard_help.set_text(text);
+    }
+
+    fn bump_keyboard_epoch(&self) {
+        self.interaction_epoch.set(self.interaction_epoch.get().wrapping_add(1));
+    }
+
+    fn keyboard_session(&self, app: &App) -> u64 {
+        login_session(
+            app.instance_id(),
+            self.panel.id(),
+            self.attempt.get(),
+            self.interaction_epoch.get(),
+        )
+    }
+
+    fn keyboard_interaction(&self, cx: &App) -> Interaction {
+        let editor = [&self.server, &self.user, &self.profile, &self.redirect]
+            .into_iter()
+            .find(|input| input.is_focused());
+        let focused = cx.focused();
+        let mut path = vec!["app".into(), "login".into()];
+        if editor.is_some() {
+            path.push("login.query".into());
+        } else if self.password.is_focused() {
+            path.push("secret".into());
+        } else if self.unlock.passphrase.is_focused() || self.unlock.confirmation.is_focused() {
+            path.push("secret".into());
+            path.push("unlock.secret".into());
+        } else if self.methods.is_focused() {
+            path.push("login.methods".into());
+        } else if focused.as_ref().is_some_and(|focus| {
+            self.account_cards.borrow().iter().any(|card| card.id() == focus.id())
+        }) {
+            path.push("login.accounts".into());
+        }
+        if self.step.get() == Step::Remove {
+            path.push("login.account_removal".into());
+        }
+        let mut capabilities = std::collections::BTreeSet::new();
+        if editor.is_some() {
+            capabilities.insert("editable".into());
+        }
+        if focused.as_ref().is_some_and(components::is_activatable) {
+            capabilities.insert("activatable".into());
+        }
+        Interaction {
+            path,
+            instance: cx.focus_generation().rotate_left(32) ^
+                focused.map_or(0, |focus| u64::from(focus.id())),
+            app_instance: cx.instance_id(),
+            session: self.keyboard_session(cx),
+            capabilities,
+            facts: if self.keyboard_help.is_visible() {
+                ["help.visible".into()].into_iter().collect()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn keyboard_key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
+        if !self.panel.is_shown() || !super::dialog::is_attached(cx, &self.panel) {
+            return;
+        }
+        if let Some(mut focus) = cx.focused() {
+            loop {
+                if focus.id() == self.panel.id() {
+                    break;
+                }
+                let Some(parent) = focus.parent() else {
+                    return;
+                };
+                focus = parent;
+            }
+        }
+        if self.keyboard_help.is_visible() {
+            self.render_keyboard_help(cx);
+        }
+        let editor = [&self.server, &self.user, &self.profile, &self.redirect]
+            .into_iter()
+            .find(|input| input.is_focused());
+        let interaction = self.keyboard_interaction(cx);
+        keyboard_surfaces::begin_event(key, interaction.clone());
+        let selection = self.bindings.dispatch(key, interaction.clone());
+        let action = match selection {
+            Selection::Action(action) => action,
+            Selection::NoMatch => {
+                if self.busy.get() &&
+                    (editor.is_some_and(|input| input.id() != self.redirect.id()) ||
+                        self.methods.is_focused() ||
+                        self.password.is_focused())
+                {
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                }
+                return;
+            },
+            Selection::Unavailable(reason) => {
+                self.status.set_text(reason);
+                cx.prevent_default();
+                cx.stop_propagation();
+                return;
+            },
+            _ => {
+                cx.prevent_default();
+                cx.stop_propagation();
+                return;
+            },
+        };
+        self.perform_keyboard_action(cx, action, &interaction);
+
+        cx.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn perform_keyboard_action(&self, app: &App, action: LoginAction, origin: &Interaction) {
+        if origin.app_instance != app.instance_id() || origin.session != self.keyboard_session(app)
+        {
+            self.status
+                .set_text("The originating sign-in interaction has been replaced.");
+            return;
+        }
+        let editor =
+            [&self.server, &self.user, &self.profile, &self.redirect]
+                .into_iter()
+                .find(|input| {
+                    input.id() == origin.instance as u32 &&
+                        input.is_shown() &&
+                        super::dialog::is_attached(app, *input)
+                });
+        match action {
+            LoginAction::Help => self.toggle_keyboard_help(app),
+            LoginAction::CloseHelp => {
+                self.keyboard_help.visible(false);
+            },
+            LoginAction::Copy => {
+                if let Some(input) = editor {
+                    let selected = input.selected_text();
+                    if !selected.is_empty() && !app.copy_to_clipboard(&selected) {
+                        self.status.set_text("Clipboard is unavailable.");
+                    }
+                }
+            },
+            LoginAction::Quit => app.quit(),
+            LoginAction::Back => self.go_back(app),
+            LoginAction::FocusNext => app.focus_next(),
+            LoginAction::FocusPrevious => app.focus_previous(),
+            LoginAction::Primary => self.primary_action(app),
+            LoginAction::Unlock => self.submit_unlock(app),
+            LoginAction::Remove => {
+                if let Some(index) = self
+                    .account_cards
+                    .borrow()
+                    .iter()
+                    .position(|card| card.id() == origin.instance as u32)
+                {
+                    self.account_index.set(index);
+                    self.open_remove(app);
+                } else {
+                    self.status.set_text("The originating account is no longer available.");
+                }
+            },
+            LoginAction::AccountNext | LoginAction::AccountPrevious => {
+                if !self.busy.get() {
+                    let count = self.account_cards.borrow().len();
+                    let Some(index) = self
+                        .account_cards
+                        .borrow()
+                        .iter()
+                        .position(|card| card.id() == origin.instance as u32)
+                    else {
+                        return;
+                    };
+                    let next = if matches!(action, LoginAction::AccountNext) {
+                        (index + 1).min(count.saturating_sub(1))
+                    } else {
+                        index.saturating_sub(1)
+                    };
+                    if let Some(card) = self.account_cards.borrow().get(next) {
+                        card.focus();
+                    }
+                }
+            },
+            LoginAction::Editor(operation) => {
+                if let Some(input) = editor {
+                    input.perform(operation);
+                }
+            },
+            LoginAction::Method(operation) => {
+                if self.busy.get() {
+                    self.status.set_text("Wait for the current account operation to finish.");
+                } else {
+                    self.methods.perform(operation);
+                }
+            },
+        }
+    }
+
     fn bind(&self, app: &App) {
         for input in [&self.server, &self.user, &self.profile, &self.redirect] {
-            input
-                .bind("ctrl+z", EditorAction::Undo)
-                .bind("ctrl+shift+z", EditorAction::Redo);
+            input.set_keymap(opentui::input::Keymap::new());
+        }
+        self.methods.set_keymap(opentui::input::Keymap::new());
+        for control in [
+            self.server.as_any(),
+            self.user.as_any(),
+            self.profile.as_any(),
+            self.redirect.as_any(),
+            self.password.as_any(),
+            self.unlock.passphrase.as_any(),
+            self.unlock.confirmation.as_any(),
+            self.methods.as_any(),
+        ] {
+            let bindings = self.bindings.clone();
+            control.on_paste(move |_, _| bindings.cancel_pending());
         }
 
         let ui = self.clone();
@@ -564,41 +1083,12 @@ impl LoginUi {
             let ui = self.clone();
             input.on_submit(move |cx, _| ui.primary_action(cx));
             let ui = self.clone();
-            input.on_key(move |cx, key| {
-                if ui.busy.get() && !key.matches("tab") && !key.matches("shift+tab") {
-                    cx.stop_propagation();
-                }
-            });
-            let ui = self.clone();
             input.on_paste(move |cx, _| {
                 if ui.busy.get() {
                     cx.stop_propagation();
                 }
             });
         }
-        let ui = self.clone();
-        self.password.on_key(move |cx, key| {
-            if key.matches("enter") {
-                ui.primary_action(cx);
-                cx.stop_propagation();
-            }
-        });
-        for field in [&self.unlock.passphrase, &self.unlock.confirmation] {
-            let ui = self.clone();
-            field.on_key(move |cx, key| {
-                if key.matches("enter") {
-                    ui.submit_unlock(cx);
-                    cx.stop_propagation();
-                }
-            });
-        }
-        let ui = self.clone();
-        self.methods.on_key(move |cx, key| {
-            if key.matches("enter") {
-                ui.primary_action(cx);
-                cx.stop_propagation();
-            }
-        });
         let ui = self.clone();
         self.methods.on_mouse(move |cx, _| {
             if ui.busy.get() {
@@ -609,68 +1099,23 @@ impl LoginUi {
         let ui = self.clone();
         self.redirect.on_submit(move |_, _| ui.send_redirect());
         let ui = self.clone();
-        self.account_list.on_key(move |cx, key| {
-            if key.matches("delete") || key.matches("backspace") {
-                ui.open_remove(cx);
-                cx.stop_propagation();
-            } else if key.matches("down") || key.matches("up") {
-                if !ui.busy.get() {
-                    let count = ui.account_cards.borrow().len();
-                    let index = ui.account_index.get();
-                    let next = if key.matches("down") {
-                        (index + 1).min(count.saturating_sub(1))
-                    } else {
-                        index.saturating_sub(1)
-                    };
-                    if let Some(card) = ui.account_cards.borrow().get(next) {
-                        card.focus();
-                    }
-                }
-                cx.stop_propagation();
-            }
+        app.on_key_capture(move |cx, key| ui.keyboard_key(cx, key));
+        let ui = self.clone();
+        keyboard_surfaces::bind_scroll_with_origin(app, &self.scroll, "login", move |app| {
+            ui.keyboard_interaction(app)
         });
         let ui = self.clone();
-        app.on_key_capture(move |cx, key| {
-            if key.matches("f1") {
-                ui.keyboard_help.visible(!ui.keyboard_help.is_visible());
-                cx.stop_propagation();
-                cx.prevent_default();
-            } else if key.matches("escape") && ui.keyboard_help.is_visible() {
-                ui.keyboard_help.visible(false);
-                cx.stop_propagation();
-                cx.prevent_default();
-            } else if key.matches("ctrl+c") {
-                for input in [&ui.server, &ui.user, &ui.profile, &ui.redirect] {
-                    if input.is_focused() {
-                        let selected = input.selected_text();
-                        if !selected.is_empty() {
-                            cx.copy_to_clipboard(&selected);
-                        }
-                    }
-                }
-                cx.stop_propagation();
-                cx.prevent_default();
-            } else if key.matches("ctrl+q") {
-                cx.quit();
-                cx.stop_propagation();
-            } else if key.matches("escape") {
-                ui.go_back(cx);
-                cx.stop_propagation();
-            } else if ui.busy.get() &&
-                !key.matches("tab") &&
-                !key.matches("shift+tab") &&
-                cx.focused().is_some_and(|widget| {
-                    [
-                        ui.server.id(),
-                        ui.user.id(),
-                        ui.profile.id(),
-                        ui.methods.id(),
-                        ui.password.id(),
-                    ]
-                    .contains(&widget.id())
-                })
-            {
-                cx.stop_propagation();
+        app.on_message(move |cx, _: &keyboard_surfaces::GenerationChanged| {
+            if ui.keyboard_help.is_visible() {
+                ui.render_keyboard_help(cx);
+            }
+        });
+        let status = self.status.downgrade_typed();
+        app.on_message(move |cx, message: &keyboard_surfaces::GenerationRejected| {
+            if let Some(status) = status.upgrade() {
+                status
+                    .fg(cx.theme().error)
+                    .set_text(format!("Keyboard bindings unchanged: {}", message.0));
             }
         });
         let ui = self.clone();
@@ -855,6 +1300,7 @@ impl LoginUi {
     fn show_identity(&self, app: &App) {
         self.unlock.clear();
         self.removal_group.visible(false);
+        self.bump_keyboard_epoch();
         self.step.set(Step::Identity);
         self.account_sidebar.visible(false);
         self.form.visible(true);
@@ -885,6 +1331,7 @@ impl LoginUi {
     fn show_credentials(&self, app: &App) {
         self.unlock.clear();
         self.removal_group.visible(false);
+        self.bump_keyboard_epoch();
         self.step.set(Step::Password);
         self.account_sidebar.visible(false);
         self.form.visible(true);
@@ -933,6 +1380,7 @@ impl LoginUi {
     fn show_accounts(&self, app: &App) {
         self.unlock.clear();
         self.removal_group.visible(false);
+        self.bump_keyboard_epoch();
         self.step.set(Step::Accounts);
         self.form.visible(false);
         self.account_sidebar.visible(true);
@@ -962,6 +1410,7 @@ impl LoginUi {
             }
             self.cancel(app);
             if previous == Step::Remove {
+                self.bump_keyboard_epoch();
                 self.step.set(Step::Remove);
                 self.removal_group.visible(true);
                 self.title.set_text("Remove saved account?");
@@ -1043,6 +1492,9 @@ impl LoginUi {
             .find(|entry| entry.name == name)
             .cloned();
         if let Some(account) = account {
+            if self.step.get() != Step::Accounts && self.profile.value() != account.name {
+                self.bump_keyboard_epoch();
+            }
             self.clear_browser();
             self.user.set_value(account.user_id);
             self.server.set_value(account.homeserver);
@@ -1202,6 +1654,7 @@ impl LoginUi {
         self.password.update(|field| field.clear());
         self.removal_identity.set_text(&account.user_id);
         *self.removing.borrow_mut() = Some(account);
+        self.bump_keyboard_epoch();
         self.step.set(Step::Remove);
         self.form.visible(false);
         self.account_sidebar.visible(false);
@@ -1284,6 +1737,7 @@ impl LoginUi {
     fn finish_removal(&self, app: &App, message: &RemovalMessage) {
         self.task.borrow_mut().take();
         self.unlock.clear();
+        self.bump_keyboard_epoch();
         self.step.set(Step::Remove);
         self.form.visible(false);
         self.account_sidebar.visible(false);
@@ -1348,6 +1802,7 @@ impl LoginUi {
                 if self.step.get() != Step::Unlock {
                     self.unlock_return.set(self.step.get());
                 }
+                self.bump_keyboard_epoch();
                 self.step.set(Step::Unlock);
                 self.form.visible(false);
                 self.account_sidebar.visible(false);
@@ -1587,3 +2042,127 @@ mod tests;
 #[cfg(test)]
 #[path = "auth_admission_tests.rs"]
 mod admission_tests;
+
+#[cfg(test)]
+mod captured_keyboard_tests {
+    use clap::Parser;
+    use opentui::testing::TestApp;
+
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, TestApp, LoginUi) {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = fixture.path().join("ode");
+        std::fs::create_dir(&config).unwrap();
+        let cli = Ode::parse_from(["ode", "--login", "-C", config.to_str().unwrap()]);
+        let app = TestApp::with_options(120, 50, appearance::options());
+        let ui = LoginUi::build(&app, Accounts::load(&cli).unwrap());
+        app.render();
+        (fixture, app, ui)
+    }
+
+    #[test]
+    fn captured_login_invocations_reject_replaced_attempt_step_and_application() {
+        let (_fixture, app, ui) = setup();
+        ui.user.focus();
+        let old = ui.keyboard_interaction(&app);
+        ui.attempt.set(ui.attempt.get() + 1);
+        assert!(matches!(
+            ui.bindings
+                .invoke("editor.line_home", super::super::keyboard::Argument::None, old),
+            Selection::Unavailable(_)
+        ));
+        let old = ui.keyboard_interaction(&app);
+        ui.show_credentials(&app);
+        assert!(matches!(
+            ui.bindings.invoke(
+                "editor.line_home",
+                super::super::keyboard::Argument::None,
+                old.clone()
+            ),
+            Selection::Unavailable(_)
+        ));
+        let (_other_fixture, _other_app, other) = setup();
+        assert!(matches!(
+            other
+                .bindings
+                .invoke("help.toggle", super::super::keyboard::Argument::None, old),
+            Selection::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn captured_editor_operation_mutates_its_original_control_and_rejects_detachment() {
+        let (_fixture, app, ui) = setup();
+        ui.connection_settings.visible(true);
+        ui.user.set_value("abc").perform(EditorAction::BufferEnd).focus();
+        let origin = ui.keyboard_interaction(&app);
+        ui.server.set_value("xyz").perform(EditorAction::BufferEnd).focus();
+        let selected = ui.bindings.invoke(
+            "editor.line_home",
+            super::super::keyboard::Argument::None,
+            origin.clone(),
+        );
+        let Selection::Action(action) = selected else {
+            panic!("original editor must remain available");
+        };
+        ui.perform_keyboard_action(&app, action, &origin);
+        assert_eq!(ui.user.cursor_offset(), 0);
+        assert_eq!(ui.server.cursor_offset(), 3);
+        assert!(
+            ui.server.is_focused(),
+            "captured editing does not retarget or steal current focus"
+        );
+        ui.user.detach();
+        assert!(matches!(
+            ui.bindings
+                .invoke("editor.line_home", super::super::keyboard::Argument::None, origin),
+            Selection::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn legacy_linefeed_on_methods_preserves_native_selection_without_starting_authentication() {
+        let (_fixture, app, ui) = setup();
+        ui.user.set_value("@fixture:example.invalid");
+        ui.continue_identity(&app);
+        ui.browser_mode.set(true);
+        ui.update_actions(&app);
+        ui.methods.focus();
+        app.feed(b"\n");
+        assert_eq!(ui.step.get(), Step::Password);
+        assert!(!ui.busy.get());
+        assert!(ui.task.borrow().is_none());
+    }
+    #[test]
+    fn rebuilt_login_controller_on_same_app_rejects_old_global_capture() {
+        let (_fixture, app, old) = setup();
+        let origin = old.keyboard_interaction(&app);
+        app.root().clear();
+        let fixture = tempfile::tempdir().unwrap();
+        let config = fixture.path().join("ode");
+        std::fs::create_dir(&config).unwrap();
+        let cli = Ode::parse_from(["ode", "--login", "-C", config.to_str().unwrap()]);
+        let current = LoginUi::build(&app, Accounts::load(&cli).unwrap());
+        assert_ne!(origin.session, current.keyboard_interaction(&app).session);
+        assert!(matches!(
+            current.bindings.invoke(
+                "help.toggle",
+                super::super::keyboard::Argument::None,
+                origin.clone()
+            ),
+            Selection::Unavailable(_)
+        ));
+        assert!(matches!(
+            old.bindings
+                .invoke("help.toggle", super::super::keyboard::Argument::None, origin),
+            Selection::Unavailable(_)
+        ));
+        app.press("f1");
+        assert!(current.keyboard_help.is_visible());
+        assert!(
+            !old.keyboard_help.is_visible(),
+            "detached controller capture cannot intercept the new scene"
+        );
+    }
+}

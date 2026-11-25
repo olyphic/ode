@@ -60,6 +60,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -294,6 +295,7 @@ struct Animations {
 const _: () = assert!(size_of::<Animations>() == size_of::<Vec<Animation>>() + size_of::<usize>());
 
 pub(crate) struct AppInner {
+    instance_id: u64,
     session: Session,
     options: AppOptions,
     /// The theme new widgets read, from [`AppOptions`] until [`App::set_theme`] changes it.
@@ -307,6 +309,7 @@ pub(crate) struct AppInner {
     registry: RefCell<HashMap<u32, Weak<dyn Behavior>>>,
     next_num: Cell<u32>,
     focus: RefCell<Option<Weak<dyn Behavior>>>,
+    focus_generation: Cell<u64>,
     hover: RefCell<Vec<Weak<dyn Behavior>>>,
     capture: RefCell<Option<Weak<dyn Behavior>>>,
     selection: RefCell<Option<selection::TextSelection>>,
@@ -434,6 +437,17 @@ fn apply_theme_mode(options: &mut AppOptions, mode: Option<ThemeMode>) {
 #[derive(Clone)]
 pub struct App(Rc<AppInner>);
 
+/// An application handle that does not retain its scene or registered callbacks.
+#[derive(Clone)]
+pub struct WeakApp(Weak<AppInner>);
+
+impl WeakApp {
+    /// Upgrade while another owner keeps the application alive.
+    pub fn upgrade(&self) -> Option<App> {
+        self.0.upgrade().map(App)
+    }
+}
+
 impl std::fmt::Debug for App {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("App").field("size", &self.0.size.get()).finish_non_exhaustive()
@@ -441,6 +455,17 @@ impl std::fmt::Debug for App {
 }
 
 impl App {
+    /// A process-unique Rust application identity shared by cloned handles.
+    /// Widget IDs may repeat between applications; this identity does not.
+    pub fn instance_id(&self) -> u64 {
+        self.0.instance_id
+    }
+
+    /// Capture an application in callbacks without keeping its scene alive.
+    pub fn downgrade(&self) -> WeakApp {
+        WeakApp(Rc::downgrade(&self.0))
+    }
+
     /// Creates an app sized to the terminal. The terminal is set up for the app only in [`Self::run`].
     ///
     /// To choose between [`AppOptions::theme`] and [`AppOptions::light_theme`], or to read the palette
@@ -531,7 +556,9 @@ impl App {
         let renderer = session.renderer_state()?;
         let title = options.title.clone();
         let remote = remote_terminal.is_some();
+        static NEXT_APP_INSTANCE: AtomicU64 = AtomicU64::new(1);
         let app = Self(Rc::new(AppInner {
+            instance_id: NEXT_APP_INSTANCE.fetch_add(1, Ordering::Relaxed),
             session,
             theme: Cell::new(options.theme),
             options,
@@ -542,6 +569,7 @@ impl App {
             registry: RefCell::new(HashMap::new()),
             next_num: Cell::new(1),
             focus: RefCell::new(None),
+            focus_generation: Cell::new(0),
             hover: RefCell::new(Vec::new()),
             capture: RefCell::new(None),
             selection: RefCell::new(None),
@@ -818,6 +846,12 @@ impl App {
         self.0.terminal_active.get() && self.report(self.0.session.notify(message, title)).unwrap_or(false)
     }
 
+    /// Deliver a UI-thread message after the current callback, without using the
+    /// bounded cross-thread proxy mailbox or reentering message handlers.
+    pub fn defer_message<M: 'static>(&self, message: M) {
+        self.defer(move |cx| cx.app().deliver(Box::new(message)));
+    }
+
     /// Runs `task` after the current event finishes, before the next frame. A task still queued when the app ends, or
     /// deferred while it ends, is dropped without running.
     pub fn defer(&self, task: impl FnOnce(&mut Cx<'_>) + 'static) {
@@ -968,6 +1002,13 @@ impl App {
         self.focused_behavior().map(AnyWidget)
     }
 
+    /// Monotonic interaction identity for keyboard sequences and captured control targets.
+    /// Advances synchronously on each actual focus transition, even if focus returns to
+    /// the same widget before deferred focus notifications are delivered.
+    pub fn focus_generation(&self) -> u64 {
+        self.0.focus_generation.get()
+    }
+
     fn focused_behavior(&self) -> Option<Rc<dyn Behavior>> {
         self.0.focus.borrow().as_ref()?.upgrade()
     }
@@ -1023,6 +1064,7 @@ impl App {
         if previous.as_ref().map(|widget| widget.element().id()) == next.as_ref().map(|widget| widget.element().id()) {
             return;
         }
+        self.0.focus_generation.set(self.0.focus_generation.get().wrapping_add(1));
         if let Some(previous) = &previous {
             previous.element().apply(|node| node.set_focus(false));
         }

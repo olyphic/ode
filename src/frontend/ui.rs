@@ -34,6 +34,8 @@ mod details_focus_ui;
 mod emoji_completion_ui;
 #[path = "help_ui.rs"]
 mod help_ui;
+#[path = "keyboard_client.rs"]
+mod keyboard_client;
 #[path = "keyboard_ui.rs"]
 mod keyboard_ui;
 #[path = "message_details_ui.rs"]
@@ -251,7 +253,6 @@ pub(super) struct ClientUi {
     message_actions: View,
     message_cards: Rc<RefCell<HashMap<message_interaction::Target, WeakWidget>>>,
     message_paging: Rc<Cell<bool>>,
-    message_top_pending: Rc<Cell<bool>>,
     latest_bar: View,
     latest_button: Text,
     search: Input,
@@ -268,6 +269,7 @@ pub(super) struct ClientUi {
     read_by_return_focus: Rc<RefCell<Option<WeakWidget>>>,
     details_focus: Rc<RefCell<details_focus_ui::State>>,
     keyboard: Rc<RefCell<keyboard_ui::State>>,
+    foundation: Rc<RefCell<keyboard_client::State>>,
     help: Rc<RefCell<help_ui::State>>,
     room_picker: Rc<RefCell<room_picker_ui::State>>,
     space_navigation: Rc<RefCell<space_navigation_ui::State>>,
@@ -381,11 +383,6 @@ impl ClientUi {
             .colors(theme.foreground, Color::TRANSPARENT)
             .focused_colors(theme.foreground, Color::TRANSPARENT)
             .placeholder("Write a message…");
-        composer
-            .bind("enter", EditorAction::Submit)
-            .bind("shift+enter", EditorAction::Newline)
-            .bind("ctrl+enter", EditorAction::Submit)
-            .bind("alt+enter", EditorAction::Submit);
         let context = Text::new(app, "").fg(theme.muted).height(1).visible(false);
         let composer_title = Text::new(app, "Message").fg(theme.muted).height(1);
         let compose_hint = Text::new(app, "").fg(theme.muted).height(1).min_width(0).grow(1.0);
@@ -454,7 +451,7 @@ impl ClientUi {
             footer: modal_buttons,
         } = dialog::Shell::new(app);
         let upload_browse =
-            components::action_label(app, "Browse… · Ctrl+B", ActionRole::Secondary).visible(false);
+            components::action_label(app, "Browse…", ActionRole::Secondary).visible(false);
         modal_input_row.add(&upload_browse);
         let quick_prompt = components::compact_action_label(app, ">").width(1).focusable(false);
         let backdrop = View::new(app)
@@ -469,7 +466,8 @@ impl ClientUi {
         let recovery_enabled = Rc::new(Cell::new(true));
         let recovery_field = Custom::new(
             app,
-            SecretField::new(recovery_enabled.clone(), theme, "Enter your recovery key"),
+            SecretField::new(recovery_enabled.clone(), theme, "Enter your recovery key")
+                .with_app_instance(app.instance_id()),
         )
         .height(1)
         .focusable(true);
@@ -558,7 +556,6 @@ impl ClientUi {
             message_actions,
             message_cards: Rc::new(RefCell::new(HashMap::new())),
             message_paging: Rc::new(Cell::new(false)),
-            message_top_pending: Rc::new(Cell::new(false)),
             latest_bar,
             latest_button,
             search,
@@ -575,6 +572,7 @@ impl ClientUi {
             read_by_return_focus: Rc::new(RefCell::new(None)),
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
             keyboard: Rc::new(RefCell::new(keyboard_ui::State::default())),
+            foundation: Rc::new(RefCell::new(keyboard_client::State::default())),
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
@@ -624,6 +622,10 @@ impl ClientUi {
             recovery_enabled,
         };
 
+        ui.scope_foundation(app);
+        ui.foundation.borrow_mut().app = Some(app.downgrade());
+        ui.foundation.borrow_mut().generation_subscription =
+            Some(super::keyboard_surfaces::subscribe_generation(app));
         let header = View::new(app)
             .row()
             .grow(1.0)
@@ -635,14 +637,8 @@ impl ClientUi {
         ui.header.add(&ui.header_leading).add(&header);
         header.add(&ui.favorite_button);
         let ui_favorite = ui.clone();
-        ui.favorite_button.on_click(move |cx, _| ui_favorite.toggle_favorite(cx));
-        let ui_favorite = ui.clone();
-        ui.favorite_button.on_key(move |cx, key| {
-            if key.matches("enter") || key.matches("space") {
-                ui_favorite.toggle_favorite(cx);
-                cx.prevent_default();
-                cx.stop_propagation();
-            }
+        components::activate(&ui.favorite_button, move |cx| {
+            ui_favorite.execute_action(cx, Action::Favorite)
         });
         header.add(&ui.chrome_button(app, "Rooms", {
             let ui = ui.clone();
@@ -750,6 +746,7 @@ impl ClientUi {
             .add(&ui.modal);
         let image_ui = ui.clone();
         let viewer = ImageViewer::new(app, move |cx| image_ui.close_dialog(cx));
+        viewer.set_origin_guard(ui.media_origin_guard(app));
         app.root().add(&viewer.root);
         *ui.viewer.borrow_mut() = Some(viewer);
         let close_ui = ui.clone();
@@ -759,6 +756,7 @@ impl ClientUi {
             move |cx| close_ui.close_dialog(cx),
             move |cx| external_ui.open_video_externally(cx),
         );
+        video_viewer.set_origin_guard(ui.media_origin_guard(app));
         app.root().add(&video_viewer.root);
         *ui.video_viewer.borrow_mut() = Some(video_viewer);
         ui.backdrop.on_click({
@@ -771,11 +769,98 @@ impl ClientUi {
         ui.render_safety(app);
         ui.responsive(app);
         ui.composer.focus();
+        ui.navigation_effective(&ui.keyboard_interaction(app));
+        super::keyboard_surfaces::activate_current()
+            .expect("complete keyboard generation must initialize before input");
         ui
     }
 
     fn bind(&self, app: &App) {
-        self.bind_keyboard_editing();
+        let status = self.status.downgrade_typed();
+        app.on_message(move |_, rejected: &super::keyboard_surfaces::GenerationRejected| {
+            if let Some(status) = status.upgrade() {
+                status.set_text(format!("Keyboard bindings unchanged: {}", rejected.0));
+            }
+        });
+        let ui = self.clone();
+        app.on_message(move |cx, _: &super::keyboard_surfaces::GenerationChanged| {
+            let dialog = ui.model.borrow().dialog;
+            match dialog {
+                Some(Dialog::Help) => ui.render_help(cx),
+                Some(Dialog::Palette) => ui.render_palette(cx),
+                _ => {},
+            }
+            ui.refresh_footer_hint();
+            if ui.composer.is_focused() {
+                ui.mention_hint(ui.mention_list.is_visible());
+            }
+            if dialog == Some(Dialog::Image) &&
+                let Some(viewer) = ui.viewer.borrow().as_ref()
+            {
+                viewer.resize(cx);
+            }
+            if dialog == Some(Dialog::Video) &&
+                let Some(viewer) = ui.video_viewer.borrow().as_ref()
+            {
+                viewer.resize(cx);
+            }
+        });
+        let model = Rc::downgrade(&self.model);
+        let state = Rc::downgrade(&self.foundation);
+        let weak_app = app.downgrade();
+        let scene = self.header.downgrade_typed();
+        self.foundation
+            .borrow()
+            .shared
+            .set_availability(move |action, invocation| {
+                let (Some(model), Some(state), Some(app)) =
+                    (model.upgrade(), state.upgrade(), weak_app.upgrade())
+                else {
+                    return Err("The account is no longer available.".into());
+                };
+                if scene.upgrade().is_none_or(|scene| !dialog::is_attached(&app, &scene)) {
+                    return Err("The originating client scene is no longer available.".into());
+                }
+                if !invocation
+                    .origin
+                    .facts
+                    .contains(&format!("client.instance:{}", state.borrow().client_session))
+                {
+                    return Err("The originating client scene has been replaced.".into());
+                }
+                let independent = matches!(
+                    action,
+                    Action::Palette |
+                        Action::Help |
+                        Action::Quit |
+                        Action::Appearance(_) |
+                        Action::Accounts |
+                        Action::SignIn |
+                        Action::Logout
+                );
+                if !independent &&
+                    invocation.origin.session !=
+                        keyboard_client::session_identity(
+                            &app,
+                            model.borrow().view.as_ref(),
+                            state.borrow().session_epoch,
+                            state.borrow().client_session,
+                        )
+                {
+                    return Err("The originating conversation is no longer available.".into());
+                }
+                if let Action::Room(room) = action &&
+                    !model
+                        .borrow()
+                        .snapshot
+                        .rooms
+                        .iter()
+                        .any(|candidate| candidate.id.as_str() == room.as_str())
+                {
+                    return Err("That room is no longer available in this account.".into());
+                }
+                Ok(())
+            });
         self.bind_read_by(app);
         self.bind_details_focus();
         self.bind_message_find();
@@ -800,16 +885,20 @@ impl ClientUi {
         self.room_filter.on_change(move |cx, _| ui.render_rooms(cx));
         let ui = self.clone();
         self.room_filter.on_key(move |cx, key| {
-            if key.matches("enter") || key.matches("down") {
-                ui.rooms.focus();
+            if let Some(operation) = ui.navigation_action(
+                cx,
+                key,
+                "room_search.activate",
+                "room_search",
+                keyboard_ui::navigation_defaults("room_search.activate"),
+            ) {
+                if operation == "room_list.focus" {
+                    ui.rooms.focus();
+                }
                 cx.prevent_default();
                 cx.stop_propagation();
             }
         });
-        // Letter motions belong to this list, so drafts and search queries stay ordinary text.
-        self.rooms
-            .bind("j", SelectAction::MoveDown)
-            .bind("k", SelectAction::MoveUp);
         let ui = self.clone();
         self.rooms.on_focus(move |cx, focused| {
             ui.rooms.show_indicator(false);
@@ -841,18 +930,22 @@ impl ClientUi {
         self.rooms.on_visible_change(move |cx| ui.sync_sidebar_avatars(cx));
         let ui = self.clone();
         self.rooms.on_key(move |cx, key| {
-            if key.matches("enter") || key.matches("space") {
-                ui.activate_sidebar(cx, ui.rooms.selected());
-            } else if key.matches("left") ||
-                key.matches("right") ||
-                key.matches("h") ||
-                key.matches("l")
-            {
-                ui.disclose_sidebar(cx, key.matches("right") || key.matches("l"));
-            } else if key.matches("/") {
-                ui.room_filter.focus();
-            } else {
-                return;
+            let action = ui.navigation_action(
+                cx,
+                key,
+                "room_list.local",
+                "room_list",
+                keyboard_ui::navigation_defaults("room_list.local"),
+            );
+            match action {
+                Some("control.activate") => ui.activate_sidebar(cx, ui.rooms.selected()),
+                Some("tree.collapse") => ui.disclose_sidebar(cx, false),
+                Some("tree.expand") => ui.disclose_sidebar(cx, true),
+                Some("room_search.focus") => {
+                    ui.room_filter.focus();
+                },
+                Some(_) => {},
+                None => return,
             }
             cx.prevent_default();
             cx.stop_propagation();
@@ -863,18 +956,6 @@ impl ClientUi {
                 return;
             }
             if focused {
-                if matches!(
-                    ui.status.text().as_str(),
-                    message_interaction::KEYBOARD_HINT |
-                        message_interaction::FAILED_HINT |
-                        message_interaction::QUEUED_HINT
-                ) {
-                    ui.set_status(if ui.demo {
-                        "Messages stay on this device"
-                    } else {
-                        ""
-                    });
-                }
                 ui.model.borrow_mut().compact_sidebar_focus = false;
                 ui.responsive(cx);
                 ui.update_mentions(cx);
@@ -966,8 +1047,19 @@ impl ClientUi {
         let ui = self.clone();
         self.modal_list.on_key(move |cx, key| {
             pointer.set(false);
-            if ui.model.borrow().dialog == Some(Dialog::MessageActions) && key.matches("space") {
-                ui.submit_message_action(cx);
+            if ui.model.borrow().dialog == Some(Dialog::MessageActions) {
+                let Some(operation) = ui.navigation_action(
+                    cx,
+                    key,
+                    "message_actions.activate",
+                    "message_actions",
+                    keyboard_ui::navigation_defaults("message_actions.activate"),
+                ) else {
+                    return;
+                };
+                if operation == "control.activate" {
+                    ui.submit_message_action(cx);
+                }
                 cx.prevent_default();
                 cx.stop_propagation();
             }
@@ -993,35 +1085,83 @@ impl ClientUi {
         });
         let ui = self.clone();
         self.modal_input.on_key(move |cx, key| {
-            if ui.model.borrow().dialog == Some(Dialog::Help) && key.matches("down") {
-                ui.modal_body.focusable(true).focus();
-                cx.stop_propagation();
-            } else if key.matches("down") || key.matches("up") {
-                ui.modal_list.perform(if key.matches("down") {
-                    SelectAction::MoveDown
-                } else {
-                    SelectAction::MoveUp
-                });
-                cx.stop_propagation();
+            let operation = ui.navigation_action(
+                cx,
+                key,
+                "dialog.query.selection",
+                "dialog.query",
+                keyboard_ui::navigation_defaults("dialog.query.selection"),
+            );
+            match operation {
+                Some("selection.next") if ui.model.borrow().dialog == Some(Dialog::Help) => {
+                    ui.modal_body.focusable(true).focus();
+                },
+                Some("selection.next") => {
+                    ui.modal_list.perform(SelectAction::MoveDown);
+                },
+                Some("selection.previous") => {
+                    ui.modal_list.perform(SelectAction::MoveUp);
+                },
+                Some(_) => {},
+                None => return,
             }
+            cx.prevent_default();
+            cx.stop_propagation();
         });
         let ui = self.clone();
         self.recovery_field.on_key(move |cx, key| {
-            if key.matches("enter") {
-                ui.submit_recovery(cx);
+            if let Some(operation) = ui.navigation_action(
+                cx,
+                key,
+                "recovery.submit",
+                "recovery",
+                keyboard_ui::navigation_defaults("recovery.submit"),
+            ) {
+                if operation == "recovery.submit" {
+                    ui.submit_recovery(cx);
+                }
                 cx.stop_propagation();
             }
         });
         let ui = self.clone();
         app.on_key_capture(move |cx, key| {
-            if key.kind != opentui::input::KeyEventKind::Release && !key.matches("g") {
-                ui.message_top_pending.set(false);
+            if !dialog::is_attached(cx, &ui.header) {
+                return;
             }
-            let shortcut = commands::shortcut_action(key);
+            let selected_shortcut = ui.foundation_shortcut(cx, key);
+            let shortcut = match selected_shortcut {
+                super::keyboard_surfaces::Selection::Action(action) => Some(action),
+                super::keyboard_surfaces::Selection::NoMatch => None,
+                other => {
+                    if let super::keyboard_surfaces::Selection::Unavailable(reason) = other {
+                        ui.set_status(reason);
+                    }
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                },
+            };
             let dialog = ui.model.borrow().dialog;
+            let route = match ui.foundation_route(cx, key) {
+                super::keyboard_surfaces::Selection::Action(operation) => Some(operation),
+                super::keyboard_surfaces::Selection::NoMatch => None,
+                other => {
+                    if let super::keyboard_surfaces::Selection::Unavailable(reason) = other {
+                        ui.set_status(reason);
+                    }
+                    cx.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                },
+            };
             if let Some(action) = shortcut
                 .as_ref()
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
+            {
+                ui.execute_action(cx, action.clone());
+            } else if let Some(
+                action @ (Action::PaneLeft | Action::PaneDown | Action::PaneUp | Action::PaneRight),
+            ) = shortcut.as_ref()
             {
                 ui.execute_action(cx, action.clone());
             } else if ui.handle_keyboard_key(cx, key) {
@@ -1032,9 +1172,7 @@ impl ClientUi {
                 // Space navigation restores the parent search and selection.
             } else if ui.handle_help_key(cx, key) {
                 // Search is local to Help; Escape clears it before closing.
-            } else if key.matches("?") &&
-                !cx.focused().is_some_and(|widget| widget.element().is_editor())
-            {
+            } else if route == Some("help") {
                 ui.execute_action(cx, Action::Help);
             } else if ui.handle_message_details_key(cx, key) {
                 // The inspector and its narrow dialog own local shortcuts.
@@ -1042,43 +1180,19 @@ impl ClientUi {
                 // The right panel owns scrolling and spatial focus while active.
             } else if ui.handle_read_by_panel_key(cx, key) {
                 // Context-panel navigation stays local to its reader controls.
-            } else if dialog.is_none() &&
-                ui.composer.is_focused() &&
-                key.matches(":") &&
-                ui.complete_emoji_on_colon(cx)
-            {
-                // Replace an exact shortcode before the editor inserts its closing colon.
-            } else if ui.model.borrow().dialog.is_none() &&
-                ui.composer.is_focused() &&
-                ui.mention_list.is_visible() &&
-                (key.matches("up") ||
-                    key.matches("down") ||
-                    key.matches("tab") ||
-                    key.matches("enter") ||
-                    key.matches("escape"))
-            {
-                if key.matches("up") || key.matches("down") {
-                    ui.mention_list.perform(if key.matches("up") {
-                        SelectAction::MoveUp
-                    } else {
-                        SelectAction::MoveDown
-                    });
-                } else if key.matches("escape") {
-                    ui.dismiss_mentions();
-                } else {
-                    ui.accept_mention(cx);
-                }
+            } else if ui.handle_foundation_completion_key(cx, key) {
+                // Completion bindings are selected from live composer facts.
             } else if dialog.is_none() && ui.handle_message_key(cx, key) {
                 // Focused message cards own their local navigation and action keys.
             } else if ui.model.borrow().dialog.is_none() &&
                 ui.room_filter.is_focused() &&
-                key.matches("escape")
+                route == Some("cancel")
             {
                 // Leaving room search clears its filter, without cancelling a reply/edit draft.
                 ui.room_filter.set_value("");
                 ui.rooms.focus();
                 ui.render_rooms(cx);
-            } else if key.matches("escape") {
+            } else if route == Some("cancel") {
                 if ui.model.borrow().dialog.is_some() {
                     ui.close_dialog(cx);
                 } else if ui.finder.borrow().shown {
@@ -1095,10 +1209,10 @@ impl ClientUi {
                 ui.video_viewer.borrow().as_ref().is_some_and(|viewer| viewer.key(cx, key))
             {
                 // The video viewer owns playback keys before editor or chat shortcuts.
-            } else if dialog == Some(Dialog::Upload) && key.matches("ctrl+b") {
+            } else if route == Some("browse") {
                 ui.browse_attachment(cx);
             } else if ui.model.borrow().dialog.is_some() {
-                if key.matches("tab") || key.matches("shift+tab") {
+                if matches!(route, Some("focus.next" | "focus.previous")) {
                     let all_controls = ui.dialog_controls.borrow();
                     let controls: Vec<_> = all_controls
                         .iter()
@@ -1111,7 +1225,7 @@ impl ClientUi {
                         })
                         .unwrap_or(0);
                     if !controls.is_empty() {
-                        let next = if key.matches("shift+tab") {
+                        let next = if route == Some("focus.previous") {
                             (index + controls.len() - 1) % controls.len()
                         } else {
                             (index + 1) % controls.len()
@@ -1133,11 +1247,17 @@ impl ClientUi {
                     cx.stop_propagation();
                 }
                 return;
-            } else if ui.rooms.is_focused() && (key.matches("pageup") || key.matches("pagedown")) {
+            } else if ui.rooms.is_focused() &&
+                matches!(shortcut, Some(Action::PageUp | Action::PageDown))
+            {
                 // Let the native list page its own selection rather than scrolling the chat.
                 return;
             } else if let Some(action) = shortcut {
                 ui.execute_action(cx, action);
+            } else if route == Some("focus.next") {
+                cx.focus_next();
+            } else if route == Some("focus.previous") {
+                cx.focus_previous();
             } else {
                 return;
             }
@@ -1182,6 +1302,7 @@ impl ClientUi {
         app.on_palette(move |cx, _| {
             ui.retheme(cx);
         });
+        self.bind_foundation_editors(app);
     }
 
     pub(super) fn save_drafts(&self) -> SavedDrafts {
@@ -1222,6 +1343,10 @@ impl ClientUi {
     pub fn select_view(&self, app: &App, view: ViewKey) {
         self.record_navigation_view(app, &view);
         if self.model.borrow().view.as_ref() != Some(&view) {
+            let mut state = self.foundation.borrow_mut();
+            state.session_epoch = state.session_epoch.wrapping_add(1);
+            drop(state);
+            super::keyboard_surfaces::cancel_all_pending();
             self.cancel_read_observation(app);
         }
         if self.model.borrow().view.as_ref() != Some(&view) {
@@ -1502,11 +1627,23 @@ impl ClientUi {
             self.compose_hint.set_text(problem);
             return;
         }
-        self.compose_hint.set_text(match (open, compact) {
-            (true, true) => "Tab insert",
-            (true, false) => "↑↓ choose · Tab/Enter insert · Esc close",
-            (false, _) => "",
-        });
+        if !open {
+            self.compose_hint.set_text("");
+            return;
+        }
+        let accept = self.binding_hint("completion.accept").ok().flatten();
+        let dismiss = self.binding_hint("completion.dismiss").ok().flatten();
+        let mut hints = Vec::new();
+        if !compact {
+            hints.push("Choose a completion".into());
+        }
+        if let Some(key) = accept {
+            hints.push(format!("{key} insert"));
+        }
+        if !compact && let Some(key) = dismiss {
+            hints.push(format!("{key} close"));
+        }
+        self.compose_hint.set_text(hints.join(" · "));
     }
 
     fn dismiss_mentions(&self) {
@@ -1746,6 +1883,7 @@ impl ClientUi {
                         match media::preview(app, &bytes, 40, 10) {
                             Ok(view) => {
                                 view.focusable(true).mouse_pointer(MousePointer::POINTER);
+                                self.declare_keyboard_control(&view, "message.attachment");
                                 let image_ui = self.clone();
                                 let image_key = target.clone();
                                 view.on_click(move |cx, _| {
@@ -1756,8 +1894,16 @@ impl ClientUi {
                                 let image_ui = self.clone();
                                 let image_key = target.clone();
                                 view.on_key(move |cx, key| {
-                                    if key.matches("enter") || key.matches("space") {
-                                        image_ui.open_target_image(cx, &image_key);
+                                    if let Some(operation) = image_ui.navigation_action(
+                                        cx,
+                                        key,
+                                        "image.activate",
+                                        "message.attachment",
+                                        keyboard_ui::navigation_defaults("image.activate"),
+                                    ) {
+                                        if operation == "control.activate" {
+                                            image_ui.open_target_image(cx, &image_key);
+                                        }
                                         cx.prevent_default();
                                         cx.stop_propagation();
                                     }
@@ -1813,7 +1959,7 @@ impl ClientUi {
                 self.set_status(if result.is_ok() {
                     "Encryption keys restored"
                 } else {
-                    "Could not restore encrypted history. You can try again from Ctrl+Shift+P."
+                    "Could not restore encrypted history. You can try again from the command palette."
                 });
                 if should_close {
                     self.close_dialog(app);
@@ -1853,6 +1999,11 @@ impl ClientUi {
                     .find(|r| r.kind != RoomKind::Space && r.kind != RoomKind::Invite)
                     .map(|r| r.id.clone());
                 let matches = self.model.borrow().view == snapshot.view;
+                if matches &&
+                    !messages_equal(&self.model.borrow().snapshot.messages, &snapshot.messages)
+                {
+                    super::keyboard_surfaces::cancel_all_pending();
+                }
                 let (
                     old_messages,
                     old_members,
@@ -2185,7 +2336,7 @@ impl ClientUi {
             } else if m.draft.edit.is_some() {
                 "Message · editing · Esc cancels"
             } else if m.draft.reply.is_some() {
-                "Message · reply · Esc cancels"
+                "Message · reply"
             } else {
                 "Message"
             });
@@ -2719,16 +2870,24 @@ impl ClientUi {
         });
         let (room_view, event_id, emoji) = (view.clone(), event.to_owned(), reaction.emoji.clone());
         let ui = self.clone();
+        self.declare_keyboard_control(&text, "message.reaction");
         text.on_key(move |cx, key| {
-            if key.matches("alt+enter") {
+            let operation = ui.navigation_action(
+                cx,
+                key,
+                "reaction.activate",
+                "message.reaction",
+                keyboard_ui::navigation_defaults("reaction.activate"),
+            );
+            if operation == Some("message.reactions.show") {
                 ui.open_reaction_info(cx, &room_view, &event_id, Some(emoji.clone()));
-            } else if key.matches("enter") || key.matches("space") {
+            } else if operation == Some("reaction.toggle") {
                 if ui.can_react_to(&room_view, &event_id) {
                     ui.toggle_reaction(cx, &room_view, &event_id, &emoji);
                 } else {
                     ui.open_reaction_info(cx, &room_view, &event_id, Some(emoji.clone()));
                 }
-            } else {
+            } else if operation.is_none() {
                 return;
             }
             cx.prevent_default();
@@ -2916,9 +3075,6 @@ impl ClientUi {
         let focused_target = target.clone();
         let focus_card = card.downgrade();
         card.on_focus(move |cx, focused| {
-            if !focused {
-                ui.message_top_pending.set(false);
-            }
             if !focused ||
                 cx.is_selecting() ||
                 cx.selected_text().is_some() ||
@@ -3048,132 +3204,7 @@ impl ClientUi {
     }
 
     fn handle_message_key(&self, app: &App, key: &KeyEvent) -> bool {
-        if key.kind == opentui::input::KeyEventKind::Release || app.selected_text().is_some() {
-            return false;
-        }
-        let Some(target) = self.focused_message_target(app) else {
-            if key.modifiers == Modifiers::NONE &&
-                !app.focused().is_some_and(|control| control.element().is_editor()) &&
-                (key.matches("o") || key.matches("i") || key.matches("b")) &&
-                let Some(target) = self.invoking_message_target(app)
-            {
-                if key.matches("o") {
-                    self.follow_original(app, &target);
-                } else if key.matches("i") {
-                    self.inspect_message(app, target);
-                } else {
-                    self.back_to_reference(app);
-                }
-                return true;
-            }
-            return false;
-        };
-        if key.matches("shift+g") || key.matches("G") {
-            self.jump_message_edge(app, true);
-            return true;
-        }
-        if key.matches("ctrl+u") || key.matches("ctrl+d") {
-            self.jump_message_half_page(app, &target, key.matches("ctrl+d"));
-            return true;
-        }
-        if key.matches("alt+enter") {
-            self.execute_message_action(app, &target, message_interaction::Action::ReactionInfo);
-            return true;
-        }
-        if key.matches("f2") {
-            self.execute_message_action(app, &target, message_interaction::Action::Edit);
-            return true;
-        }
-        if key.modifiers != Modifiers::NONE {
-            return false;
-        }
-        if key.matches("/") {
-            self.open_search(app);
-            return true;
-        }
-        if key.matches("t") {
-            self.execute_message_action(app, &target, message_interaction::Action::Thread);
-            return true;
-        }
-        if key.matches("g") {
-            if self.message_top_pending.replace(!self.message_top_pending.get()) {
-                self.jump_message_edge(app, false);
-            }
-            return true;
-        }
-        self.message_top_pending.set(false);
-        if key.matches("p") {
-            self.load_earlier_messages(app);
-            return true;
-        }
-        if key.matches("escape") {
-            self.model.borrow_mut().selected_message = None;
-            self.render_message_actions(app);
-            self.composer.focus();
-            return true;
-        }
-        if key.matches("up") || key.matches("down") || key.matches("j") || key.matches("k") {
-            let targets = self.visible_message_targets();
-            if let Some(index) = targets.iter().position(|candidate| *candidate == target) {
-                let index = if key.matches("up") || key.matches("k") {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(targets.len().saturating_sub(1))
-                };
-                self.focus_message_target(app, &targets[index]);
-            } else {
-                self.composer.focus();
-            }
-            return true;
-        }
-        let failed = self.resolve_message_target(&target).is_some_and(|(_, message)| {
-            message.send_queue.as_ref().is_some_and(|queue| queue.error.is_some())
-        });
-        if key.matches("i") {
-            self.inspect_message(app, target);
-            return true;
-        }
-        if key.matches("o") {
-            self.follow_original(app, &target);
-            return true;
-        }
-        if key.matches("b") {
-            self.back_to_reference(app);
-            return true;
-        }
-        let action = if key.matches("r") {
-            Some(if failed {
-                message_interaction::Action::RetryQueued
-            } else {
-                message_interaction::Action::Reply
-            })
-        } else if key.matches("x") && failed {
-            Some(message_interaction::Action::CancelQueued)
-        } else if key.matches("e") {
-            Some(message_interaction::Action::React)
-        } else if key.matches("y") {
-            Some(message_interaction::Action::Copy)
-        } else if key.matches("v") {
-            Some(message_interaction::Action::ReadBy)
-        } else if key.matches("a") {
-            Some(message_interaction::Action::ReactionInfo)
-        } else {
-            None
-        };
-        if let Some(action) = action {
-            self.execute_message_action(app, &target, action);
-            return true;
-        }
-        if key.matches("enter") {
-            self.open_message_actions(app, target);
-            return true;
-        }
-        if key.matches("space") {
-            let card = self.message_cards.borrow().get(&target).and_then(WeakWidget::upgrade);
-            self.select_message_target(app, &target, card, true);
-            return true;
-        }
-        false
+        self.handle_foundation_message_key(app, key)
     }
 
     fn load_earlier_messages(&self, app: &App) {
@@ -3187,7 +3218,6 @@ impl ClientUi {
     }
 
     fn jump_message_edge(&self, app: &App, bottom: bool) {
-        self.message_top_pending.set(false);
         let targets = self.visible_message_targets();
         if let Some(target) = if bottom {
             targets.last()
@@ -3330,20 +3360,6 @@ impl ClientUi {
             .add(&button(app, "More", move |cx| ui.open_message_actions(cx, target.clone())));
     }
 
-    fn open_selected_message_actions(&self, app: &App) {
-        let target = {
-            let m = self.model.borrow();
-            m.view.as_ref().and_then(|view| {
-                m.selected_message
-                    .and_then(|index| m.snapshot.messages.get(index))
-                    .and_then(|message| message_interaction::Target::new(view, message))
-            })
-        };
-        if let Some(target) = target.or_else(|| self.focused_message_target(app)) {
-            self.open_message_actions(app, target);
-        }
-    }
-
     fn open_message_actions(&self, app: &App, target: message_interaction::Target) {
         if self.resolve_message_target(&target).is_none() {
             return;
@@ -3419,10 +3435,12 @@ impl ClientUi {
             self.set_status("That message is no longer available.");
             return;
         };
-        if !message_interaction::actions_visible(&message, self.spoilers_revealed(&message))
-            .contains(&action)
-        {
-            self.set_status("That action is no longer available for this message.");
+        if let Some(reason) = message_interaction::unavailable_reason(
+            &message,
+            action,
+            self.spoilers_revealed(&message),
+        ) {
+            self.set_status(reason);
             return;
         }
         self.model.borrow_mut().selected_message = Some(index);
@@ -3938,11 +3956,10 @@ impl ClientUi {
     }
 
     fn refresh_footer_hint(&self) {
-        self.footer_hint.set_text(if self.composer.is_focused() {
-            "F1 Help"
-        } else {
-            "? Help"
-        });
+        if let Ok(binding) = self.binding_hint("help.shortcuts") {
+            self.footer_hint
+                .set_text(binding.map_or_else(|| "Help".into(), |key| format!("{key} Help")));
+        }
         self.footer_hint.visible(self.footer_width.get() >= 32);
     }
 
@@ -4412,7 +4429,14 @@ impl ClientUi {
         ));
         self.modal_input_row.visible(self.modal_input.is_visible());
         self.upload_browse.visible(dialog == Dialog::Upload);
-        self.modal_list.set_keymap(Select::default_keymap());
+        if dialog == Dialog::Upload {
+            let label = self
+                .binding_hint("attachment.browse")
+                .ok()
+                .flatten()
+                .map_or_else(|| "Browse…".into(), |key| format!("Browse… · {key}"));
+            self.upload_browse.set_text(label);
+        }
         self.modal_list
             .visible(matches!(
                 dialog,
@@ -4899,24 +4923,80 @@ impl ClientUi {
         let previous = (m.palette_query == query)
             .then(|| m.palette_actions.get(self.modal_list.selected()).cloned())
             .flatten();
-        let entries = commands::palette(
-            commands::Context {
-                focus: origin.context,
-                rooms: &m.snapshot.rooms,
-                view: m.view.as_ref(),
-                selected: selected_message.as_ref(),
-                selected_revealed: disclosure_message
-                    .as_ref()
-                    .or(selected_message.as_ref())
-                    .is_some_and(|message| self.spoilers_revealed(message)),
-                disclosure: disclosure_message.as_ref(),
-                can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
-                can_load_older: m.snapshot.can_load_more,
-                session_expired: m.connection_status == ConnectionStatus::SessionExpired,
+        let context = commands::Context {
+            focus: origin.context,
+            rooms: &m.snapshot.rooms,
+            view: m.view.as_ref(),
+            selected: if origin.context == commands::HelpContext::Message {
+                selected_message.as_ref()
+            } else {
+                None
             },
-            &query,
-        );
+            selected_revealed: disclosure_message
+                .as_ref()
+                .or(selected_message.as_ref())
+                .is_some_and(|message| self.spoilers_revealed(message)),
+            disclosure: disclosure_message.as_ref(),
+            can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
+            can_load_older: m.snapshot.can_load_more,
+            session_expired: m.connection_status == ConnectionStatus::SessionExpired,
+        };
+        let mut entries = if query.trim().is_empty() {
+            commands::palette(context, "")
+        } else {
+            commands::commands(context)
+                .into_iter()
+                .filter(|entry| entry.palette)
+                .collect()
+        };
         drop(m);
+        self.navigation_effective(&origin.interaction);
+        let bindings = super::keyboard_surfaces::query_winners(&origin.interaction);
+        // Captured entity actions remain discoverable after their live target vanishes.
+        if origin.context == commands::HelpContext::Message && origin.message.is_some() {
+            for command in commands::registered_commands().into_iter().filter(|command| {
+                command.palette &&
+                    command.id.starts_with("message.") &&
+                    (!query.trim().is_empty() ||
+                        matches!(
+                            command.action,
+                            Action::Inspect | Action::Original | Action::MessageActions
+                        ))
+            }) {
+                if !entries.iter().any(|entry| entry.id == command.id) {
+                    entries.push(command);
+                }
+            }
+        }
+        let words: Vec<_> = query.split_whitespace().collect();
+        entries.retain(|entry| {
+            let keys = bindings
+                .iter()
+                .filter(|rule| rule.action.as_deref() == Some(&entry.id))
+                .map(|rule| format!("{} {}", rule.key, keyboard_client::binding_label(&rule.key)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let haystack = format!(
+                "{} {} {} {} {}",
+                entry.id, entry.title, entry.description, entry.group, keys
+            )
+            .to_lowercase();
+            words.iter().all(|word| haystack.contains(word))
+        });
+        if !query.trim().is_empty() {
+            entries.sort_by_key(|entry| {
+                let title = entry.title.to_lowercase();
+                if title == query {
+                    0
+                } else if title.starts_with(&query) {
+                    1
+                } else if title.contains(&query) {
+                    2
+                } else {
+                    3
+                }
+            });
+        }
         let selected = previous
             .and_then(|action| entries.iter().position(|entry| entry.action == action))
             .unwrap_or(0);
@@ -4926,13 +5006,40 @@ impl ClientUi {
         drop(m);
         self.modal_list
             .options(entries.into_iter().map(|entry| {
-                quick_picker_ui::option_label(&entry.title, entry.shortcut, app.size().0)
+                let shortcut = bindings
+                    .iter()
+                    .filter(|rule| rule.action.as_deref() == Some(&entry.id))
+                    .map(|rule| keyboard_client::binding_label(&rule.key))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let title = if let Some(reason) =
+                    self.foundation_action_availability(app, &entry.id, &origin)
+                {
+                    format!("{} · {}", entry.title, reason)
+                } else {
+                    entry.title
+                };
+                quick_picker_ui::option_label(
+                    &title,
+                    (!shortcut.is_empty()).then_some(shortcut.as_str()),
+                    app.size().0,
+                )
             }))
             .select(selected);
         self.finish_quick_picker(app, "No matching commands");
     }
 
     fn execute_action(&self, app: &App, action: Action) {
+        if let Some(local) = commands::message_action(&action) {
+            if let Some(target) = self.invoking_message_target(app) {
+                self.execute_message_action(app, &target, local);
+            } else {
+                self.set_status("Choose a message before invoking this action.");
+            }
+            return;
+        }
         match action {
             Action::PaneLeft | Action::PaneDown | Action::PaneUp | Action::PaneRight => {
                 self.focus_pane(app, &action)
@@ -5033,7 +5140,13 @@ impl ClientUi {
             },
             Action::ReferenceBack => self.back_to_reference(app),
             Action::React => self.open_reactions(app),
-            Action::MessageActions => self.open_selected_message_actions(app),
+            Action::MessageActions => {
+                if let Some(target) = self.invoking_message_target(app) {
+                    self.open_message_actions(app, target);
+                } else {
+                    self.set_status("Choose a message before opening its actions.");
+                }
+            },
             Action::ReactionInfo => {
                 let target = {
                     let m = self.model.borrow();
@@ -5051,10 +5164,24 @@ impl ClientUi {
             Action::Rooms => self.focus_rooms(app),
             Action::Messages => self.focus_messages(app),
             Action::Favorite => self.toggle_favorite(app),
-            Action::Room(room) => self.select_view(app, ViewKey { room, thread: None }),
+            Action::Room(room) => {
+                if self
+                    .model
+                    .borrow()
+                    .snapshot
+                    .rooms
+                    .iter()
+                    .any(|candidate| candidate.id == room)
+                {
+                    self.select_view(app, ViewKey { room, thread: None });
+                } else {
+                    self.set_status("That room is no longer available in this account.");
+                }
+            },
             Action::Compose => {
                 self.composer.focus();
             },
+            Action::Send => self.send(app),
             Action::FocusRight => self.focus_details(app),
             Action::Search => self.open_search(app),
             Action::Members => {
@@ -5109,11 +5236,34 @@ impl ClientUi {
                 let help_origin =
                     (action == Action::Help).then(|| self.help.borrow().palette_origin.clone());
                 let local = commands::message_action(&action);
-                let target = self.help.borrow().palette_origin.message.clone();
+                let origin = self.help.borrow().palette_origin.clone();
                 self.close_dialog(app);
+                let independent = matches!(
+                    action,
+                    Action::Help |
+                        Action::Quit |
+                        Action::Appearance(_) |
+                        Action::Accounts |
+                        Action::SignIn |
+                        Action::Logout
+                );
+                if !independent &&
+                    origin.interaction.session != self.keyboard_interaction(app).session
+                {
+                    self.set_status("The originating conversation is no longer available.");
+                    return;
+                }
                 if let Some(local) = local {
-                    if let Some(target) = target {
-                        self.execute_message_action(app, &target, local);
+                    if origin.interaction.session != self.keyboard_interaction(app).session {
+                        self.set_status("The originating conversation is no longer available.");
+                    } else if let Some(target) = origin.message {
+                        if self.keyboard_message_revision(&target) != origin.message_revision {
+                            self.set_status("That message changed. Open its actions again.");
+                        } else {
+                            self.execute_message_action(app, &target, local);
+                        }
+                    } else {
+                        self.set_status("The originating message is no longer available.");
                     }
                 } else if let Some(origin) = help_origin {
                     self.open_help_with_origin(app, origin);

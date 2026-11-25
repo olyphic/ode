@@ -232,11 +232,15 @@ inventory, not a current bug list.
 
 ## Implementation progress
 
-The [maintained coverage inventory](keyboard-foundation-inventory.md) records F0's
-source ledger, surface families and dispatch policies. F0 is complete. The F1
-registry, composer, lifecycle and cross-surface activation APIs pass 18 focused
-core/actual-widget tests. Surface integration and discovery are being validated
-in F2–F5; final acceptance remains open until their runtime evidence is recorded.
+F0's inventory/contracts were committed as `90575e9`, and the first focused core
+checkpoint as `de5239c`. F0–F5 implementation is now present in the sprint
+worktree. The [maintained inventory](keyboard-foundation-inventory.md) resolves
+surface ownership and every historical source-ledger group to registered
+operations, native text/paste handling or explicit adapter boundaries. The
+[execution record](../history/results/keyboard-foundation-results.md) is being
+assembled; final workspace/native/integration acceptance and independent review
+closure remain pending. Earlier focused counts are historical checkpoints and
+must not be treated as acceptance of the full integrated implementation.
 
 ## Implementation slices
 

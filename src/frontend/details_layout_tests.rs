@@ -325,7 +325,7 @@ fn readers_entry_focuses_filter_and_modal_shortcuts_cannot_escape_into_the_panel
     app.press("ctrl+l");
     assert!(ui.read_by_filter.is_focused());
     assert!(!ui.status.text().contains("Type to filter"));
-    assert_eq!(ui.footer_hint.text(), "? Help");
+    assert_eq!(ui.footer_hint.text(), "F1 Help", "the editable reader filter keeps ? literal");
     app.type_text("Reader");
     app.press("down");
     assert!(ui.details_body.is_focused());

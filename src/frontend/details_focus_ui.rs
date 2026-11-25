@@ -199,12 +199,19 @@ impl ClientUi {
         if self.model.borrow().dialog.is_some() || !self.details_focused(app) {
             return false;
         }
-        if key.matches("ctrl+h") {
+        let operation = self.navigation_action(
+            app,
+            key,
+            "details.controls",
+            "details",
+            super::keyboard_ui::navigation_defaults("details.controls"),
+        );
+        if operation == Some("context.leave") {
             self.leave_details(app);
             return true;
         }
         let readers = self.model.borrow().read_by_in_panel;
-        if key.matches("escape") {
+        if operation == Some("context.close") {
             if readers {
                 self.close_read_by_panel(app);
             } else {
@@ -215,17 +222,21 @@ impl ClientUi {
             return true;
         }
         if self.details_body.is_focused() {
-            let action = if key.matches("j") || key.matches("down") {
+            let action = if operation == Some("scroll.row.down") {
                 Some(ScrollAction::Down)
-            } else if key.matches("k") || key.matches("up") {
+            } else if operation == Some("scroll.row.up") {
                 Some(ScrollAction::Up)
-            } else if key.matches("ctrl+d") || key.matches("pagedown") {
+            } else if operation == Some("scroll.half_page.down") ||
+                operation == Some("scroll.page.down")
+            {
                 Some(ScrollAction::PageDown)
-            } else if key.matches("ctrl+u") || key.matches("pageup") {
+            } else if operation == Some("scroll.half_page.up") ||
+                operation == Some("scroll.page.up")
+            {
                 Some(ScrollAction::PageUp)
-            } else if key.matches("home") {
+            } else if operation == Some("scroll.first") {
                 Some(ScrollAction::Top)
-            } else if key.matches("end") || key.matches("shift+g") {
+            } else if operation == Some("scroll.last") {
                 Some(ScrollAction::Bottom)
             } else {
                 None
@@ -234,12 +245,12 @@ impl ClientUi {
                 self.details_body.perform(action);
                 return true;
             }
-            if readers && key.matches("/") {
+            if readers && operation == Some("context.filter.focus") {
                 self.read_by_filter.focus();
                 return true;
             }
         }
-        if !readers && (key.matches("tab") || key.matches("shift+tab")) {
+        if !readers && (operation == Some("focus.next") || operation == Some("focus.previous")) {
             let mut controls = vec![self.details_body.as_any()];
             controls.extend(
                 self.details_body
@@ -249,7 +260,7 @@ impl ClientUi {
             );
             controls.push(self.read_by_close.as_any());
             let current = controls.iter().position(|control| control.is_focused()).unwrap_or(0);
-            let next = if key.matches("shift+tab") {
+            let next = if operation == Some("focus.previous") {
                 (current + controls.len() - 1) % controls.len()
             } else {
                 (current + 1) % controls.len()

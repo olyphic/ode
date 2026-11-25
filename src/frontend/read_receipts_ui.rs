@@ -471,7 +471,14 @@ impl ClientUi {
         });
         let ui = self.clone();
         self.read_by_filter.on_key(move |cx, key| {
-            if key.matches("down") || key.matches("enter") {
+            let operation = ui.navigation_action(
+                cx,
+                key,
+                "readers.filter",
+                "readers",
+                super::keyboard_ui::navigation_defaults("readers.filter"),
+            );
+            if operation == Some("context.body.focus") {
                 if matches!(ui.model.borrow().dialog, Some(Dialog::ReadBy | Dialog::ReactionInfo)) {
                     ui.modal_body.focus();
                 } else {
@@ -611,22 +618,33 @@ impl ClientUi {
             self.read_by_close.is_focused();
         let editing =
             self.model.borrow().draft.reply.is_some() || self.model.borrow().draft.edit.is_some();
-        if key.matches("escape") && (panel_focused || !editing) {
+        let operation = self.navigation_action(
+            app,
+            key,
+            "readers.controls",
+            "readers",
+            super::keyboard_ui::navigation_defaults("readers.controls"),
+        );
+        if operation == Some("context.leave") {
+            self.leave_details(app);
+            return true;
+        }
+        if operation == Some("context.close") && (panel_focused || !editing) {
             self.close_read_by_panel(app);
             return true;
         }
         if self.details_body.is_focused() {
-            let action = if key.matches("pageup") {
+            let action = if operation == Some("scroll.page.up") {
                 Some(ScrollAction::PageUp)
-            } else if key.matches("pagedown") {
+            } else if operation == Some("scroll.page.down") {
                 Some(ScrollAction::PageDown)
-            } else if key.matches("home") {
+            } else if operation == Some("scroll.first") {
                 Some(ScrollAction::Top)
-            } else if key.matches("end") {
+            } else if operation == Some("scroll.last") {
                 Some(ScrollAction::Bottom)
-            } else if key.matches("up") {
+            } else if operation == Some("scroll.row.up") {
                 Some(ScrollAction::Up)
-            } else if key.matches("down") {
+            } else if operation == Some("scroll.row.down") {
                 Some(ScrollAction::Down)
             } else {
                 None
@@ -644,10 +662,10 @@ impl ClientUi {
                 .filter(|control| control.is_focusable()),
         );
         controls.push(self.read_by_close.as_any());
-        if (key.matches("tab") || key.matches("shift+tab")) &&
+        if (operation == Some("focus.next") || operation == Some("focus.previous")) &&
             let Some(index) = controls.iter().position(|control| control.is_focused())
         {
-            controls[if key.matches("shift+tab") {
+            controls[if operation == Some("focus.previous") {
                 (index + controls.len() - 1) % controls.len()
             } else {
                 (index + 1) % controls.len()

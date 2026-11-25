@@ -689,7 +689,23 @@ impl std::fmt::Debug for ScrollBox {
     }
 }
 
+/// A typed handle that does not keep a ScrollBox or its callbacks alive.
+#[derive(Clone)]
+pub struct WeakScrollBox(Weak<ScrollInner>);
+
+impl WeakScrollBox {
+    /// Upgrade while another owner keeps the widget alive.
+    pub fn upgrade(&self) -> Option<ScrollBox> {
+        self.0.upgrade().map(ScrollBox)
+    }
+}
+
 impl ScrollBox {
+    /// Capture this widget in callbacks without creating a strong reference cycle.
+    pub fn downgrade_typed(&self) -> WeakScrollBox {
+        WeakScrollBox(Rc::downgrade(&self.0))
+    }
+
     pub fn new(app: &App) -> Self {
         let zero = Length::Cells(0.0);
         let full = Length::percent(100.0);

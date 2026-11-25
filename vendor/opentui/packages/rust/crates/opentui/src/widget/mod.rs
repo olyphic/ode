@@ -47,7 +47,7 @@ pub use editor::EditorAction;
 pub use extmarks::{Extmark, ExtmarkId, ExtmarkOptions};
 pub use frame_buffer::FrameBuffer;
 pub use image::ImageView;
-pub use input::Input;
+pub use input::{Input, WeakInput};
 pub use line_numbers::{LineColor, LineNumbers, LineSign};
 pub use markdown::{
     CodeBlock, InlineContext, InlineSpan, Markdown, MarkdownColors, MarkdownExtension, MarkdownTableOptions,
@@ -57,8 +57,9 @@ pub use painter::Painter;
 pub(crate) use scroll::ScrollInner;
 pub use scroll::{
     LinearScroll, MacOsScroll, ScrollAcceleration, ScrollAction, ScrollBox, ScrollCause, ScrollEdge, ScrollEvent,
+    WeakScrollBox,
 };
-pub use select::{Select, SelectAction, SelectOption};
+pub use select::{Select, SelectAction, SelectOption, WeakSelect};
 pub use slider::{Slider, SliderAction};
 pub use table::{Column, ColumnWidth, Table, TableAction};
 pub use tabs::{TabSelect, TabSelectAction};
@@ -361,6 +362,11 @@ impl Element {
     /// `currentFocusedEditor` counts them.
     pub fn is_editor(&self) -> bool {
         self.node.as_ref().is_some_and(|node| node.kind() == NodeKind::Editor)
+    }
+
+    /// The owning Rust application's identity, if that application is still alive.
+    pub fn app_instance_id(&self) -> Option<u64> {
+        self.app().map(|app| app.instance_id())
     }
 
     pub(crate) fn app(&self) -> Option<App> {

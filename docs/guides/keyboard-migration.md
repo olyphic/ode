@@ -98,5 +98,6 @@ Remove superseded binding/handler/help paths as each slice migrates. Residual
 `key.matches`, `.bind`, raw `KeyCode` matches and app defaults must be classified;
 some are legitimate input adapters, but no alternate shortcut dispatcher should
 remain hidden behind the new system. Follow contribution checks and fixture
-isolation requirements. This documentation-only planning change needs link/diff
-checks, not a repeat of runtime acceptance suites.
+isolation requirements. Runtime migrations require the focused, actual-widget and isolated native
+acceptance evidence described above. Documentation-only corrections need link/diff
+checks; they do not independently establish runtime acceptance.

@@ -161,11 +161,17 @@ fn blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process() ->
         "the expanded image must fetch its distinct authenticated original exactly once",
     )?;
 
-    terminal.send(b"+")?;
+    // Enhanced Ctrl+= is a different binding from ordinary zoom. The following
+    // ordinary + must zoom once, rather than accepting both modifier variants.
+    terminal.send(b"\x1b[61;5u+")?;
     terminal.wait_text("2× fit")?;
     // Keyboard zoom starts at the upper crop. Let its resized content settle before panning;
     // artificial Up/PageUp overscroll at the start can accumulate an unpainted negative target.
     terminal.pump(Duration::from_millis(100))?;
+    terminal.require(
+        terminal.text().contains("2× fit") && !terminal.text().contains("4× fit"),
+        "modified zoom must not invoke the unmodified image action",
+    )?;
     let before_pan = picture_cells(terminal.screen());
     terminal.require(!before_pan.is_empty(), "zoom must retain actual original pixels")?;
     terminal.send(b"\x1b[C\x1b[B\x1b[6~")?;
@@ -221,7 +227,8 @@ fn blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process() ->
         "the cached original paints larger than its thumbnail while media HTTP is unavailable",
         |screen| original_ready(screen, cached_thumbnail_rows),
     )?;
-    terminal.send(b"+")?;
+    // Enhanced Shift+plus and legacy + share the explicit zoom action.
+    terminal.send(b"\x1b[43;2u")?;
     terminal.wait_text("2× fit")?;
     close_viewer(&mut terminal, "Cached original inspection draft")?;
     terminal.pump(Duration::from_millis(500))?;

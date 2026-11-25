@@ -4,8 +4,10 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Origin {
     pub(super) context: commands::HelpContext,
-    focus: Option<WeakWidget>,
+    pub(super) interaction: super::super::keyboard::Interaction,
+    pub(super) focus: Option<WeakWidget>,
     pub(super) message: Option<message_interaction::Target>,
+    pub(super) message_revision: Option<u64>,
 }
 
 #[derive(Default)]
@@ -38,10 +40,32 @@ impl ClientUi {
         } else {
             HelpContext::General
         };
+        let message = self.invoking_message_target(app).or_else(|| {
+            let model = self.model.borrow();
+            match model.dialog {
+                Some(Dialog::MessageActions) => model.message_action_target.clone(),
+                Some(Dialog::MessageDetails) => self.message_details.borrow().target.clone(),
+                Some(Dialog::ReadBy) => model.read_by_target.clone(),
+                Some(Dialog::ReactionInfo) => {
+                    model.reaction_info.as_ref().map(|(view, event, _)| {
+                        message_interaction::Target {
+                            view: view.clone(),
+                            event: event.clone(),
+                            transaction_id: None,
+                        }
+                    })
+                },
+                _ => None,
+            }
+        });
+        let message_revision =
+            message.as_ref().and_then(|target| self.keyboard_message_revision(target));
         Origin {
             context,
+            interaction: self.keyboard_interaction(app),
             focus: app.focused().map(|control| control.downgrade()),
-            message: self.invoking_message_target(app),
+            message,
+            message_revision,
         }
     }
 
@@ -87,8 +111,100 @@ impl ClientUi {
     }
 
     pub(super) fn render_help(&self, app: &App) {
-        let context = self.help.borrow().origin.context;
-        let sections = commands::help_sections(context, &self.modal_input.value());
+        let origin = self.help.borrow().origin.clone();
+        let context = origin.context;
+        let query = self.modal_input.value().trim().to_lowercase();
+        // Prepare canonical local defaults before querying all current generations.
+        self.navigation_effective(&origin.interaction);
+        let mut rules = self.foundation_effective(&origin.interaction);
+        rules.sort_by_key(|rule| {
+            (
+                origin.interaction.path.iter().position(|context| context == &rule.context),
+                rule.capability.is_none(),
+                rule.facts.len(),
+                rule.provider,
+            )
+        });
+        rules.reverse();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut effective = Vec::new();
+        let mut inspected = Vec::new();
+        let matches = |key: &str, description: &str| {
+            query.is_empty() ||
+                key.to_lowercase().contains(&query) ||
+                description.to_lowercase().contains(&query)
+        };
+        for rule in &rules {
+            let action = rule.action.as_deref().unwrap_or("input.block");
+            let reason = self.foundation_action_availability(app, action, &origin).or_else(|| {
+                super::super::keyboard_surfaces::invocation_availability(
+                    &super::super::keyboard::Invocation {
+                        action: action.into(),
+                        argument: rule.argument.clone(),
+                        origin: origin.interaction.clone(),
+                        target: origin.interaction.target.clone(),
+                    },
+                )
+                .err()
+            });
+            let canonical = super::super::keyboard::canonical_key(&rule.key)
+                .map(|sequence| format!("{sequence:?}"))
+                .unwrap_or_else(|_| rule.key.clone());
+            let winner = seen.insert(canonical);
+            let label = action.replace(['.', '_'], " ");
+            let description = if let Some(reason) = &reason {
+                format!("{label} · unavailable: {reason}")
+            } else {
+                label
+            };
+            if winner && matches(&rule.key, &format!("{action} {description}")) {
+                effective.push((rule.key.clone(), description));
+            }
+            let inspection = format!(
+                "{} · {} · context {} · provider {} · facts {:?} · {} · {}",
+                if winner { "matching" } else { "shadowed" },
+                action,
+                rule.context,
+                rule.provider,
+                rule.facts,
+                rule.source,
+                reason.as_deref().unwrap_or("available")
+            );
+            if matches(&rule.key, &inspection) {
+                inspected.push((rule.key.clone(), inspection));
+            }
+        }
+        let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        if !effective.is_empty() {
+            sections.push((format!("{} · effective bindings", context.label()), effective));
+        }
+        let registered = super::super::keyboard_surfaces::registered_actions();
+        let bound: std::collections::BTreeSet<_> =
+            rules.iter().filter_map(|rule| rule.action.as_ref()).collect();
+        let unbound: Vec<_> = registered
+            .iter()
+            .filter(|action| !bound.contains(action))
+            .filter(|action| matches("Unbound", action))
+            .map(|action| ("Unbound here".into(), action.replace(['.', '_'], " ")))
+            .collect();
+        if !unbound.is_empty() {
+            sections.push(("Other contexts · unbound action discovery".into(), unbound));
+        }
+        let descriptor = format!(
+            "path {} · capabilities {:?} · facts {:?} · instance {} · session {} · app {}",
+            origin.interaction.path.join(" → "),
+            origin.interaction.capabilities,
+            origin.interaction.facts,
+            origin.interaction.instance,
+            origin.interaction.session,
+            origin.interaction.app_instance
+        );
+        if matches("Context inspector", &descriptor) {
+            inspected.insert(0, ("Origin".into(), descriptor));
+        }
+        if !inspected.is_empty() {
+            sections.push(("Context inspector · current generation".into(), inspected));
+        }
         self.modal_title
             .set_text(format!("Keyboard shortcuts · {}", context.label()));
         self.modal_body.clear().content_gap(1);
@@ -100,21 +216,21 @@ impl ClientUi {
                     .shrink(0.0),
             );
         } else {
-            for section in sections {
+            for (title, entries) in sections {
                 let group = View::new(app).gap(0).shrink(0.0);
                 group.add(
-                    &Text::new(app, section.title)
+                    &Text::new(app, title)
                         .bold()
                         .fg(app.theme().foreground)
                         .wrap(WrapMode::Word)
                         .shrink(0.0),
                 );
-                for entry in section.entries {
+                for (key, description) in entries {
                     group.add(
                         &Text::new(app, vec![
-                            Span::styled(entry.key, Style::new().fg(app.theme().accent).bold()),
+                            Span::styled(key, Style::new().fg(app.theme().accent).bold()),
                             Span::raw("  "),
-                            Span::raw(entry.description),
+                            Span::raw(description),
                         ])
                         .fg(app.theme().foreground)
                         .wrap(WrapMode::Word)
@@ -139,11 +255,18 @@ impl ClientUi {
         if self.model.borrow().dialog != Some(Dialog::Help) {
             return false;
         }
-        if key.matches("ctrl+u") || key.matches("ctrl+d") {
+        let operation = self.navigation_action(
+            app,
+            key,
+            "help.query",
+            "help",
+            super::keyboard_ui::navigation_defaults("help.query"),
+        );
+        if matches!(operation, Some("scroll.half_page.up" | "scroll.half_page.down")) {
             let half_page = (f64::from(self.modal_body.rect().height) / 2.0).max(1.0);
             self.modal_body.scroll_by(
                 0.0,
-                if key.matches("ctrl+u") {
+                if operation == Some("scroll.half_page.up") {
                     -half_page
                 } else {
                     half_page
@@ -151,7 +274,7 @@ impl ClientUi {
             );
             return true;
         }
-        if key.matches("escape") && !self.modal_input.value().is_empty() {
+        if operation == Some("help.query.clear") && !self.modal_input.value().is_empty() {
             self.modal_input.set_value("");
             self.render_help(app);
             self.modal_input.focus();

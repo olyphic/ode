@@ -122,10 +122,19 @@ pub const CONTEXTS: &[&str] = &[
     "message_actions.query",
     "message_actions.results",
     "message_actions.body",
+    "join_room.query",
+    "upload.query",
+    "recovery.query",
+    "verification.query",
+    "logout.query",
+    "message_links.results",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interaction {
+    /// Unique native application lifetime. Zero is reserved for renderer-free
+    /// registry/provider tests; real descriptors use App::instance_id().
+    pub app_instance: u64,
     /// Root first; only selectors admitted by the active input boundary occur here.
     pub path: Vec<String>,
     pub capabilities: BTreeSet<String>,
@@ -219,7 +228,7 @@ impl Registry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub context: String,
     pub capability: Option<String>,
@@ -354,6 +363,21 @@ fn context_is_ancestor(parent: &str, child: &str) -> bool {
     {
         return true;
     }
+    if matches!(parent, "details.query" | "details.body") &&
+        child.rsplit_once('.').is_some_and(|(surface, leaf)| {
+            matches!(
+                surface,
+                "readers" |
+                    "read_by" |
+                    "reactions" |
+                    "reaction_info" |
+                    "message_details" |
+                    "room_details"
+            ) && parent.ends_with(&format!(".{leaf}"))
+        })
+    {
+        return true;
+    }
     if parent == "dialog" &&
         matches!(
             child.split('.').next().unwrap_or(child),
@@ -480,7 +504,14 @@ impl Generation {
             {
                 return Err(format!("{}: contradictory or empty state condition", rule.source));
             }
-            keys.push(parse_key(&parser, &rule.key, &rule.source)?);
+            let sequence = parse_key(&parser, &rule.key, &rule.source)?;
+            if sequence.iter().skip(1).any(|stroke| stroke == &Stroke::new("escape")) {
+                return Err(format!(
+                    "{}: plain Escape cancels pending input and cannot continue a chord",
+                    rule.source
+                ));
+            }
+            keys.push(sequence);
             if let Some(name) = &rule.action {
                 let action = registry
                     .action(name)
@@ -509,6 +540,10 @@ impl Generation {
         };
         for (index, a) in rules.iter().enumerate() {
             for (other, b) in rules.iter().enumerate().skip(index + 1) {
+                // Neither duplicates nor prefixes can have different first strokes.
+                if keys[index].first() != keys[other].first() {
+                    continue;
+                }
                 if contradictory(&a.facts, &b.facts) {
                     continue;
                 }
@@ -522,19 +557,35 @@ impl Generation {
                         a.source, b.source
                     ));
                 }
-                let coactive = context_is_ancestor(&a.context, &b.context) ||
-                    context_is_ancestor(&b.context, &a.context);
+                // Context-path construction/removal resolution is needed only
+                // for a genuine prefix pair, not every pair in a full UI union.
+                if keys[index] == keys[other] ||
+                    !(keys[index].starts_with(&keys[other]) ||
+                        keys[other].starts_with(&keys[index]))
+                {
+                    continue;
+                }
                 let child = if context_is_ancestor(&a.context, &b.context) {
-                    &b.context
+                    Some(b.context.as_str())
+                } else if context_is_ancestor(&b.context, &a.context) {
+                    Some(a.context.as_str())
                 } else {
-                    &a.context
+                    CONTEXTS.iter().copied().find(|child| {
+                        context_is_ancestor(&a.context, child) &&
+                            context_is_ancestor(&b.context, child)
+                    })
                 };
-                let mut overlap = Interaction::default();
-                overlap.path = CONTEXTS
-                    .iter()
-                    .filter(|context| context_is_ancestor(context, child))
-                    .map(|context| (*context).to_owned())
-                    .collect();
+                let Some(child) = child else {
+                    continue;
+                };
+                let mut overlap = Interaction {
+                    path: CONTEXTS
+                        .iter()
+                        .filter(|context| context_is_ancestor(context, child))
+                        .map(|context| (*context).to_owned())
+                        .collect(),
+                    ..Default::default()
+                };
                 overlap.path.sort_by(|a, b| {
                     if a == b {
                         std::cmp::Ordering::Equal
@@ -556,13 +607,7 @@ impl Generation {
                         .filter(|fact| !fact.starts_with('!'))
                         .cloned(),
                 );
-                if coactive &&
-                    !candidate.removed(a, &overlap) &&
-                    !candidate.removed(b, &overlap) &&
-                    keys[index] != keys[other] &&
-                    (keys[index].starts_with(&keys[other]) ||
-                        keys[other].starts_with(&keys[index]))
-                {
+                if !candidate.removed(a, &overlap) && !candidate.removed(b, &overlap) {
                     return Err(format!("{} / {}: sequence prefix conflict", a.source, b.source));
                 }
             }
@@ -650,6 +695,10 @@ pub struct SequenceToken {
     sequence: u64,
 }
 
+/// A coordinator may exclude locally eligible rules shadowed by another native
+/// adapter's layer. It must query immutable union state, never action availability.
+pub type EligibilityFilter = Rc<dyn Fn(&Rule, &Interaction) -> bool>;
+
 pub struct Keyboard {
     registry: Registry,
     generation: Generation,
@@ -657,6 +706,8 @@ pub struct Keyboard {
     layers: Vec<Disposer>,
     _layout_fallback: Disposer,
     interaction: Option<Interaction>,
+    eligibility: Option<EligibilityFilter>,
+    installed_rules: Vec<Rule>,
     result: Rc<RefCell<Option<Result<(), String>>>>,
     deadline: Option<Instant>,
     generation_id: u64,
@@ -673,6 +724,8 @@ impl Keyboard {
             layers: Vec::new(),
             _layout_fallback: layout_fallback,
             interaction: None,
+            eligibility: None,
+            installed_rules: Vec::new(),
             result: Rc::new(RefCell::new(None)),
             deadline: None,
             generation_id: 1,
@@ -707,9 +760,23 @@ impl Keyboard {
     pub fn effective(&self, origin: &Interaction) -> Vec<&Rule> {
         self.generation.effective(origin)
     }
+    pub fn set_eligibility_filter(&mut self, filter: EligibilityFilter) {
+        self.eligibility = Some(filter);
+        self.layers.clear();
+        self.cancel_pending();
+        self.interaction = None;
+        self.installed_rules.clear();
+    }
+    fn eligible(&self, origin: &Interaction) -> Vec<&Rule> {
+        self.generation
+            .effective(origin)
+            .into_iter()
+            .filter(|rule| self.eligibility.as_ref().is_none_or(|filter| filter(rule, origin)))
+            .collect()
+    }
     pub fn inspect(&self, origin: &Interaction) -> Vec<Inspection> {
         let mut seen: Vec<Vec<Stroke>> = Vec::new();
-        let effective = self.generation.effective(origin);
+        let effective = self.eligible(origin);
         let mut winner_keys = Vec::new();
         for rule in effective {
             let key = parse_key(&self.map, &rule.key, &rule.source).expect("validated key");
@@ -749,6 +816,7 @@ impl Keyboard {
         self.layers.clear();
         self.cancel_pending();
         self.interaction = None;
+        self.installed_rules.clear();
         self.generation = generation;
         self.generation_id = self.generation_id.wrapping_add(1);
     }
@@ -764,12 +832,18 @@ impl Keyboard {
     }
     /// Call on focus/account/entity changes, even when no keyboard event arrives.
     pub fn synchronize(&mut self, interaction: Interaction) {
-        if self.interaction.as_ref() == Some(&interaction) {
+        let effective = self.eligible(&interaction);
+        if self.interaction.as_ref() == Some(&interaction) &&
+            effective.len() == self.installed_rules.len() &&
+            effective.iter().zip(&self.installed_rules).all(|(new, old)| *new == old)
+        {
             return;
         }
+        let rules = effective.into_iter().cloned().collect();
         self.layers.clear();
         self.cancel_pending();
-        for (index, rule) in self.generation.effective(&interaction).iter().enumerate() {
+        self.installed_rules = rules;
+        for (index, rule) in self.installed_rules.iter().enumerate() {
             let invocation = Invocation {
                 action: rule.action.clone().unwrap_or_default(),
                 argument: rule.argument.clone(),
@@ -835,17 +909,12 @@ impl Keyboard {
                 *base as u32 > 32 && *base as u32 != 127 &&
                     (matches!(event.code, opentui::input::KeyCode::Char(character) if !character.is_ascii()) || base.is_ascii_digit())
             }).map(|base| Stroke { name: base.to_ascii_lowercase().to_string(), ..stroke.clone() });
-            if self
-                .generation
-                .effective(self.interaction.as_ref().expect("synchronized"))
-                .iter()
-                .any(|rule| {
-                    let key = parse_key(&self.map, &rule.key, &rule.source).expect("validated key");
-                    key.len() > 1 &&
-                        (key.first() == Some(&stroke) ||
-                            base.as_ref().is_some_and(|base| key.first() == Some(base)))
-                })
-            {
+            if self.installed_rules.iter().any(|rule| {
+                let key = parse_key(&self.map, &rule.key, &rule.source).expect("validated key");
+                key.len() > 1 &&
+                    (key.first() == Some(&stroke) ||
+                        base.as_ref().is_some_and(|base| key.first() == Some(base)))
+            }) {
                 return Dispatch::Consumed;
             }
         }
@@ -1358,5 +1427,72 @@ mod tests {
         assert_eq!(keyboard.dispatch(&key("<"), origin(1), now), Dispatch::Pending);
         assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::Pending);
         assert_eq!(keyboard.dispatch(&key(">"), origin(1), now), Dispatch::Consumed);
+    }
+    #[test]
+    fn union_eligibility_excludes_shadowed_endpoint_without_resetting_an_unchanged_chord() {
+        use std::cell::Cell;
+        let (registry, _registration) = accepting_registry("action");
+        let generation =
+            Generation::compile(&registry, vec![rule("message", "gg", "action")], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let allowed = Rc::new(Cell::new(true));
+        let check = allowed.clone();
+        keyboard.set_eligibility_filter(Rc::new(move |_, _| check.get()));
+        let now = Instant::now();
+        assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::Pending);
+        assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::Consumed);
+        allowed.set(false);
+        assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::NoMatch);
+        allowed.set(true);
+        assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::Pending);
+        allowed.set(false);
+        keyboard.synchronize(origin(1));
+        assert!(keyboard.pending_timer().is_none());
+    }
+    #[test]
+    fn shared_native_contexts_inherit_and_prefix_checks_include_common_descendants() {
+        assert!(context_inherits("room_picker.query", "dialog.query"));
+        assert!(context_inherits("help.query", "dialog.query"));
+        assert!(context_inherits("readers.query", "details.query"));
+        assert!(context_inherits("reactions.body", "details.body"));
+        let (registry, _registration) = accepting_registry("action");
+        assert!(
+            Generation::compile(
+                &registry,
+                vec![
+                    rule("help", "g", "action"),
+                    rule("dialog.query", "gg", "action")
+                ],
+                vec![]
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn reserved_plain_escape_continuation_is_rejected_before_activation() {
+        let (registry, _registration) = accepting_registry("action");
+        let mut unreachable = rule("message", "gescape", "action");
+        unreachable.source = "test provider reserved cancellation".into();
+        let error = Generation::compile(&registry, vec![unreachable], vec![])
+            .err()
+            .expect("unreachable continuation must fail");
+        assert!(error.contains("test provider reserved cancellation"));
+        assert!(error.contains("Escape"));
+        assert!(
+            Generation::compile(&registry, vec![rule("message", "escape", "action")], vec![])
+                .is_ok()
+        );
+        assert!(
+            Generation::compile(&registry, vec![rule("message", "escapeg", "action")], vec![])
+                .is_ok()
+        );
+        assert!(
+            Generation::compile(
+                &registry,
+                vec![rule("message", "gshift+escape", "action")],
+                vec![]
+            )
+            .is_ok()
+        );
     }
 }

@@ -1,4 +1,5 @@
 //! Shared action names, discovery metadata, and keyboard shortcuts for the widget client.
+#[cfg(test)]
 use opentui::input::KeyEvent;
 
 use super::appearance::Appearance;
@@ -27,6 +28,7 @@ pub enum Action {
     Favorite,
     Room(String),
     Compose,
+    Send,
     FocusRight,
     PaneLeft,
     PaneDown,
@@ -95,18 +97,6 @@ impl HelpContext {
             Self::Dialog => "Dialogs",
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HelpEntry {
-    pub key: &'static str,
-    pub description: &'static str,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HelpSection {
-    pub title: String,
-    pub entries: Vec<HelpEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,24 +176,17 @@ impl Definition {
         self.palette = false;
         self
     }
-
-    // Native widgets own editing and focus keys. Their help belongs in the same declarations,
-    // while shortcut_action deliberately leaves those events to the focused widget.
-    const fn widget(id: &'static str, title: &'static str, shortcut: &'static str) -> Self {
-        Self {
-            action: None,
-            id,
-            title,
-            description: title,
-            group: "Editing",
-            shortcut: Some(Shortcut { display: shortcut, bindings: &[] }),
-            palette: false,
-            scope: Scope::Base,
-        }
-    }
 }
 
 const DEFINITIONS: &[Definition] = &[
+    Definition::new(
+        Action::Send,
+        "composer.send",
+        "Send message",
+        "Send the current composer draft",
+        "Conversation",
+    )
+    .hidden(),
     Definition::new(
         Action::PaneLeft,
         "pane.focus.left",
@@ -566,44 +549,12 @@ const DEFINITIONS: &[Definition] = &[
         "See reactions and the people behind them",
         "Message",
     ),
-    Definition::widget("help.context", "Open keyboard help outside text fields", "?"),
-    Definition::widget("focus.cycle", "Move between controls", "Tab / Shift+Tab"),
     Definition::new(
         Action::ReadBy,
         "message.readers.show",
         "Who has read",
         "Known public read positions for the selected message",
         "Message",
-    ),
-    Definition::widget("rooms.move", "Room list: move selection", "j / k or Up / Down"),
-    Definition::widget(
-        "rooms.disclose",
-        "Room list: collapse / expand folders",
-        "h / l or Left / Right",
-    ),
-    Definition::widget("rooms.search", "Room list: focus room search", "/"),
-    Definition::widget(
-        "rooms.page",
-        "Room list: move a page or jump to either end",
-        "PageUp / PageDown / Home / End",
-    ),
-    Definition::widget(
-        "rooms.search.leave",
-        "Room search: clear filter and return to list",
-        "Escape",
-    ),
-    Definition::widget("messages.move", "Focused message: move selection", "j / k or Down / Up"),
-    Definition::widget("messages.first", "Focused message: first loaded message", "gg"),
-    Definition::widget("messages.last", "Focused message: last loaded message", "G"),
-    Definition::widget(
-        "messages.older",
-        "Focused message: load earlier messages when available",
-        "p",
-    ),
-    Definition::widget(
-        "messages.half_page",
-        "Focused message: jump half a page up / down",
-        "Ctrl+U / Ctrl+D",
     ),
     Definition::new(
         Action::RevealSpoilers,
@@ -640,98 +591,14 @@ const DEFINITIONS: &[Definition] = &[
         "Return to the source of the last message jump",
         "Message",
     ),
-    Definition::widget("messages.inspect", "Focused message: inspect", "i"),
-    Definition::widget("messages.original", "Focused message: follow original", "o"),
-    Definition::widget("messages.back", "Focused message: back to reply", "b"),
-    Definition::widget("messages.reply", "Focused message: reply", "r"),
-    Definition::widget("messages.react", "Focused message: choose an emoji reaction", "e"),
-    Definition::widget("messages.copy", "Focused message: copy text", "y"),
-    Definition::widget("messages.readers", "Focused message: public read positions", "v"),
-    Definition::widget("messages.reactions", "Focused message: who reacted", "a / Alt+Enter"),
-    Definition::widget(
-        "overlay.spaces.pin",
-        "Space picker: pin or unpin selected Space",
-        "Ctrl+Enter",
-    ),
-    Definition::widget(
-        "overlay.rooms.back",
-        "Room picker: leave Browse all rooms",
-        "Escape / Alt+Left",
-    ),
-    Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
-    Definition::widget("messages.compose", "Focused message: return to composer", "Escape"),
-    Definition::widget("messages.thread", "Focused message: open thread", "t"),
-    Definition::widget("messages.edit", "Focused own message: edit when permitted", "F2"),
-    Definition::widget("conversation.search.start", "Focused message: search loaded messages", "/"),
-    Definition::widget(
-        "conversation.search.next",
-        "Find loaded messages: next / previous result",
-        "n / N (outside text fields), F3 / Shift+F3",
-    ),
-    Definition::widget("editor.copy", "Copy selected text (does not quit)", "Ctrl+C"),
-    Definition::widget("editor.undo", "Text fields: undo / redo", "Ctrl+Z / Ctrl+Shift+Z"),
-    Definition::widget(
-        "details.full_page",
-        "Context panel: scroll a full page",
-        "PageUp / PageDown",
-    ),
-    Definition::widget("media.image.zoom", "Image viewer: zoom in / out, fit", "+ / - / 0"),
-    Definition::widget("media.image.pan", "Image viewer: pan", "Arrows / PageUp / PageDown"),
-    Definition::widget(
-        "media.video.play",
-        "Video viewer: play / pause, seek five seconds",
-        "Space / Left / Right",
-    ),
-    Definition::widget(
-        "media.video.start",
-        "Video viewer: restart, mute, open externally",
-        "0 or Home / m / o",
-    ),
-    Definition::widget("overlay.browse", "Attach dialog: Browse files", "Ctrl+B"),
-    Definition::widget("messages.retry", "Failed send: retry", "r"),
-    Definition::widget("messages.cancel", "Failed send: cancel send", "x"),
-    Definition::widget("composer.submit", "Send message / activate control", "Enter"),
-    Definition::widget(
-        "composer.newline",
-        "Insert newline when the terminal supports enhanced keys",
-        "Shift+Enter",
-    ),
-    Definition::widget(
-        "composer.submit.modified",
-        "Send a multiline message",
-        "Ctrl+Enter / Alt+Enter",
-    ),
-    Definition::widget("composer.cancel", "Cancel reply or edit", "Escape"),
-    Definition::widget(
-        "conversation.search.close",
-        "Find loaded messages: close and keep query",
-        "Escape",
-    ),
-    Definition::widget(
-        "conversation.search.jump",
-        "Find loaded messages: open selected result in timeline",
-        "Enter",
-    ),
-    Definition::widget(
-        "conversation.search.source",
-        "Find loaded messages: return to source",
-        "Alt+Left / Back to source",
-    ),
-    Definition::widget("overlay.cancel", "Close dialog", "Escape"),
-    Definition::widget(
-        "overlay.help.scroll",
-        "Keyboard help: scroll half a page up / down",
-        "Ctrl+U / Ctrl+D",
-    ),
-    Definition::widget("details.scroll", "Context panel: scroll", "j / k or Down / Up"),
-    Definition::widget("details.page", "Context panel: scroll half a page", "Ctrl+D / Ctrl+U"),
-    Definition::widget("details.leave", "Context panel: return to chat", "Ctrl+H"),
-    Definition::widget(
-        "details.close",
-        "Context panel: close (clear an active filter first)",
-        "Escape",
-    ),
 ];
+
+pub(super) fn action_from_id(id: &str) -> Option<Action> {
+    DEFINITIONS
+        .iter()
+        .find(|definition| definition.id == id)
+        .and_then(|definition| definition.action.clone())
+}
 
 pub(super) fn message_action(action: &Action) -> Option<super::message_interaction::Action> {
     use super::message_interaction::Action as Local;
@@ -742,6 +609,15 @@ pub(super) fn message_action(action: &Action) -> Option<super::message_interacti
         Action::Copy => Local::Copy,
         Action::Download => Local::Download,
         Action::OpenLink => Local::OpenLink,
+        Action::React => Local::React,
+        Action::Image => Local::ViewImage,
+        Action::Video => Local::PlayVideo,
+        Action::ReactionInfo => Local::ReactionInfo,
+        Action::ReadBy => Local::ReadBy,
+        Action::RetryQueued => Local::RetryQueued,
+        Action::CancelQueued => Local::CancelQueued,
+        Action::Inspect => Local::Inspect,
+        Action::Original => Local::Original,
         _ => return None,
     })
 }
@@ -757,7 +633,9 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
             let action = definition.action.as_ref()?;
             let available = match action {
                 Action::SignIn => context.session_expired,
-                Action::Latest | Action::Search | Action::Upload => context.view.is_some(),
+                Action::Latest | Action::Search | Action::Upload | Action::Send => {
+                    context.view.is_some()
+                },
                 Action::LoadNewer => context.view.is_some() && context.can_load_newer,
                 Action::LoadOlder => context.view.is_some() && context.can_load_older,
                 Action::Favorite | Action::Members => current_room.is_some(),
@@ -904,13 +782,121 @@ pub fn palette(mut context: Context<'_>, query: &str) -> Vec<Command> {
 }
 
 /// The caller dispatches Global shortcuts before overlays and Base shortcuts only in the chat.
+/// Provider-neutral default definitions for the authenticated interaction composer.
+pub(super) fn registered_commands() -> Vec<Command> {
+    DEFINITIONS
+        .iter()
+        .filter_map(|definition| {
+            Some(Command {
+                action: definition.action.clone()?,
+                id: definition.id.into(),
+                title: definition.title.into(),
+                description: definition.description.into(),
+                group: definition.group,
+                shortcut: definition.shortcut.as_ref().map(|shortcut| shortcut.display),
+                palette: definition.palette,
+                scope: definition.scope,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn binding_defaults() -> Vec<(Action, &'static str, &'static str, Scope)> {
+    DEFINITIONS
+        .iter()
+        .flat_map(|definition| {
+            definition.action.iter().flat_map(move |action| {
+                definition.shortcut.iter().flat_map(move |shortcut| {
+                    shortcut
+                        .bindings
+                        .iter()
+                        .map(move |key| (action.clone(), definition.id, *key, definition.scope))
+                })
+            })
+        })
+        .collect()
+}
+
+/// The shared shortcut set is compiled once per UI thread through the foundation.
+/// Surface-specific eligibility remains with callers during the staged migration.
+#[cfg(test)]
 pub fn shortcut_action(key: &KeyEvent) -> Option<Action> {
-    DEFINITIONS.iter().find_map(|definition| {
-        definition
-            .shortcut
-            .as_ref()
-            .filter(|shortcut| shortcut.bindings.iter().any(|binding| key.matches(*binding)))?;
-        definition.action.clone()
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::keyboard;
+
+    struct Shortcuts {
+        keyboard: keyboard::Keyboard,
+        selected: Rc<RefCell<Option<Action>>>,
+        _registrations: Vec<opentui::keymap::Disposer>,
+    }
+    impl Shortcuts {
+        fn new() -> Self {
+            let registry = keyboard::Registry::default();
+            let selected = Rc::new(RefCell::new(None));
+            let mut registrations = Vec::new();
+            let mut rules = Vec::new();
+            for definition in DEFINITIONS {
+                let Some(action) = &definition.action else {
+                    continue;
+                };
+                let output = selected.clone();
+                let action = action.clone();
+                registrations.push(
+                    registry
+                        .register(definition.id.into(), keyboard::Action {
+                            title: definition.title.into(),
+                            validate: Rc::new(|argument| {
+                                match argument {
+                                    keyboard::Argument::None => Ok(()),
+                                    _ => Err("This action takes no arguments".into()),
+                                }
+                            }),
+                            available: Rc::new(|_| Ok(())),
+                            invoke: Rc::new(move |_| {
+                                *output.borrow_mut() = Some(action.clone());
+                                Ok(())
+                            }),
+                        })
+                        .expect("built-in action IDs must be unique"),
+                );
+                if let Some(shortcut) = &definition.shortcut {
+                    for binding in shortcut.bindings {
+                        rules.push(keyboard::Rule {
+                            context: "app".into(),
+                            capability: None,
+                            facts: Default::default(),
+                            key: (*binding).into(),
+                            action: Some(definition.id.into()),
+                            argument: keyboard::Argument::None,
+                            provider: 0,
+                            source: format!("commands::{}", definition.id),
+                        });
+                    }
+                }
+            }
+            let generation = keyboard::Generation::compile(&registry, rules, vec![])
+                .expect("built-in shortcuts must compile as one generation");
+            Self {
+                keyboard: keyboard::Keyboard::new(registry, generation),
+                selected,
+                _registrations: registrations,
+            }
+        }
+    }
+    thread_local! {
+        static SHORTCUTS: RefCell<Shortcuts> = RefCell::new(Shortcuts::new());
+    }
+    SHORTCUTS.with(|shortcuts| {
+        let mut shortcuts = shortcuts.borrow_mut();
+        shortcuts.selected.borrow_mut().take();
+        shortcuts.keyboard.dispatch(
+            key,
+            keyboard::Interaction { path: vec!["app".into()], ..Default::default() },
+            std::time::Instant::now(),
+        );
+        shortcuts.selected.borrow_mut().take()
     })
 }
 
@@ -921,139 +907,9 @@ pub fn shortcut_scope(action: &Action) -> Scope {
         .map_or(Scope::Base, |definition| definition.scope)
 }
 
-fn help_group(definition: &Definition) -> &'static str {
-    let id = definition.id;
-    if definition.scope == Scope::Global || matches!(id, "help.context" | "focus.cycle") {
-        "Always available"
-    } else if id == "rooms.search.leave" || id.starts_with("conversation.search") {
-        "Search"
-    } else if id.starts_with("messages.") && id != "messages.focus" || id.starts_with("message.") {
-        "Message"
-    } else if id.starts_with("composer.") && id != "composer.focus" || id == "attachment.upload" {
-        "Composer"
-    } else if id.starts_with("rooms.") && id != "rooms.focus" {
-        "Rooms"
-    } else if id.starts_with("details.") && id != "details.focus" {
-        "Context panel"
-    } else if id.starts_with("overlay.") || id.starts_with("media.") {
-        "Dialogs"
-    } else {
-        "Navigation"
-    }
-}
-
-/// Filter across every group, keeping the invoking focus first and each shortcut in one section.
-pub fn help_sections(context: HelpContext, query: &str) -> Vec<HelpSection> {
-    let query = query.trim().to_lowercase();
-    let words: Vec<_> = query.split_whitespace().collect();
-    let mut groups = vec![context.label(), "Always available"];
-    for group in [
-        "Navigation",
-        "Composer",
-        "Message",
-        "Rooms",
-        "Search",
-        "Context panel",
-        "Dialogs",
-    ] {
-        if !groups.contains(&group) {
-            groups.push(group);
-        }
-    }
-    groups
-        .into_iter()
-        .filter_map(|group| {
-            let entries: Vec<_> = DEFINITIONS
-                .iter()
-                .filter_map(|definition| {
-                    let shortcut = definition.shortcut.as_ref()?;
-                    if help_group(definition) != group {
-                        return None;
-                    }
-                    let haystack = format!(
-                        "{group} {} {} {}",
-                        shortcut.display, definition.title, definition.description
-                    )
-                    .to_lowercase();
-                    if !words.iter().all(|word| haystack.contains(word)) {
-                        return None;
-                    }
-                    Some(HelpEntry {
-                        key: shortcut.display,
-                        description: definition.description,
-                    })
-                })
-                .collect();
-            (!entries.is_empty()).then(|| HelpSection { title: group.into(), entries })
-        })
-        .collect()
-}
-
-#[cfg(test)]
-pub fn help_text() -> String {
-    help_sections(HelpContext::General, "")
-        .into_iter()
-        .map(|section| {
-            let entries = section
-                .entries
-                .into_iter()
-                .map(|entry| format!("{:<23} {}", entry.key, entry.description))
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!("{}\n{entries}", section.title)
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::model::ReactionItem;
-
-    #[test]
-    fn help_prioritizes_the_invoking_focus_without_duplicating_other_sections() {
-        for context in [
-            HelpContext::Composer,
-            HelpContext::Message,
-            HelpContext::Rooms,
-            HelpContext::Details,
-        ] {
-            let sections = help_sections(context, "");
-            assert_eq!(sections[0].title, context.label());
-            assert_eq!(sections[1].title, "Always available");
-            let titles: HashSet<_> = sections.iter().map(|section| &section.title).collect();
-            assert_eq!(titles.len(), sections.len());
-            assert_eq!(
-                sections.iter().map(|section| section.entries.len()).sum::<usize>(),
-                DEFINITIONS
-                    .iter()
-                    .filter(|definition| definition.shortcut.is_some())
-                    .count()
-            );
-        }
-    }
-
-    #[test]
-    fn help_search_matches_keys_actions_and_sections_across_contexts() {
-        let reply = help_sections(HelpContext::Composer, "REPLY");
-        assert!(
-            reply
-                .iter()
-                .flat_map(|section| &section.entries)
-                .any(|entry| entry.key == "r")
-        );
-        assert!(
-            help_sections(HelpContext::Message, "ctrl+k")
-                .iter()
-                .flat_map(|section| &section.entries)
-                .any(|entry| entry.key == "Ctrl+K")
-        );
-        let composer = help_sections(HelpContext::Message, "composer newline");
-        assert_eq!(composer.len(), 1);
-        assert_eq!(composer[0].title, "Composer");
-        assert!(help_sections(HelpContext::Message, "no-such-shortcut-123").is_empty());
-        assert_eq!(help_sections(HelpContext::Rooms, "  "), help_sections(HelpContext::Rooms, ""));
-    }
 
     #[test]
     fn palette_prefers_named_actions_over_keywords_in_navigation_descriptions() {
@@ -1074,15 +930,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcut_lookup_and_help_use_the_same_unique_definitions() {
+    fn shortcut_lookup_uses_validated_unique_command_defaults() {
         let mut ids = HashSet::new();
         let mut bindings = HashSet::new();
-        let help = help_text();
         for definition in DEFINITIONS {
             assert!(ids.insert(definition.id), "duplicate command ID {}", definition.id);
             if let Some(shortcut) = &definition.shortcut {
-                assert!(help.contains(shortcut.display));
-                assert!(help.contains(definition.description));
                 for binding in shortcut.bindings {
                     assert!(bindings.insert(*binding), "ambiguous shortcut {binding}");
                     let key = KeyEvent::from_shortcut(binding).unwrap();
