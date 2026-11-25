@@ -208,7 +208,7 @@ fn wait_markers(terminal: &mut Terminal, expected: &[(usize, &str)]) -> Result<(
 fn wait_readers(terminal: &mut Terminal, users: &[&str]) -> Result<()> {
     terminal.wait_for(
         RECEIPT_WAIT,
-        "the bounded reader surface contains exactly the expected public names and Matrix IDs",
+        &format!("the bounded reader surface contains exactly the expected public names and Matrix IDs: {}", users.join(", ")),
         |screen| readers_are(screen, users),
     )
 }
@@ -224,12 +224,15 @@ fn filter_readers(terminal: &mut Terminal, value: &str, previous: &str) -> Resul
 }
 
 fn open_readers_from_keyboard(terminal: &mut Terminal, navigation: &[u8]) -> Result<()> {
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.pump(Duration::from_millis(100))?;
-    terminal.wait("Ctrl+K focuses a real message card before reader shortcuts", |screen| {
-        let text = chat_text(screen);
-        text.contains("Reply") && text.contains("React") && text.contains("More")
-    })?;
+    terminal.wait(
+        "The named action focuses a real message card before reader shortcuts",
+        |screen| {
+            let text = chat_text(screen);
+            text.contains("Reply") && text.contains("React") && text.contains("More")
+        },
+    )?;
     if !navigation.is_empty() {
         terminal.send(navigation)?;
         terminal.pump(Duration::from_millis(100))?;
@@ -301,7 +304,8 @@ fn copy_room_id(terminal: &mut Terminal, draft: &str) -> Result<()> {
         !members_text(terminal.screen()).contains(receipt_flow::ROOM),
         "Members must not paint the raw opaque room ID",
     )?;
-    terminal.send(b"\x0a\x0c")?;
+    terminal.focus_composer()?;
+    terminal.send(b"\x0c")?;
     terminal.wait("Members remains available after focusing its controls", |screen| {
         receipt_flow::MEMBERS
             .iter()
@@ -350,7 +354,7 @@ fn public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_an
     let mut terminal = launch(&fixture, "public-receipts", false, false, false)?;
     receipt_flow::sign_in(&mut terminal, &server, &credentials)?;
     wait_markers(&mut terminal, &[(0, "✓ +4")])?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Keep receipt draft")?;
     terminal.send(b"v")?;
     let draft = "Keep receipt draftv";
@@ -581,7 +585,7 @@ fn receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_c
                 .collect::<Vec<_>>()
         ),
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     let draft = "Keep graphic avatar draft";
     terminal.paste(draft)?;
     account_flow::wait_draft(&mut terminal, draft)?;
@@ -686,7 +690,7 @@ fn receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba() -> Re
         server.snapshot().avatar_requests.is_empty(),
         "large groups must not request avatars even with known terminal pixels",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     let draft = "Keep known pixel avatar draft";
     terminal.paste(draft)?;
     account_flow::wait_draft(&mut terminal, draft)?;

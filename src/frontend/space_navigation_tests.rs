@@ -188,7 +188,7 @@ fn scope_switch_restores_sidebar_cursor_scroll_and_measured_timeline_viewport() 
         .insert(view.clone(), snapshot.messages.clone());
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     app.render();
-    app.press("ctrl+k");
+    ui.execute_action(&app, Action::Messages); // Named focus remains available independently of pane direction.
     app.press("ctrl+u");
     app.render();
     let target = ui.focused_message_target(&app).unwrap();

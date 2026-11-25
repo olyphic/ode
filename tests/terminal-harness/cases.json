@@ -273,5 +273,10 @@
     "target": "message_surfaces",
     "name": "received_reaction_participants_follow_live_changes_and_identity",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft",
+    "platform": "all"
   }
 ]

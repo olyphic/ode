@@ -28,6 +28,16 @@ pub enum Action {
     Room(String),
     Compose,
     FocusRight,
+    PaneLeft,
+    PaneDown,
+    PaneUp,
+    PaneRight,
+    Reply,
+    Thread,
+    Edit,
+    Copy,
+    Download,
+    OpenLink,
     Messages,
     Search,
     Members,
@@ -195,6 +205,62 @@ impl Definition {
 
 const DEFINITIONS: &[Definition] = &[
     Definition::new(
+        Action::PaneLeft,
+        "pane.focus.left",
+        "Focus pane left",
+        "Focus pane left",
+        "Navigation",
+    )
+    .shortcut("Ctrl+H", &["ctrl+h"]),
+    Definition::new(
+        Action::PaneDown,
+        "pane.focus.down",
+        "Focus pane below",
+        "Focus pane below",
+        "Navigation",
+    )
+    .shortcut("Ctrl+J", &["ctrl+j"]),
+    Definition::new(
+        Action::PaneUp,
+        "pane.focus.up",
+        "Focus pane above",
+        "Focus pane above",
+        "Navigation",
+    )
+    .shortcut("Ctrl+K", &["ctrl+k"]),
+    Definition::new(
+        Action::PaneRight,
+        "pane.focus.right",
+        "Focus pane right",
+        "Focus pane right",
+        "Navigation",
+    )
+    .shortcut("Ctrl+L", &["ctrl+l"]),
+    Definition::new(
+        Action::Reply,
+        "message.reply",
+        "Reply to message",
+        "Reply to message",
+        "Message",
+    ),
+    Definition::new(Action::Thread, "message.thread", "Open thread", "Open thread", "Message"),
+    Definition::new(Action::Edit, "message.edit", "Edit message", "Edit message", "Message"),
+    Definition::new(Action::Copy, "message.copy", "Copy message", "Copy message", "Message"),
+    Definition::new(
+        Action::Download,
+        "message.download",
+        "Download attachment",
+        "Download attachment",
+        "Message",
+    ),
+    Definition::new(
+        Action::OpenLink,
+        "message.links",
+        "Open message links…",
+        "Open message links…",
+        "Message",
+    ),
+    Definition::new(
         Action::Palette,
         "command.palette.show",
         "Command palette",
@@ -211,7 +277,7 @@ const DEFINITIONS: &[Definition] = &[
         "Find rooms in this scope first, with matches from other Spaces",
         "Navigation",
     )
-    .shortcut("Ctrl+P", &["ctrl+p", "ctrl+r"]),
+    .shortcut("Ctrl+P / Ctrl+R", &["ctrl+p", "ctrl+r"]),
     Definition::new(
         Action::SpacePicker,
         "spaces.picker",
@@ -239,32 +305,28 @@ const DEFINITIONS: &[Definition] = &[
         "Write a message",
         "Focus message composer",
         "Navigation",
-    )
-    .shortcut("Ctrl+J", &["ctrl+j", "linefeed"]),
+    ),
     Definition::new(
         Action::FocusRight,
         "details.focus",
         "Focus right panel",
         "Focus the open details panel, or the composer when closed",
         "Navigation",
-    )
-    .shortcut("Ctrl+L", &["ctrl+l"]),
+    ),
     Definition::new(
         Action::Messages,
         "messages.focus",
         "Focus messages",
         "Select a message to reply, react, or copy",
         "Navigation",
-    )
-    .shortcut("Ctrl+K", &["ctrl+k"]),
+    ),
     Definition::new(
         Action::Rooms,
         "rooms.focus",
         "Focus rooms",
         "Focus the room list",
         "Navigation",
-    )
-    .shortcut("Ctrl+H", &["ctrl+h"]),
+    ),
     Definition::new(
         Action::FocusToggle,
         "focus.toggle",
@@ -496,7 +558,7 @@ const DEFINITIONS: &[Definition] = &[
         "Actions for the selected message",
         "Message",
     )
-    .shortcut("Shift+F10", &["shift+f10", "menu"]),
+    .shortcut("Shift+F10 / Menu", &["shift+f10", "menu"]),
     Definition::new(
         Action::ReactionInfo,
         "message.reactions.show",
@@ -518,11 +580,6 @@ const DEFINITIONS: &[Definition] = &[
         "rooms.disclose",
         "Room list: collapse / expand folders",
         "h / l or Left / Right",
-    ),
-    Definition::widget(
-        "rooms.picker.back",
-        "Room picker: parent Space (restore search and selection)",
-        "Escape / Alt+Left",
     ),
     Definition::widget("rooms.search", "Room list: focus room search", "/"),
     Definition::widget(
@@ -603,6 +660,34 @@ const DEFINITIONS: &[Definition] = &[
     ),
     Definition::widget("messages.actions", "Focused message: more actions", "Enter"),
     Definition::widget("messages.compose", "Focused message: return to composer", "Escape"),
+    Definition::widget("messages.thread", "Focused message: open thread", "t"),
+    Definition::widget("messages.edit", "Focused own message: edit when permitted", "F2"),
+    Definition::widget("conversation.search.start", "Focused message: search loaded messages", "/"),
+    Definition::widget(
+        "conversation.search.next",
+        "Find loaded messages: next / previous result",
+        "n / N (outside text fields), F3 / Shift+F3",
+    ),
+    Definition::widget("editor.copy", "Copy selected text (does not quit)", "Ctrl+C"),
+    Definition::widget("editor.undo", "Text fields: undo / redo", "Ctrl+Z / Ctrl+Shift+Z"),
+    Definition::widget(
+        "details.full_page",
+        "Context panel: scroll a full page",
+        "PageUp / PageDown",
+    ),
+    Definition::widget("media.image.zoom", "Image viewer: zoom in / out, fit", "+ / - / 0"),
+    Definition::widget("media.image.pan", "Image viewer: pan", "Arrows / PageUp / PageDown"),
+    Definition::widget(
+        "media.video.play",
+        "Video viewer: play / pause, seek five seconds",
+        "Space / Left / Right",
+    ),
+    Definition::widget(
+        "media.video.start",
+        "Video viewer: restart, mute, open externally",
+        "0 or Home / m / o",
+    ),
+    Definition::widget("overlay.browse", "Attach dialog: Browse files", "Ctrl+B"),
     Definition::widget("messages.retry", "Failed send: retry", "r"),
     Definition::widget("messages.cancel", "Failed send: cancel send", "x"),
     Definition::widget("composer.submit", "Send message / activate control", "Enter"),
@@ -639,11 +724,7 @@ const DEFINITIONS: &[Definition] = &[
         "Ctrl+U / Ctrl+D",
     ),
     Definition::widget("details.scroll", "Context panel: scroll", "j / k or Down / Up"),
-    Definition::widget(
-        "details.page",
-        "Context panel: scroll a page",
-        "Ctrl+D / Ctrl+U or PageDown / PageUp",
-    ),
+    Definition::widget("details.page", "Context panel: scroll half a page", "Ctrl+D / Ctrl+U"),
     Definition::widget("details.leave", "Context panel: return to chat", "Ctrl+H"),
     Definition::widget(
         "details.close",
@@ -651,6 +732,19 @@ const DEFINITIONS: &[Definition] = &[
         "Escape",
     ),
 ];
+
+pub(super) fn message_action(action: &Action) -> Option<super::message_interaction::Action> {
+    use super::message_interaction::Action as Local;
+    Some(match action {
+        Action::Reply => Local::Reply,
+        Action::Thread => Local::Thread,
+        Action::Edit => Local::Edit,
+        Action::Copy => Local::Copy,
+        Action::Download => Local::Download,
+        Action::OpenLink => Local::OpenLink,
+        _ => return None,
+    })
+}
 
 /// Actions and their metadata for the current conversation. Invocation still validates live state.
 pub fn commands(context: Context<'_>) -> Vec<Command> {
@@ -669,6 +763,22 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                 Action::Favorite | Action::Members => current_room.is_some(),
                 Action::Image => context.selected.is_some_and(|message| message.has_images()),
                 Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
+                Action::Reply |
+                Action::Thread |
+                Action::Edit |
+                Action::Copy |
+                Action::Download |
+                Action::OpenLink => {
+                    context.selected.is_some_and(|message| {
+                        message_action(action).is_some_and(|local| {
+                            super::message_interaction::actions_visible(
+                                message,
+                                context.selected_revealed,
+                            )
+                            .contains(&local)
+                        })
+                    })
+                },
                 Action::React => {
                     context.selected.is_some_and(|message| {
                         super::message_interaction::actions(message)
@@ -825,7 +935,7 @@ fn help_group(definition: &Definition) -> &'static str {
         "Rooms"
     } else if id.starts_with("details.") && id != "details.focus" {
         "Context panel"
-    } else if id.starts_with("overlay.") {
+    } else if id.starts_with("overlay.") || id.starts_with("media.") {
         "Dialogs"
     } else {
         "Navigation"
@@ -1010,12 +1120,11 @@ mod tests {
             ("ctrl+p", Action::RoomPicker),
             ("ctrl+r", Action::RoomPicker),
             ("f1", Action::Help),
-            ("ctrl+k", Action::Messages),
-            ("ctrl+h", Action::Rooms),
-            ("ctrl+j", Action::Compose),
-            ("linefeed", Action::Compose),
+            ("ctrl+k", Action::PaneUp),
+            ("ctrl+h", Action::PaneLeft),
+            ("ctrl+j", Action::PaneDown),
             ("ctrl+q", Action::Quit),
-            ("ctrl+l", Action::FocusRight),
+            ("ctrl+l", Action::PaneRight),
             ("ctrl+f", Action::Search),
             ("ctrl+o", Action::Upload),
             ("ctrl+b", Action::ToggleSidebar),
@@ -1108,7 +1217,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.action == Action::Search)
         );
-        assert_eq!(palette(Context::default(), "Ctrl+L")[0].action, Action::FocusRight);
+        assert_eq!(palette(Context::default(), "Ctrl+L")[0].action, Action::PaneRight);
         assert!(
             !palette(Context::default(), "")
                 .iter()
@@ -1125,8 +1234,8 @@ mod tests {
             )
         }));
         let compose = palette(Context::default(), "Write a message").remove(0);
-        assert_eq!(compose.shortcut, Some("Ctrl+J"));
-        assert_eq!(compose.shortcut, Some("Ctrl+J"));
+        assert_eq!(compose.shortcut, None);
+        assert_eq!(palette(Context::default(), "Ctrl+J")[0].action, Action::PaneDown);
         assert_eq!(compose.description, "Focus message composer");
     }
 }

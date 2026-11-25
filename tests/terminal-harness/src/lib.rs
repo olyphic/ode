@@ -514,6 +514,39 @@ impl Terminal {
         Ok(())
     }
 
+    /// Invoke an action by name without depending on the current pane's direction.
+    pub fn invoke_command(&mut self, name: &str) -> Result<()> {
+        // A preceding legacy Escape needs its 20 ms parser deadline before a new
+        // escape-prefixed chord. These destination helpers do not test Alt-prefix ambiguity.
+        self.pump(Duration::from_millis(100))?;
+        self.send(b"\x1b[112;6u")?;
+        self.wait_text("Command palette")?;
+        self.paste(name)?;
+        // Observe query publication before Enter can activate the previous default command.
+        let (_, header_row) =
+            self.locate_last("Command palette").context("Command picker header")?;
+        self.wait("the filtered command row is published before activation", |screen| {
+            screen
+                .contents()
+                .lines()
+                .enumerate()
+                .any(|(row, line)| row > usize::from(header_row) && line.contains(name))
+        })?;
+        self.send(b"\r")?;
+        self.wait("named action closes the command picker", |screen| {
+            !screen.contents().contains("Command palette")
+        })
+    }
+
+    /// Explicit destination focus, independent of directional pane keys and legacy LF editing.
+    pub fn focus_composer(&mut self) -> Result<()> {
+        self.invoke_command("Write a message")
+    }
+
+    pub fn focus_messages(&mut self) -> Result<()> {
+        self.invoke_command("Focus messages")
+    }
+
     pub fn paste(&mut self, text: &str) -> Result<()> {
         let mut bytes = Zeroizing::new(b"\x1b[200~".to_vec());
         bytes.extend_from_slice(text.as_bytes());

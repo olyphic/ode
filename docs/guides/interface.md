@@ -358,17 +358,21 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `Ctrl+Space` | Move between the room list and composer |
 | `Ctrl+F` | Find loaded messages in the context panel or compact dialog |
 | `Ctrl+O` | Open the attachment dialog |
-| `Ctrl+H` | Focus rooms; from the right panel, return to chat (requires distinct Ctrl+H reporting) |
-| `Ctrl+J` | Focus the composer |
-| `Ctrl+L` | From chat, focus the open right panel; otherwise focus the composer |
+| `Ctrl+H` | Focus the visible pane to the left (requires distinct Ctrl+H reporting) |
+| `Ctrl+J` | Focus the pane below (messages → composer) |
+| `Ctrl+L` | Focus the visible pane to the right; from rooms, restore chat focus |
 | `Ctrl+B` | Toggle the room sidebar; Browse in the attachment dialog |
 | `Ctrl+\` | Show/hide the context panel, preserving its context, filter, and scroll position |
 | `Alt+Up` / `Alt+Down` | Switch rooms |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next unread room |
-| `Ctrl+K` | Focus messages |
+| `Ctrl+K` | Focus the pane above (composer → remembered message, latest on first use) |
 | `gg` / `G` with a message focused | Jump to the first / last loaded message |
 | `p` with a message focused | Load earlier messages when available (also in the command palette) |
 | `i` with a message focused | Inspect message |
+| `t` with a message focused | Open its thread when available |
+| `F2` with an eligible own message focused | Edit message |
+| `/` with a message focused | Search loaded conversation messages |
+| `n` / `N`, `F3` / `Shift+F3` with search active | Next / previous result; letters remain text in inputs |
 | `o` with a reply focused | Resolve and jump to its original |
 | `b` with a message focused | Return from the last explicit message-reference jump |
 | `Tab` / `Shift+Tab` | Move between controls |
@@ -378,11 +382,21 @@ messages are not rewritten. Code, URLs, times, and escaped colons stay literal.
 | `Alt+Enter` / `Ctrl+Enter` | Send a multiline message |
 | `PageUp` / `PageDown` | Scroll the conversation |
 | `Escape` | Close the current overlay or cancel the active message action |
+| `Ctrl+C` | Copy selected text; never quit |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo in ordinary text fields |
 | `Ctrl+Q` | Quit |
 
 `Ctrl+Shift+P` requires a terminal that reports Shift with Control distinctly (such as
 Rex). Legacy terminals may send the same byte as `Ctrl+P`; use the Commands button
 or open help with `F1` in that case.
+
+Pane directions stop at an outer edge, skip hidden panes and stay inside modal
+dialogs. They preserve the selected message and draft; they do not show a hidden
+sidebar or context panel. Use named **Focus rooms**, **Write a message**,
+**Focus messages**, or **Focus right panel** commands for direct destination focus.
+Legacy Ctrl+J/linefeed remains a newline in the composer; use distinct modifier
+reporting for directional Ctrl+J. Ctrl+H/J/K/L are reserved for navigation in chat;
+for example Ctrl+K does not perform the editor’s kill-to-line-end operation.
 
 When the room list has focus, `j`/`k` also move the selection and `h`/`l`
 collapse or expand folders, alongside the arrow keys. Press `/` to search rooms;
@@ -399,14 +413,15 @@ collapsed Spaces stay collapsed. Navigation skips the current
 room, invitations, and spaces. With no other unread rooms, the current view,
 draft, and focus stay in place.
 
-Press `Ctrl+K` to select the latest message. While messages have focus, use Up/Down or
+From the composer, press `Ctrl+K` to restore the selected message, or select the
+latest loaded message on first use. While messages have focus, use Up/Down or
 `k`/`j` to move, `Ctrl+U`/`Ctrl+D` to jump half a viewport up/down, `r` to reply,
 `e` to choose an emoji reaction, and `y` to copy
 the selected message's text. Press `a` (or `Alt+Enter`, Option+Enter on Mac) to
 see who reacted, `v` to view its known readers, `i` to inspect,
 `o` to follow a reply's original, and `b` to return from that jump. Enter opens its
 More menu. Escape or `Ctrl+J`
-returns to the composer without changing the draft. These actions use the
+returns from a message to the composer without changing the draft. These actions use the
 selected message's identity, so incoming messages do not change their target.
 
 The visible Send control is an alternative to keyboard shortcuts. Some
@@ -703,3 +718,33 @@ draft changes made after jumping. Escape/Close keeps the query for Ctrl+F to
 reopen; changing conversation resets it. Ctrl+L returns focus to wide Search.
 Previewing results does not mark messages read; an explicit timeline jump uses
 the normal read eligibility rules.
+
+
+## Keyboard refinement pass
+
+Lists and read-only context bodies accept `gg` / `G` for their loaded top/bottom.
+`j/k` moves items (or one context-body row), `Ctrl+U/D` moves half a viewport,
+and PageUp/PageDown moves a full viewport. These motions do not capture letters
+or deletion keys while an ordinary search/path field is focused. Help retains
+its documented Ctrl+U/D scrolling shortcut even from its search input.
+
+With a loaded-message search active, F3/Shift+F3 cycles result previews. `n/N`
+provides the same navigation outside text inputs. Enter explicitly commits the
+selected result to the timeline; preview navigation does not fetch history or
+filter the timeline. Alt+Left retains the existing Back to source route.
+
+Reply, Thread, Edit, Copy, Download and Open message links are searchable
+contextual commands when invoked from an eligible message. Existing local
+`r/e/y/i/o/b` keys retain their meanings; `t` opens a thread and F2 edits an
+eligible own message. With multiple visible links, Open message links presents
+a keyboard-selectable list, including later links. Changed messages/links are
+rejected before opening a stale selection. Single-link activation stays direct.
+
+Ctrl+C copies ordinary text selection and no longer exits. Ctrl+Q is Quit;
+Ctrl+Z/Shift+Ctrl+Z undo/redo ordinary fields rather than suspending the app.
+Secret fields retain their separate masked editing rules and do not gain a
+secret-copy or undo-history path. Login now has a themed F1 Help control;
+Escape dismisses that help before backing out of the sign-in step. Media keys
+are searchable from authenticated Help. The active
+[keyboard plan](../planning/keyboard-navigation.md) records later refinements;
+this is not a full Vim editing mode or general configurable keymap.

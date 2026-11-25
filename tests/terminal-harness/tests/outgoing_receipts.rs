@@ -100,7 +100,7 @@ fn outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_up
         wait_server(&mut terminal, "the visible Alpha target is receipted", || {
             has_receipt(&server, ALPHA, "$alpha-one", public)
         })?;
-        terminal.send(b"\x0a")?; // Ctrl+J: composer.
+        terminal.focus_composer()?; // Explicit composer focus.
         terminal.paste("Keep the Wave 5 receipt draft")?;
         account_flow::wait_draft(&mut terminal, "Keep the Wave 5 receipt draft")?;
 

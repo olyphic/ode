@@ -50,6 +50,8 @@ pub fn options() -> AppOptions {
         theme: theme(Appearance::Auto),
         light_theme: Some(theme(Appearance::Auto)),
         palette_size: 16,
+        exit_on_ctrl_c: false,
+        suspend_on_ctrl_z: false,
         title: Some("ode".into()),
         ..AppOptions::default()
     }

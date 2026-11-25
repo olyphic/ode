@@ -88,7 +88,7 @@ fn native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching() -> Re
         server.snapshot().media_requests["graphics-png"] == [true],
         "native image did not use one authenticated localhost media request",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Graphics observer unsent draft")?;
     account_flow::wait_draft(&mut terminal, "Graphics observer unsent draft")?;
     let previous = terminal.kitty().unwrap().stats();

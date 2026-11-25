@@ -12,6 +12,35 @@ local keys, native editor defaults, unbound interaction families and findings
 K01–K20. This plan separates existing behavior from proposed changes. Nothing
 below is delivered merely because a key is listed here.
 
+## First implementation pass
+
+The current pass delivers the core navigation experiment; later proposals below
+remain separately scoped. The implementation checkpoint passes 514 frontend tests. Final native
+acceptance, full workspace recheck and release identity are recorded separately
+after completion. The prior full workspace checkpoint passed 1,069 tests; this
+is not a claim that the later focus guard has already completed native acceptance.
+
+| Area | Delivered in this pass | Remaining |
+| --- | --- | --- |
+| Discovery/lifecycle | Explicit Ctrl+Q quit; Ctrl+C selection copy, no Ctrl+C quit or Ctrl+Z suspension; ordinary-field Ctrl+Z/Shift+Ctrl+Z undo/redo; themed login F1 Help; media Help rows; room alias visible; stale parent-Space Help corrected; per-entry native picker keymap reset with j/k navigation | Fully generated effective-binding Help and context-specific availability indicators |
+| Pane focus | Directional Ctrl+H/J/K/L; remembered chat/message focus; edge and hidden-pane no-op; modal containment; legacy linefeed editing retained | Optional Ctrl+W chords and user configuration |
+| Motions | gg/G and Ctrl+U/D for focused lists/bodies; context j/k one row; explicit full-page PageUp/Down; editor ownership retained | Latest/history prefix commands such as gl or paired history keys |
+| Message actions | Shared Reply/Thread/Edit/Copy/Download/OpenLink IDs, live availability, stable palette invocation targets; t thread, F2 edit; multi-link picker with changed-target rejection | Shared IDs for local technical/expansion controls; optional media aliases |
+| Search | Message `/`; n/N outside editors; F3/Shift+F3 in search; preview-only cycling, Enter commits | Unified reference/thread/panel Back, forward history, picker replacement policy |
+| Profile | Existing i inspect and Ctrl+Space focus-toggle retained | i/K decision, completion mapping, broader editor profile |
+
+The pass also fixes deferred message-focus notifications: a superseded focus gain
+must not reselect its old card. A regression reproduced 16,384 redundant gain
+notifications from two focus requests before the guard, and now limits that
+sequence to the two original notifications. Palette activation resolves the live
+query at Enter, rather than trusting a previously rendered default command.
+
+The initial audit's K05 classification was corrected during implementation:
+native PageUp/PageDown actions are half-page operations. Ctrl+U/D in panels was
+already half-page; the actual fix makes PageUp/Down full-page explicitly. The
+[audit correction](../history/audits/keyboard-interactions-audit.md#implementation-follow-up-correction)
+preserves the original claim and explains the evidence that supersedes it.
+
 ## Direction
 
 Use VS Code conventions for finding destinations, command discovery and broad
@@ -70,8 +99,8 @@ copying an editor's every action. See [VS Code keybinding contexts](https://code
 - Ctrl+F conversation search; Ctrl+B sidebar; F1 / non-editor `?` Help.
 - Ctrl+O Attach; Shift+F10/Menu/Enter on a message opens its actions.
 - Enter/Space activate focused controls; Tab/Shift+Tab traverse controls.
-- Existing explicit confirmation for send cancellation, logout, removal,
-  verification and recovery remains an action flow, not a destructive mnemonic.
+- Existing confirmation for logout, removal, verification and recovery remains
+  an action flow. Failed-send cancellation keeps its existing scoped action.
 
 ### Make pane navigation directional
 

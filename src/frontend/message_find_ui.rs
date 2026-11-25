@@ -474,6 +474,33 @@ impl ClientUi {
             return false;
         }
         let focused = self.search.is_focused() || self.finder_results.is_focused();
+        let editing = app.focused().is_some_and(|focus| focus.element().is_editor());
+        let next = key.matches("f3") || (!editing && key.matches("n"));
+        let previous = key.matches("shift+f3") || (!editing && key.matches("shift+n"));
+        if next || previous {
+            let input_focused = self.search.is_focused();
+            if self.finder.borrow().narrow && self.model.borrow().dialog.is_none() {
+                self.open_message_find(app);
+            }
+            let count = self.finder.borrow().targets.len();
+            if count > 0 {
+                let selected = self.finder_results.selected();
+                let index = if previous {
+                    (selected + count - 1) % count
+                } else {
+                    (selected + 1) % count
+                };
+                if !input_focused {
+                    self.finder_results.focus();
+                }
+                self.finder_results.select(index);
+                let target = self.finder.borrow().targets.get(index).cloned();
+                self.finder.borrow_mut().selected = target;
+                self.render_find_preview(app);
+            }
+            return true;
+        }
+
         if key.matches("alt+left") &&
             (focused || self.details_focused(app) || self.invoking_message_target(app).is_some())
         {

@@ -656,7 +656,7 @@ fn keyboard_message_react_copy_more_and_escape_preserve_the_composer_and_existin
     assert_eq!(ui.focused_message_target(&app).unwrap().event, "$other");
     let copy_notice = ui.status.text();
     assert!(copy_notice.contains("Copied") || copy_notice.contains("Clipboard"));
-    app.press("ctrl+l");
+    app.press("ctrl+j");
     assert!(ui.composer.is_focused());
     assert_eq!(ui.status.text(), copy_notice, "returning to compose must preserve outcome notices");
     app.press("ctrl+k");
@@ -935,7 +935,7 @@ fn half_page_keys_scroll_inside_one_tall_message_and_leave_editor_and_dialog_key
     app.press("ctrl+u");
     app.render();
     assert!((ui.timeline.scroll_position().1 - before).abs() <= 1.0);
-    app.press("ctrl+l");
+    app.press("ctrl+j");
     app.press("ctrl+u");
     assert!(ui.composer.is_focused());
     assert_eq!(ui.composer.text(), "");

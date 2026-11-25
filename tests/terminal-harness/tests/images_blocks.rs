@@ -107,7 +107,7 @@ fn click_picture(terminal: &mut Terminal) -> Result<()> {
 }
 
 fn write_draft(terminal: &mut Terminal, draft: &str) -> Result<()> {
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(draft)?;
     account_flow::wait_draft(terminal, draft)
 }

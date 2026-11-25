@@ -44,12 +44,14 @@ Useful shortcuts:
 | --- | --- |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+P | Go to room |
-| Ctrl+H / J / K / L | Rooms / composer / messages / context panel |
+| Ctrl+H / J / K / L | Focus pane left / down / up / right |
 | Ctrl+Space | Toggle rooms/composer focus |
 | Ctrl+\ | Toggle context panel |
 | Ctrl+O | Attach a file |
 | Enter / Shift+Enter | Send / newline |
 | Ctrl+U / Ctrl+D | Half-page navigation while messages are focused |
+| Ctrl+C | Copy selection |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo in text fields |
 | Ctrl+Q | Quit |
 
 See [the interface guide](docs/guides/interface.md) for full shortcuts, media behavior,

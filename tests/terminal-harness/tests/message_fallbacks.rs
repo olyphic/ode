@@ -97,7 +97,7 @@ fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, anchor: &str) -
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, server, &credentials)?;
     account_flow::wait_text(&mut terminal, server, &credentials, anchor)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     Ok(terminal)
@@ -259,7 +259,8 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
         text("$fallback-after", 400, "After fallback inspection"),
     ])?;
     let mut terminal = launch(&fixture, &server, "fallback-details", "After fallback inspection")?;
-    terminal.send(b"\x0bk")?; // Latest supported tail, then the invalid image immediately above it.
+    terminal.focus_messages()?;
+    terminal.send(b"k")?; // Latest supported tail, then the invalid image immediately above it.
     terminal.send(b"i")?;
     wait_inspector(&mut terminal, INVALID_EXPLANATION)?;
     terminal.require(
@@ -277,8 +278,9 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.resize(120, 48)?;
 
-    // Ctrl+K starts at the latest tail; explicitly reselect the invalid image above it.
-    terminal.send(b"\x0bk\r")?;
+    // The named Focus messages action starts at the latest tail; explicitly reselect the invalid image above it.
+    terminal.focus_messages()?;
+    terminal.send(b"k\r")?;
     terminal.wait_text_for(WAIT, "Message actions")?;
     let menu = terminal.text();
     terminal.require(
@@ -305,7 +307,8 @@ fn fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft
         !screen.contents().contains("Message actions")
     })?;
     // Refocusing starts at the latest tail again: invalid image, then readable custom.
-    terminal.send(b"\x0bkki")?;
+    terminal.focus_messages()?;
+    terminal.send(b"kki")?;
     wait_inspector(&mut terminal, UNSUPPORTED_EXPLANATION)?;
     wait_inspector(&mut terminal, READABLE)?;
     terminal.click("More details")?;
@@ -368,7 +371,8 @@ fn malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages()
         .any(|body| terminal.text().contains(body)),
         "untrusted outer envelopes must not become invented sender/body cards",
     )?;
-    terminal.send(b"\x0bki")?;
+    terminal.focus_messages()?;
+    terminal.send(b"ki")?;
     terminal.wait_text_for(WAIT, "More details")?;
     terminal.click("More details")?;
     terminal.wait_text_for(WAIT, "$envelope-before")?;

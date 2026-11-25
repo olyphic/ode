@@ -13,6 +13,20 @@ focus transition was exercised on every terminal. The active follow-up is
 [Keyboard navigation](../../planning/keyboard-navigation.md). Existing runtime
 results remain at their original checkpoints; this audit introduces no bindings.
 
+## Implementation follow-up correction
+
+During the subsequent keyboard implementation, a measured regression test and
+inspection of native `ScrollBox::run` corrected an error in this original audit:
+`ScrollAction::PageUp/PageDown` already moves **half** a viewport. The earlier
+classification as full-page inferred behavior from the enum name. Thus original
+context Ctrl+U/D already matched half-pages; the real discrepancy was that
+PageUp/PageDown also moved half-pages despite the full-page description. Native
+Up/Down also moves one-fifth of a viewport rather than a row. The implementation
+now explicitly separates row, half-page and full-page movement in context bodies.
+K05's original full-page characterization below is superseded by this correction;
+other baseline tables and counts retain their `d14c7c9` snapshot identity. See the
+[active plan](../../planning/keyboard-navigation.md) for delivered scope and checks.
+
 ## Findings at a glance
 
 - The shared registry contains **47 command definitions**: **20 have registry

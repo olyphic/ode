@@ -319,6 +319,7 @@ fn readers_entry_focuses_filter_and_modal_shortcuts_cannot_escape_into_the_panel
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
     ui.open_read_by(&app, target);
     assert!(ui.model.borrow().read_by_in_panel);
+    app.press("ctrl+h");
     app.press("ctrl+j");
     assert!(ui.composer.is_focused());
     app.press("ctrl+l");

@@ -80,7 +80,8 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
     activate(&mut terminal, "Back · b")?;
     wait_context(&mut terminal, BODY)?;
     // Selection changes do not silently replace the explicitly inspected message.
-    terminal.send(b"\x0bk")?;
+    terminal.focus_messages()?;
+    terminal.send(b"k")?;
     wait_context(&mut terminal, BODY)?;
     wait_context_without(&mut terminal, "Earlier neighbor must not retarget inspection")?;
     server.queue_room_timeline(
@@ -107,7 +108,8 @@ fn received_message_readers_reactions_navigation_preserves_anchor_and_draft() ->
     activate(&mut terminal, "Close")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     // Open reactions directly from the timeline: its parent is Members, not the prior inspector.
-    terminal.send(b"\x0bGa")?;
+    terminal.focus_messages()?;
+    terminal.send(b"Ga")?;
     wait_context(&mut terminal, "Reactions")?;
     activate(&mut terminal, "Back · b")?;
     wait_context(&mut terminal, "Members")?;
@@ -183,7 +185,7 @@ fn received_mixed_gallery_details_include_every_item_and_reject_changed_targets(
     // the preserved draft after returning to a wide layout where that frame is visible.
     terminal.resize(140, 60)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     palette(&mut terminal, "View image")?;
     terminal.wait_text("Gallery images")?;
     let requests_before = server.snapshot().media_requests;
@@ -210,7 +212,8 @@ fn received_mixed_gallery_details_include_every_item_and_reject_changed_targets(
         "a removed gallery chooser fetched stale media",
     )?;
     terminal.send(b"\x1b")?;
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_for(
         WAIT,
         "redaction removes every old attachment from the anchored inspector",
@@ -285,7 +288,7 @@ fn received_thread_bundles_and_loaded_children_keep_truthful_counts() -> Result<
     )?;
     // Drafts are session-only. This fresh process gets a fresh canary; the previous
     // process already proved its own draft survived every relation/count update.
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.require(

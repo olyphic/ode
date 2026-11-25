@@ -124,7 +124,7 @@ fn command_palette_is_a_top_anchored_single_line_quick_pick_that_shrinks_with_re
         assert!(ui.modal_list.option(0).unwrap().name.starts_with("Go to ro"));
         assert_eq!(ui.modal_input.rect().height, 1.0);
         if width >= 44 {
-            assert!(ui.modal_list.option(0).unwrap().name.ends_with("Ctrl+P"));
+            assert!(ui.modal_list.option(0).unwrap().name.ends_with("Ctrl+P / Ctrl+R"));
         }
         app.type_text("Appearance: Auto");
         app.render();

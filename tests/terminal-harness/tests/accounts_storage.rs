@@ -204,7 +204,7 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     let configured =
         format!("default_profile = \"alice\"\n{}", fs::read_to_string(fixture.config())?);
     fs::write(fixture.config(), &configured)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Unsent Alice account draft")?;
     wait_draft(&mut terminal, "Unsent Alice account draft")?;
     open_accounts(&mut terminal)?;
@@ -219,7 +219,7 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
             !configured.contains("[opentui]"),
         "signing into another account changed the configured default or wrote frontend metadata",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Unsent Bob account draft")?;
     wait_draft(&mut terminal, "Unsent Bob account draft")?;
     open_accounts(&mut terminal)?;
@@ -297,7 +297,7 @@ fn inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft(
     open_accounts(&mut terminal)?;
     terminal.click("+ Add account")?;
     sign_in(&mut terminal, &server, &bob)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Unsent Bob removal draft")?;
     wait_draft(&mut terminal, "Unsent Bob removal draft")?;
     let alice_before = encrypted_session(&mut terminal, &fixture, "alice")?;
@@ -543,7 +543,7 @@ fn vault_setup_retry_restart_and_process_lock_preserve_private_credentials() -> 
         server.snapshot().logins == logins,
         "saved-session restore performed another Matrix password login",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Vault lock keeps this draft")?;
     wait_draft(&mut terminal, "Vault lock keeps this draft")?;
     let session_before = fs::read(profile.join("session.json"))?;

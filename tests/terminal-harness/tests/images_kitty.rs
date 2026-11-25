@@ -191,7 +191,7 @@ fn kitty_image_retry_original_pan_modal_cleanup_and_cached_restore() -> Result<(
         "Thumbnail retry did not make exactly two authenticated requests",
     )?;
 
-    terminal.send(b"\x0a")?; // Ctrl+J: composer; no network send.
+    terminal.focus_composer()?; // Explicit composer focus; no network send.
     terminal.paste("Keep Kitty inspection draft")?;
     account_flow::wait_draft(&mut terminal, "Keep Kitty inspection draft")?;
     let ids = active_ids(&terminal);

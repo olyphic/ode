@@ -98,7 +98,7 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
     open_room(&mut terminal, "Bulletins")?;
     terminal
         .wait_for(WAIT, "read-only composer is explained", |screen| readonly(&screen.contents()))?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Preserve this read-only draft")?;
     terminal.wait_text("Preserve this read-only draft")?;
     terminal.send(b"\r\x0f")?;
@@ -121,7 +121,7 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
     )?;
 
     open_room(&mut terminal, "Chat")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Writable control message")?;
     terminal.send(b"\r")?;
     terminal.wait_for(WAIT, "writable room is not blocked by stale permission", |_| {
@@ -137,7 +137,8 @@ fn readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_dra
     terminal.wait_for(WAIT, "live power-level change restores the composer", |screen| {
         !readonly(&screen.contents())
     })?;
-    terminal.send(b"\x0a\r")?;
+    terminal.focus_composer()?;
+    terminal.send(b"\r")?;
     terminal.wait_for(WAIT, "the preserved draft sends after the permission grant", |_| {
         server
             .snapshot()
@@ -160,7 +161,7 @@ fn expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_
     let mut terminal = Terminal::spawn(&fixture, "expired-session", &["--login"], 120, 48)?;
     terminal.set_session_timeout(Duration::from_secs(180));
     account_flow::sign_in(&mut terminal, &server, &credentials)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Preserve the expired-session draft")?;
     account_flow::wait_draft(&mut terminal, "Preserve the expired-session draft")?;
     let vault = fs::read(fixture.profile("alice").join("vault.json"))?;

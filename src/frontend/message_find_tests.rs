@@ -281,3 +281,48 @@ fn finder_resize_and_modal_jump_release_hidden_previews_but_keep_query_and_selec
     assert_eq!(ui.focused_message_target(&app).unwrap().event, "$find18");
     assert_eq!(ui.composer.text(), "Keep my current finder draft changed after jump");
 }
+
+#[test]
+fn slash_and_match_navigation_preserve_queries_and_only_enter_commits_the_jump() {
+    for width in [120, 70] {
+        let (app, ui) = setup(width);
+        app.press("ctrl+k");
+        let source = ui.focused_message_target(&app).unwrap();
+        app.press("/");
+        app.type_text("Distinctive");
+        assert_eq!(ui.finder_results.option_count(), 2);
+        let before = ui.model.borrow().selected_message;
+        app.press("f3");
+        assert_eq!(ui.finder_results.selected(), 1);
+        assert_eq!(
+            ui.model.borrow().selected_message,
+            before,
+            "preview does not select a timeline message"
+        );
+        app.type_text("n");
+        assert_eq!(ui.search.value(), "Distinctiven", "n remains text in the query");
+        app.press("backspace");
+        ui.finder_results.focus();
+        app.press("n");
+        let selected = ui.finder_results.selected();
+        app.press("shift+n");
+        assert_ne!(ui.finder_results.selected(), selected);
+        app.press("shift+f3");
+        assert_eq!(ui.finder_results.selected(), selected);
+        app.press("enter");
+        assert!(ui.focused_message_target(&app).is_some());
+        let committed = ui.model.borrow().selected_message;
+        app.press("n");
+        assert!(
+            ui.finder_results.is_shown(),
+            "cycling from a compact timeline reopens the results"
+        );
+        assert!(ui.finder_results.is_focused());
+        assert_eq!(ui.model.borrow().selected_message, committed, "reopened results only preview");
+        app.press("enter");
+        assert!(ui.focused_message_target(&app).is_some());
+        app.press("alt+left");
+        assert_eq!(ui.focused_message_target(&app), Some(source));
+        assert_eq!(ui.composer.text(), "Keep my current finder draft");
+    }
+}

@@ -205,7 +205,7 @@ fn timeline_reconnects_and_paginates_overlapping_limited_history() -> Result<()>
     )?;
     server.set_sync_unavailable(false);
     terminal.wait_text_for(WAIT, "Gap anchor DELTA")?;
-    terminal.send(b"\x0b")?; // Ctrl+K focuses messages; PageUp scrolls to the history control.
+    terminal.focus_messages()?; // Ctrl+K focuses messages; PageUp scrolls to the history control.
     terminal.wait("messages have keyboard focus and expose their selected actions", |screen| {
         let text = screen.contents();
         text.contains("? Help") &&
@@ -255,7 +255,7 @@ fn timeline_reconciles_local_echo_once_in_server_order() -> Result<()> {
     let mut terminal = launch(&fixture, &server, "timeline-echo", "Echo anchor before sending")?;
     let gate = Gate::closed();
     server.set_message_gate(Some(gate.clone()));
-    terminal.send(b"\x0a")?; // Ctrl+J focuses the composer.
+    terminal.focus_composer()?; // Explicit composer focus.
     terminal.paste("Echo pending transaction")?;
     terminal.send(b"\r")?;
     wait_observed(

@@ -62,7 +62,7 @@ fn launch(fixture: &Fixture, server: &MatrixFixture, name: &str, marker: &str) -
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, server, &credentials)?;
     account_flow::wait_text(&mut terminal, server, &credentials, marker)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     Ok(terminal)
@@ -79,7 +79,8 @@ fn finish(terminal: &mut Terminal, server: &MatrixFixture) -> Result<()> {
 
 fn copy(terminal: &mut Terminal, expected: &str) -> Result<()> {
     let checkpoint = terminal.output_checkpoint();
-    terminal.send(b"\x0by")?;
+    terminal.focus_messages()?;
+    terminal.send(b"y")?;
     terminal.wait_state(
         "Copy emits the current visible projection, not a historical clipboard value",
         |terminal| terminal.clipboard_matches_since(expected, checkpoint),
@@ -87,7 +88,8 @@ fn copy(terminal: &mut Terminal, expected: &str) -> Result<()> {
 }
 
 fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_text("More details")?;
     terminal.wait_text("Reveal spoilers")
 }
@@ -311,7 +313,8 @@ fn received_rich_styles_links_and_reply_fallback_preserve_literal_messages() -> 
             !terminal.text().contains("FALLBACK_DUPLICATE_PRIVATE"),
         "labels, rejected anchors, plain fallback and protocol reply HTML must not leak into display/link destinations",
     )?;
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_text("More details")?;
     terminal.click("More details")?;
     terminal.wait_text("$rich-reply")?;
@@ -357,7 +360,8 @@ fn spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft() -> R
     close_context(&mut terminal)?;
     copy(&mut terminal, &format!("Visible lead {SECRET}"))?;
     find(&mut terminal, SECRET, true)?;
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_text("More details")?;
     terminal.wait_text("Hide spoilers")?;
     let hidden_checkpoint = terminal.output_checkpoint();
@@ -483,7 +487,8 @@ fn bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images() -> Resul
         "received HTML img tags must not request inline media, even if the endpoint would return 404",
     )?;
     terminal.resize(76, 32)?;
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_text("More details")?;
     terminal.click("More details")?;
     copy_inspected_event_id(&mut terminal, "$rich-bound-tail")?;

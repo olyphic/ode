@@ -68,7 +68,7 @@ fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
 }
 
 fn top(terminal: &mut Terminal, label: &str) -> Result<()> {
-    terminal.send(b"\x0a")?; // PageUp belongs to the conversation, not a rescued room-list focus.
+    terminal.focus_composer()?; // PageUp belongs to the conversation, not a rescued room-list focus.
     // Drive actual conversation page actions; Home belongs to text/list editors.
     for _ in 0..64 {
         if terminal.text().contains(label) {
@@ -129,7 +129,7 @@ fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result
         }
         let before = previous_start.or_else(|| visible_indices(terminal.screen()).first().copied());
         terminal.click("Load earlier messages")?;
-        terminal.send(b"\x0a")?; // Keep focus on a stable pane while its history control is replaced.
+        terminal.focus_composer()?; // Keep focus on a stable pane while its history control is replaced.
         let until = Instant::now() + WAIT;
         while Instant::now() < until {
             terminal.pump(Duration::from_millis(50))?;
@@ -190,7 +190,7 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, &server, &credentials)?;
     account_flow::wait_text(&mut terminal, &server, &credentials, "Window A 0499")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
 

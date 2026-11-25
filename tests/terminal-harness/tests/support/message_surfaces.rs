@@ -112,7 +112,7 @@ pub fn launch(
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, server, &credentials)?;
     account_flow::wait_text(&mut terminal, server, &credentials, marker)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     Ok(terminal)
@@ -128,7 +128,8 @@ pub fn finish(terminal: &mut Terminal, server: &MatrixFixture) -> Result<()> {
 }
 
 pub fn inspect_latest(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x0bi")?;
+    terminal.focus_messages()?;
+    terminal.send(b"i")?;
     terminal.wait_text_for(WAIT, "More details")
 }
 

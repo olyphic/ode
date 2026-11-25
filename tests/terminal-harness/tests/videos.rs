@@ -166,7 +166,7 @@ fn sign_in(terminal: &mut Terminal, server: &MatrixFixture) -> Result<account_fl
 }
 
 fn draft(terminal: &mut Terminal, value: &str) -> Result<()> {
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(value)?;
     account_flow::wait_draft(terminal, value)
 }

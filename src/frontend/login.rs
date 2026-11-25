@@ -79,6 +79,7 @@ struct LoginUi {
     callback_group: View,
     redirect: Input,
     status: Text,
+    keyboard_help: Text,
     account_list: View,
     account_cards: Rc<RefCell<Vec<View>>>,
     account_index: Rc<Cell<usize>>,
@@ -292,6 +293,8 @@ impl LoginUi {
             callback_group,
             redirect,
             status,
+            keyboard_help: Text::new(app, "Keyboard shortcuts\nTab / Shift+Tab · move between controls\nEnter / Space · activate a focused button; Enter continues a field\nUp / Down · choose account; Left / Right · choose sign-in method\nDelete / Backspace on account · confirm removal\nCtrl+A / Ctrl+U in a secret · select all / clear\nCtrl+Z / Ctrl+Shift+Z · undo / redo ordinary fields\nCtrl+C · copy selection in ordinary fields; Ctrl+Q · quit\nEscape · close Help, then back/cancel; F1 · toggle Help")
+                .fg(theme.muted).wrap(WrapMode::Word).shrink(0.0).visible(false),
             account_list,
             account_cards: Rc::new(RefCell::new(vec![])),
             account_index: Rc::new(Cell::new(0)),
@@ -331,6 +334,12 @@ impl LoginUi {
             .gap(2)
             .align_items(Align::Center)
             .child(&ui.title.grow(1.0))
+            .child(&ui.action_button(app, "F1 Help", {
+                let ui = ui.clone();
+                move |_| {
+                    ui.keyboard_help.visible(!ui.keyboard_help.is_visible());
+                }
+            }))
             .child(&ui.secondary);
         let actions = View::new(app)
             .row()
@@ -348,7 +357,8 @@ impl LoginUi {
             .add(&ui.browser_group)
             .add(&actions)
             .add(&ui.browser_toggle)
-            .add(&ui.status);
+            .add(&ui.status)
+            .add(&ui.keyboard_help);
         ui.scroll.add(&ui.panel);
         app.root().add(&ui.scroll);
         activate(&ui.primary, {
@@ -509,6 +519,12 @@ impl LoginUi {
     }
 
     fn bind(&self, app: &App) {
+        for input in [&self.server, &self.user, &self.profile, &self.redirect] {
+            input
+                .bind("ctrl+z", EditorAction::Undo)
+                .bind("ctrl+shift+z", EditorAction::Redo);
+        }
+
         let ui = self.clone();
         app.on_message(move |cx, message: &AuthMessage| {
             if message.attempt == ui.attempt.get() && ui.busy.get() {
@@ -615,7 +631,26 @@ impl LoginUi {
         });
         let ui = self.clone();
         app.on_key_capture(move |cx, key| {
-            if key.matches("ctrl+q") {
+            if key.matches("f1") {
+                ui.keyboard_help.visible(!ui.keyboard_help.is_visible());
+                cx.stop_propagation();
+                cx.prevent_default();
+            } else if key.matches("escape") && ui.keyboard_help.is_visible() {
+                ui.keyboard_help.visible(false);
+                cx.stop_propagation();
+                cx.prevent_default();
+            } else if key.matches("ctrl+c") {
+                for input in [&ui.server, &ui.user, &ui.profile, &ui.redirect] {
+                    if input.is_focused() {
+                        let selected = input.selected_text();
+                        if !selected.is_empty() {
+                            cx.copy_to_clipboard(&selected);
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                cx.prevent_default();
+            } else if key.matches("ctrl+q") {
                 cx.quit();
                 cx.stop_propagation();
             } else if key.matches("escape") {
@@ -690,6 +725,7 @@ impl LoginUi {
     }
 
     fn retheme(&self, app: &App) {
+        self.keyboard_help.fg(app.theme().muted);
         let theme = app.theme();
         self.panel.bg(components::surface(&theme)).border_color(theme.border);
         self.title.fg(theme.foreground);

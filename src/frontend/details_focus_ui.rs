@@ -135,7 +135,7 @@ impl ClientUi {
         self.refresh_details_focus(app);
     }
 
-    fn leave_details(&self, app: &App) {
+    pub(super) fn leave_details(&self, app: &App) {
         let (saved, message) = {
             let mut state = self.details_focus.borrow_mut();
             (state.return_focus.take(), state.return_message.take())
@@ -223,7 +223,7 @@ impl ClientUi {
                 Some(ScrollAction::PageDown)
             } else if key.matches("ctrl+u") || key.matches("pageup") {
                 Some(ScrollAction::PageUp)
-            } else if key.matches("home") || key.matches("g") {
+            } else if key.matches("home") {
                 Some(ScrollAction::Top)
             } else if key.matches("end") || key.matches("shift+g") {
                 Some(ScrollAction::Bottom)

@@ -392,10 +392,10 @@ impl ImageViewer {
                 self.canvas.perform(ScrollAction::Down);
             },
             _ if key.matches("pageup") => {
-                self.canvas.perform(ScrollAction::PageUp);
+                self.canvas.scroll_by(0.0, -f64::from(self.canvas.rect().height));
             },
             _ if key.matches("pagedown") => {
-                self.canvas.perform(ScrollAction::PageDown);
+                self.canvas.scroll_by(0.0, f64::from(self.canvas.rect().height));
             },
             _ if key.matches("escape") => {
                 let close = self.close.clone();

@@ -47,7 +47,8 @@ fn launch(
 }
 
 fn attach(terminal: &mut Terminal, path: &Path) -> Result<()> {
-    terminal.send(b"\x0a\x0f")?; // Composer, then attachment review.
+    terminal.focus_composer()?;
+    terminal.send(b"\x0f")?; // Composer, then attachment review.
     terminal.wait_text("Attach a file")?;
     terminal.paste(&path.to_string_lossy())?;
     terminal.send(b"\r")?; // Also exercises confirmation before asynchronous inspection finishes.
@@ -57,7 +58,7 @@ fn attach(terminal: &mut Terminal, path: &Path) -> Result<()> {
 }
 
 fn draft(terminal: &mut Terminal, text: &str) -> Result<()> {
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(text)?;
     account_flow::wait_draft(terminal, text)
 }
@@ -99,7 +100,7 @@ fn permanent_file_attempts(server: &MatrixFixture) -> usize {
 }
 
 fn focus_failure(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x0b")?; // Messages, preserving the unsent composer draft.
+    terminal.focus_messages()?; // Messages, preserving the unsent composer draft.
     for _ in 0..16 {
         terminal.pump(Duration::from_millis(100))?;
         // The selected failed message exposes these actions in its action strip;

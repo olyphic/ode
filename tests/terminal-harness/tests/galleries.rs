@@ -72,10 +72,10 @@ fn gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offlin
     account_flow::sign_in(&mut terminal, &server, &credentials)?;
     terminal.wait_text("[Gallery: 2 items]")?;
     terminal.wait_state("both ordered gallery items have distinct actual native pixels", both)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Keep gallery inspection draft")?;
     account_flow::wait_draft(&mut terminal, "Keep gallery inspection draft")?;
-    terminal.send(b"\x0b")?; // Ctrl+K: focus messages.
+    terminal.focus_messages()?; // Ctrl+K: focus messages.
     terminal.send(b"\x1b[112;6u")?; // Ctrl+Shift+P: command palette.
     terminal.wait_text("Command palette")?;
     terminal.paste("View image")?;
@@ -115,9 +115,9 @@ fn gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offlin
         "gallery cache restore downloaded media again or signed in anew",
     )?;
     // The media chooser never substitutes an ordinal for the Matrix event being replied to.
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"r")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Synthetic gallery reply")?;
     terminal.send(b"\r")?;
     terminal.wait_state("reply targets the one gallery parent Matrix event", |_| {

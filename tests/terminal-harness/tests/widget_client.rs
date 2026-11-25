@@ -103,7 +103,8 @@ fn demo(fixture: &Fixture, name: &str) -> Result<Terminal> {
 }
 
 fn clear_composer(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x0a\x1b[F\x15")?;
+    terminal.focus_composer()?;
+    terminal.send(b"\x1b[F\x15")?;
     terminal.wait("clearing the composer restores its placeholder", |screen| {
         composer(screen).is_some_and(|value| value.contains("Write a message…"))
     })
@@ -169,7 +170,7 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     let mut terminal = Terminal::spawn(&fixture, "demo-shortcuts", &["--demo"], 120, 40)?;
     terminal.wait_text("OFFLINE DEMO")?;
     terminal.wait_text("Nothing leaves your machine.")?;
-    terminal.send(b"\x0a")?; // Ctrl+J: composer.
+    terminal.focus_composer()?; // Explicit composer focus.
     terminal.paste("Rust PTY unsent canary")?;
     wait_draft(&mut terminal, "Rust PTY unsent canary")?;
     terminal.send(b"\x1bOP")?; // F1; the fixture reports a 0x111111 terminal background.
@@ -347,7 +348,7 @@ fn demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts() -> Res
             sidebar.contains("Design & ideas") &&
             !sidebar.contains("Maya Chen")
     })?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Scoped sidebar draft")?;
     wait_draft(&mut terminal, "Scoped sidebar draft")?;
     terminal.resize(82, 28)?;
@@ -500,7 +501,7 @@ fn demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_
     let path = fixture.root().join("attachment-preview-smoke.png");
     let bytes = include_bytes!("../fixtures/tiny.png");
     fs::write(&path, bytes)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Attachment confirmation draft")?;
     wait_draft(&mut terminal, "Attachment confirmation draft")?;
     terminal.send(b"\x0f")?;
@@ -591,14 +592,14 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     let mut terminal = demo(&fixture, "demo-message-actions")?;
     click_sidebar(&mut terminal, "Maya Chen")?;
     wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("PTY demo message")?;
     terminal.click("Send")?;
     wait_conversation(&mut terminal, "PTY demo message")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Unsent reaction draft")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.wait_text("? Help")?;
     terminal.send(b"y")?;
     terminal.wait_text("Copied message")?;
@@ -609,7 +610,8 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     terminal.wait_text("Message · reply")?;
     terminal.send(b"\x1b")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
-    terminal.send(b"\x0be")?;
+    terminal.focus_messages()?;
+    terminal.send(b"e")?;
     terminal.wait_text("React to message")?;
     terminal.send(b"\x1b")?;
     terminal.wait("Escape closes the keyboard reaction picker", |screen| {
@@ -640,7 +642,7 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
     terminal.require(matches!((message_row,reaction_row), (Some(message),Some(reaction)) if reaction > message && reaction-message <=2), "the chosen reaction was not attached to the selected message")?;
     wait_draft(&mut terminal, "Unsent reaction draft")?;
     for shortcut in [b"a".as_slice(), b"\x1b[13;3u".as_slice()] {
-        terminal.send(b"\x0b")?;
+        terminal.focus_messages()?;
         terminal.send(shortcut)?;
         terminal.wait_text("Filter reactions…")?;
         terminal.wait_text("@you:example.org")?;
@@ -703,7 +705,7 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
             .contains("Half-page fixture line"),
         "Ctrl+Enter left the multiline message in the composer",
     )?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.wait_text("Half-page fixture line 000")?;
     let before = half_page_number(terminal.screen()).unwrap();
     terminal.send(b"\x04")?;
@@ -721,7 +723,7 @@ fn demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draf
 fn demo_message_search_finds_without_filtering_jumps_and_restores_context() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut terminal = demo(&fixture, "demo-message-find")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste("Search canary draft")?;
     wait_draft(&mut terminal, "Search canary draft")?;
     terminal.send(b"\x0b")?;
@@ -753,5 +755,42 @@ fn demo_message_search_finds_without_filtering_jumps_and_restores_context() -> R
     terminal.wait_text("Love the direction")?;
     terminal.send(b"\x1b")?;
     wait_draft(&mut terminal, "Search canary draft")?;
+    terminal.quit_cleanly()
+}
+
+#[test]
+#[ignore = "requires ODE_TEST_BINARY pointing to a prebuilt ode; no account or network"]
+fn demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut terminal = demo(&fixture, "demo-directional-keyboard")?;
+    terminal.focus_composer()?;
+    terminal.paste("Directional keyboard canary")?;
+    wait_draft(&mut terminal, "Directional keyboard canary")?;
+    terminal.send(b"\x03")?; // Ctrl+C must never terminate the client.
+    terminal.send(b"\x0b")?; // Ctrl+K: timeline above composer.
+    terminal.send(b"\x1b[104;5u")?; // Distinct Ctrl+H: visible room list.
+    terminal.send(b"\x0c")?; // Ctrl+L restores the selected message.
+    terminal.send(b"y")?;
+    terminal.wait("restored message can be copied from the keyboard", |screen| {
+        let text = screen.contents();
+        text.contains("Copied message") || text.contains("Clipboard is unavailable")
+    })?;
+    terminal.send(b"\x1b[106;5u")?; // Distinct Ctrl+J: composer below timeline.
+    terminal.paste(" preserved")?;
+    wait_draft(&mut terminal, "Directional keyboard canary preserved")?;
+    terminal.send(b"\x1b[112;6u")?;
+    terminal.wait_text("Command palette")?;
+    terminal.paste("Focus pane left")?;
+    terminal.send(b"\r")?;
+    terminal.send(b"\x0c")?;
+    terminal.paste(" again")?;
+    wait_draft(&mut terminal, "Directional keyboard canary preserved again")?;
+    terminal.send(b"\x03\x1bOP")?;
+    terminal.wait_text("Keyboard shortcuts")?;
+    terminal.paste("undo")?;
+    terminal.wait_text("Ctrl+Z")?;
+    terminal.send(b"\x1b")?; // Clear Help search before closing.
+    terminal.send(b"\x1b")?;
+    wait_draft(&mut terminal, "Directional keyboard canary preserved again")?;
     terminal.quit_cleanly()
 }

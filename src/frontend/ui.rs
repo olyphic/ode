@@ -34,6 +34,8 @@ mod details_focus_ui;
 mod emoji_completion_ui;
 #[path = "help_ui.rs"]
 mod help_ui;
+#[path = "keyboard_ui.rs"]
+mod keyboard_ui;
 #[path = "message_details_ui.rs"]
 mod message_details_ui;
 #[path = "message_find_ui.rs"]
@@ -103,6 +105,7 @@ enum Dialog {
     Logout,
     Image,
     Gallery,
+    Links,
     Video,
     Reaction,
     ReactionInfo,
@@ -121,7 +124,8 @@ impl Dialog {
             Self::ReadBy |
             Self::MessageDetails |
             Self::MessageActions |
-            Self::Gallery => 50,
+            Self::Gallery |
+            Self::Links => 50,
             _ => 58,
         }
     }
@@ -137,7 +141,8 @@ impl Dialog {
             Self::ReadBy |
             Self::MessageDetails |
             Self::MessageActions |
-            Self::Gallery => (8, 3),
+            Self::Gallery |
+            Self::Links => (8, 3),
             Self::Palette | Self::RoomPicker | Self::MessageFind | Self::Reaction => (9, 4),
             Self::Help => (11, 4),
             Self::Image | Self::Video => (8, 3),
@@ -262,6 +267,7 @@ pub(super) struct ClientUi {
     read_by_close: Text,
     read_by_return_focus: Rc<RefCell<Option<WeakWidget>>>,
     details_focus: Rc<RefCell<details_focus_ui::State>>,
+    keyboard: Rc<RefCell<keyboard_ui::State>>,
     help: Rc<RefCell<help_ui::State>>,
     room_picker: Rc<RefCell<room_picker_ui::State>>,
     space_navigation: Rc<RefCell<space_navigation_ui::State>>,
@@ -568,6 +574,7 @@ impl ClientUi {
             read_by_close,
             read_by_return_focus: Rc::new(RefCell::new(None)),
             details_focus: Rc::new(RefCell::new(details_focus_ui::State::default())),
+            keyboard: Rc::new(RefCell::new(keyboard_ui::State::default())),
             help: Rc::new(RefCell::new(help_ui::State::default())),
             room_picker: Rc::new(RefCell::new(room_picker_ui::State::default())),
             space_navigation: Rc::new(RefCell::new(space_navigation_ui::State::default())),
@@ -768,6 +775,7 @@ impl ClientUi {
     }
 
     fn bind(&self, app: &App) {
+        self.bind_keyboard_editing();
         self.bind_read_by(app);
         self.bind_details_focus();
         self.bind_message_find();
@@ -976,7 +984,8 @@ impl ClientUi {
                         Dialog::RoomPicker |
                         Dialog::Reaction |
                         Dialog::MessageActions |
-                        Dialog::Gallery
+                        Dialog::Gallery |
+                        Dialog::Links
                 )
             ) {
                 ui.submit_dialog(cx);
@@ -1015,6 +1024,8 @@ impl ClientUi {
                 .filter(|action| commands::shortcut_scope(action) == commands::Scope::Global)
             {
                 ui.execute_action(cx, action.clone());
+            } else if ui.handle_keyboard_key(cx, key) {
+                // Explicit editing, pane direction and focused surface motions.
             } else if ui.handle_message_find_key(cx, key) {
                 // Finder previews own selection and explicit navigation.
             } else if ui.handle_room_picker_key(cx, key) {
@@ -1225,6 +1236,7 @@ impl ClientUi {
                 Some(
                     Dialog::Image |
                         Dialog::Gallery |
+                        Dialog::Links |
                         Dialog::Video |
                         Dialog::Reaction |
                         Dialog::ReactionInfo |
@@ -2914,7 +2926,10 @@ impl ClientUi {
             {
                 return;
             }
+            // Focus notifications are deferred. A palette can restore an invoker and then
+            // focus another card in one turn; an obsolete gain must not reselect its card.
             if let Some(card) = focus_card.upgrade() &&
+                card.is_focused() &&
                 let Some((index, message)) = ui.resolve_message_target(&focused_target) &&
                 message_interaction::navigable(&message)
             {
@@ -3065,8 +3080,20 @@ impl ClientUi {
             self.execute_message_action(app, &target, message_interaction::Action::ReactionInfo);
             return true;
         }
+        if key.matches("f2") {
+            self.execute_message_action(app, &target, message_interaction::Action::Edit);
+            return true;
+        }
         if key.modifiers != Modifiers::NONE {
             return false;
+        }
+        if key.matches("/") {
+            self.open_search(app);
+            return true;
+        }
+        if key.matches("t") {
+            self.execute_message_action(app, &target, message_interaction::Action::Thread);
+            return true;
         }
         if key.matches("g") {
             if self.message_top_pending.replace(!self.message_top_pending.get()) {
@@ -3353,8 +3380,6 @@ impl ClientUi {
             .and_then(|action| choices.iter().position(|choice| *choice == action))
             .unwrap_or(0);
         self.modal_list
-            .unbind("j")
-            .unbind("k")
             .options(choices.iter().map(|action| action.label()))
             .select(selected)
             .focusable(true);
@@ -3451,16 +3476,7 @@ impl ClientUi {
                     "Clipboard is unavailable in this terminal"
                 });
             },
-            message_interaction::Action::OpenLink => {
-                if let Some(url) = message_interaction::first_link_visible(
-                    &message,
-                    self.spoilers_revealed(&message),
-                ) {
-                    std::thread::spawn(move || {
-                        let _ = open::that(url.as_str());
-                    });
-                }
-            },
+            message_interaction::Action::OpenLink => self.open_message_links(app, target, &message),
         }
     }
 
@@ -4396,6 +4412,7 @@ impl ClientUi {
         ));
         self.modal_input_row.visible(self.modal_input.is_visible());
         self.upload_browse.visible(dialog == Dialog::Upload);
+        self.modal_list.set_keymap(Select::default_keymap());
         self.modal_list
             .visible(matches!(
                 dialog,
@@ -4403,7 +4420,8 @@ impl ClientUi {
                     Dialog::RoomPicker |
                     Dialog::Reaction |
                     Dialog::MessageActions |
-                    Dialog::Gallery
+                    Dialog::Gallery |
+                    Dialog::Links
             ))
             .show_description(false)
             .show_indicator(!matches!(dialog, Dialog::Palette | Dialog::RoomPicker))
@@ -4431,7 +4449,8 @@ impl ClientUi {
                 Dialog::RoomPicker |
                 Dialog::Reaction |
                 Dialog::MessageActions |
-                Dialog::Gallery
+                Dialog::Gallery |
+                Dialog::Links
         ) {
             self.dialog_controls.borrow_mut().push(self.modal_list.as_any());
         }
@@ -4460,6 +4479,7 @@ impl ClientUi {
             Dialog::Logout => "Log out?",
             Dialog::Image => "Image",
             Dialog::Gallery => "Gallery images",
+            Dialog::Links => "Open message link",
             Dialog::Video => "Video",
             Dialog::Reaction => "React to message",
             Dialog::ReactionInfo => "Reactions",
@@ -4489,6 +4509,7 @@ impl ClientUi {
             Dialog::ReadBy => self.render_read_by(app),
             Dialog::MessageDetails => self.render_message_inspector(app),
             Dialog::MessageActions => self.render_message_menu(app),
+            Dialog::Links => {},
             Dialog::Gallery => {
                 let choices = self
                     .model
@@ -4526,7 +4547,7 @@ impl ClientUi {
         self.compact_dialog_footer(app, Some(dialog), app.size().0);
         if self.modal_input.is_visible() {
             self.modal_input.focus();
-        } else if matches!(dialog, Dialog::MessageActions | Dialog::Gallery) {
+        } else if matches!(dialog, Dialog::MessageActions | Dialog::Gallery | Dialog::Links) {
             self.modal_list.focus();
         } else {
             self.modal_body.focusable(true).focus();
@@ -4542,6 +4563,7 @@ impl ClientUi {
     }
 
     fn close_dialog(&self, app: &App) {
+        self.keyboard.borrow_mut().links = None;
         let returning_image = self.model.borrow().dialog == Some(Dialog::Image);
         if matches!(
             self.model.borrow().dialog,
@@ -4912,6 +4934,21 @@ impl ClientUi {
 
     fn execute_action(&self, app: &App, action: Action) {
         match action {
+            Action::PaneLeft | Action::PaneDown | Action::PaneUp | Action::PaneRight => {
+                self.focus_pane(app, &action)
+            },
+            Action::Reply |
+            Action::Thread |
+            Action::Edit |
+            Action::Copy |
+            Action::Download |
+            Action::OpenLink => {
+                if let Some(target) = self.invoking_message_target(app) &&
+                    let Some(local) = commands::message_action(&action)
+                {
+                    self.execute_message_action(app, &target, local);
+                }
+            },
             Action::Palette => self.open_dialog(app, Dialog::Palette),
             Action::RoomPicker => self.open_room_picker(app),
             Action::SpacePicker => self.open_space_picker(app),
@@ -4933,10 +4970,10 @@ impl ClientUi {
                 self.adjacent_unread_room(app, super::unread_rooms::Direction::Next)
             },
             Action::PageUp => {
-                self.timeline.perform(ScrollAction::PageUp);
+                self.timeline.scroll_by(0.0, -f64::from(self.timeline.rect().height));
             },
             Action::PageDown => {
-                self.timeline.perform(ScrollAction::PageDown);
+                self.timeline.scroll_by(0.0, f64::from(self.timeline.rect().height));
             },
             Action::Latest => self.jump_to_latest(app),
             Action::LoadOlder => self.load_earlier_messages(app),
@@ -5057,6 +5094,9 @@ impl ClientUi {
         let dialog = self.model.borrow().dialog;
         match dialog {
             Some(Dialog::Palette) => {
+                // Native editor change notifications can trail a pasted query. Resolve the
+                // current field value at activation, never a previously painted default.
+                self.render_palette(app);
                 let action = self
                     .model
                     .borrow()
@@ -5068,14 +5108,21 @@ impl ClientUi {
                 };
                 let help_origin =
                     (action == Action::Help).then(|| self.help.borrow().palette_origin.clone());
+                let local = commands::message_action(&action);
+                let target = self.help.borrow().palette_origin.message.clone();
                 self.close_dialog(app);
-                if let Some(origin) = help_origin {
+                if let Some(local) = local {
+                    if let Some(target) = target {
+                        self.execute_message_action(app, &target, local);
+                    }
+                } else if let Some(origin) = help_origin {
                     self.open_help_with_origin(app, origin);
                 } else {
                     self.execute_action(app, action);
                 }
             },
             Some(Dialog::RoomPicker) => self.submit_room_picker(app),
+            Some(Dialog::Links) => self.submit_message_link(app),
             Some(Dialog::Gallery) => {
                 let selected = self
                     .model
@@ -5713,3 +5760,7 @@ fn composer_reply_context(message: &MessageItem) -> String {
 #[cfg(test)]
 #[path = "rich_message_tests.rs"]
 mod rich_message_tests;
+
+#[cfg(test)]
+#[path = "keyboard_ui_tests.rs"]
+mod keyboard_ui_tests;

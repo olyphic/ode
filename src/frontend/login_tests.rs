@@ -863,3 +863,21 @@ fn expired_account_sign_in_uses_credentials_without_restore_or_metadata_changes(
     assert!(!ui.back.get());
     assert_eq!(std::fs::read(fixture.base.join("ode/config.toml")).unwrap(), before);
 }
+
+#[test]
+fn help_is_available_without_exposing_or_cancelling_the_secret() {
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    ui.password.focus();
+    app.paste("private keyboard canary");
+    app.press("f1");
+    let frame = app.render();
+    assert!(frame.text().contains("Keyboard shortcuts"));
+    assert!(!frame.text().contains("private keyboard canary"));
+    assert!(ui.keyboard_help.is_visible());
+    app.feed(b"\x03");
+    app.press("escape");
+    assert!(!ui.keyboard_help.is_visible());
+    assert_eq!(ui.step.get(), Step::Password);
+    assert_eq!(ui.password.with(|field| field.secret.text.clone()), "private keyboard canary");
+}

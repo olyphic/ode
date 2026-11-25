@@ -69,7 +69,7 @@ fn launch(fixture: &Fixture, server: &MatrixFixture, label: &str) -> Result<Term
     let credentials = account_flow::Credentials::new(ALICE, "alice");
     account_flow::prepare_sign_in(&mut terminal, server, &credentials)?;
     account_flow::wait_text(&mut terminal, server, &credentials, REPLY)?;
-    terminal.send(b"\x0a")?; // Ctrl+J: input retains ordinary letters and an unsent draft.
+    terminal.focus_composer()?; // Explicit composer focus retains ordinary letters and an unsent draft.
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     Ok(terminal)
@@ -80,7 +80,7 @@ fn wait_without(terminal: &mut Terminal, absent: &str, explanation: &str) -> Res
 }
 
 fn inspect_reply(terminal: &mut Terminal) -> Result<()> {
-    terminal.send(b"\x0b")?; // Ctrl+K: latest received message.
+    terminal.focus_messages()?; // Ctrl+K: latest received message.
     terminal.send(b"i")?;
     terminal.wait_text_for(WAIT, "Jump to original")
 }
@@ -113,15 +113,15 @@ fn received_reply_inspection_follow_back_and_resize_preserve_current_draft() -> 
     account_flow::wait_draft(&mut terminal, DRAFT)?;
     terminal.resize(120, 44)?;
 
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"o")?;
     terminal.wait_text_for(WAIT, BACK)?;
     terminal.wait_text_for(WAIT, ORIGINAL)?;
     // Editing after the jump proves Back preserves the current draft, not an old snapshot.
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(" updated after jump")?;
     account_flow::wait_draft(&mut terminal, REVISED_DRAFT)?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"b")?;
     wait_without(&mut terminal, BACK, "Back unwinds the reference jump")?;
     terminal.wait_text_for(WAIT, "↳ Bob: Original received ALPHA")?;
@@ -199,7 +199,7 @@ fn unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed(
         "merely displaying a received reply must not fetch its original over HTTP",
     )?;
 
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"i")?;
     terminal.wait_text_for(WAIT, fetched)?;
     terminal.wait_text_for(WAIT, "Jump to original")?;
@@ -285,7 +285,7 @@ fn unavailable_reply_original_preserves_view_and_current_draft_without_navigatio
     let fixture = Fixture::new()?;
     let server = server(vec![reply("$message-reply", "$message-absent", 2000, REPLY)])?;
     let mut terminal = launch(&fixture, &server, "message-context-unavailable")?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"i")?;
     terminal.wait_state_for(
         WAIT,
@@ -309,7 +309,7 @@ fn unavailable_reply_original_preserves_view_and_current_draft_without_navigatio
         "In reply to",
         "close the failed inspector before editing the draft",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(" after missing original")?;
     let current_draft = format!("{DRAFT} after missing original");
     account_flow::wait_draft(&mut terminal, &current_draft)?;
@@ -319,7 +319,7 @@ fn unavailable_reply_original_preserves_view_and_current_draft_without_navigatio
         .iter()
         .filter(|request| request.path.contains("/event/") && request.status == 404)
         .count();
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.send(b"o")?;
     terminal.wait_state_for(
         WAIT,
@@ -346,7 +346,7 @@ fn unavailable_reply_original_preserves_view_and_current_draft_without_navigatio
         "a missing exact-event target must not start a context navigation request",
     )?;
     account_flow::wait_draft(&mut terminal, &current_draft)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(" still editable")?;
     account_flow::wait_draft(&mut terminal, &format!("{current_draft} still editable"))?;
     terminal.require(

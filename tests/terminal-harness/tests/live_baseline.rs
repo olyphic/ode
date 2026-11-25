@@ -305,7 +305,7 @@ fn hydrate_profile_history(
         if attempt > 0 && previous == HISTORY_EVENTS {
             break;
         }
-        terminal.send(b"\x0a")?; // Composer focus leaves PageUp on the conversation scroll path.
+        terminal.focus_composer()?; // Composer focus leaves PageUp on the conversation scroll path.
         scroll_until(terminal, b"\x1b[5~", "room history control becomes visible", |screen| {
             (attempt > 0 && historical_count(server, index) == HISTORY_EVENTS) ||
                 screen.contents().contains("Load earlier messages")
@@ -314,7 +314,7 @@ fn hydrate_profile_history(
             break;
         }
         terminal.click("Load earlier messages")?;
-        terminal.send(b"\x0a")?;
+        terminal.focus_composer()?;
         if previous == HISTORY_EVENTS {
             break;
         }
@@ -334,7 +334,7 @@ fn hydrate_profile_history(
         server.snapshot().history_ids_served.get(&room_id(index)) == Some(&expected),
         "all eighty distinct older events must be served for this room",
     )?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     scroll_until(terminal, b"\x1b[5~", "the oldest fetched event is actually painted", |screen| {
         screen
             .contents()
@@ -1266,7 +1266,7 @@ fn live_process_idle_activity_startup_and_reconnect_baseline() -> Result<()> {
                 painted_image(screen)
         },
     )?;
-    terminal.send(b"\x0b")?;
+    terminal.focus_messages()?;
     terminal.wait_text("Esc compose")?;
     scroll_until(
         &mut terminal,

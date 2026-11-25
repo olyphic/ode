@@ -87,7 +87,7 @@ fn run_upload(with_thumbnail: bool) -> Result<()> {
         !with_thumbnail,
     )?;
     account_flow::sign_in(&mut terminal, &server, &credentials)?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
 

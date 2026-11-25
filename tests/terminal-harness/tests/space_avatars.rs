@@ -442,7 +442,7 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
         sidebar_name(screen, "Atlas chat").is_some() && sidebar_name(screen, "Cedar").is_some()
     })?;
     let right = sidebar_right(terminal.screen()).context("Missing sidebar")?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     wait_draft(&mut terminal, DRAFT)?;
     terminal.wait_state_for(
@@ -464,7 +464,8 @@ fn kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart
         avatar_on_row(terminal, "Atlas") && clipped(terminal, right)
     })?;
 
-    terminal.send(b"\x0a\x00\x1b[F")?;
+    terminal.focus_composer()?;
+    terminal.send(b"\x00\x1b[F")?;
     terminal.wait_state(
         "End scrolls forty children and reveals a newly clipped Space avatar",
         |terminal| {
@@ -627,7 +628,7 @@ fn text_space_rows_keep_initials_and_drafts_without_loading_avatar_media() -> Re
             rail_initials(screen) &&
             sidebar_name(screen, "Atlas chat").is_some()
     })?;
-    terminal.send(b"\x0a")?;
+    terminal.focus_composer()?;
     terminal.paste(DRAFT)?;
     wait_draft(&mut terminal, DRAFT)?;
     terminal.require(
