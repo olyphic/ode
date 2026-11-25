@@ -24,7 +24,10 @@ actual checks and platform limits; it does not imply exhaustive Matrix coverage.
 
 - **Using ode:** interface guide → [account security](guides/accounts-and-security.md).
 - **Refining keyboard behavior:** [binding and interaction audit](history/audits/keyboard-interactions-audit.md)
-  → [mapping and implementation plan](planning/keyboard-navigation.md).
+  → [foundation plan](planning/keyboard-foundation.md)
+  → [agent migration guidance](guides/keyboard-migration.md).
+  The [earlier navigation plan](planning/keyboard-navigation.md) records delivered
+  behavior and separate remaining feature proposals.
 - **Building a feature:** planning queue → relevant architecture contract → prior
   results and fixture coverage → [contribution workflow](../CONTRIBUTING.md).
 - **Investigating a decision or regression:** history index → dated record →

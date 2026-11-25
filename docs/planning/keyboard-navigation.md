@@ -6,6 +6,11 @@ baseline_revision: d14c7c9
 
 # Keyboard navigation and action discovery
 
+The [configurable keyboard foundation](keyboard-foundation.md) now owns general
+keymap architecture, context composition, generated effective-binding Help and
+the migration of all keyboard surfaces. This document preserves the prior pass
+and remaining navigation feature proposals; configuration syntax is still undecided.
+
 The [keyboard and interaction audit](../history/audits/keyboard-interactions-audit.md)
 is the complete source inventory at `d14c7c9`: all shared command definitions,
 local keys, native editor defaults, unbound interaction families and findings

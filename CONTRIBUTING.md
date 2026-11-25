@@ -4,6 +4,10 @@
 Start with the [documentation guide](docs/README.md) for current status and the
 roles of plans, contracts, user documentation and historical evidence.
 
+Keyboard work follows the [configurable foundation plan](docs/planning/keyboard-foundation.md).
+Read the [keyboard migration guidance for agents](docs/guides/keyboard-migration.md)
+when fixing known or newly discovered action, scope, routing or shortcut inconsistencies.
+
 The [message presentation plan](docs/planning/message-presentation.md) owns the
 current queue: S0–S6 is locally validated; S7 richer media is next. The
 [disclosure design](docs/planning/progressive-disclosure.md) separates delivered core

@@ -9,7 +9,8 @@ These are the authoritative queues for new work:
 
 | Queue | Status | Next step |
 | --- | --- | --- |
-| [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Review remaining Back/history, generated Help and editor-profile decisions |
+| [Keyboard foundation](keyboard-foundation.md) | Design agreed; implementation not started | Inventory every input owner and freeze action/context/composition contracts |
+| [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Remaining Back/history and feature proposals; keymap foundation and generated Help now owned by the foundation plan |
 | [Message presentation](message-presentation.md#remaining-work) | S0–S6 accepted locally | Scope S7 audio/voice, static locations and non-image gallery interactions |
 | [Maintenance and platform validation](maintenance.md) | Open items have separate scopes | Confirm current runner availability and execute the unverified platform checks |
 
