@@ -13,6 +13,12 @@ The ledger preserves the starting owners, including native maps; the
 [manifest](../history/baselines/2026-11-25-keyboard-foundation.json) distinguish
 final verification from historical focused checkpoints and state platform limits.
 
+The subsequent [public configuration implementation](keyboard-configuration.md)
+adds pure metadata, ordered TOML/JSON providers and explicit capability selectors.
+Its [configuration execution record](../history/results/keyboard-configuration-results.md)
+tracks the additional KC findings and verification; the original surface ledger
+and foundation counts below remain historical evidence.
+
 ## Frozen composition and lifetime contracts
 
 Semantic paths are root-first at the adapter boundary; OpenTUI focus paths are
@@ -21,7 +27,10 @@ or selected control. A modal starts a new input boundary; only explicitly declar
 application bindings cross it. Layout changes alone do not change context names.
 
 Precedence is context depth, explicit local binding over capability inheritance,
-number of required state facts, then provider rank. Equal-priority rules for the
+number of required state conditions, then provider rank. Ordinary applicability
+guards and structural facts implied by a fine context do not add state priority;
+the configuration follow-up applies these consistently to defaults and user rules.
+Equal-priority rules for the
 same normalized key are errors. Registration order is never a policy. Conditional
 rules are eligible only while all declared facts match. Action availability does
 not affect eligibility. A selected unavailable invocation consumes and reports a

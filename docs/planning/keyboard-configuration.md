@@ -1,6 +1,6 @@
 ---
 kind: plan
-status: active
+status: accepted
 ---
 
 # Keyboard configuration implementation
@@ -8,9 +8,10 @@ status: active
 This plan records the accepted TOML/JSON version 1 model and its implementation
 following the user's authorization to begin. The loader, static metadata,
 normalization, provider activation and end-user documentation are implemented;
-final workspace/native acceptance and the final review record are pending.
+workspace, frontend, native PTY and disposable-server acceptance passed locally
+on macOS arm64; independent review closed with no actionable defect.
 Use the [keyboard configuration guide](../guides/keyboard-configuration.md) for
-supported syntax. No passing validation count is implied by this progress record.
+supported syntax and the execution record below for exact validation evidence.
 
 It builds on the accepted [foundation](keyboard-foundation.md), whose
 [results](../history/results/keyboard-foundation-results.md) remain the historical
@@ -228,11 +229,11 @@ path with the same keyboard semantics.
 
 | Slice | Implemented behavior | Acceptance status |
 | --- | --- | --- |
-| Public metadata | Renderer-free supported context/action/capability/condition catalogue, typed signatures and normalization | Final integration checks pending |
-| Guard and precedence model | Ordinary message text-selection guards, explicit capability selectors, state-specific completion ownership and source ranks | Focused regressions implemented; final review pending |
-| Source documents | Global version 1 TOML/JSON records, ordered include accumulation, key/action/intersection removals and blocks | Loader and inspection regressions implemented; final workspace acceptance pending |
-| Startup activation | Complete static validation before login/demo; supported inactive operations retained; live availability still checked after selection | Actual-widget and registered native PTY scenarios implemented; final native acceptance pending |
-| Discovery and documentation | Effective Help/palette binding queries; configuration inspection with file/table origins; end-user guide/manual/examples | Final documentation and integration verification pending |
+| Public metadata | Renderer-free supported context/action/capability/condition catalogue, typed signatures and normalization | Accepted: pure catalogue and workspace tests |
+| Guard and precedence model | Ordinary message text-selection guards, explicit capability selectors, state-specific completion ownership and source ranks | Accepted: focused/actual-widget tests and independent review |
+| Source documents | Global version 1 TOML/JSON records, ordered include accumulation, key/action/intersection removals and blocks | Accepted: loader, inspection and workspace tests |
+| Startup activation | Complete static validation before login/demo; supported inactive operations retained; live availability still checked after selection | Accepted: actual-widget tests and all 58 native cases |
+| Discovery and documentation | Effective Help/palette binding queries; configuration inspection with file/table origins; end-user guide/manual/examples | Accepted: built-binary config checks and documentation verification |
 
 The implementation preserves the four reviewed foundation contracts:
 
@@ -246,16 +247,16 @@ access credentials or require a running account. Private instance/session/media
 facts and reserved historical context strings are not automatically public API.
 Unknown fields and unsupported declarations fail startup with source-aware errors.
 
-Final acceptance must record the rebuilt revision, focused and full tests,
-registered native PTY runs, review findings and platform limits. This plan does
-not replace that evidence or claim unrun Linux/Windows checks. Foundation results
-remain unchanged; configuration acceptance will be recorded separately once the
-final checks complete in the separate
-[configuration execution record](../history/results/keyboard-configuration-results.md).
+Final acceptance records the rebuilt revision, full tests, registered native PTY
+runs, review findings and platform limits in the separate
+[configuration execution record](../history/results/keyboard-configuration-results.md)
+and [manifest](../history/baselines/2026-11-26-keyboard-configuration.json).
+The original foundation evidence remains unchanged. No Linux/Windows runtime
+acceptance is implied by the local macOS run.
 
 ## Remaining scope
 
-Finish and record final integration/native validation and close the independent
-review. Lua provider selection, runtime loading and standard-library policy need
-a separate explicit design. Script-defined action handlers, multi-action macros
-and hot reload remain separate milestones; none is enabled by this TOML loader.
+The TOML/JSON version 1 scope is complete. Lua provider selection, runtime loading
+and standard-library policy need a separate explicit design. Script-defined action
+handlers, multi-action macros and hot reload remain separate milestones; none is
+enabled by this TOML loader.

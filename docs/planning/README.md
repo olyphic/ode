@@ -9,7 +9,7 @@ These are the authoritative queues for new work:
 
 | Queue | Status | Next step |
 | --- | --- | --- |
-| [Keyboard configuration](keyboard-configuration.md) | Accepted TOML/JSON v1 model implemented | Finish final integration/native acceptance and review; Lua remains deferred |
+| [Keyboard configuration](keyboard-configuration.md) | TOML/JSON v1 accepted locally on macOS | Lua authoring, scripts, macros and reload remain separate scopes |
 | [Keyboard foundation](keyboard-foundation.md) | F0–F5 accepted locally on macOS | TOML/JSON configuration follows in its separate implementation plan; scripting, macros and reload remain separate scopes |
 | [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Remaining Back/history and feature proposals; keymap foundation and generated Help now owned by the foundation plan |
 | [Message presentation](message-presentation.md#remaining-work) | S0–S6 accepted locally | Scope S7 audio/voice, static locations and non-image gallery interactions |
