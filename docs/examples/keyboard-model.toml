@@ -1,0 +1,47 @@
+# Supported TOML keyboard configuration, version 1. Restart ode after editing.
+# See docs/guides/keyboard-configuration.md; run `ode config check` before use.
+# Each string in keys is one sequence; spaces separate its strokes.
+[keyboard]
+version = 1
+
+# Clear inherited Send shortcuts, then declare the complete desired set below.
+# Unbind affects lower layers, so it does not remove this file's own bindings.
+[[keyboard.unbind]]
+context = "composer"
+action = "composer.send"
+
+[[keyboard.bind]]
+context = "composer"
+keys = ["ctrl+enter"]
+action = "composer.send"
+
+# Ordinary Enter inserts a newline. Completion's state-specific Enter survives.
+[[keyboard.bind]]
+context = "composer"
+keys = ["enter"]
+action = "editor.newline"
+
+# One action with a typed argument: g followed by 3 moves three messages.
+[[keyboard.bind]]
+context = "message"
+keys = ["g 3"]
+action = "selection.move"
+argument = 3
+
+# An additional retry shortcut, eligible only on a failed send.
+[[keyboard.bind]]
+context = "message"
+keys = ["alt+r"]
+action = "message.send.retry"
+when = { failed_send = true }
+
+# Two aliases, each a single-stroke sequence.
+[[keyboard.bind]]
+context = "message"
+keys = ["alt+y", "ctrl+y"]
+action = "message.copy"
+
+# Ordinary context guards also apply here. A selected block consumes the key. It does not invoke a lower binding.
+[[keyboard.block]]
+context = "message"
+keys = ["ctrl+d"]

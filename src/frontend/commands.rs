@@ -866,6 +866,7 @@ pub fn shortcut_action(key: &KeyEvent) -> Option<Action> {
                         rules.push(keyboard::Rule {
                             context: "app".into(),
                             capability: None,
+                            explicit: false,
                             facts: Default::default(),
                             key: (*binding).into(),
                             action: Some(definition.id.into()),

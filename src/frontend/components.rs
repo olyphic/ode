@@ -180,11 +180,8 @@ pub(super) fn activate(widget: &impl Widget, action: impl Fn(&mut Cx<'_>) + 'sta
         cx.stop_propagation();
     });
     let target = widget.downgrade();
-    use super::keyboard_surfaces::{BindingSpec, SurfaceBindings};
-    let bindings =
-        SurfaceBindings::new(["enter", "space"].into_iter().map(|key| {
-            BindingSpec::new("app", "control.activate", key, ()).capability("activatable")
-        }));
+    use super::keyboard_surfaces::SurfaceBindings;
+    let bindings = SurfaceBindings::new(activation_specs());
     bindings.set_target(widget.downgrade());
     bindings.set_app_instance(widget.element().app_instance_id().unwrap_or_default());
     widget.on_key(move |cx, key| {
@@ -244,6 +241,17 @@ pub(super) fn style_list(app: &App, list: &Select) {
         .selected_colors(theme.highlight_fg, theme.highlight_bg)
         .description_colors(theme.muted, theme.highlight_fg)
         .show_indicator(false);
+}
+
+/// Pure default metadata; constructing it does not create a native control.
+pub(super) fn activation_specs() -> Vec<super::keyboard_surfaces::BindingSpec<()>> {
+    ["enter", "space"]
+        .into_iter()
+        .map(|key| {
+            super::keyboard_surfaces::BindingSpec::new("app", "control.activate", key, ())
+                .capability("activatable")
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -910,7 +910,7 @@ fn effective_login_help_keeps_secret_origin_and_uses_replaced_bindings() {
     prepare_all(&[rule], &[Removal {
         context: "secret".into(),
         provider: 2,
-        action: "secret.clear".into(),
+        action: Some("secret.clear".into()),
         key: Some("ctrl+u".into()),
     }])
     .unwrap()
@@ -964,4 +964,49 @@ fn unlock_enter_validates_the_prompt_while_the_authentication_task_is_waiting() 
     assert!(ui.status.text().contains("Enter your storage passphrase"));
     assert!(ui.unlock.passphrase.with(|field| field.secret.text.is_empty()));
     assert!(ui.task.borrow().is_none(), "prompt validation does not start authentication");
+}
+
+#[test]
+fn public_global_configuration_executes_at_login_and_missing_actions_consume() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            keyboard_surfaces::prepare_configuration(&crate::keyboard_config::Compiled::default())
+                .unwrap()
+                .activate()
+                .unwrap();
+        }
+    }
+    let _reset = Reset;
+    let document = serde_json::from_value(serde_json::json!({"bind":[
+        {"context":"app","keys":["alt+q"],"action":"app.quit"},
+        {"context":"app","keys":["z"],"action":"command.palette.show"},
+        {"context":"app","keys":["alt+h"],"action":"help.shortcuts"}
+    ]}))
+    .unwrap();
+    let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+        source: "global.toml".into(),
+        document,
+    }])
+    .unwrap();
+    keyboard_surfaces::prepare_configuration(&compiled)
+        .unwrap()
+        .activate()
+        .unwrap();
+    let fixture = Fixture::new(false);
+    let app = TestApp::with_options(120, 40, appearance::options());
+    let ui = LoginUi::build(&app, Accounts::load(&fixture.cli()).unwrap());
+    ui.user.focus();
+    let before = ui.user.value();
+    app.type_text("z");
+    assert_eq!(ui.user.value(), before);
+    assert!(ui.status.text().contains("unavailable"));
+    app.press("alt+h");
+    assert!(ui.keyboard_help.is_visible());
+    assert!(
+        ui.keyboard_help.text().contains("unavailable"),
+        "Help must retain unavailable configured global actions"
+    );
+    app.press("alt+q");
+    assert!(app.is_quitting());
 }

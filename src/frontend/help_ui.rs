@@ -120,8 +120,8 @@ impl ClientUi {
         rules.sort_by_key(|rule| {
             (
                 origin.interaction.path.iter().position(|context| context == &rule.context),
-                rule.capability.is_none(),
-                rule.facts.len(),
+                super::super::keyboard::is_local_binding(rule),
+                super::super::keyboard::condition_specificity(rule),
                 rule.provider,
             )
         });
@@ -161,12 +161,14 @@ impl ClientUi {
                 effective.push((rule.key.clone(), description));
             }
             let inspection = format!(
-                "{} · {} · context {} · provider {} · facts {:?} · {} · {}",
+                "{} · {} · context {} · provider {} · local {} · capability {:?} · facts {:?} · {} · {}",
                 if winner { "matching" } else { "shadowed" },
                 action,
                 rule.context,
                 rule.provider,
-                rule.facts,
+                super::super::keyboard::is_local_binding(rule),
+                rule.capability,
+                super::super::keyboard::rule_conditions(rule),
                 rule.source,
                 reason.as_deref().unwrap_or("available")
             );
@@ -274,9 +276,11 @@ impl ClientUi {
             );
             return true;
         }
-        if operation == Some("help.query.clear") && !self.modal_input.value().is_empty() {
-            self.modal_input.set_value("");
-            self.render_help(app);
+        if operation == Some("help.query.clear") {
+            if !self.modal_input.value().is_empty() {
+                self.modal_input.set_value("");
+                self.render_help(app);
+            }
             self.modal_input.focus();
             return true;
         }

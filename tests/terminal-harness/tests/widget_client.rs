@@ -915,3 +915,107 @@ fn demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft()
     }
     terminal.quit_cleanly()
 }
+
+#[test]
+#[ignore = "prebuilt ode; startup TOML bindings, native completion, typed chords and picker remaps"]
+fn configured_keyboard_toml_drives_native_widgets_before_and_after_login() -> Result<()> {
+    const FIRST: &str = "Hey! This is a direct conversation. Drafts stay with each room, so you can switch back and forth without losing what you were writing.";
+    const BODY: &str = "Configured terminal canary\n👍";
+    const DRAFT: &str = "Configured terminal preserved draft";
+    let fixture = Fixture::new()?;
+    let mut config = fs::read_to_string(fixture.config())?;
+    config.push_str(
+        r#"
+[keyboard]
+version = 1
+[[keyboard.bind]]
+context = "composer"
+keys = ["enter"]
+action = "editor.newline"
+[[keyboard.unbind]]
+context = "composer"
+action = "composer.send"
+[[keyboard.bind]]
+context = "composer"
+keys = ["ctrl+enter"]
+action = "composer.send"
+[[keyboard.bind]]
+context = "message"
+keys = ["j"]
+action = "selection.previous"
+[[keyboard.bind]]
+context = "message"
+keys = ["g 3"]
+action = "selection.move"
+argument = 3
+[[keyboard.bind]]
+context = "room_picker.results"
+keys = ["alt+z"]
+action = "selection.last"
+"#,
+    );
+    fs::write(fixture.config(), &config)?;
+    // Supported message/composer metadata is accepted even before those surfaces exist.
+    let mut login = Terminal::spawn(&fixture, "configured-keyboard-login", &[], 120, 40)?;
+    login.wait_text("Matrix ID")?;
+    login.quit_cleanly()?;
+
+    let mut terminal = demo(&fixture, "configured-keyboard-demo")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.focus_composer()?;
+    terminal.paste("Configured terminal canary")?;
+    terminal.send(b"\r")?;
+    terminal.paste(":thumbsup:")?;
+    wait_emoji(&mut terminal, "thumbsup")?;
+    terminal.send(b"\r")?;
+    wait_draft(&mut terminal, "Configured terminal canary")?;
+    wait_draft(&mut terminal, "👍")?;
+    terminal.require(
+        conversation_row(terminal.screen(), "Configured terminal canary").is_none(),
+        "configured Enter sent the draft instead of editing or accepting completion",
+    )?;
+    terminal.send(b"\x1b[13;5u")?; // Configured Ctrl+Enter submits one multiline body.
+    wait_conversation(&mut terminal, "Configured terminal canary")?;
+    terminal.wait("configured send clears the composer", |screen| {
+        composer(screen).is_some_and(|value| value.contains("Write a message…"))
+    })?;
+    terminal.focus_composer()?;
+    terminal.paste(DRAFT)?;
+    terminal.focus_messages()?;
+    foundation_copy_is(&mut terminal, BODY)?;
+    terminal.send(b"j")?; // Opposite to the default message j direction.
+    foundation_copy_is(&mut terminal, FIRST)?;
+    terminal.send(b"g3")?; // A single argument-bearing invocation clamps to the final message.
+    foundation_copy_is(&mut terminal, BODY)?;
+    terminal.focus_composer()?;
+    wait_draft(&mut terminal, DRAFT)?;
+
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Find a room")?;
+    terminal.send(b"g3")?;
+    terminal.wait_text("No matching rooms")?;
+    terminal.send(b"\x1b")?; // Clear query, then close the picker.
+    terminal.send(b"\x1b")?;
+    terminal.wait("picker closes after literal query editing", |screen| {
+        !screen.contents().contains("Find a room")
+    })?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Find a room")?;
+    terminal.paste("example.org")?; // Every synthetic room matches, across scopes.
+    terminal.wait_text("Off topic")?;
+    terminal.send(b"\t\x1b[122;3u\r")?; // Results focus, configured Alt+Z, activate last.
+    wait_conversation(&mut terminal, "Welcome in. This room has its own conversation")?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Find a room")?;
+    terminal.paste("Maya Chen")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Configured terminal canary")?;
+    wait_draft(&mut terminal, DRAFT)?;
+    terminal.quit_cleanly()?;
+    anyhow::ensure!(
+        fs::read_to_string(fixture.config())? == config,
+        "startup modified keyboard configuration"
+    );
+    Ok(())
+}

@@ -34,7 +34,7 @@ use opentui::prelude::*;
 use unlock_ui::UnlockUi;
 
 #[derive(Clone, Copy)]
-enum LoginAction {
+pub(super) enum LoginAction {
     Help,
     CloseHelp,
     Copy,
@@ -61,9 +61,15 @@ fn login_session(app: u64, controller: u32, attempt: u64, epoch: u64) -> u64 {
     session.finish()
 }
 
-fn login_bindings(app: &App) -> SurfaceBindings<LoginAction> {
+/// Pure action/default metadata; this does not create or inspect native controls.
+pub(super) fn binding_specs() -> Vec<BindingSpec<LoginAction>> {
     let mut specs = vec![
         BindingSpec::new("login", "help.toggle", "f1", LoginAction::Help),
+        BindingSpec::unbound("login", "help.shortcuts", LoginAction::Help),
+        BindingSpec::unbound("login", "selection.copy", LoginAction::Copy),
+        BindingSpec::unbound("login", "interaction.cancel", LoginAction::Back),
+        BindingSpec::unbound("login", "login.submit", LoginAction::Primary)
+            .capability("secret_editable"),
         BindingSpec::new("login", "help.close", "escape", LoginAction::CloseHelp)
             .when("help.visible"),
         BindingSpec::new("login", "clipboard.copy", "ctrl+c", LoginAction::Copy),
@@ -129,6 +135,11 @@ fn login_bindings(app: &App) -> SurfaceBindings<LoginAction> {
             LoginAction::Method(action),
         ));
     }
+    specs
+}
+
+fn login_bindings(app: &App) -> SurfaceBindings<LoginAction> {
+    let specs = binding_specs();
     let bindings = SurfaceBindings::new(specs);
     bindings.set_app_instance(app.instance_id());
     bindings
@@ -812,11 +823,17 @@ impl LoginUi {
             let availability = if !live {
                 " · origin unavailable".to_owned()
             } else {
-                self.bindings
-                    .availability(&action, origin.clone())
-                    .err()
-                    .filter(|reason| !reason.starts_with("unknown action"))
-                    .map_or(String::new(), |reason| format!(" · {reason}"))
+                let available = if action == "input.blocked" {
+                    Ok(())
+                } else {
+                    keyboard_surfaces::invocation_availability(&super::keyboard::Invocation {
+                        action: action.clone(),
+                        argument: super::keyboard::Argument::None,
+                        target: origin.target.clone(),
+                        origin: origin.clone(),
+                    })
+                };
+                available.err().map_or(String::new(), |reason| format!(" · {reason}"))
             };
             text.push_str(&format!(
                 "{} · {}{}\n",
@@ -864,7 +881,20 @@ impl LoginUi {
         if self.step.get() == Step::Remove {
             path.push("login.account_removal".into());
         }
+        let secret_focused = self.password.is_focused() ||
+            self.unlock.passphrase.is_focused() ||
+            self.unlock.confirmation.is_focused();
         let mut capabilities = std::collections::BTreeSet::new();
+        if secret_focused {
+            capabilities.insert("secret_editable".into());
+        }
+        if self.methods.is_focused() || path.iter().any(|context| context == "login.accounts") {
+            capabilities.insert("selectable".into());
+        }
+        if self.scroll.is_focused() {
+            capabilities.insert("scrollable".into());
+        }
+
         if editor.is_some() {
             capabilities.insert("editable".into());
         }
@@ -878,10 +908,15 @@ impl LoginUi {
             app_instance: cx.instance_id(),
             session: self.keyboard_session(cx),
             capabilities,
-            facts: if self.keyboard_help.is_visible() {
-                ["help.visible".into()].into_iter().collect()
-            } else {
-                Default::default()
+            facts: {
+                let mut facts = std::collections::BTreeSet::new();
+                if self.keyboard_help.is_visible() {
+                    facts.insert("help.visible".into());
+                }
+                if editor.is_some() || secret_focused {
+                    facts.insert("editing".into());
+                }
+                facts
             },
             ..Default::default()
         }
@@ -2164,5 +2199,41 @@ mod captured_keyboard_tests {
             !old.keyboard_help.is_visible(),
             "detached controller capture cannot intercept the new scene"
         );
+    }
+    #[test]
+    fn shared_action_aliases_reach_live_login_focus_and_help_operations() {
+        let (_fixture, app, ui) = setup();
+        ui.user.focus();
+        let origin = ui.keyboard_interaction(&app);
+        let before = app.focused().unwrap().id();
+        let Selection::Action(next) = ui.bindings.invoke(
+            "focus.next",
+            super::super::keyboard::Argument::None,
+            origin.clone(),
+        ) else {
+            panic!("login focus action must be registered");
+        };
+        ui.perform_keyboard_action(&app, next, &origin);
+        assert_ne!(app.focused().unwrap().id(), before);
+        let origin = ui.keyboard_interaction(&app);
+        let Selection::Action(help) = ui.bindings.invoke(
+            "help.shortcuts",
+            super::super::keyboard::Argument::None,
+            origin.clone(),
+        ) else {
+            panic!("shared Help identity must have a login implementation");
+        };
+        ui.perform_keyboard_action(&app, help, &origin);
+        assert!(ui.keyboard_help.is_visible());
+        for action in ["selection.copy", "interaction.cancel"] {
+            assert!(matches!(
+                ui.bindings.invoke(
+                    action,
+                    super::super::keyboard::Argument::None,
+                    ui.keyboard_interaction(&app)
+                ),
+                Selection::Action(_)
+            ));
+        }
     }
 }

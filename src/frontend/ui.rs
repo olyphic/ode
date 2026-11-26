@@ -153,6 +153,11 @@ impl Dialog {
     }
 }
 
+pub(super) fn add_keyboard_metadata(catalogue: &mut crate::keyboard_config::Catalogue) {
+    keyboard_client::catalogue_defaults(catalogue);
+    super::keyboard_catalogue::add_specs(catalogue, keyboard_ui::catalogue_specs());
+}
+
 struct Model {
     user_id: String,
     snapshot: Snapshot,

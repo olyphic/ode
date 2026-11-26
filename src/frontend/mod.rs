@@ -9,9 +9,10 @@ mod demo;
 mod dialog;
 mod emoji_completion;
 mod image_viewer;
-mod keyboard;
+pub(crate) mod keyboard;
 #[cfg(test)]
 mod keyboard_activation;
+pub(crate) mod keyboard_catalogue;
 mod keyboard_surfaces;
 mod links;
 mod login;
@@ -73,6 +74,12 @@ fn observe_persistence(
             }
         }
     }))
+}
+
+/// Load and validate all declared keyboard surfaces before creating an App.
+pub(crate) fn configure_keyboard(cli: &crate::cli::Ode) -> Result<(), String> {
+    let loaded = crate::config::ConfigLocation::from_cli(cli)?.load()?;
+    keyboard_surfaces::prepare_configuration(&loaded.keyboard)?.activate()
 }
 
 pub fn demo() -> opentui::Result<bool> {

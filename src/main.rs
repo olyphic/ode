@@ -23,6 +23,7 @@ mod cli;
 mod config;
 mod config_inspect;
 mod frontend;
+mod keyboard_config;
 mod message;
 mod notifications;
 mod oauth;
@@ -110,6 +111,10 @@ fn main() {
             },
         }
         return;
+    }
+    if let Err(error) = frontend::configure_keyboard(&ode) {
+        eprintln!("{error}");
+        process::exit(2);
     }
     if ode.demo {
         match frontend::demo() {

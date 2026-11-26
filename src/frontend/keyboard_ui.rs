@@ -20,6 +20,129 @@ impl ClientUi {
         }
     }
 
+    fn make_navigation_bindings(
+        &self,
+        keyset: &'static str,
+        context: &'static str,
+        defaults: &[(&str, &'static str)],
+    ) -> super::super::keyboard_surfaces::SurfaceBindings<&'static str> {
+        let bindings = navigation_bindings(keyset, context, defaults);
+        let model = Rc::downgrade(&self.model);
+        let state = Rc::downgrade(&self.foundation);
+        let finder = Rc::downgrade(&self.finder);
+        let picker = Rc::downgrade(&self.room_picker);
+        let cards = Rc::downgrade(&self.message_cards);
+        let owner = self.header.downgrade_typed();
+        bindings.set_availability(move |operation, invocation| {
+            let model = model
+                .upgrade()
+                .ok_or_else(|| "The originating scene is no longer available.".to_owned())?;
+            let state = state
+                .upgrade()
+                .ok_or_else(|| "The originating scene is no longer available.".to_owned())?;
+            let state = state.borrow();
+            let app =
+                state.app.as_ref().and_then(|app| app.upgrade()).ok_or_else(|| {
+                    "The originating application is no longer available.".to_owned()
+                })?;
+            if owner.upgrade().is_none_or(|owner| !dialog::is_attached(&app, &owner)) ||
+                !invocation
+                    .origin
+                    .facts
+                    .contains(&format!("client.instance:{}", state.client_session))
+            {
+                return Err("The originating scene has been replaced.".into());
+            }
+            let model = model.borrow();
+            if invocation.origin.session !=
+                keyboard_client::session_identity(
+                    &app,
+                    model.view.as_ref(),
+                    state.session_epoch,
+                    state.client_session,
+                )
+            {
+                return Err("The originating interaction has been replaced.".into());
+            }
+            if let Some(epoch) = invocation
+                .origin
+                .target
+                .as_deref()
+                .and_then(|target| target.strip_prefix("dialog:")) &&
+                epoch.parse::<u64>().ok() != Some(model.dialog_epoch)
+            {
+                return Err("The originating dialog has been replaced.".into());
+            }
+            if operation.starts_with("search.") {
+                let finder = finder
+                    .upgrade()
+                    .ok_or_else(|| "The message search is no longer available.".to_owned())?;
+                let finder = finder.borrow();
+                if !finder.shown {
+                    return Err("Open message search before using this action.".into());
+                }
+                if *operation == "search.source" {
+                    let source = finder
+                        .source_target()
+                        .ok_or_else(|| "The source message is no longer available.".to_owned())?;
+                    if model.view.as_ref() != Some(&source.view) ||
+                        cards.upgrade().is_none_or(|cards| {
+                            cards.borrow().get(source).and_then(|card| card.upgrade()).is_none()
+                        })
+                    {
+                        return Err("The source message is no longer available.".into());
+                    }
+                }
+            }
+            match *operation {
+                "picker.back"
+                    if picker.upgrade().is_none_or(|picker| !picker.borrow().all_rooms()) =>
+                {
+                    Err("There is no broader room search to return from.".into())
+                },
+                "space.pin.toggle"
+                    if picker.upgrade().is_none_or(|picker| !picker.borrow().is_spaces()) =>
+                {
+                    Err("Choose a Space before changing its pinned state.".into())
+                },
+                "recovery.submit"
+                    if !invocation.origin.facts.contains("recovery.secret_focused") =>
+                {
+                    Err("Focus the recovery secret field before submitting.".into())
+                },
+                "pane.focus.down"
+                    if keyset == "chat.routing" &&
+                        !invocation.origin.facts.contains("chat.non_editor") =>
+                {
+                    Err("This navigation action is unavailable in the current control.".into())
+                },
+                "context.close"
+                    if keyset == "readers.controls" &&
+                        !(model.read_by_in_panel && model.details_open ||
+                            matches!(
+                                model.dialog,
+                                Some(Dialog::ReadBy | Dialog::ReactionInfo)
+                            )) =>
+                {
+                    Err("The readers panel is not open.".into())
+                },
+                "context.close"
+                    if keyset == "readers.controls" &&
+                        !invocation
+                            .origin
+                            .path
+                            .iter()
+                            .any(|context| context == "readers" || context == "reactions") &&
+                        (model.draft.reply.is_some() || model.draft.edit.is_some()) =>
+                {
+                    Err("Finish the active reply or edit before closing the readers panel.".into())
+                },
+                _ => Ok(()),
+            }
+        });
+        bindings
+    }
+
     /// Resolve a surface's named operations through the shared generation compiler.
     /// The runtime is owned by this UI, so chords cannot leak into another client.
     pub(super) fn navigation_action(
@@ -42,7 +165,7 @@ impl ClientUi {
             state
                 .bindings
                 .entry(keyset)
-                .or_insert_with(|| navigation_bindings(keyset, context, defaults))
+                .or_insert_with(|| self.make_navigation_bindings(keyset, context, defaults))
                 .clone()
         };
         bindings.set_app_instance(app.instance_id());
@@ -122,7 +245,7 @@ impl ClientUi {
             for &(keyset, context) in NAVIGATION_CONTEXTS {
                 state.bindings.entry(keyset).or_insert_with(|| {
                     let bindings =
-                        navigation_bindings(keyset, context, navigation_defaults(keyset));
+                        self.make_navigation_bindings(keyset, context, navigation_defaults(keyset));
                     bindings.set_app_instance(origin.app_instance);
                     bindings
                 });
@@ -674,164 +797,190 @@ fn navigation_bindings(
     context: &'static str,
     defaults: &[(&str, &'static str)],
 ) -> super::super::keyboard_surfaces::SurfaceBindings<&'static str> {
-    use super::super::keyboard_surfaces::{BindingSpec, SurfaceBindings};
-    SurfaceBindings::new(defaults.iter().flat_map(|(key, operation)| {
-        let condition = match (keyset, *operation) {
-            (set, "scroll.first" | "scroll.last" | "scroll.row.down" | "scroll.row.up")
-                if set.ends_with("_body") =>
-            {
-                Some("surface.body")
-            },
-            ("message_actions.activate", _) => Some("surface.list"),
-            ("recovery.submit", _) => Some("recovery.secret_focused"),
-            ("chat.routing", "pane.focus.down") => Some("chat.non_editor"),
-            ("help.query", "help.query.clear") => Some("help.query.nonempty"),
-            ("room_picker.controls", "space.pin.toggle") => Some("picker.spaces"),
-            ("room_picker.controls", "picker.back") => Some("picker.all"),
-            ("details.controls", "context.filter.focus") => Some("details.readers.body"),
-            ("details.controls", "focus.next" | "focus.previous") => Some("details.members"),
-            ("details.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
-            ("conversation_search.controls", _) if matches!(*key, "n" | "shift+n") => {
-                Some("surface.non_editor")
-            },
-            ("conversation_search.controls", "search.source") => Some("finder.source"),
-            ("conversation_search.controls", "search.close" | "focus.next" | "focus.previous") => {
-                Some("finder.context")
-            },
-            (
-                "conversation_search.controls",
-                "selection.next" | "selection.previous" | "search.result.open",
-            ) => Some("finder.focused"),
-            ("context.readers", "context.leave" | "focus.next" | "focus.previous") => {
-                Some("readers.modal")
-            },
-            ("readers.controls", "context.leave") => Some("!readers.modal"),
-            ("context.readers", "context.filter.leave") => Some("readers.filter"),
-            ("context.readers", "context.close") => Some("readers.close.eligible"),
-            ("context.readers", _) => Some("surface.body"),
-            ("context.inspector", "context.close") => None,
-            ("context.inspector", _) => Some("surface.body"),
-            ("readers.filter", _) => Some("readers.filter"),
-            ("readers.controls", "context.close") => Some("readers.close.eligible"),
-            ("readers.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
-            _ => None,
-        };
-        let mut contexts = vec![(context, 1)];
-        if context == "readers" {
-            contexts.push(("reactions", 1));
-        }
-        if context == "room_picker" {
-            contexts.push(("space_picker", 1));
-        }
-        match keyset {
-            "help.query" => contexts.push(("help.query", 1)),
-            "room_picker.controls" => {
-                contexts.push(("room_picker.query", 1));
-                contexts.push(("space_picker.query", 1));
-                contexts.push(("room_picker.results", 1));
-                contexts.push(("space_picker.results", 1));
-            },
-            "navigation.room_picker" => {
-                contexts.push(("room_picker.results", 1));
-                contexts.push(("space_picker.results", 1));
-            },
-            "conversation_search.controls" => {
-                contexts.push(("conversation_search.query", 1));
-                if matches!(*operation, "search.next" | "search.previous" | "search.source") {
-                    contexts.push(("chat", 1));
-                }
-            },
-            "readers.controls" if *operation == "context.close" => contexts.push(("chat", 1)),
-            "readers.filter" => {
-                contexts.push(("readers.query", 1));
-                contexts.push(("reactions.query", 1));
-            },
-            "context.readers" if *operation == "context.filter.leave" => {
-                contexts.push(("readers.query", 1));
-                contexts.push(("reactions.query", 1));
-            },
-            _ => {},
-        }
-        let body_defaults = keyset.ends_with("_body") ||
-            (matches!(
-                keyset,
-                "details.controls" | "readers.controls" | "context.readers" | "context.inspector"
-            ) && operation.starts_with("scroll."));
-        if body_defaults {
-            for (base, _) in contexts.clone() {
-                let body = match base {
-                    "help" => Some("help.body"),
-                    "details" => Some("details.body"),
-                    "readers" => Some("readers.body"),
-                    "reactions" => Some("reactions.body"),
-                    "message_details" => Some("message_details.body"),
-                    _ => None,
-                };
-                if let Some(body) = body {
-                    contexts.push((body, 1));
+    super::super::keyboard_surfaces::SurfaceBindings::new(navigation_specs(
+        keyset, context, defaults,
+    ))
+}
+
+pub(super) fn catalogue_specs() -> Vec<super::super::keyboard_surfaces::BindingSpec<&'static str>> {
+    NAVIGATION_CONTEXTS
+        .iter()
+        .flat_map(|&(keyset, context)| {
+            navigation_specs(keyset, context, navigation_defaults(keyset))
+        })
+        .collect()
+}
+
+fn navigation_specs(
+    keyset: &'static str,
+    context: &'static str,
+    defaults: &[(&str, &'static str)],
+) -> Vec<super::super::keyboard_surfaces::BindingSpec<&'static str>> {
+    use super::super::keyboard_surfaces::BindingSpec;
+    defaults
+        .iter()
+        .flat_map(|(key, operation)| {
+            let condition = match (keyset, *operation) {
+                (set, "scroll.first" | "scroll.last" | "scroll.row.down" | "scroll.row.up")
+                    if set.ends_with("_body") =>
+                {
+                    Some("surface.body")
+                },
+                ("message_actions.activate", _) => Some("surface.list"),
+                ("recovery.submit", _) => Some("recovery.secret_focused"),
+                ("chat.routing", "pane.focus.down") => Some("chat.non_editor"),
+                ("help.query", "help.query.clear") => Some("help.query.nonempty"),
+                ("room_picker.controls", "space.pin.toggle") => Some("picker.spaces"),
+                ("room_picker.controls", "picker.back") => Some("picker.all"),
+                ("details.controls", "context.filter.focus") => Some("details.readers.body"),
+                ("details.controls", "focus.next" | "focus.previous") => Some("details.members"),
+                ("details.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
+                ("conversation_search.controls", _) if matches!(*key, "n" | "shift+n") => {
+                    Some("surface.non_editor")
+                },
+                ("conversation_search.controls", "search.source") => Some("finder.source"),
+                (
+                    "conversation_search.controls",
+                    "search.close" | "focus.next" | "focus.previous",
+                ) => Some("finder.context"),
+                (
+                    "conversation_search.controls",
+                    "selection.next" | "selection.previous" | "search.result.open",
+                ) => Some("finder.focused"),
+                ("context.readers", "context.leave" | "focus.next" | "focus.previous") => {
+                    Some("readers.modal")
+                },
+                ("readers.controls", "context.leave") => Some("!readers.modal"),
+                ("context.readers", "context.filter.leave") => Some("readers.filter"),
+                ("context.readers", "context.close") => Some("readers.close.eligible"),
+                ("context.readers", _) => Some("surface.body"),
+                ("context.inspector", "context.close") => None,
+                ("context.inspector", _) => Some("surface.body"),
+                ("readers.filter", _) => Some("readers.filter"),
+                ("readers.controls", "context.close") => Some("readers.close.eligible"),
+                ("readers.controls", op) if op.starts_with("scroll.") => Some("surface.body"),
+                _ => None,
+            };
+            let mut contexts = vec![(context, 1)];
+            if context == "readers" {
+                contexts.push(("reactions", 1));
+            }
+            if context == "room_picker" {
+                contexts.push(("space_picker", 1));
+            }
+            match keyset {
+                "help.query" => contexts.push(("help.query", 1)),
+                "room_picker.controls" => {
+                    contexts.push(("room_picker.query", 1));
+                    contexts.push(("space_picker.query", 1));
+                    contexts.push(("room_picker.results", 1));
+                    contexts.push(("space_picker.results", 1));
+                },
+                "navigation.room_picker" => {
+                    contexts.push(("room_picker.results", 1));
+                    contexts.push(("space_picker.results", 1));
+                },
+                "conversation_search.controls" => {
+                    contexts.push(("conversation_search.query", 1));
+                    if matches!(*operation, "search.next" | "search.previous" | "search.source") {
+                        contexts.push(("chat", 1));
+                    }
+                },
+                "readers.controls" if *operation == "context.close" => contexts.push(("chat", 1)),
+                "readers.filter" => {
+                    contexts.push(("readers.query", 1));
+                    contexts.push(("reactions.query", 1));
+                },
+                "context.readers" if *operation == "context.filter.leave" => {
+                    contexts.push(("readers.query", 1));
+                    contexts.push(("reactions.query", 1));
+                },
+                _ => {},
+            }
+            let body_defaults = keyset.ends_with("_body") ||
+                (matches!(
+                    keyset,
+                    "details.controls" |
+                        "readers.controls" |
+                        "context.readers" |
+                        "context.inspector"
+                ) && operation.starts_with("scroll."));
+            if body_defaults {
+                for (base, _) in contexts.clone() {
+                    let body = match base {
+                        "help" => Some("help.body"),
+                        "details" => Some("details.body"),
+                        "readers" => Some("readers.body"),
+                        "reactions" => Some("reactions.body"),
+                        "message_details" => Some("message_details.body"),
+                        _ => None,
+                    };
+                    if let Some(body) = body {
+                        contexts.push((body, 1));
+                    }
                 }
             }
-        }
-        contexts
-            .into_iter()
-            .map(move |(context, provider)| {
-                let spec =
-                    BindingSpec::new(context, *operation, *key, *operation).provider(provider);
-                let spec = if matches!(keyset, "room_list.local" | "message_actions.activate") {
-                    spec.when("!editing")
-                } else {
-                    spec
-                };
-                let spec = if keyset.starts_with("navigation.") {
-                    spec.when("!editing")
-                } else {
-                    spec
-                };
-                let spec = if keyset.starts_with("navigation.") && !keyset.ends_with("_body") {
-                    spec.when("surface.list")
-                } else {
-                    spec
-                };
-                let spec = if condition == Some("surface.body") || context.ends_with(".body") {
-                    spec.when("!editing")
-                } else {
-                    spec
-                };
-                let spec = if context.ends_with(".body") {
-                    spec.when("surface.body")
-                } else {
-                    spec
-                };
-                let spec = if keyset == "readers.filter" {
-                    spec.when("!surface.body")
-                } else {
-                    spec
-                };
-                let spec = if matches!(keyset, "readers.controls" | "context.readers") &&
-                    *operation == "context.close"
-                {
-                    spec.when("!readers.filter")
-                } else {
-                    spec
-                };
-                let spec = if keyset == "readers.controls" && context == "chat" {
-                    spec.when("readers.panel.open")
-                } else {
-                    spec
-                };
-                let spec = if keyset == "conversation_search.controls" {
-                    spec.when("finder.shown")
-                } else {
-                    spec
-                };
-                if let Some(fact) = condition {
-                    spec.when(fact)
-                } else {
-                    spec
-                }
-            })
-            .collect::<Vec<_>>()
-    }))
+            contexts
+                .into_iter()
+                .map(move |(context, provider)| {
+                    let spec =
+                        BindingSpec::new(context, *operation, *key, *operation).provider(provider);
+                    let spec = if matches!(keyset, "room_list.local" | "message_actions.activate") {
+                        spec.when("!editing")
+                    } else {
+                        spec
+                    };
+                    let spec = if keyset.starts_with("navigation.") {
+                        spec.when("!editing")
+                    } else {
+                        spec
+                    };
+                    let spec = if keyset.starts_with("navigation.") && !keyset.ends_with("_body") {
+                        spec.when("surface.list")
+                    } else {
+                        spec
+                    };
+                    let spec = if condition == Some("surface.body") || context.ends_with(".body") {
+                        spec.when("!editing")
+                    } else {
+                        spec
+                    };
+                    let spec = if context.ends_with(".body") {
+                        spec.when("surface.body")
+                    } else {
+                        spec
+                    };
+                    let spec = if keyset == "readers.filter" {
+                        spec.when("!surface.body")
+                    } else {
+                        spec
+                    };
+                    let spec = if matches!(keyset, "readers.controls" | "context.readers") &&
+                        *operation == "context.close"
+                    {
+                        spec.when("!readers.filter")
+                    } else {
+                        spec
+                    };
+                    let spec = if keyset == "readers.controls" && context == "chat" {
+                        spec.when("readers.panel.open")
+                    } else {
+                        spec
+                    };
+                    let spec = if keyset == "conversation_search.controls" {
+                        spec.when("finder.shown")
+                    } else {
+                        spec
+                    };
+                    if let Some(fact) = condition {
+                        spec.when(fact)
+                    } else {
+                        spec
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]

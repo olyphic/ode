@@ -12,6 +12,12 @@ implementation or test acceptance is implied by this document. The earlier
 behavior and separately scoped feature proposals; its general keymap and
 generated-help follow-ups are now owned here.
 
+Current follow-up: [keyboard configuration](keyboard-configuration.md) implements
+TOML/JSON version 1 over this foundation; final configuration acceptance is tracked
+separately. The original scope and evidence below preserve the foundation's
+format-independent checkpoint. For current syntax, use the
+[keyboard configuration guide](../guides/keyboard-configuration.md).
+
 ## Agreed scope
 
 - Use the vendored `opentui::keymap` engine for mappings, layers and sequences.

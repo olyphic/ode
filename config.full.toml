@@ -13,6 +13,32 @@
 # Account switches remember the last account separately; they do not rewrite this.
 default_profile = "default"
 
+# Global keyboard configuration also applies before sign-in. Restart after editing.
+# See docs/guides/keyboard-configuration.md; validate with `ode config check`.
+[keyboard]
+version = 1
+
+# Ordinary Enter inserts a newline; visible completion still accepts Enter.
+# Unbind inherited Send aliases, then provide this file's explicit Send key:
+# [[keyboard.bind]]
+# context = "composer"
+# keys = ["enter"]
+# action = "editor.newline"
+# [[keyboard.unbind]]
+# context = "composer"
+# action = "composer.send"
+# [[keyboard.bind]]
+# context = "composer"
+# keys = ["ctrl+enter"]
+# action = "composer.send"
+
+# Spaces separate strokes in one chord; the outer keys list contains aliases.
+# [[keyboard.bind]]
+# context = "message"
+# keys = ["g 3"]
+# action = "selection.move"
+# argument = 3
+
 [profiles.default]
 user_id = "@user:matrix.org"
 # Override automatic homeserver discovery only when needed:

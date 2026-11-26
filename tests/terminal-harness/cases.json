@@ -283,5 +283,10 @@
     "target": "widget_client",
     "name": "demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "configured_keyboard_toml_drives_native_widgets_before_and_after_login",
+    "platform": "all"
   }
 ]

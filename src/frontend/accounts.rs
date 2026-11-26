@@ -1104,7 +1104,8 @@ typing_notice_send = false
     #[test]
     fn saving_preserves_toml_comments_includes_other_profiles_and_options() {
         let fixture = Fixture::new();
-        fixture.write("# Personal configuration\ninclude = ['included.toml'] # Keep this include\n[settings]\nrequest_timeout = 23 # Keep this option\n[profiles.work]\nuser_id = '@alice:example.org'\n");
+        let keyboard = "[keyboard]\nversion = 1 # Keep keyboard version\n[[keyboard.bind]]\ncontext = 'composer'\nkeys = ['ctrl+enter']\naction = 'composer.send'\n";
+        fixture.write(&format!("# Personal configuration\ninclude = ['included.toml'] # Keep this include\n[settings]\nrequest_timeout = 23 # Keep this option\n[profiles.work]\nuser_id = '@alice:example.org'\n{keyboard}"));
         let included = "# Managed elsewhere\ndefault_profile = 'work'\n[profiles.second]\nuser_id = '@bob:example.org'\n";
         fs::write(fixture.base.join("ode/included.toml"), included).unwrap();
         let mut accounts = fixture.accounts();
@@ -1123,6 +1124,8 @@ typing_notice_send = false
         assert!(output.contains("# Personal configuration"));
         assert!(output.contains("include = ['included.toml'] # Keep this include"));
         assert!(output.contains("request_timeout = 23 # Keep this option"));
+        assert!(output.contains(keyboard));
+        assert_eq!(fixture.location().load().unwrap().keyboard_layers.len(), 1);
         assert_eq!(fs::read_to_string(fixture.base.join("ode/included.toml")).unwrap(), included);
         let reloaded = fixture.accounts();
         assert_eq!(reloaded.entries.len(), 3);

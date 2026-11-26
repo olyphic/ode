@@ -33,8 +33,8 @@ thread_local! {
 fn precedence(rule: &Rule, origin: &Interaction) -> (Option<usize>, bool, usize, u16) {
     (
         origin.path.iter().position(|context| context == &rule.context),
-        rule.capability.is_none(),
-        rule.facts.len(),
+        keyboard::is_local_binding(rule),
+        keyboard::condition_specificity(rule),
         rule.provider,
     )
 }

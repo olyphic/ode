@@ -14,7 +14,7 @@ use super::keyboard::{Argument, Interaction, Invocation};
 use super::keyboard_surfaces::{BindingSpec, Selection, SurfaceBindings};
 
 #[derive(Clone, Copy)]
-enum VideoAction {
+pub(super) enum VideoAction {
     External,
     Toggle,
     SeekBack,
@@ -93,6 +93,20 @@ fn stop(state: &Rc<RefCell<State>>, app: &App) {
     }
 }
 
+/// Pure Rust defaults shared by runtime construction and config validation.
+pub(super) fn binding_specs() -> Vec<BindingSpec<VideoAction>> {
+    vec![
+        BindingSpec::new("video", "video.open_external", "o", VideoAction::External),
+        BindingSpec::new("video", "video.toggle", "space", VideoAction::Toggle)
+            .when("video.canvas"),
+        BindingSpec::new("video", "video.seek_back", "left", VideoAction::SeekBack),
+        BindingSpec::new("video", "video.seek_forward", "right", VideoAction::SeekForward),
+        BindingSpec::new("video", "video.start", "home", VideoAction::Start),
+        BindingSpec::new("video", "video.start", "0", VideoAction::Start),
+        BindingSpec::new("video", "video.mute", "m", VideoAction::Mute),
+    ]
+}
+
 impl VideoViewer {
     pub fn new(
         app: &App,
@@ -163,16 +177,7 @@ impl VideoViewer {
             origin_guard: Rc::new(RefCell::new(Rc::new(|_| {
                 Err("The originating video interaction is no longer available.".into())
             }))),
-            bindings: SurfaceBindings::new([
-                BindingSpec::new("video", "video.open_external", "o", VideoAction::External),
-                BindingSpec::new("video", "video.toggle", "space", VideoAction::Toggle)
-                    .when("video.canvas"),
-                BindingSpec::new("video", "video.seek_back", "left", VideoAction::SeekBack),
-                BindingSpec::new("video", "video.seek_forward", "right", VideoAction::SeekForward),
-                BindingSpec::new("video", "video.start", "home", VideoAction::Start),
-                BindingSpec::new("video", "video.start", "0", VideoAction::Start),
-                BindingSpec::new("video", "video.mute", "m", VideoAction::Mute),
-            ]),
+            bindings: SurfaceBindings::new(binding_specs()),
         };
         viewer.bindings.set_app_instance(app.instance_id());
         let state = Rc::downgrade(&viewer.state);

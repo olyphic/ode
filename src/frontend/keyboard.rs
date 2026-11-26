@@ -37,6 +37,7 @@ pub const CONTEXTS: &[&str] = &[
     "conversation_search",
     "conversation_search.query",
     "conversation_search.results",
+    "conversation_search.body",
     "room_picker",
     "room_picker.query",
     "room_picker.results",
@@ -128,6 +129,9 @@ pub const CONTEXTS: &[&str] = &[
     "verification.query",
     "logout.query",
     "message_links.results",
+    "logout.body",
+    "recovery.body",
+    "verification.body",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -232,6 +236,8 @@ impl Registry {
 pub struct Rule {
     pub context: String,
     pub capability: Option<String>,
+    /// Explicitly authored bindings remain local even with a capability filter.
+    pub explicit: bool,
     /// Boolean conjunction, with `!name` meaning false. Not a user syntax contract.
     pub facts: BTreeSet<String>,
     pub key: String,
@@ -246,6 +252,7 @@ impl Rule {
         Self {
             context: context.into(),
             capability: None,
+            explicit: false,
             facts: BTreeSet::new(),
             key: key.into(),
             action: Some(action.into()),
@@ -267,8 +274,8 @@ impl Rule {
 pub struct Removal {
     pub context: String,
     pub provider: u16,
-    pub action: String,
-    /// None removes every inherited key for the action; Some matches normalized strokes.
+    pub action: Option<String>,
+    /// None selects every inherited key; Some matches normalized strokes.
     pub key: Option<String>,
 }
 
@@ -294,9 +301,13 @@ pub struct Generation {
 }
 
 fn parse_key(parser: &Keymap<String>, key: &str, source: &str) -> Result<Vec<Stroke>, String> {
-    let parsed = parser
-        .parse_key_sequence(key.to_owned())
-        .map_err(|error| format!("{source}: {error}"))?;
+    let mut parsed = Vec::new();
+    for token in key.split_whitespace() {
+        let stroke = parser
+            .parse_key_sequence(token.to_owned())
+            .map_err(|error| format!("{source}: {error}"))?;
+        parsed.extend(stroke);
+    }
     if parsed.is_empty() {
         return Err(format!("{source}: empty key sequence"));
     }
@@ -332,6 +343,71 @@ fn parse_key(parser: &Keymap<String>, key: &str, source: &str) -> Result<Vec<Str
 /// labels and provider source spelling are intentionally excluded from identity.
 pub fn canonical_key(key: &str) -> Result<Vec<Stroke>, String> {
     parse_key(&Keymap::<String>::new(), key, "binding")
+}
+
+/// Public authoring spelling: explicit whitespace separates canonical strokes.
+pub fn normalize_key_sequence(key: &str) -> Result<String, String> {
+    let parser = Keymap::<String>::new();
+    for token in key.split_whitespace() {
+        if parser.parse_key_sequence(token.to_owned())?.len() != 1 {
+            return Err("each stroke must be one key; separate strokes with spaces".into());
+        }
+    }
+    Ok(canonical_key(key)?
+        .iter()
+        .map(|stroke| {
+            // Named punctuation remains unambiguous when parsed as its own token.
+            let mut stroke = stroke.clone();
+            stroke.name = match stroke.name.as_str() {
+                "+" => "plus",
+                "<" => "lt",
+                ">" => "gt",
+                name => name,
+            }
+            .to_owned();
+            stroke.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Normal applicability is context metadata, never inherited from a replaced key.
+pub fn rule_conditions(rule: &Rule) -> BTreeSet<String> {
+    let mut conditions = rule.facts.clone();
+    if rule.context == "message" && !conditions.contains("text_selected") {
+        conditions.insert("!text_selected".into());
+    }
+    conditions
+}
+
+/// Capability eligibility is independent of where a binding was declared.
+pub fn is_local_binding(rule: &Rule) -> bool {
+    rule.capability.is_none() || rule.explicit
+}
+
+/// Ordinary guards gate eligibility without manufacturing state priority.
+pub fn condition_specificity(rule: &Rule) -> usize {
+    rule.facts
+        .iter()
+        .filter(|fact| {
+            let implied = match fact.as_str() {
+                "!text_selected" => rule.context == "message",
+                "surface.body" => rule.context.ends_with(".body"),
+                "surface.list" => {
+                    rule.context.ends_with(".results") ||
+                        matches!(rule.context.as_str(), "room_list" | "space_rail")
+                },
+                "!editing" | "surface.non_editor" => {
+                    rule.context.ends_with(".body") ||
+                        rule.context.ends_with(".results") ||
+                        matches!(rule.context.as_str(), "room_list" | "space_rail")
+                },
+                "editing" => rule.context.ends_with(".query"),
+                _ => false,
+            };
+            !implied
+        })
+        .count()
 }
 
 fn conditions_match(conditions: &BTreeSet<String>, facts: &BTreeSet<String>) -> bool {
@@ -526,9 +602,14 @@ impl Generation {
             if !CONTEXTS.contains(&removal.context.as_str()) {
                 return Err(format!("{}: unknown removal context", removal.context));
             }
-            registry
-                .action(&removal.action)
-                .map_err(|error| format!("{} removal: {error}", removal.context))?;
+            if removal.action.is_none() && removal.key.is_none() {
+                return Err(format!("{} removal: action or key is required", removal.context));
+            }
+            if let Some(action) = &removal.action {
+                registry
+                    .action(action)
+                    .map_err(|error| format!("{} removal: {error}", removal.context))?;
+            }
             if let Some(key) = &removal.key {
                 parse_key(&parser, key, &format!("{} removal", removal.context))?;
             }
@@ -544,13 +625,13 @@ impl Generation {
                 if keys[index].first() != keys[other].first() {
                     continue;
                 }
-                if contradictory(&a.facts, &b.facts) {
+                if contradictory(&rule_conditions(a), &rule_conditions(b)) {
                     continue;
                 }
                 let same_priority = a.context == b.context &&
                     a.provider == b.provider &&
-                    a.capability.is_some() == b.capability.is_some() &&
-                    a.facts.len() == b.facts.len();
+                    is_local_binding(a) == is_local_binding(b) &&
+                    condition_specificity(a) == condition_specificity(b);
                 if keys[index] == keys[other] && same_priority {
                     return Err(format!(
                         "{} / {}: ambiguous equal-priority binding",
@@ -619,7 +700,7 @@ impl Generation {
             rule.capability
                 .as_ref()
                 .is_none_or(|cap| origin.capabilities.contains(cap)) &&
-            conditions_match(&rule.facts, &origin.facts)
+            conditions_match(&rule_conditions(rule), &origin.facts)
     }
     fn removed(&self, rule: &Rule, origin: &Interaction) -> bool {
         let position = origin.path.iter().position(|part| part == &rule.context);
@@ -630,9 +711,12 @@ impl Generation {
                 .position(|part| part == &removal.context)
                 .zip(position)
                 .is_some_and(|(local, parent)| {
-                    local > parent || (local == parent && removal.provider > rule.provider)
+                    local >= parent && removal.provider > rule.provider
                 }) &&
-                rule.action.as_ref() == Some(&removal.action) &&
+                removal
+                    .action
+                    .as_ref()
+                    .is_none_or(|action| rule.action.as_ref() == Some(action)) &&
                 removal.key.as_ref().is_none_or(|key| parser_key_equal(key, &rule.key))
         })
     }
@@ -653,8 +737,8 @@ impl Generation {
     fn precedence(&self, rule: &Rule, origin: &Interaction) -> (Option<usize>, bool, usize, u16) {
         (
             origin.path.iter().position(|context| context == &rule.context),
-            rule.capability.is_none(),
-            rule.facts.len(),
+            is_local_binding(rule),
+            condition_specificity(rule),
             rule.provider,
         )
     }
@@ -985,6 +1069,7 @@ mod tests {
         Rule {
             context: context.into(),
             capability: None,
+            explicit: false,
             facts: BTreeSet::new(),
             key: key.into(),
             action: Some(action.into()),
@@ -1002,6 +1087,208 @@ mod tests {
     }
     fn key(key: &str) -> KeyEvent {
         KeyEvent::from_shortcut(key).unwrap()
+    }
+
+    #[test]
+    fn public_sequences_have_explicit_stroke_boundaries_and_round_trip_aliases() {
+        assert_eq!(normalize_key_sequence("  g   t  ").unwrap(), "g t");
+        assert_eq!(canonical_key("g t").unwrap().len(), 2);
+        assert_eq!(canonical_key("gt").unwrap(), vec![Stroke::new(">")]);
+        assert!(normalize_key_sequence("gg").unwrap_err().contains("spaces"));
+        assert!(normalize_key_sequence("").is_err());
+        for spelling in [
+            "ctrl+enter",
+            "alt+plus",
+            "lt",
+            "gt",
+            "space",
+            "ctrl+k ctrl+t",
+        ] {
+            let normalized = normalize_key_sequence(spelling).unwrap();
+            assert_eq!(canonical_key(&normalized).unwrap(), canonical_key(spelling).unwrap());
+        }
+        let (registry, _registration) = accepting_registry("action");
+        let generation =
+            Generation::compile(&registry, vec![rule("message", "g t", "action")], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        assert_eq!(keyboard.dispatch(&key("g"), origin(1), now), Dispatch::Pending);
+        assert_eq!(keyboard.dispatch(&key("t"), origin(1), now), Dispatch::Consumed);
+    }
+
+    #[test]
+    fn ordinary_message_guard_does_not_outweigh_user_remap_or_completion_state() {
+        let (registry, _registration) = accepting_registry("action");
+        let default = rule("message", "j", "action").condition("text_selected", false);
+        let mut user = rule("message", "j", "action");
+        user.provider = 1;
+        assert_eq!(condition_specificity(&default), 0);
+        assert_eq!(rule_conditions(&default), rule_conditions(&user));
+        let generation =
+            Generation::compile(&registry, vec![default.clone(), user.clone()], vec![]).unwrap();
+        assert_eq!(generation.effective(&origin(1))[0].provider, 1);
+        let mut selected = origin(1);
+        selected.facts.insert("text_selected".into());
+        assert!(generation.effective(&selected).is_empty());
+        let explicit = user.condition("text_selected", true);
+        let generation = Generation::compile(&registry, vec![default, explicit], vec![]).unwrap();
+        assert_eq!(generation.effective(&selected).len(), 1);
+        let mut completion =
+            rule("composer", "enter", "action").condition("completion_visible", true);
+        completion.provider = 0;
+        let mut ordinary = rule("composer", "enter", "action");
+        ordinary.provider = 2;
+        let generation =
+            Generation::compile(&registry, vec![completion, ordinary], vec![]).unwrap();
+        let mut composer = Interaction {
+            path: vec!["composer".into()],
+            ..Default::default()
+        };
+        assert_eq!(generation.effective(&composer)[0].provider, 2);
+        composer.facts.insert("completion_visible".into());
+        assert_eq!(generation.effective(&composer)[0].provider, 0);
+        // Capability and unrelated finer scopes receive no inferred message guard.
+        assert!(rule_conditions(&rule("message.reaction", "j", "action")).is_empty());
+    }
+
+    #[test]
+    fn explicit_capability_filters_preserve_binding_role_and_completion_priority() {
+        let (registry, _registration) = accepting_registry("action");
+        let ordinary = rule("composer", "enter", "action");
+        let completion = ordinary.clone().condition("completion_visible", true);
+        let mut configured = ordinary.clone();
+        configured.capability = Some("editable".into());
+        configured.explicit = true;
+        configured.provider = 1;
+        assert!(is_local_binding(&configured));
+        let mut inherited = configured.clone();
+        inherited.explicit = false;
+        assert!(!is_local_binding(&inherited));
+        let generation = Generation::compile(
+            &registry,
+            vec![ordinary.clone(), completion.clone(), configured.clone()],
+            vec![],
+        )
+        .unwrap();
+        let mut origin = Interaction {
+            path: vec!["composer".into()],
+            capabilities: ["editable".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(generation.effective(&origin)[0].provider, 1, "ordinary configured filter wins");
+        origin.facts.insert("completion_visible".into());
+        assert_eq!(
+            generation.effective(&origin)[0].provider,
+            0,
+            "completion retains state ownership"
+        );
+        let explicit_state = configured.clone().condition("completion_visible", true);
+        let generation = Generation::compile(
+            &registry,
+            vec![ordinary.clone(), completion, explicit_state],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(generation.effective(&origin)[0].provider, 1, "explicit state override wins");
+        configured.provider = 0;
+        assert!(
+            Generation::compile(&registry, vec![ordinary, configured], vec![]).is_err(),
+            "capability filtering does not conceal an equal-role duplicate"
+        );
+    }
+
+    #[test]
+    fn fine_surface_guards_do_not_outweigh_ordinary_configured_bindings() {
+        let (registry, _registration) = accepting_registry("action");
+        for (context, guard, editing) in [
+            ("readers.body", "surface.body", false),
+            ("details.body", "surface.body", false),
+            ("room_picker.results", "surface.list", false),
+            ("room_list", "surface.list", false),
+            ("space_rail", "surface.list", false),
+            ("room_picker.query", "editing", true),
+        ] {
+            let mut default = rule(context, "j", "action").condition(guard, true);
+            if !editing {
+                default = default.condition("editing", false).condition("surface.non_editor", true);
+            }
+            assert_eq!(condition_specificity(&default), 0, "{context}");
+            let mut ordinary = rule(context, "j", "action");
+            ordinary.provider = 1;
+            let state = default.clone().condition("completion_visible", true);
+            assert_eq!(condition_specificity(&state), 1);
+            let generation =
+                Generation::compile(&registry, vec![default, ordinary, state], vec![]).unwrap();
+            let mut origin = Interaction {
+                path: vec![context.into()],
+                facts: [guard.into(), "surface.non_editor".into()].into_iter().collect(),
+                ..Default::default()
+            };
+            assert_eq!(generation.effective(&origin)[0].provider, 1, "ordinary {context}");
+            origin.facts.insert("completion_visible".into());
+            assert_eq!(generation.effective(&origin)[0].provider, 0, "state {context}");
+        }
+        // A coarse context's structural selector still narrows its applicability.
+        assert_eq!(
+            condition_specificity(&rule("readers", "j", "action").condition("surface.body", true)),
+            1
+        );
+    }
+
+    #[test]
+    fn key_only_unbind_removes_inherited_variants_and_blocks_but_not_own_or_child_rules() {
+        let (registry, _registration) = accepting_registry("action");
+        let mut block = rule("app", "enter", "action");
+        block.action = None;
+        let mut own = rule("message", "return", "action");
+        own.provider = 2;
+        let child = rule("message.reaction", "enter", "action");
+        let mut own_parent = rule("app", "enter", "action").condition("failed_send", true);
+        own_parent.provider = 2;
+        let generation = Generation::compile(
+            &registry,
+            vec![
+                block,
+                rule("app", "return", "action").condition("editing", true),
+                own,
+                child,
+                own_parent,
+            ],
+            vec![Removal {
+                context: "message".into(),
+                provider: 2,
+                action: None,
+                key: Some("return".into()),
+            }],
+        )
+        .unwrap();
+        let mut message = origin(1);
+        message.facts.insert("editing".into());
+        let effective = generation.effective(&message);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].context, "message");
+        message.path.push("message.reaction".into());
+        assert_eq!(generation.effective(&message).len(), 2);
+        message.facts.insert("failed_send".into());
+        assert_eq!(
+            generation.effective(&message).len(),
+            3,
+            "same-document ancestor binding survives"
+        );
+        let sibling = Interaction {
+            path: vec!["app".into(), "composer".into()],
+            ..Default::default()
+        };
+        assert_eq!(generation.effective(&sibling).len(), 1);
+        assert!(
+            Generation::compile(&registry, vec![], vec![Removal {
+                context: "message".into(),
+                provider: 1,
+                action: None,
+                key: None,
+            }])
+            .is_err()
+        );
     }
 
     #[test]
@@ -1094,7 +1381,7 @@ mod tests {
             Generation::compile(&registry, vec![rule("app", "j", "next")], vec![Removal {
                 context: "message".into(),
                 provider: 1,
-                action: "next".into(),
+                action: Some("next".into()),
                 key: Some("j".into()),
             }])
             .unwrap();
@@ -1315,7 +1602,7 @@ mod tests {
                         removal: Removal {
                             context: "message".into(),
                             provider: 0,
-                            action: "action".into(),
+                            action: Some("action".into()),
                             key: Some("enter".into()),
                         },
                         binding: rule("message", "x", "action"),
@@ -1392,7 +1679,7 @@ mod tests {
             vec![Removal {
                 context: "message".into(),
                 provider: 1,
-                action: "action".into(),
+                action: Some("action".into()),
                 key: Some("g".into()),
             }],
         );

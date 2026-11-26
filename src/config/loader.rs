@@ -19,6 +19,9 @@ pub(crate) struct ConfigLocation {
 pub(crate) struct LoadedConfig {
     pub config: OdeConfig,
     pub sources: Vec<PathBuf>,
+    /// Keyboard documents accumulate in source/include order instead of replacing arrays.
+    pub keyboard_layers: Vec<crate::keyboard_config::Layer>,
+    pub keyboard: crate::keyboard_config::Compiled,
     /// Winning configured leaves and atomic-replacement roots, before profile inheritance.
     pub origins: BTreeMap<String, PathBuf>,
     profile_sources: BTreeMap<String, PathBuf>,
@@ -140,6 +143,8 @@ impl ConfigLocation {
         let mut loaded = LoadedConfig {
             config: OdeConfig::default(),
             sources: Vec::new(),
+            keyboard_layers: Vec::new(),
+            keyboard: crate::keyboard_config::compile(&[])?,
             origins: BTreeMap::new(),
             profile_sources: BTreeMap::new(),
         };
@@ -209,6 +214,7 @@ impl ConfigLocation {
                 .try_values()
                 .map_err(|_| format!("Profile {name:?}: unable to resolve directories"))?;
         }
+        loaded.keyboard = crate::keyboard_config::compile(&loaded.keyboard_layers)?;
         Ok(loaded)
     }
 }
@@ -256,6 +262,12 @@ fn load_layer(
     }
     loaded.origins.extend(leaves);
     loaded.sources.push(path.to_owned());
+    if let Some(document) = &config.keyboard {
+        loaded.keyboard_layers.push(crate::keyboard_config::Layer {
+            source: path.display().to_string(),
+            document: document.clone(),
+        });
+    }
     loaded.config = config.merge(std::mem::take(&mut loaded.config));
     for (index, include) in includes.iter().enumerate() {
         let expanded = shellexpand::full(include)
@@ -485,6 +497,75 @@ mod tests {
         assert_eq!(loaded.sources.len(), 3);
         assert!(!dirs.data.exists());
         assert!(!dirs.cache.exists());
+    }
+
+    #[test]
+    fn keyboard_documents_accumulate_across_sorted_toml_and_json_includes() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("parts")).unwrap();
+        fs::write(
+            root.path().join("config.toml"),
+            "include=['parts']\n[keyboard]\nversion=1\n[[keyboard.bind]]\ncontext='composer'\nkeys=['ctrl+enter']\naction='composer.send'",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("parts/01.toml"),
+            "[keyboard]\nversion=1\n[[keyboard.unbind]]\ncontext='composer'\naction='composer.send'",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("parts/02.json"),
+            r#"{"keyboard":{"version":1,"bind":[{"context":"composer","keys":["alt+enter"],"action":"composer.send"}]}}"#,
+        )
+        .unwrap();
+        let loaded = scope(root.path()).load().unwrap();
+        assert_eq!(loaded.keyboard_layers.len(), 3);
+        assert_eq!(
+            loaded.keyboard_layers[0].source,
+            root.path().join("config.toml").display().to_string()
+        );
+        assert_eq!(
+            loaded.keyboard_layers[1].source,
+            root.path().join("parts/01.toml").display().to_string()
+        );
+        assert_eq!(
+            loaded.keyboard_layers[2].source,
+            root.path().join("parts/02.json").display().to_string()
+        );
+        assert_eq!(loaded.keyboard_layers[0].document.bind.len(), 1);
+        assert_eq!(loaded.keyboard_layers[1].document.unbind.len(), 1);
+        assert_eq!(loaded.keyboard_layers[2].document.bind.len(), 1);
+    }
+
+    #[test]
+    fn keyboard_is_global_only_and_parser_diagnostics_do_not_echo_values() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        for source in [
+            "[profiles.work]\nuser_id='@me:example.org'\n[profiles.work.keyboard]\nversion=1",
+            "[keyboard]\nversion=1\nunknown_keyboard_field='keyboard-secret-canary'",
+            "[keyboard]\nversion='keyboard-secret-canary'",
+        ] {
+            fs::write(&path, source).unwrap();
+            let error = scope(root.path()).load().err().unwrap();
+            assert!(error.contains("config.toml"), "{error}");
+            assert!(!error.contains("keyboard-secret-canary"), "{error}");
+        }
+    }
+
+    #[test]
+    fn keyboard_static_validation_reports_source_table_without_argument_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        fs::write(
+            &path,
+            "[keyboard]\n[[keyboard.bind]]\ncontext='composer'\nkeys=['ctrl+enter']\naction='composer.send'\nargument='keyboard-argument-secret-canary'",
+        )
+        .unwrap();
+        let error = scope(root.path()).load().err().unwrap();
+        assert!(error.contains("config.toml: keyboard.bind[0]"), "{error}");
+        assert!(!error.contains("keyboard-argument-secret-canary"), "{error}");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

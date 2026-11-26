@@ -17,6 +17,12 @@ pub(super) struct State {
     modal_nodes: Vec<WeakWidget>,
 }
 
+impl State {
+    pub(super) fn source_target(&self) -> Option<&message_interaction::Target> {
+        self.origin.as_ref().map(|point| &point.target)
+    }
+}
+
 impl ClientUi {
     fn find_body(&self, message: &MessageItem) -> String {
         let visible = self.visible_message(message).text;

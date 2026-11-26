@@ -69,6 +69,8 @@ fn supports_operation(rule: &Rule, bases: &BTreeSet<String>, targeted: bool) -> 
 struct ProviderState {
     rules: Vec<Rule>,
     removals: Vec<Removal>,
+    allow_inactive: bool,
+    auxiliary: Option<Generation>,
 }
 thread_local! {
     static CATALOGUE: RefCell<Vec<CatalogueEntry>> = const { RefCell::new(Vec::new()) };
@@ -143,6 +145,7 @@ impl PreparedSurfaces {
                 &self.providers.rules,
                 &self.providers.removals,
                 self.include_rejected,
+                self.providers.allow_inactive,
             )?
             .activate();
         }
@@ -160,7 +163,7 @@ impl PreparedSurfaces {
 
 pub(super) fn activate_current() -> Result<(), String> {
     let current = PROVIDERS.with(|providers| providers.borrow().clone());
-    prepare_all(&current.rules, &current.removals)?.activate()
+    prepare_with(&current.rules, &current.removals, true, current.allow_inactive)?.activate()
 }
 
 pub(super) fn ensure_current() -> Result<(), String> {
@@ -168,8 +171,9 @@ pub(super) fn ensure_current() -> Result<(), String> {
         Ok(())
     } else {
         let current = PROVIDERS.with(|providers| providers.borrow().clone());
-        let candidate = prepare_with(&current.rules, &current.removals, false)
-            .and_then(PreparedSurfaces::activate);
+        let candidate =
+            prepare_with(&current.rules, &current.removals, false, current.allow_inactive)
+                .and_then(PreparedSurfaces::activate);
         match candidate {
             Ok(()) => Ok(()),
             Err(reason)
@@ -236,6 +240,7 @@ fn validate_scope(
         let identity = (
             rule.context.clone(),
             rule.capability.clone(),
+            rule.explicit,
             rule.facts.clone(),
             rule.provider,
             canonical,
@@ -253,25 +258,56 @@ fn validate_scope(
     );
     let removals = removals
         .iter()
-        .filter(|removal| names.contains(&removal.action))
+        .filter(|removal| removal.action.as_ref().is_none_or(|action| names.contains(action)))
         .cloned()
         .collect();
     Generation::compile(&union, candidate, removals)?;
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn prepare_all(
     rules: &[Rule],
     removals: &[Removal],
 ) -> Result<PreparedSurfaces, String> {
-    prepare_with(rules, removals, true)
+    prepare_with(rules, removals, true, false)
+}
+
+/// The complete program has already passed the format-independent public catalogue.
+/// Its inactive rules remain stored for later surface admission.
+pub(super) fn prepare_configuration(
+    configuration: &crate::keyboard_config::Compiled,
+) -> Result<PreparedSurfaces, String> {
+    prepare_with(configuration.rules(), configuration.removals(), true, true)
+}
+
+fn trusted_generation(rules: &[Rule], removals: &[Removal]) -> Result<Generation, String> {
+    let registry = keyboard::Registry::default();
+    let names: BTreeSet<_> = rules
+        .iter()
+        .filter_map(|rule| rule.action.clone())
+        .chain(removals.iter().filter_map(|removal| removal.action.clone()))
+        .collect();
+    let mut registrations = Vec::new();
+    for name in names {
+        registrations.push(registry.register(name.clone(), keyboard::Action {
+            title: name,
+            // Static configuration metadata already validated each invocation.
+            validate: Rc::new(|_| Ok(())),
+            available: Rc::new(|_| Ok(())),
+            invoke: Rc::new(|_| Ok(())),
+        })?);
+    }
+    Generation::compile(&registry, rules.to_vec(), removals.to_vec())
 }
 
 fn prepare_with(
     rules: &[Rule],
     removals: &[Removal],
     include_rejected: bool,
+    allow_inactive: bool,
 ) -> Result<PreparedSurfaces, String> {
+    let auxiliary = allow_inactive.then(|| trusted_generation(rules, removals)).transpose()?;
     CATALOGUE.with(|catalogue| {
         let mut catalogue = catalogue.borrow_mut();
         let previous = catalogue.len();
@@ -294,13 +330,17 @@ fn prepare_with(
                     None => supported_context(&rule.context, &entry.contexts),
                 }
             });
-            if !supported {
+            if !supported && !allow_inactive {
                 return Err(format!("{}: unsupported action/context binding", rule.source));
             }
         }
         for removal in removals {
-            if !entries.iter().any(|entry| entry.actions.contains(&removal.action)) {
-                return Err(format!("{}: unknown action {}", removal.context, removal.action));
+            if !allow_inactive &&
+                removal.action.as_ref().is_some_and(|action| {
+                    !entries.iter().any(|entry| entry.actions.contains(action))
+                })
+            {
+                return Err(format!("{}: unknown action {:?}", removal.context, removal.action));
             }
         }
         // Apps have disjoint interaction lifetimes. Validate each native scope
@@ -341,7 +381,12 @@ fn prepare_with(
         }
         Ok(PreparedSurfaces {
             commits,
-            providers: ProviderState { rules: rules.to_vec(), removals: removals.to_vec() },
+            providers: ProviderState {
+                rules: rules.to_vec(),
+                removals: removals.to_vec(),
+                allow_inactive,
+                auxiliary,
+            },
             topology: TOPOLOGY.with(Cell::get),
             include_rejected,
         })
@@ -441,7 +486,9 @@ pub(super) fn invocation_availability(invocation: &keyboard::Invocation) -> Resu
                 Some(Err(_)) | None => {},
             }
         }
-        Err(reason.unwrap_or_else(|| "The originating interaction is no longer available.".into()))
+        Err(reason.unwrap_or_else(|| {
+            format!("Action {} is unavailable in the current interaction.", invocation.action)
+        }))
     })
 }
 
@@ -466,12 +513,28 @@ pub(super) fn query_all(origin: &Interaction) -> Vec<Rule> {
                     rule.context.clone(),
                     rule.key.clone(),
                     rule.action.clone(),
+                    rule.explicit,
                     rule.facts.clone(),
                     rule.provider,
                 );
                 rules.entry(identity).or_insert(rule);
             }
             true
+        });
+        PROVIDERS.with(|providers| {
+            if let Some(auxiliary) = &providers.borrow().auxiliary {
+                for rule in auxiliary.effective(origin) {
+                    let identity = (
+                        rule.context.clone(),
+                        rule.key.clone(),
+                        rule.action.clone(),
+                        rule.explicit,
+                        rule.facts.clone(),
+                        rule.provider,
+                    );
+                    rules.entry(identity).or_insert_with(|| rule.clone());
+                }
+            }
         });
         rules.into_values().collect()
     })
@@ -625,6 +688,7 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                 rules.push(Rule {
                     context: spec.context.into(),
                     capability: spec.capability,
+                    explicit: false,
                     facts: spec.facts,
                     key,
                     action: Some(spec.action.clone()),
@@ -793,7 +857,9 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                 );
                 let removals = removals
                     .iter()
-                    .filter(|removal| actions.contains(&removal.action))
+                    .filter(|removal| {
+                        removal.action.as_ref().is_none_or(|action| actions.contains(action))
+                    })
                     .cloned()
                     .collect();
                 Generation::compile(&active.registry, candidate, removals)?
@@ -905,6 +971,7 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
         }
     }
 
+    #[cfg(test)]
     pub fn availability(&self, action: &str, origin: Interaction) -> Result<(), String> {
         ensure_current()?;
         if let Some(reason) = self.admission_error() {
@@ -1076,13 +1143,8 @@ pub(super) fn bind_input(
     })
 }
 
-pub(super) fn bind_input_with_origin(
-    app: &App,
-    input: &Input,
-    context: &'static str,
-    origin: impl Fn(&App) -> Interaction + 'static,
-) -> SurfaceBindings<EditorAction> {
-    let origin: OriginResolver = Rc::new(origin);
+/// Pure declarations shared by public metadata and live single-line adapters.
+pub(super) fn input_specs(context: &'static str) -> Vec<BindingSpec<EditorAction>> {
     let map = Input::default_keymap()
         .bind("ctrl+z", EditorAction::Undo)
         .bind("ctrl+shift+z", EditorAction::Redo);
@@ -1095,7 +1157,35 @@ pub(super) fn bind_input_with_origin(
         "editor.paste",
         EditorAction::Paste,
     )));
-    let bindings = SurfaceBindings::new(specs);
+    specs.collect()
+}
+
+pub(super) fn select_specs(context: &'static str) -> Vec<BindingSpec<SelectAction>> {
+    Select::default_keymap()
+        .iter()
+        .map(|(key, operation)| {
+            BindingSpec::new(context, select_action_name(operation), key.to_string(), operation)
+        })
+        .collect()
+}
+
+pub(super) fn scroll_specs(context: &'static str) -> Vec<BindingSpec<ScrollAction>> {
+    ScrollBox::default_keymap()
+        .iter()
+        .map(|(key, operation)| {
+            BindingSpec::new(context, scroll_action_name(operation), key.to_string(), operation)
+        })
+        .collect()
+}
+
+pub(super) fn bind_input_with_origin(
+    app: &App,
+    input: &Input,
+    context: &'static str,
+    origin: impl Fn(&App) -> Interaction + 'static,
+) -> SurfaceBindings<EditorAction> {
+    let origin: OriginResolver = Rc::new(origin);
+    let bindings = SurfaceBindings::new(input_specs(context));
     bindings.set_app_instance(app.instance_id());
     native_availability(&bindings, app, input.downgrade(), origin.clone(), true);
     bindings.set_target(input.downgrade());
@@ -1233,6 +1323,129 @@ mod tests {
     use opentui::prelude::Container;
 
     use super::*;
+
+    #[test]
+    fn trusted_rule_without_current_implementation_prevents_native_text_insertion() {
+        let app = opentui::testing::TestApp::new(40, 6);
+        let input = Input::new(&app);
+        input.set_value("keep");
+        app.root().add(&input);
+        let bindings = SurfaceBindings::new([BindingSpec::unbound("login", "app.quit", ())]);
+        bindings.set_app_instance(app.instance_id());
+        let mut unavailable = Rule::new("app", "p", "command.palette");
+        unavailable.provider = 1;
+        prepare_with(&[unavailable], &[], true, true).unwrap().activate().unwrap();
+        let reason = Rc::new(RefCell::new(None));
+        let report = reason.clone();
+        app.on_key_capture(move |cx, key| {
+            let origin = Interaction {
+                path: vec!["app".into(), "login".into(), "login.query".into()],
+                app_instance: cx.instance_id(),
+                instance: cx.focus_generation().rotate_left(32) ^
+                    cx.focused().map_or(0, |control| u64::from(control.id())),
+                ..Default::default()
+            };
+            begin_event(key, origin.clone());
+            let selected = bindings.dispatch(key, origin);
+            if selected.consumed() {
+                if let Selection::Unavailable(message) = selected {
+                    *report.borrow_mut() = Some(message);
+                }
+                cx.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+        input.focus();
+        app.press("p");
+        assert_eq!(input.value(), "keep");
+        assert!(
+            reason
+                .borrow()
+                .as_ref()
+                .is_some_and(|reason: &String| reason.contains("command.palette"))
+        );
+        prepare_all(&[], &[]).unwrap().activate().unwrap();
+    }
+
+    #[test]
+    fn trusted_global_binding_routes_to_local_named_implementation_and_missing_action_consumes() {
+        let bindings = SurfaceBindings::new([BindingSpec::unbound("login", "app.quit", 7)]);
+        let mut quit = Rule::new("app", "q", "app.quit");
+        quit.provider = 1;
+        let mut missing = Rule::new("app", "p", "command.palette");
+        missing.provider = 1;
+        prepare_with(&[quit, missing], &[], true, true)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let origin = Interaction {
+            path: vec!["app".into(), "login".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            bindings.dispatch(&KeyEvent::from_shortcut("q").unwrap(), origin.clone()),
+            Selection::Action(7)
+        );
+        assert!(
+            matches!(bindings.dispatch(&KeyEvent::from_shortcut("p").unwrap(), origin.clone()),
+            Selection::Unavailable(reason) if reason.contains("command.palette") && reason.contains("current interaction"))
+        );
+        assert_eq!(query_all(&origin).len(), 2);
+        drop(bindings);
+        prepare_all(&[], &[]).unwrap().activate().unwrap();
+    }
+
+    #[test]
+    fn failed_trusted_replacement_retains_auxiliary_discovery_and_pending_sequence() {
+        let bindings = SurfaceBindings::new([BindingSpec::unbound("login", "app.quit", 7)]);
+        let mut quit = Rule::new("app", "q", "app.quit");
+        quit.provider = 1;
+        let mut chord = Rule::new("app", "g g", "app.quit");
+        chord.provider = 1;
+        prepare_with(&[quit.clone(), chord.clone()], &[], true, true)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let origin = Interaction {
+            path: vec!["app".into(), "login".into()],
+            ..Default::default()
+        };
+        let key = KeyEvent::from_shortcut("g").unwrap();
+        assert_eq!(bindings.dispatch(&key, origin.clone()), Selection::Pending);
+        assert!(prepare_with(&[quit.clone(), quit, chord], &[], true, true).is_err());
+        assert!(query_all(&origin).iter().any(|rule| rule.key == "q"));
+        assert_eq!(bindings.dispatch(&key, origin), Selection::Action(7));
+        drop(bindings);
+        prepare_all(&[], &[]).unwrap().activate().unwrap();
+    }
+
+    #[test]
+    fn trusted_inactive_configuration_is_retained_for_later_adapter_admission() {
+        let login = SurfaceBindings::new([BindingSpec::new("login", "login.test", "x", 1)]);
+        let mut inactive = Rule::new("message", "z", "message.test");
+        inactive.provider = 1;
+        assert!(prepare_all(std::slice::from_ref(&inactive), &[]).is_err());
+        prepare_with(std::slice::from_ref(&inactive), &[], true, true)
+            .unwrap()
+            .activate()
+            .unwrap();
+        assert!(
+            query_all(&Interaction { path: vec!["login".into()], ..Default::default() })
+                .iter()
+                .all(|rule| rule.action.as_deref() != Some("message.test"))
+        );
+        let message = SurfaceBindings::new([BindingSpec::new("message", "message.test", "j", 2)]);
+        activate_current().unwrap();
+        assert!(
+            message
+                .effective(&Interaction { path: vec!["message".into()], ..Default::default() })
+                .iter()
+                .any(|rule| rule.key == "z")
+        );
+        drop(message);
+        drop(login);
+        prepare_all(&[], &[]).unwrap().activate().unwrap();
+    }
 
     #[test]
     fn same_named_operation_uses_the_matching_context_adapter() {

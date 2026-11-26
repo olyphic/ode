@@ -45,62 +45,8 @@ pub(super) struct State {
 }
 impl Default for State {
     fn default() -> Self {
-        use Operation::*;
-        use message_interaction::Action as M;
-        let defaults = [
-            ("j", "selection.next", Next),
-            ("down", "selection.next", Next),
-            ("k", "selection.previous", Previous),
-            ("up", "selection.previous", Previous),
-            ("gg", "selection.first", First),
-            ("shift+g", "selection.last", Last),
-            ("ctrl+u", "selection.half_page_up", HalfUp),
-            ("ctrl+d", "selection.half_page_down", HalfDown),
-            ("/", "conversation.search", Search),
-            ("p", "conversation.older", Older),
-            ("escape", "composer.focus", Compose),
-            ("enter", "message.actions.show", Actions),
-            ("space", "message.select", Select),
-            ("b", "message.reference.back", Back),
-            ("i", "message.inspect", Message(M::Inspect)),
-            ("o", "message.original", Message(M::Original)),
-            ("t", "message.thread", Message(M::Thread)),
-            ("r", "message.reply", Message(M::Reply)),
-            ("e", "message.react", Message(M::React)),
-            ("y", "message.copy", Message(M::Copy)),
-            ("v", "message.readers.show", Message(M::ReadBy)),
-            ("a", "message.reactions.show", Message(M::ReactionInfo)),
-            ("alt+enter", "message.reactions.show", Message(M::ReactionInfo)),
-            ("f2", "message.edit", Message(M::Edit)),
-        ];
-        let mut specs: Vec<_> = defaults
-            .into_iter()
-            .map(|(key, action, op)| {
-                BindingSpec::new("message", action, key, op).when("!text_selected")
-            })
-            .collect();
-        for (id, action) in [
-            ("message.download", M::Download),
-            ("message.links", M::OpenLink),
-            ("message.image.view", M::ViewImage),
-            ("message.video.play", M::PlayVideo),
-            ("message.spoilers.reveal", M::RevealSpoilers),
-            ("message.spoilers.hide", M::HideSpoilers),
-        ] {
-            specs.push(BindingSpec::unbound("message", id, Message(action)));
-        }
-        specs.push(
-            BindingSpec::new("message", "message.send.retry", "r", Message(M::RetryQueued))
-                .when("failed_send")
-                .when("!text_selected"),
-        );
-        specs.push(
-            BindingSpec::new("message", "message.send.cancel", "x", Message(M::CancelQueued))
-                .when("failed_send")
-                .when("!text_selected"),
-        );
-        specs.push(BindingSpec::unbound("message", "selection.move", MoveBy(0)));
-        let messages = SurfaceBindings::new(specs);
+        use Operation::MoveBy;
+        let messages = SurfaceBindings::new(message_specs());
         messages
             .set_argument_handler("selection.move", |argument| {
                 match argument {
@@ -113,20 +59,7 @@ impl Default for State {
                 }
             })
             .expect("built-in argument handler must register");
-        let mut shared_specs = shared_defaults();
-        for command in commands::registered_commands() {
-            shared_specs.push(BindingSpec::unbound(
-                if command.scope == commands::Scope::Global {
-                    "app"
-                } else {
-                    "chat"
-                },
-                command.id,
-                command.action,
-            ));
-        }
-        shared_specs.push(BindingSpec::unbound("chat", "room.select", Action::Room(String::new())));
-        let shared = SurfaceBindings::new(shared_specs);
+        let shared = SurfaceBindings::new(shared_specs());
         shared
             .set_argument_handler("room.select", |argument| {
                 match argument {
@@ -146,44 +79,175 @@ impl Default for State {
             controls: HashMap::new(),
             session_epoch: 0,
             client_session: NEXT_CLIENT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            routes: SurfaceBindings::new([
-                BindingSpec::new("app", "interaction.cancel", "escape", "cancel"),
-                BindingSpec::new("app", "help.shortcuts", "?", "help").when("!editing"),
-                BindingSpec::new("app", "focus.next", "tab", "focus.next"),
-                BindingSpec::new("app", "focus.previous", "shift+tab", "focus.previous"),
-                BindingSpec::new("dialog", "attachment.browse", "ctrl+b", "browse").when("upload"),
-                BindingSpec::new("upload.query", "attachment.browse", "ctrl+b", "browse")
-                    .when("upload")
-                    .provider(1),
-            ]),
-            references: SurfaceBindings::new([
-                BindingSpec::new("chat", "message.inspect", "i", Message(M::Inspect))
-                    .when("message_target")
-                    .when("!editing"),
-                BindingSpec::new("chat", "message.original", "o", Message(M::Original))
-                    .when("message_target")
-                    .when("!editing"),
-                BindingSpec::new("chat", "message.reference.back", "b", Back)
-                    .when("message_target")
-                    .when("!editing"),
-            ]),
+            routes: SurfaceBindings::new(routes_specs()),
+            references: SurfaceBindings::new(references_specs()),
             shared,
-            completion: SurfaceBindings::new([
-                BindingSpec::new("composer", "completion.previous", "up", "previous")
-                    .when("completion_visible"),
-                BindingSpec::new("composer", "completion.next", "down", "next")
-                    .when("completion_visible"),
-                BindingSpec::new("composer", "completion.accept", "enter", "accept")
-                    .when("completion_visible"),
-                BindingSpec::new("composer", "completion.accept", "tab", "accept")
-                    .when("completion_visible"),
-                BindingSpec::new("composer", "completion.dismiss", "escape", "dismiss")
-                    .when("completion_visible"),
-                BindingSpec::new("composer", "completion.emoji.close", ":", "colon")
-                    .when("emoji_exact"),
-            ]),
+            completion: SurfaceBindings::new(completion_specs()),
         }
     }
+}
+
+fn message_specs() -> Vec<BindingSpec<Operation>> {
+    use Operation::*;
+    use message_interaction::Action as M;
+    let defaults = [
+        ("j", "selection.next", Next),
+        ("down", "selection.next", Next),
+        ("k", "selection.previous", Previous),
+        ("up", "selection.previous", Previous),
+        ("gg", "selection.first", First),
+        ("shift+g", "selection.last", Last),
+        ("ctrl+u", "selection.half_page_up", HalfUp),
+        ("ctrl+d", "selection.half_page_down", HalfDown),
+        ("/", "conversation.search", Search),
+        ("p", "conversation.older", Older),
+        ("escape", "composer.focus", Compose),
+        ("enter", "message.actions.show", Actions),
+        ("space", "message.select", Select),
+        ("b", "message.reference.back", Back),
+        ("i", "message.inspect", Message(M::Inspect)),
+        ("o", "message.original", Message(M::Original)),
+        ("t", "message.thread", Message(M::Thread)),
+        ("r", "message.reply", Message(M::Reply)),
+        ("e", "message.react", Message(M::React)),
+        ("y", "message.copy", Message(M::Copy)),
+        ("v", "message.readers.show", Message(M::ReadBy)),
+        ("a", "message.reactions.show", Message(M::ReactionInfo)),
+        ("alt+enter", "message.reactions.show", Message(M::ReactionInfo)),
+        ("f2", "message.edit", Message(M::Edit)),
+    ];
+    let mut specs: Vec<_> = defaults
+        .into_iter()
+        .map(|(key, action, op)| {
+            BindingSpec::new("message", action, key, op).when("!text_selected")
+        })
+        .collect();
+    for (id, action) in [
+        ("message.download", M::Download),
+        ("message.links", M::OpenLink),
+        ("message.image.view", M::ViewImage),
+        ("message.video.play", M::PlayVideo),
+        ("message.spoilers.reveal", M::RevealSpoilers),
+        ("message.spoilers.hide", M::HideSpoilers),
+    ] {
+        specs.push(BindingSpec::unbound("message", id, Message(action)));
+    }
+    specs.push(
+        BindingSpec::new("message", "message.send.retry", "r", Message(M::RetryQueued))
+            .when("failed_send")
+            .when("!text_selected"),
+    );
+    specs.push(
+        BindingSpec::new("message", "message.send.cancel", "x", Message(M::CancelQueued))
+            .when("failed_send")
+            .when("!text_selected"),
+    );
+    specs.push(BindingSpec::unbound("message", "selection.move", MoveBy(0)));
+    specs
+}
+fn shared_specs() -> Vec<BindingSpec<Action>> {
+    let mut shared_specs = shared_defaults();
+    for command in commands::registered_commands() {
+        shared_specs.push(BindingSpec::unbound(
+            if command.scope == commands::Scope::Global {
+                "app"
+            } else {
+                "chat"
+            },
+            command.id,
+            command.action,
+        ));
+    }
+    shared_specs.push(BindingSpec::unbound("chat", "room.select", Action::Room(String::new())));
+    shared_specs
+}
+fn routes_specs() -> Vec<BindingSpec<&'static str>> {
+    [
+        BindingSpec::new("app", "interaction.cancel", "escape", "cancel"),
+        BindingSpec::new("app", "help.shortcuts", "?", "help").when("!editing"),
+        BindingSpec::new("app", "focus.next", "tab", "focus.next"),
+        BindingSpec::new("app", "focus.previous", "shift+tab", "focus.previous"),
+        BindingSpec::new("dialog", "attachment.browse", "ctrl+b", "browse").when("upload"),
+        BindingSpec::new("upload.query", "attachment.browse", "ctrl+b", "browse")
+            .when("upload")
+            .provider(1),
+    ]
+    .into_iter()
+    .collect()
+}
+fn references_specs() -> Vec<BindingSpec<Operation>> {
+    use Operation::*;
+    use message_interaction::Action as M;
+    [
+        BindingSpec::new("chat", "message.inspect", "i", Message(M::Inspect))
+            .when("message_target")
+            .when("!editing"),
+        BindingSpec::new("chat", "message.original", "o", Message(M::Original))
+            .when("message_target")
+            .when("!editing"),
+        BindingSpec::new("chat", "message.reference.back", "b", Back)
+            .when("message_target")
+            .when("!editing"),
+    ]
+    .into_iter()
+    .collect()
+}
+fn completion_specs() -> Vec<BindingSpec<&'static str>> {
+    [
+        BindingSpec::new("composer", "completion.previous", "up", "previous")
+            .when("completion_visible"),
+        BindingSpec::new("composer", "completion.next", "down", "next").when("completion_visible"),
+        BindingSpec::new("composer", "completion.accept", "enter", "accept")
+            .when("completion_visible"),
+        BindingSpec::new("composer", "completion.accept", "tab", "accept")
+            .when("completion_visible"),
+        BindingSpec::new("composer", "completion.dismiss", "escape", "dismiss")
+            .when("completion_visible"),
+        BindingSpec::new("composer", "completion.emoji.close", ":", "colon").when("emoji_exact"),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn composer_specs() -> Vec<BindingSpec<EditorAction>> {
+    let native = Textarea::default_keymap()
+        .bind("enter", EditorAction::Submit)
+        .bind("shift+enter", EditorAction::Newline)
+        .bind("ctrl+enter", EditorAction::Submit)
+        .bind("alt+enter", EditorAction::Submit)
+        .bind("ctrl+z", EditorAction::Undo)
+        .bind("ctrl+shift+z", EditorAction::Redo);
+    let mut specs: Vec<_> = native
+        .iter()
+        .map(|(key, action)| {
+            BindingSpec::new(
+                "composer",
+                if action == EditorAction::Submit {
+                    "composer.send".into()
+                } else {
+                    editor_action_name(action)
+                },
+                key.to_string(),
+                action,
+            )
+            .capability("editable")
+        })
+        .collect();
+    specs.push(
+        BindingSpec::unbound("composer", "editor.paste", EditorAction::Paste)
+            .capability("editable"),
+    );
+    specs
+}
+
+pub(super) fn catalogue_defaults(catalogue: &mut crate::keyboard_config::Catalogue) {
+    use super::super::keyboard_catalogue::add_specs;
+    add_specs(catalogue, message_specs());
+    add_specs(catalogue, shared_specs());
+    add_specs(catalogue, routes_specs());
+    add_specs(catalogue, references_specs());
+    add_specs(catalogue, completion_specs());
+    add_specs(catalogue, composer_specs());
 }
 
 fn shared_defaults() -> Vec<BindingSpec<Action>> {
@@ -216,6 +280,9 @@ fn shared_defaults() -> Vec<BindingSpec<Action>> {
 }
 
 pub(super) fn binding_label(key: &str) -> String {
+    if key.split_whitespace().count() > 1 {
+        return key.split_whitespace().map(binding_label).collect::<Vec<_>>().join(" ");
+    }
     let parts: Vec<_> = key.split('+').collect();
     if parts.len() == 1 {
         return match key {
@@ -244,6 +311,10 @@ pub(super) fn binding_label(key: &str) -> String {
                 "down" => "↓".into(),
                 "left" => "←".into(),
                 "right" => "→".into(),
+                "enter" | "return" => "Enter".into(),
+                "plus" => "+".into(),
+                "lt" => "<".into(),
+                "gt" => ">".into(),
                 _ => part.to_uppercase(),
             }
         })
@@ -293,7 +364,28 @@ impl ClientUi {
         }
         check_scene!(state.messages);
         check_scene!(state.references);
-        check_scene!(state.completion);
+        let completion_live = live.clone();
+        let model = Rc::downgrade(&self.model);
+        state.completion.set_availability(move |operation, invocation| {
+            completion_live(invocation)?;
+            let model = model
+                .upgrade()
+                .ok_or_else(|| "The originating composer is no longer available.".to_owned())?;
+            let model = model.borrow();
+            if *operation == "colon" {
+                if invocation.origin.facts.contains("emoji_exact") &&
+                    !model.emoji_candidates.is_empty()
+                {
+                    Ok(())
+                } else {
+                    Err("There is no exact emoji shortcode to complete.".into())
+                }
+            } else if !model.emoji_candidates.is_empty() || !model.mention_candidates.is_empty() {
+                Ok(())
+            } else {
+                Err("No completion suggestions are open.".into())
+            }
+        });
         check_scene!(state.routes);
     }
 
@@ -372,6 +464,9 @@ impl ClientUi {
             interaction.target = Some(format!("dialog:{}", m.dialog_epoch));
             if dialog == Dialog::Upload {
                 interaction.facts.insert("upload".into());
+            }
+            if dialog == Dialog::Help {
+                interaction.facts.insert("help.visible".into());
             }
             let context = match dialog {
                 Dialog::Palette => "palette",
@@ -464,6 +559,8 @@ impl ClientUi {
                     } else {
                         "readers"
                     }
+                } else if self.finder.borrow().shown && self.search.is_shown() {
+                    "conversation_search"
                 } else if self.inspector_visible() {
                     "message_details"
                 } else {
@@ -499,6 +596,21 @@ impl ClientUi {
                 interaction.facts.insert("emoji_exact".into());
             }
         }
+        if self.modal_list.is_focused() ||
+            self.finder_results.is_focused() ||
+            self.mention_list.is_focused() ||
+            self.rooms.is_focused()
+        {
+            interaction.capabilities.insert("selectable".into());
+        }
+        if self.timeline.is_focused() ||
+            self.details_body.is_focused() ||
+            self.modal_body.is_focused() ||
+            self.space_rail.is_focused() ||
+            self.rooms.is_focused()
+        {
+            interaction.capabilities.insert("scrollable".into());
+        }
         if app.focused().as_ref().is_some_and(components::is_activatable) {
             interaction.capabilities.insert("activatable".into());
         }
@@ -530,6 +642,7 @@ impl ClientUi {
             interaction.facts.insert(viewer.binding_identity());
             if viewer.canvas.is_focused() {
                 interaction.facts.insert("image.canvas".into());
+                interaction.capabilities.insert("scrollable".into());
             }
         }
         if self.model.borrow().dialog == Some(Dialog::Video) &&
@@ -685,34 +798,7 @@ impl ClientUi {
     }
 
     pub(super) fn bind_foundation_editors(&self, app: &App) {
-        let native = Textarea::default_keymap()
-            .bind("enter", EditorAction::Submit)
-            .bind("shift+enter", EditorAction::Newline)
-            .bind("ctrl+enter", EditorAction::Submit)
-            .bind("alt+enter", EditorAction::Submit)
-            .bind("ctrl+z", EditorAction::Undo)
-            .bind("ctrl+shift+z", EditorAction::Redo);
-        let mut specs: Vec<_> = native
-            .iter()
-            .map(|(key, action)| {
-                BindingSpec::new(
-                    "composer",
-                    if action == EditorAction::Submit {
-                        "composer.send".into()
-                    } else {
-                        editor_action_name(action)
-                    },
-                    key.to_string(),
-                    action,
-                )
-                .capability("editable")
-            })
-            .collect();
-        specs.push(
-            BindingSpec::unbound("composer", "editor.paste", EditorAction::Paste)
-                .capability("editable"),
-        );
-        let bindings = SurfaceBindings::new(specs);
+        let bindings = SurfaceBindings::new(composer_specs());
         bindings.set_target(self.composer.downgrade());
         bindings.set_app_instance(app.instance_id());
         let model = Rc::downgrade(&self.model);
@@ -1034,7 +1120,7 @@ mod tests {
         let removal = Removal {
             context: "composer".into(),
             provider: 3,
-            action: "composer.send".into(),
+            action: Some("composer.send".into()),
             key: Some("enter".into()),
         };
         prepare_all(&[], &[removal]).unwrap().activate().unwrap();
@@ -1164,5 +1250,151 @@ mod tests {
         app.press("f1");
         assert_eq!(current.model.borrow().dialog, Some(Dialog::Help));
         assert_eq!(old.model.borrow().dialog, None);
+    }
+    struct ResetConfiguration;
+    impl Drop for ResetConfiguration {
+        fn drop(&mut self) {
+            super::super::super::keyboard_surfaces::prepare_configuration(
+                &crate::keyboard_config::Compiled::default(),
+            )
+            .unwrap()
+            .activate()
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn public_configuration_drives_real_widgets_and_preserves_completion_and_queries() {
+        let _reset = ResetConfiguration;
+        let document = serde_json::from_value(serde_json::json!({
+            "bind":[
+                {"context":"composer","keys":["enter"],"action":"editor.newline"},
+                {"context":"composer","keys":["ctrl+enter"],"action":"composer.send"},
+                {"context":"message","keys":["j"],"action":"selection.previous"},
+                {"context":"message","keys":["g 3"],"action":"selection.move","argument":3},
+                {"context":"room_picker.results","keys":["alt+z"],"action":"selection.last"}
+            ],
+            "unbind":[{"context":"composer","action":"composer.send"}]
+        }))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "widget config.toml".into(),
+            document,
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[10]);
+        app.press("j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[9].clone()));
+        app.press("g");
+        app.press("3");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[12].clone()));
+        ui.composer.focus();
+        ui.composer.perform(EditorAction::SelectAll);
+        app.press("backspace");
+        app.paste(":thumbsup:");
+        assert!(ui.mention_list.is_visible());
+        app.press("enter");
+        assert_eq!(ui.composer.text(), "👍");
+        app.press("enter");
+        assert_eq!(ui.composer.text(), "👍\n");
+        app.press("alt+enter");
+        assert_eq!(
+            ui.composer.text(),
+            "👍\n",
+            "action-wide unbind removes Alt+Enter without losing own Ctrl+Enter"
+        );
+        app.press("ctrl+enter");
+        assert_eq!(ui.composer.text(), "");
+        app.press("ctrl+p");
+        app.type_text("g3");
+        assert_eq!(ui.modal_input.value(), "g3");
+        app.press("escape");
+        app.press("ctrl+p");
+        ui.modal_list.focus();
+        app.press("alt+z");
+        assert_eq!(ui.modal_list.selected() + 1, ui.modal_list.option_count());
+    }
+
+    #[test]
+    fn invalid_public_replacement_keeps_live_configured_keys_and_discovery() {
+        let _reset = ResetConfiguration;
+        let document=serde_json::from_value(serde_json::json!({"bind":[{"context":"composer","keys":["enter"],"action":"editor.newline"}]})).unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "valid.toml".into(),
+            document,
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        let before = ui.foundation_effective(&ui.keyboard_interaction(&app));
+        let document=serde_json::from_value(serde_json::json!({"bind":[{"context":"composer","keys":["g","g g"],"action":"composer.send"}]})).unwrap();
+        assert!(
+            crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+                source: "invalid.toml".into(),
+                document
+            }])
+            .is_err()
+        );
+        assert_eq!(ui.foundation_effective(&ui.keyboard_interaction(&app)), before);
+        app.press("enter");
+        assert_eq!(ui.composer.text(), "Keep draft\n");
+    }
+
+    #[test]
+    fn configured_unavailable_actions_consume_typing_and_empty_clear_is_quiet() {
+        let _reset = ResetConfiguration;
+        let document = serde_json::from_value(serde_json::json!({"bind":[
+            {"context":"room_picker.query","keys":["z"],"action":"picker.back"},
+            {"context":"help.query","keys":["x"],"action":"help.query.clear"},
+            {"context":"composer","keys":["z"],"action":"completion.accept"},
+            {"context":"composer","keys":["s"],"action":"search.source"},
+            {"context":"composer","keys":["n"],"action":"search.next"},
+            {"context":"composer","keys":["c"],"action":"context.close"},
+            {"context":"recovery.body","keys":["z"],"action":"recovery.submit"}
+        ]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "unavailable.toml".into(),
+            document,
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        app.type_text("z");
+        assert_eq!(ui.composer.text(), "Keep draft");
+        assert!(ui.status.text().contains("suggestions"));
+        for key in ["s", "n", "c"] {
+            app.type_text(key);
+            assert_eq!(ui.composer.text(), "Keep draft", "unavailable {key} must not insert");
+        }
+        assert!(ui.status.text().contains("readers panel"));
+        app.press("ctrl+p");
+        assert!(!ui.room_picker_all_rooms());
+        app.type_text("z");
+        assert_eq!(ui.modal_input.value(), "");
+        assert!(ui.status.text().contains("broader room search"));
+        app.press("f1");
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+        assert!(ui.keyboard_interaction(&app).facts.contains("help.visible"));
+        app.type_text("x");
+        assert_eq!(ui.modal_input.value(), "");
+        assert_eq!(ui.model.borrow().dialog, Some(Dialog::Help));
+        app.press("escape");
+        ui.open_dialog(&app, Dialog::Recovery);
+        ui.modal_body.focusable(true).focus();
+        app.type_text("z");
+        assert!(ui.status.text().contains("recovery secret field"));
     }
 }

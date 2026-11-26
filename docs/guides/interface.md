@@ -457,9 +457,9 @@ needed. Escape/Alt+Left leaves Browse all; Escape at the top closes the picker
 and restores invoking focus without changing drafts. **Switch space…** is a
 separate action; choosing a Space changes the sidebar and restores its last room.
 The palette, shortcut dispatch, and keyboard help share action identities and
-query the effective binding generation. The established shortcuts above remain
-unchanged. User configuration syntax is not available yet; this foundation uses
-Rust-supplied defaults.
+query the effective binding generation. The shortcuts above are the built-in
+defaults. [Keyboard configuration](keyboard-configuration.md) supports contextual
+TOML/JSON remaps, chords, arguments, unbinds and blocks; restart after editing.
 
 Dialogs use a shared compact layout that fits the terminal. Longer content
 scrolls, and **Tab / Shift+Tab** moves between dialog controls and actions,
@@ -766,7 +766,8 @@ Ctrl+Z/Shift+Ctrl+Z undo/redo ordinary fields rather than suspending the app.
 Secret fields retain their separate masked editing rules and do not gain a
 secret-copy or undo-history path. Login now has a themed F1 Help control;
 Escape dismisses that help before backing out of the sign-in step. Media keys
-are searchable from authenticated Help. The active
-[foundation plan](../planning/keyboard-foundation.md) owns keyboard migration.
-Defaults are supplied in Rust; a user binding-file syntax, scripting runtime,
-macros and hot reload are not offered by this foundation.
+are searchable from authenticated Help. The accepted
+[foundation plan](../planning/keyboard-foundation.md) records keyboard migration.
+Defaults are supplied in Rust and can be customized through the
+[keyboard configuration guide](keyboard-configuration.md). Scripting runtimes,
+macros and hot reload remain deferred.

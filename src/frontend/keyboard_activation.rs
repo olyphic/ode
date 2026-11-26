@@ -35,7 +35,7 @@ fn removal(context: &str) -> Removal {
     Removal {
         context: context.into(),
         provider: 1,
-        action: "editor.line_home".into(),
+        action: Some("editor.line_home".into()),
         key: Some("ctrl+a".into()),
     }
 }

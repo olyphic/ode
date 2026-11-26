@@ -13,7 +13,7 @@ use super::keyboard_surfaces::{BindingSpec, Selection, SurfaceBindings};
 use super::media;
 
 #[derive(Clone, Copy)]
-enum ImageAction {
+pub(super) enum ImageAction {
     ZoomIn,
     ZoomOut,
     Fit,
@@ -26,6 +26,34 @@ enum ImageAction {
     Top,
     Bottom,
     Close,
+}
+
+/// Pure Rust defaults shared by runtime construction and config validation.
+pub(super) fn binding_specs() -> Vec<BindingSpec<ImageAction>> {
+    vec![
+        BindingSpec::new("image", "image.zoom_in", "plus", ImageAction::ZoomIn),
+        BindingSpec::new("image", "image.zoom_in", "=", ImageAction::ZoomIn),
+        BindingSpec::new("image", "image.zoom_in", "shift+plus", ImageAction::ZoomIn),
+        BindingSpec::new("image", "image.zoom_in", "shift+=", ImageAction::ZoomIn),
+        BindingSpec::new("image", "image.zoom_out", "-", ImageAction::ZoomOut),
+        BindingSpec::new("image", "image.zoom_out", "_", ImageAction::ZoomOut),
+        BindingSpec::new("image", "image.zoom_out", "shift+_", ImageAction::ZoomOut),
+        BindingSpec::new("image", "image.zoom_out", "shift+-", ImageAction::ZoomOut),
+        BindingSpec::new("image", "image.fit", "0", ImageAction::Fit),
+        BindingSpec::new("image", "image.pan_left", "left", ImageAction::Left),
+        BindingSpec::new("image", "image.pan_left", "h", ImageAction::Left).when("image.canvas"),
+        BindingSpec::new("image", "image.pan_right", "l", ImageAction::Right).when("image.canvas"),
+        BindingSpec::new("image", "image.pan_up", "k", ImageAction::Up).when("image.canvas"),
+        BindingSpec::new("image", "image.pan_down", "j", ImageAction::Down).when("image.canvas"),
+        BindingSpec::new("image", "image.top", "home", ImageAction::Top).when("image.canvas"),
+        BindingSpec::new("image", "image.bottom", "end", ImageAction::Bottom).when("image.canvas"),
+        BindingSpec::new("image", "image.pan_right", "right", ImageAction::Right),
+        BindingSpec::new("image", "image.pan_up", "up", ImageAction::Up),
+        BindingSpec::new("image", "image.pan_down", "down", ImageAction::Down),
+        BindingSpec::new("image", "image.page_up", "pageup", ImageAction::PageUp),
+        BindingSpec::new("image", "image.page_down", "pagedown", ImageAction::PageDown),
+        BindingSpec::new("image", "image.close", "escape", ImageAction::Close),
+    ]
 }
 
 /// Shortcut labels come from the active generation, including removals/blocks.
@@ -182,36 +210,7 @@ impl ImageViewer {
             origin_guard: Rc::new(RefCell::new(Rc::new(|_| {
                 Err("The originating image interaction is no longer available.".into())
             }))),
-            bindings: SurfaceBindings::new([
-                BindingSpec::new("image", "image.zoom_in", "plus", ImageAction::ZoomIn),
-                BindingSpec::new("image", "image.zoom_in", "=", ImageAction::ZoomIn),
-                BindingSpec::new("image", "image.zoom_in", "shift+plus", ImageAction::ZoomIn),
-                BindingSpec::new("image", "image.zoom_in", "shift+=", ImageAction::ZoomIn),
-                BindingSpec::new("image", "image.zoom_out", "-", ImageAction::ZoomOut),
-                BindingSpec::new("image", "image.zoom_out", "_", ImageAction::ZoomOut),
-                BindingSpec::new("image", "image.zoom_out", "shift+_", ImageAction::ZoomOut),
-                BindingSpec::new("image", "image.zoom_out", "shift+-", ImageAction::ZoomOut),
-                BindingSpec::new("image", "image.fit", "0", ImageAction::Fit),
-                BindingSpec::new("image", "image.pan_left", "left", ImageAction::Left),
-                BindingSpec::new("image", "image.pan_left", "h", ImageAction::Left)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.pan_right", "l", ImageAction::Right)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.pan_up", "k", ImageAction::Up)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.pan_down", "j", ImageAction::Down)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.top", "home", ImageAction::Top)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.bottom", "end", ImageAction::Bottom)
-                    .when("image.canvas"),
-                BindingSpec::new("image", "image.pan_right", "right", ImageAction::Right),
-                BindingSpec::new("image", "image.pan_up", "up", ImageAction::Up),
-                BindingSpec::new("image", "image.pan_down", "down", ImageAction::Down),
-                BindingSpec::new("image", "image.page_up", "pageup", ImageAction::PageUp),
-                BindingSpec::new("image", "image.page_down", "pagedown", ImageAction::PageDown),
-                BindingSpec::new("image", "image.close", "escape", ImageAction::Close),
-            ]),
+            bindings: SurfaceBindings::new(binding_specs()),
         };
         viewer.bindings.set_app_instance(app.instance_id());
         let state = Rc::downgrade(&viewer.state);
@@ -887,7 +886,7 @@ mod tests {
             .replace(rules, vec![Removal {
                 context: "image".into(),
                 provider: 1,
-                action: "image.pan_right".into(),
+                action: Some("image.pan_right".into()),
                 key: Some("right".into()),
             }])
             .unwrap();

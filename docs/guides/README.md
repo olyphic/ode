@@ -9,6 +9,8 @@ Start here to use ode. These documents describe implemented behavior.
 
 - [Interface and shortcuts](interface.md): build/run, navigation, commands,
   messages, media, appearance and supported native targets.
+- [Keyboard configuration](keyboard-configuration.md): TOML bindings, chords,
+  conditions, source layers and validation.
 - [Accounts and security](accounts-and-security.md): session protection, unlock,
   recovery and storage boundaries.
 - [Configuration manual](../ode.5): configuration keys and examples.
@@ -18,6 +20,7 @@ Start here to use ode. These documents describe implemented behavior.
 
 | Task | Read |
 | --- | --- |
+| Remap a shortcut or define a chord | [Keyboard configuration](keyboard-configuration.md) |
 | Find shortcuts and message actions | [Navigation and editing](interface.md#navigation-and-editing) |
 | Understand search/history limits | [Loaded conversation history](interface.md#loaded-conversation-history) |
 | View images or play video | [Pictures, videos and web links](interface.md#pictures-videos-and-web-links) |

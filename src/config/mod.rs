@@ -699,6 +699,8 @@ pub struct OdeConfig {
     pub settings: Option<Tunables>,
     pub dirs: Option<Directories>,
     pub logging: Option<Logging>,
+    /// Source-local keyboard declarations; ordered loading retains every document separately.
+    pub keyboard: Option<crate::keyboard_config::Document>,
 }
 
 impl OdeConfig {
@@ -749,6 +751,7 @@ impl OdeConfig {
         let dirs = merge_options!(self.dirs, other.dirs);
 
         let logging = merge_options!(self.logging, other.logging);
+        let keyboard = self.keyboard.or(other.keyboard);
 
         Self {
             include,
@@ -757,6 +760,7 @@ impl OdeConfig {
             settings,
             dirs,
             logging,
+            keyboard,
         }
     }
 }

@@ -23,6 +23,8 @@ latest S6 closure, then follow exact proofs in
 
 ## Keyboard interactions
 
+- [Keyboard configuration execution record](results/keyboard-configuration-results.md):
+  public TOML/JSON documents, composition semantics, review and integration evidence.
 - [Keyboard foundation execution record](results/keyboard-foundation-results.md):
   F0–F5 acceptance, 57 native cases, source/binary identity and independent review closure.
 - [First keyboard implementation results](results/keyboard-navigation-results.md):

@@ -7,9 +7,10 @@ ODE_TEST_BINARY="$PWD/target/debug/ode" \
   cargo test -p ode-terminal-harness --locked --test widget_client -- --ignored --test-threads=1
 ```
 
-The target has nine cases. All use temporary HOME/XDG/config paths. The eight demo
-cases never authenticate or contact a homeserver; the form case enters only a
-synthetic registered password and never submits authentication. Mouse operations
+The target has nine cases. All use temporary HOME/XDG/config paths. Demo
+interactions never authenticate or contact a homeserver; the form case enters only a
+synthetic registered password and never submits authentication. The configured-keyboard
+case also starts and cleanly exits sign-in without entering credentials. Mouse operations
 use actual SGR press/release bytes, including the Continue button's blank upper
 padding. Clipboard checks inspect emitted OSC52 while the shared fixture forces
 the synthetic remote-session transport, keeping the host clipboard untouched.
@@ -70,6 +71,23 @@ clipboard untouched. The routine case is registered in `cases.json`.
 | Legacy/enhanced direction bytes | The existing directional case already covers distinct enhanced Ctrl+H/J and legacy Ctrl+K/L, clipboard Ctrl+C, palette invocation and unsent draft retention. Its undo check now compares shortcut case-insensitively against effective Help. |
 
 Root records execution results against the rebuilt binary. Rust-provider override,
-unbinding and coherent replacement are tested through the actual-widget API;
-there is no fixture configuration syntax to exercise. Account/secret/media input
-remains in the registered account, form, image and video terminal targets.
+unbinding and coherent replacement are also tested through the actual-widget API.
+Account/secret/media input remains in the registered account, form, image and video
+terminal targets.
+
+## Keyboard TOML startup acceptance
+
+`configured_keyboard_toml_drives_native_widgets_before_and_after_login` appends
+only synthetic keyboard declarations to the isolated fixture config. The registered
+case first starts sign-in with supported but inactive message/composer rules, then
+runs the offline demo through actual terminal input. Execution results are recorded
+against the rebuilt application; registering the case alone is not a passing claim.
+
+| Contract | Native assertion |
+| --- | --- |
+| Configured ordinary Enter and completion precedence | Composer Enter inserts a newline; pasted closed thumbsup followed by Enter accepts 👍 without sending. Configured Ctrl+Enter sends the exact multiline body, verified by synthetic OSC52 copy. |
+| Action-wide unbind and same-document bind | Send is removed action-wide and restored only on Ctrl+Enter in that document; the configured send executes after native editing/completion. Detailed alias exclusion has additional actual-widget coverage. |
+| Contextual direction and typed chord argument | Remapped message j selects/copies the known previous remote message; `g 3` invokes `selection.move` with argument 3, clamps to the final synthetic body, and copies it exactly. |
+| Live query context | The same `g3` bytes enter picker query text and produce the expected no-match result, rather than running the message chord. |
+| Fine-grained picker result context | Configured Alt+Z after explicit results focus reaches the last matched room; Enter opens its known conversation. Returning to Maya preserves the unsent draft. |
+| Read-only startup and preauthentication metadata | The same config starts sign-in without credentials or authentication; both sessions quit cleanly and the keyboard config file remains byte-for-byte unchanged. |

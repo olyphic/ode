@@ -1,5 +1,5 @@
 .\" ode(5) manual page, mdoc(7) source.
-.Dd November 21, 2026
+.Dd November 26, 2026
 .Dt ODE 5
 .Os
 .Sh NAME
@@ -81,6 +81,10 @@ or
 .Pa .json
 in lexicographic order.
 Nested includes are errors.
+.It Sy keyboard
+Process-wide keyboard declarations, including sign-in; see
+.Sx KEYBOARD .
+Profile keyboard overrides are not supported.
 .It Sy settings
 Global settings, overridden by each profile's settings.
 .It Sy logging
@@ -129,6 +133,136 @@ url = "https://matrix.example.org"
 [profiles.work.settings]
 default_markup = "plaintext"
 .Ed
+.Sh KEYBOARD
+The optional
+.Dq [keyboard]
+table accepts
+.Sy version
+(default 1), and arrays of
+.Sy bind ,
+.Sy unbind
+and
+.Sy block
+records.
+Unknown fields, versions, contexts, actions, conditions, capabilities,
+invalid arguments and conflicting declarations are errors before
+authentication.
+Configuration loads at startup; restart after editing.
+Lua execution and hot
+reload are not supported.
+.Pp
+A bind requires
+.Sy context ,
+.Sy keys
+and
+.Sy action .
+The keys array lists aliases; each string is one sequence with spaces between
+strokes.
+For example,
+.Dq g g
+and
+.Dq ctrl+k ctrl+t
+can be listed as two alternative chords.
+Use
+.Dq space
+for a space key.
+One sequence invokes one action, not a macro.
+Optional
+.Sy argument
+is an action-validated integer or string;
+.Sy capability
+selects a supported implementation;
+.Sy when
+is a table of named boolean conditions.
+Quote dotted condition names in TOML.
+.Pp
+An unbind requires context and at least one of action or keys.
+With both
+selectors, only their intersection is removed.
+It removes inherited assignments
+from lower providers, including defaults, while retaining new declarations in
+its own file.
+It does not unregister actions, globally edit parent contexts or
+erase independent child-context declarations.
+An unbound key may reach another
+binding or ordinary text input.
+.Pp
+A block requires context and keys, with optional when conditions.
+It consumes
+the key when it wins, with the same specificity as a bind; it is not a global
+veto.
+Explicitly unbind inherited key assignments if they must also be suppressed.
+There is no per-record mode field, and textual record order within one source
+does not create precedence.
+.Pp
+More specific contexts and state variants retain ownership.
+Ordinary composer
+Enter remaps preserve Enter accepting visible completion.
+Ordinary message
+remaps retain the text-selection guard unless an explicit supported condition
+selects another situation.
+Redundant guards do not add precedence.
+Capabilities
+narrow applicability without granting unavailable operations or demoting an
+explicit assignment to built-in-default priority.
+.Pp
+Context mismatches skip bindings.
+Once a binding wins, an unavailable action
+consumes the key and explains why.
+An app binding also applies at sign-in; a
+known action with no current implementation reports unavailability rather than
+falling through.
+Open F1 Help's Context inspector to discover semantic contexts,
+action IDs and effective bindings.
+Internal identity facts and historical engine
+context aliases are not public configuration names.
+.Pp
+Supported boolean conditions are completion_visible, emoji_exact, failed_send,
+editing, text_selected, message_target, finder.shown, readers.modal,
+readers.filter, help.visible, image.canvas, video.canvas and upload.
+Capabilities are editable, selectable, scrollable, activatable and
+secret_editable.
+Generic control.activate bindings require the activatable selector.
+.Pp
+Keyboard documents accumulate in existing discovery/include order instead of
+replacing earlier arrays.
+Later files win within the same context/state
+specificity.
+Use
+.Cm ode config check
+without accounts, native UI or credential unlock, and
+.Cm ode config show --sources
+for normalized records with file and source-local table origins.
+.Bd -literal -offset indent
+[keyboard]
+version = 1
+
+[[keyboard.bind]]
+context = "composer"
+keys = ["enter"]
+action = "editor.newline"
+
+[[keyboard.unbind]]
+context = "composer"
+action = "composer.send"
+
+[[keyboard.bind]]
+context = "composer"
+keys = ["ctrl+enter"]
+action = "composer.send"
+
+[[keyboard.bind]]
+context = "message"
+keys = ["g 3"]
+action = "selection.move"
+argument = 3
+.Ed
+.Pp
+selection.move accepts integers from -10000 through 10000; room.select accepts
+a Matrix room ID string in the chat context.
+Most actions take no argument.
+See docs/guides/keyboard-configuration.md for further examples and scope
+rules.
 .Sh SETTINGS
 .Bl -tag -width Ds
 .It Sy security.provider

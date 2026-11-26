@@ -10,7 +10,7 @@ use super::keyboard::Interaction;
 use super::keyboard_surfaces::{BindingSpec, Selection, SurfaceBindings};
 
 #[derive(Clone, Copy)]
-enum SecretAction {
+pub(super) enum SecretAction {
     SelectAll,
     Clear,
     Backspace,
@@ -59,6 +59,20 @@ impl Secret {
             .next()
             .map_or(self.text.len(), |grapheme| self.cursor + grapheme.len())
     }
+}
+
+/// Pure Rust defaults shared by runtime construction and config validation.
+pub(super) fn binding_specs() -> Vec<BindingSpec<SecretAction>> {
+    vec![
+        BindingSpec::new("secret", "secret.select_all", "ctrl+a", SecretAction::SelectAll),
+        BindingSpec::new("secret", "secret.clear", "ctrl+u", SecretAction::Clear),
+        BindingSpec::new("secret", "secret.backspace", "backspace", SecretAction::Backspace),
+        BindingSpec::new("secret", "secret.delete", "delete", SecretAction::Delete),
+        BindingSpec::new("secret", "secret.left", "left", SecretAction::Left),
+        BindingSpec::new("secret", "secret.right", "right", SecretAction::Right),
+        BindingSpec::new("secret", "secret.home", "home", SecretAction::Home),
+        BindingSpec::new("secret", "secret.end", "end", SecretAction::End),
+    ]
 }
 
 /// Secret text stays outside the native text/edit buffers, selection, clipboard, and scene.
@@ -123,6 +137,8 @@ impl Component for SecretField {
                 cx.focused().map_or(0, |control| u64::from(control.id())),
             app_instance: cx.instance_id(),
             session: cx.instance_id(),
+            capabilities: ["secret_editable".into()].into_iter().collect(),
+            facts: ["editing".into()].into_iter().collect(),
             ..Default::default()
         });
         match selected {
@@ -201,16 +217,7 @@ impl Component for SecretField {
 
 impl SecretField {
     pub(super) fn new(enabled: Rc<Cell<bool>>, theme: Theme, placeholder: &str) -> Self {
-        let bindings = SurfaceBindings::new([
-            BindingSpec::new("secret", "secret.select_all", "ctrl+a", SecretAction::SelectAll),
-            BindingSpec::new("secret", "secret.clear", "ctrl+u", SecretAction::Clear),
-            BindingSpec::new("secret", "secret.backspace", "backspace", SecretAction::Backspace),
-            BindingSpec::new("secret", "secret.delete", "delete", SecretAction::Delete),
-            BindingSpec::new("secret", "secret.left", "left", SecretAction::Left),
-            BindingSpec::new("secret", "secret.right", "right", SecretAction::Right),
-            BindingSpec::new("secret", "secret.home", "home", SecretAction::Home),
-            BindingSpec::new("secret", "secret.end", "end", SecretAction::End),
-        ]);
+        let bindings = SurfaceBindings::new(binding_specs());
         let active = Rc::downgrade(&enabled);
         bindings.set_availability(move |_, _| {
             if active.upgrade().is_some_and(|enabled| enabled.get()) {
@@ -277,6 +284,7 @@ mod keyboard_tests {
             rules.push(Rule {
                 context: "secret".into(),
                 capability: None,
+                explicit: false,
                 facts: Default::default(),
                 key: "ctrl+b".into(),
                 action: Some("secret.left".into()),
@@ -289,7 +297,7 @@ mod keyboard_tests {
                 .replace(rules, vec![Removal {
                     context: "secret".into(),
                     provider: 1,
-                    action: "secret.left".into(),
+                    action: Some("secret.left".into()),
                     key: Some("left".into()),
                 }])
                 .unwrap();

@@ -18,6 +18,15 @@ pub(super) struct State {
     pub(super) entries: Vec<String>,
 }
 
+impl State {
+    pub(super) fn all_rooms(&self) -> bool {
+        self.all_rooms
+    }
+    pub(super) fn is_spaces(&self) -> bool {
+        self.mode == Mode::Spaces
+    }
+}
+
 const HOME: &str = "scope:home";
 const DIRECT: &str = "scope:direct";
 const ALL: &str = "browse:all";

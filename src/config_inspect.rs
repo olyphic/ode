@@ -22,7 +22,8 @@ pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> 
     let location = ConfigLocation::from_cli(cli)?;
     let loaded = location.load()?;
     // Resolve every profile even for `check`, without opening stores or preparing directories.
-    let effective = effective_config(&loaded.config)?;
+    let mut effective = effective_config(&loaded.config)?;
+    effective["keyboard"] = loaded.keyboard.inspection();
     let output = match command {
         ConfigCommand::Path => {
             json!({
@@ -208,8 +209,12 @@ fn effective_origins(effective: &Value, loaded: &LoadedConfig) -> BTreeMap<Strin
     }
     let mut leaves = Vec::new();
     walk(effective, Vec::new(), &mut leaves);
-    leaves
+    let mut origins: BTreeMap<String, String> = leaves
         .into_iter()
+        .filter(|path| {
+            path.first().is_none_or(|name| name != "keyboard") ||
+                path.get(1).is_some_and(|name| name == "version")
+        })
         .map(|path| {
             let name = path.join(".");
             // Replacement-root markers cover explicit empty tables and values
@@ -234,7 +239,15 @@ fn effective_origins(effective: &Value, loaded: &LoadedConfig) -> BTreeMap<Strin
                 .unwrap_or_else(|| "<default>".into());
             (name, source)
         })
-        .collect()
+        .collect();
+    if let Some(rules) = effective["keyboard"]["rules"].as_array() {
+        for (index, rule) in rules.iter().enumerate() {
+            if let Some(source) = rule["source"].as_str() {
+                origins.insert(format!("keyboard.rules[{index}]"), source.to_owned());
+            }
+        }
+    }
+    origins
 }
 
 #[cfg(test)]
@@ -300,6 +313,60 @@ cached_rooms = 3
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
         assert!(inspect(directory.path(), ConfigCommand::Check).unwrap().contains("valid"));
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keyboard_check_and_show_are_read_only_before_any_account_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = "[keyboard]\nversion=1\n[[keyboard.bind]]\ncontext='composer'\nkeys=['ctrl+enter']\naction='composer.send'\n";
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, source).unwrap();
+        assert_eq!(
+            inspect(directory.path(), ConfigCommand::Check).unwrap(),
+            "Configuration is valid.\n"
+        );
+        let loaded = ConfigLocation::from_bases(Some(directory.path().to_owned()), None, None)
+            .unwrap()
+            .load()
+            .unwrap();
+        for sources in [false, true] {
+            let output: Value = serde_json::from_str(
+                &inspect(directory.path(), ConfigCommand::Show { sources }).unwrap(),
+            )
+            .unwrap();
+            let effective = if sources { &output["config"] } else { &output };
+            assert_eq!(effective["keyboard"], loaded.keyboard.inspection());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keyboard_sources_name_each_file_and_source_local_declaration() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("config.toml");
+        let included = directory.path().join("keyboard.json");
+        std::fs::write(
+            &root,
+            "include=['keyboard.json']\n[keyboard]\n[[keyboard.bind]]\ncontext='composer'\nkeys=['ctrl+enter']\naction='composer.send'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &included,
+            r#"{"keyboard":{"block":[{"context":"composer","keys":["alt+enter"]}]}}"#,
+        )
+        .unwrap();
+        let output: Value = serde_json::from_str(
+            &inspect(directory.path(), ConfigCommand::Show { sources: true }).unwrap(),
+        )
+        .unwrap();
+        let rules = output["config"]["keyboard"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["source"], format!("{}: keyboard.bind[0]", root.display()));
+        assert_eq!(rules[1]["source"], format!("{}: keyboard.block[0]", included.display()));
+        assert_eq!(output["origins"]["keyboard.rules[0]"], rules[0]["source"]);
+        assert_eq!(output["origins"]["keyboard.rules[1]"], rules[1]["source"]);
+        assert!(output["origins"].get("keyboard.rules").is_none());
     }
 
     #[test]
