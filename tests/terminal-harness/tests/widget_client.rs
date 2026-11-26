@@ -995,10 +995,10 @@ action = "selection.last"
     terminal.wait_text("Find a room")?;
     terminal.send(b"g3")?;
     terminal.wait_text("No matching rooms")?;
-    terminal.send(b"\x1b")?; // Clear query, then close the picker.
-    terminal.send(b"\x1b")?;
+    terminal.send(b"\x1b[27u")?; // Unambiguous Escape closes the picker.
     terminal.wait("picker closes after literal query editing", |screen| {
-        !screen.contents().contains("Find a room")
+        !screen.contents().contains("Rooms · Home") &&
+            !screen.contents().contains("No matching rooms")
     })?;
     terminal.send(b"\x10")?;
     terminal.wait_text("Find a room")?;
