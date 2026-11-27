@@ -101,13 +101,13 @@ against the rebuilt application; registering the case alone is not a passing cla
 is registered for all supported terminal platforms. It writes a real Lua entry
 and separate declaration-style Shared/A/B/profile C/D modules, so the fixture does
 not import or replace its handwritten Lua. The entry registers profiles before their
-named maps and requires the side-effect Shared module twice; successful startup
+named maps, includes Shared in root defaults with `ode.use_keymaps`, and requires the side-effect Shared module twice; successful startup
 therefore verifies forward map references and once-only module evaluation. Execution acceptance belongs to the rebuilt-source
 record; this table describes assertions rather than claiming an unrun result.
 
 | Contract | Native assertion |
 | --- | --- |
-| Explicit declarations, forward references and C/D composition | Root imports C/D before registering their maps; C uses Shared+A and D uses Shared+B. Requiring Shared twice does not re-register it. Shared Alt+Y copies known exact synthetic bodies in C. |
+| Explicit declarations, forward references and C/D composition | Root imports C/D before registering their maps; Shared is inherited from root defaults, C adds A and D adds B. Requiring Shared twice does not re-register it. Shared Alt+Y copies known exact synthetic bodies in C. |
 | Preauthentication selection | Login starts in configured C, opens the command/profile pickers, selects D and persists `selected_profile=d` in SQLite without account credentials. |
 | Remembered selection wins over configured fallback | A fresh demo process uses D's Enter-to-send behavior despite root `default_profile=c`; a later process restart retains D. |
 | Profile replacement has no stale binding override | C's Enter-to-newline and Ctrl+Enter-to-send replace D, then D's Enter-to-send replaces C again; drafts survive the switch. |

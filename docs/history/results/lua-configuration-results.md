@@ -155,3 +155,22 @@ These are focused follow-up results, not a new full-workspace/full-native or Mat
 server run. Those historical cutover results above remain tied to their earlier
 source. Linux/Windows execution remains unverified for this follow-up. Deferred
 custom action callbacks are the next slice; Lua still executes only at startup.
+
+
+### Shared-default maps follow-up
+
+Added `ode.use_keymaps(...)` as the declaration counterpart of
+`profile_defaults.keys`, inherited by Default and named profiles before their own
+maps. This enables converting a migrated root table without inventing a profile
+or changing remembered selection. Complete compositions enforce the combined
+1,024-layer limit as well as the existing operation limit.
+
+Validation on macOS arm64: 107 tests passed with the `config` filter, including
+shared-map forward references, inheritance/override order, missing references,
+mixed-model rejection, post-evaluation sealing and combined-budget regressions.
+The registered native C/D profile scenario now inherits Shared from root defaults
+and passed through the bounded driver (`target/shared-default-maps-native`).
+Strict workspace/all-target Clippy, pinned formatting and independent review
+passed. The proposed personal conversion's read-only effective settings and
+bindings matched its original exactly after excluding source locations. These
+are focused results; full-workspace/full-native and other platforms were not rerun.

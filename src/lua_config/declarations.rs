@@ -15,6 +15,7 @@ struct State {
     root: Table,
     maps: BTreeMap<String, Rc<RefCell<Layer>>>,
     profiles: BTreeMap<String, Profile>,
+    default_maps: Vec<String>,
 }
 
 struct Profile {
@@ -53,25 +54,35 @@ impl Collector {
         for layer in state.maps.values() {
             compile_layers_using(&[layer.borrow().clone()], keyboard_config::compile_declarations)?;
         }
+        let defaults = child_table(lua, &state.root, "profile_defaults")?;
+        defaults.set(
+            "keys",
+            lua.create_userdata(KeySet(resolve_maps(&state, &state.default_maps)?))?,
+        )?;
         let profiles = lua.create_table()?;
         for (id, profile) in &state.profiles {
-            let mut layers = Vec::new();
-            for name in profile.maps.borrow().iter() {
-                let layer = state
-                    .maps
-                    .get(name)
-                    .ok_or_else(|| failure("profile refers to an unknown keymap set"))?;
-                layers.push(layer.borrow().clone());
-                if layers.len() > MAX_LAYERS || binding_count(&layers) > MAX_BINDINGS {
-                    return Err(failure("keymap composition budget exceeded"));
-                }
-            }
+            let layers = resolve_maps(&state, &profile.maps.borrow())?;
             profile.table.set("keys", lua.create_userdata(KeySet(layers))?)?;
             profiles.set(id.as_str(), profile.table.clone())?;
         }
         state.root.set("profiles", profiles)?;
         Ok(state.root.clone())
     }
+}
+
+fn resolve_maps(state: &State, names: &[String]) -> mlua::Result<Vec<Layer>> {
+    let mut layers = Vec::new();
+    for name in names {
+        let layer = state
+            .maps
+            .get(name)
+            .ok_or_else(|| failure("unknown keymap set reference"))?;
+        layers.push(layer.borrow().clone());
+        if layers.len() > MAX_LAYERS || binding_count(&layers) > MAX_BINDINGS {
+            return Err(failure("keymap composition budget exceeded"));
+        }
+    }
+    Ok(layers)
 }
 
 fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -> mlua::Result<()> {
@@ -321,9 +332,24 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
         root: lua.create_table()?,
         maps: BTreeMap::new(),
         profiles: BTreeMap::new(),
+        default_maps: Vec::new(),
     })));
     let module = lua.create_table()?;
     module.set("keys", keys)?;
+    let owner = collector.clone();
+    module.set(
+        "use_keymaps",
+        host_function(lua, move |_, names: MultiValue| {
+            owner.mark_used()?;
+            let names = names.into_iter().map(string).collect::<mlua::Result<Vec<_>>>()?;
+            let mut state = owner.0.borrow_mut();
+            if state.default_maps.len() + names.len() > MAX_LAYERS {
+                return Err(failure("keymap composition budget exceeded"));
+            }
+            state.default_maps.extend(names);
+            Ok(())
+        })?,
+    )?;
     let owner = collector.clone();
     module.set(
         "set",
@@ -439,6 +465,53 @@ mod tests {
     }
 
     #[test]
+    fn shared_default_maps_inherit_before_profile_maps_and_resolve_forward_references() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.use_keymaps('shared')
+            ode.profile('c', function(p) p:use_keymaps('override') end)
+            ode.keymap('shared', function(m)
+                m:bind('composer', 'alt+enter', 'editor.newline')
+            end)
+            ode.keymap('override', function(m)
+                m:unbind('composer', {keys='alt+enter'})
+                m:bind('composer', 'alt+enter', 'composer.send')
+            end)
+        "#,
+        )
+        .unwrap();
+        let evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+        assert_eq!(evaluated.profiles["default"].keyboard_layers.len(), 1);
+        let layers = &evaluated.profiles["c"].keyboard_layers;
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].document.bind[0].action, "editor.newline");
+        assert_eq!(layers[1].document.bind[0].action, "composer.send");
+        let (lua, collector) = setup();
+        assert!(candidate(&lua, &collector, "ode.use_keymaps('missing')").is_err());
+        let (lua, collector) = setup();
+        assert!(candidate(&lua, &collector, "ode.use_keymaps('shared'); return {}").is_err());
+    }
+
+    #[test]
+    fn inherited_and_profile_maps_share_one_composition_budget() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.keymap('empty', function(m) end)
+            for i=1,1024 do ode.use_keymaps('empty') end
+            ode.profile('c', function(p) p:use_keymaps('empty') end)
+        "#,
+        )
+        .unwrap();
+        assert!(assemble(root, Path::new("config.lua"), vec![]).is_err());
+    }
+
+    #[test]
     fn settings_last_assignment_wins_without_aliases() {
         let (lua, collector) = setup();
         let root = candidate(
@@ -542,6 +615,7 @@ mod tests {
         .unwrap();
         for source in [
             "ode.set('notifications.enabled', false)",
+            "ode.use_keymaps('a')",
             "ode.keymap('b', function(m) end)",
             "ode.profile('d', function(p) end)",
             "escaped_map:bind('message', 'alt+y', 'message.copy')",

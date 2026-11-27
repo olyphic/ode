@@ -430,3 +430,23 @@ and restart assertions. Strict workspace/all-target Clippy and pinned formatting
 passed. Independent review closed inherited-prefix composition, structured proxy
 headers and conditional-block parity findings. See the appended
 [execution evidence](../history/results/lua-configuration-results.md#declaration-api-follow-up).
+
+
+### Shared-default keymap declarations
+
+The personal migration exposed a missing declaration counterpart for
+`profile_defaults.keys`. Add `ode.use_keymaps(...)`, with the same explicit append
+order as `profile:use_keymaps`, to inherit maps in Default and all named profiles.
+This preserves an existing Default selection while removing the returned root
+style. Resolve forward references and validate shared and per-profile maps before
+activation; enforce their combined layer/operation budget. No profile-selection
+or account-registry mutation is needed. Existing returned-table output remains
+compatible. Validate focused tests, actual widgets, the adapted native profile
+scenario, lint and formatting before updating the personal config/binary.
+
+Shared-default declaration work is locally validated: 107 focused tests, the
+adapted native C/D scenario, strict Clippy, pinned formatting and independent
+review passed. Read-only semantic comparison confirmed that the personal file's
+conversion preserves settings/bindings and profile identities. Release publication
+and config replacement require the matching binary before using the new helper;
+keep backups of both installed binary and original file.

@@ -1054,6 +1054,7 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
     let source = format!(
         r#"local ode=require('ode')
         ode.set('default_profile','c')
+        ode.use_keymaps('shared')
         ode.set('storage.data_directory',{})
         ode.set('storage.cache_directory',{})
         ode.set('storage.downloads_directory',{})
@@ -1110,7 +1111,7 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
         fs::write(
             parent.join(format!("profiles/{id}.lua")),
             format!(
-                "local ode=require('ode');ode.profile('{id}',function(profile) profile:label('{label}');profile:use_keymaps('shared','{map}') end)"
+                "local ode=require('ode');ode.profile('{id}',function(profile) profile:label('{label}');profile:use_keymaps('{map}') end)"
             ),
         )?;
     }

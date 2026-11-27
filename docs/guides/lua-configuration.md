@@ -173,7 +173,10 @@ end)
 ```
 
 C is built-in defaults + Shared + A; another profile can use Shared + B instead.
-A set has no effect until a profile includes it. `use_keymaps` appends named sets
+Use `ode.use_keymaps("shared")` to apply named maps to shared defaults, including
+the built-in Default profile. These maps precede each profile's own maps, so a
+profile can override them. References may point to maps declared later. A set
+has no effect until shared defaults or a profile includes it. `use_keymaps` appends named sets
 in explicit order; later sets win at equal context/state specificity. Conditional
 completion and more-specific contexts retain ownership. In this example, ordinary
 Enter inserts a newline while a visible completion still accepts Enter. Selected
@@ -185,7 +188,8 @@ unavailable actions consume the key and report a reason.
 | `map:bind(context, key, action, options)` | Options: `argument`, `count`, `when`, `capability`; argument and count are mutually exclusive |
 | `map:unbind(context, { action?, keys? })` | Remove inherited key/action matches; at least one selector is required |
 | `map:block(context, key, options?)` | Consume a winning event without invoking an action; optional `when` conditions |
-| `profile:use_keymaps(...)` | Append named sets in order |
+| `ode.use_keymaps(...)` | Append shared default maps, inherited by every profile |
+| `profile:use_keymaps(...)` | Append profile maps after shared default maps |
 | `profile:set(path, value)` | Override a messaging or notification preference |
 | `profile:label(text)` | Set the profile's display name |
 

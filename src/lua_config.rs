@@ -138,6 +138,9 @@ fn compile_layers_using(
     layers: &[Layer],
     compile: fn(&[Layer]) -> Result<keyboard_config::Compiled, String>,
 ) -> mlua::Result<keyboard_config::Compiled> {
+    if layers.len() > MAX_LAYERS {
+        return Err(failure("keymap composition budget exceeded"));
+    }
     if binding_count(layers) > MAX_BINDINGS {
         return Err(failure("keymap binding budget exceeded"));
     }
