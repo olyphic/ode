@@ -1,4 +1,5 @@
 -- DESIGN EXAMPLE ONLY. Ode does not execute this Lua configuration yet.
+-- Earlier document-builder exploration; current direction: ../planning/lua-configuration.md.
 -- This builds the same document as keyboard-model.toml; nothing mutates live maps.
 local keyboard = { version = 1, bind = {}, unbind = {}, block = {} }
 

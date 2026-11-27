@@ -7,6 +7,9 @@ roles of plans, contracts, user documentation and historical evidence.
 Keyboard work follows the [configurable foundation plan](docs/planning/keyboard-foundation.md).
 Read the [keyboard migration guidance for agents](docs/guides/keyboard-migration.md)
 when fixing known or newly discovered action, scope, routing or shortcut inconsistencies.
+The [Lua configuration and application-data plan](docs/planning/lua-configuration.md)
+owns the next configuration/account-registry cutover; its syntax is planned,
+while current runtime configuration remains TOML/JSON.
 
 The [message presentation plan](docs/planning/message-presentation.md) owns the
 current queue: S0–S6 is locally validated; S7 richer media is next. The

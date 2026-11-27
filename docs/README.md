@@ -28,6 +28,11 @@ frontend/native validation and limits. The follow-up
 TOML/JSON bindings; its [execution record](history/results/keyboard-configuration-results.md)
 tracks validation. Scripts, macros and hot reload remain deferred.
 
+The [Lua configuration and application-data plan](planning/lua-configuration.md)
+owns the agreed next direction: an application account registry, modular Lua
+values, selectable preference profiles, composed keymaps and navigation counts.
+It is planned work; current guides still describe the implemented TOML/JSON loader.
+
 ## Reading paths
 
 - **Using ode:** interface guide → [account security](guides/accounts-and-security.md).

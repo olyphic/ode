@@ -256,7 +256,9 @@ acceptance is implied by the local macOS run.
 
 ## Remaining scope
 
-The TOML/JSON version 1 scope is complete. Lua provider selection, runtime loading
-and standard-library policy need a separate explicit design. Script-defined action
-handlers, multi-action macros and hot reload remain separate milestones; none is
-enabled by this TOML loader.
+The TOML/JSON version 1 scope is complete. The separate
+[Lua configuration and application-data plan](lua-configuration.md) now owns
+the agreed next direction, including module/runtime policy, preference profiles,
+account data migration and navigation counts. The examples in this document remain
+the delivered v1 model, not the new Lua API. Script-defined action handlers,
+multi-action macros and hot reload remain deferred; none is enabled by this loader.
