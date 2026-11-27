@@ -3,15 +3,19 @@ kind: guide
 status: current
 ---
 
-# Configure keyboard shortcuts
+# Legacy TOML/JSON keyboard declarations
 
-Put process-wide keyboard declarations in `[keyboard]` in your existing
+The active configuration interface is [Lua](lua-configuration.md). This guide
+retains the earlier TOML/JSON model for inspection and explicit import with
+`ode config migrate`; it is not an ongoing runtime overlay. The equivalent Lua
+key values pass through the same contextual binding validator.
+
+Legacy process-wide keyboard declarations use `[keyboard]` in an existing
 `config.toml`. They apply at sign-in, account dialogs and the authenticated UI;
 `[profiles.NAME.keyboard]` is not supported. JSON accepts the same document model.
-Restart ode after editing: configuration loads at startup, with no hot reload or
-Lua execution.
+Import into Lua explicitly before runtime startup; hot reload remains deferred.
 
-Validate before restarting:
+Validate legacy declarations before importing:
 
 ```sh
 ode config check

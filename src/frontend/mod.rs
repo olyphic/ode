@@ -20,6 +20,7 @@ pub(crate) mod media;
 mod mentions;
 mod message_interaction;
 mod message_presentation;
+mod preference_profiles;
 mod publisher;
 mod reactions;
 mod secret_field;
@@ -78,15 +79,18 @@ fn observe_persistence(
 
 /// Load and validate all declared keyboard surfaces before creating an App.
 pub(crate) fn configure_keyboard(cli: &crate::cli::Ode) -> Result<(), String> {
-    let loaded = crate::config::ConfigLocation::from_cli(cli)?.load()?;
-    keyboard_surfaces::prepare_configuration(&loaded.keyboard)?.activate()
+    preference_profiles::initialize(&crate::config::ConfigLocation::from_cli(cli)?)
 }
 
 pub fn demo() -> opentui::Result<bool> {
+    preference_profiles::account(None);
     let app = appearance::new_app()?;
     let navigation = bind_navigation(&app);
     let ui = ui::ClientUi::build(&app, "@you:example.org", None, true);
     ui.receive(&app, model::BackendEvent::Snapshot(demo::snapshot()));
+    if let Some(notice) = preference_profiles::notice() {
+        ui.receive(&app, model::BackendEvent::Notice(notice));
+    }
     let cleanup = app.clone();
     let result = app.run();
     ui.release_videos(&cleanup);
@@ -246,6 +250,7 @@ async fn chat(
     prompt_recovery: bool,
     supervisor: &crate::session_persistence::SessionSupervisor,
 ) -> opentui::Result<ChatOutcome> {
+    preference_profiles::account(Some(&settings.profile_name));
     let app = appearance::new_app()?;
     let navigation = bind_navigation(&app);
     let mut backend = backend::start(store.clone(), settings.clone(), app.proxy().into());

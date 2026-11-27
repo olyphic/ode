@@ -61,7 +61,7 @@ pub fn options() -> AppOptions {
 /// Read startup colors before widgets capture their initial styles.
 pub fn new_app() -> opentui::Result<App> {
     let app = App::new(options())?;
-    apply(&app, Appearance::Auto);
+    apply(&app, super::preference_profiles::appearance());
     // A newly attached terminal may not answer the synchronous startup probe in time. Retry
     // once after the event loop starts, when native output and all recoloring handlers are ready.
     app.set_timeout(std::time::Duration::ZERO, |cx| cx.refresh_palette());

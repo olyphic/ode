@@ -17,17 +17,21 @@ use tracing_subscriber::{EnvFilter, FmtSubscriber};
 use crate::cli::{Command, Ode};
 use crate::config::LoggingValues;
 
+mod account_registry;
 mod backend;
 mod base;
 mod cli;
 mod config;
 mod config_inspect;
+mod config_migration;
 mod frontend;
 mod keyboard_config;
+mod lua_config;
 mod message;
 mod notifications;
 mod oauth;
 mod prelude;
+mod profile_settings;
 #[cfg(test)]
 mod refresh_ownership_tests;
 mod secrets;

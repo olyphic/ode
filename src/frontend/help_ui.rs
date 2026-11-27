@@ -158,7 +158,14 @@ impl ClientUi {
                 label
             };
             if winner && matches(&rule.key, &format!("{action} {description}")) {
-                effective.push((rule.key.clone(), description));
+                effective.push((
+                    if rule.count.is_some() {
+                        format!("[count] {}", rule.key)
+                    } else {
+                        rule.key.clone()
+                    },
+                    description,
+                ));
             }
             let inspection = format!(
                 "{} · {} · context {} · provider {} · local {} · capability {:?} · facts {:?} · {} · {}",
@@ -173,7 +180,14 @@ impl ClientUi {
                 reason.as_deref().unwrap_or("available")
             );
             if matches(&rule.key, &inspection) {
-                inspected.push((rule.key.clone(), inspection));
+                inspected.push((
+                    if let Some(count) = &rule.count {
+                        format!("[count {}..{}] {}", count.min, count.max, rule.key)
+                    } else {
+                        rule.key.clone()
+                    },
+                    inspection,
+                ));
             }
         }
         let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();

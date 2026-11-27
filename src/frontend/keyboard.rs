@@ -232,6 +232,47 @@ impl Registry {
     }
 }
 
+/// Validated command-count substitution. Counts are collected before the command,
+/// while OpenTUI remains the sole matcher for the command and any chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Count {
+    pub default: i64,
+    pub min: i64,
+    pub max: i64,
+}
+
+pub fn count_context(context: &str) -> bool {
+    matches!(
+        context,
+        "message" |
+            "timeline" |
+            "room_list" |
+            "space_rail" |
+            "room_picker.results" |
+            "space_picker.results" |
+            "conversation_search.results" |
+            "gallery.results" |
+            "dialog.results" |
+            "message_actions.results" |
+            "reaction_picker.results" |
+            "message_links.results" |
+            "help.body" |
+            "details.body" |
+            "room_details.body" |
+            "message_details.body" |
+            "readers.body" |
+            "reactions.body"
+    )
+}
+
+fn decimal_digit(stroke: &Stroke) -> Option<i64> {
+    if stroke.ctrl || stroke.shift || stroke.meta || stroke.super_ || stroke.hyper {
+        return None;
+    }
+    let bytes = stroke.name.as_bytes();
+    (bytes.len() == 1 && bytes[0].is_ascii_digit()).then(|| i64::from(bytes[0] - b'0'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub context: String,
@@ -244,6 +285,7 @@ pub struct Rule {
     /// None explicitly blocks the key; it never unregisters an action.
     pub action: Option<String>,
     pub argument: Argument,
+    pub count: Option<Count>,
     pub provider: u16,
     pub source: String,
 }
@@ -257,6 +299,7 @@ impl Rule {
             key: key.into(),
             action: Some(action.into()),
             argument: Argument::None,
+            count: None,
             provider: 0,
             source: "Rust defaults".into(),
         }
@@ -540,6 +583,7 @@ impl Generation {
                         rule.source = provider.name.clone();
                         rule.action = None;
                         rule.argument = Argument::None;
+                        rule.count = None;
                         rules.push(rule);
                     },
                     Operation::Remove(mut removal) => {
@@ -586,6 +630,27 @@ impl Generation {
                     "{}: plain Escape cancels pending input and cannot continue a chord",
                     rule.source
                 ));
+            }
+            if let Some(count) = rule.count {
+                if !count_context(&rule.context) {
+                    return Err(format!("{}: counts require a navigation context", rule.source));
+                }
+                if rule.argument != Argument::Integer(count.default) ||
+                    count.min > count.default ||
+                    count.default > count.max ||
+                    count.max < 1
+                {
+                    return Err(format!("{}: invalid count default or integer range", rule.source));
+                }
+                if sequence.first().and_then(decimal_digit).is_some() {
+                    return Err(format!(
+                        "{}: counted commands cannot start with a digit",
+                        rule.source
+                    ));
+                }
+                if rule.action.is_none() {
+                    return Err(format!("{}: blocked keys cannot accept a count", rule.source));
+                }
             }
             keys.push(sequence);
             if let Some(name) = &rule.action {
@@ -693,7 +758,66 @@ impl Generation {
                 }
             }
         }
+        candidate.validate_count_ambiguity()?;
         Ok(candidate)
+    }
+    fn validate_count_ambiguity(&self) -> Result<(), String> {
+        for counted in self.rules.iter().filter(|rule| rule.count.is_some()) {
+            for digit in self.rules.iter().filter(|rule| {
+                canonical_key(&rule.key)
+                    .ok()
+                    .and_then(|key| key.first().and_then(decimal_digit))
+                    .is_some_and(|digit| digit != 0)
+            }) {
+                if contradictory(&rule_conditions(counted), &rule_conditions(digit)) {
+                    continue;
+                }
+                let child = CONTEXTS.iter().copied().find(|child| {
+                    context_is_ancestor(&counted.context, child) &&
+                        context_is_ancestor(&digit.context, child)
+                });
+                let Some(child) = child else { continue };
+                let mut origin = Interaction {
+                    path: CONTEXTS
+                        .iter()
+                        .filter(|context| context_is_ancestor(context, child))
+                        .map(|context| (*context).to_owned())
+                        .collect(),
+                    ..Default::default()
+                };
+                origin.path.sort_by_key(|context| {
+                    CONTEXTS
+                        .iter()
+                        .filter(|ancestor| context_is_ancestor(ancestor, context))
+                        .count()
+                });
+                origin
+                    .capabilities
+                    .extend(counted.capability.iter().chain(digit.capability.iter()).cloned());
+                origin.facts.extend(
+                    counted
+                        .facts
+                        .iter()
+                        .chain(digit.facts.iter())
+                        .filter(|fact| !fact.starts_with('!'))
+                        .cloned(),
+                );
+                let effective = self.effective(&origin);
+                let wins = |rule: &Rule| {
+                    effective
+                        .iter()
+                        .find(|candidate| parser_key_equal(&candidate.key, &rule.key))
+                        .is_some_and(|winner| **winner == *rule)
+                };
+                if wins(counted) && wins(digit) {
+                    return Err(format!(
+                        "{} / {}: digit binding conflicts with a count prefix",
+                        counted.source, digit.source
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
     fn applies(&self, rule: &Rule, origin: &Interaction) -> bool {
         origin.path.contains(&rule.context) &&
@@ -793,6 +917,7 @@ pub struct Keyboard {
     eligibility: Option<EligibilityFilter>,
     installed_rules: Vec<Rule>,
     result: Rc<RefCell<Option<Result<(), String>>>>,
+    count: Rc<RefCell<Option<i64>>>,
     deadline: Option<Instant>,
     generation_id: u64,
     sequence_id: u64,
@@ -811,6 +936,7 @@ impl Keyboard {
             eligibility: None,
             installed_rules: Vec::new(),
             result: Rc::new(RefCell::new(None)),
+            count: Rc::new(RefCell::new(None)),
             deadline: None,
             generation_id: 1,
             sequence_id: 0,
@@ -818,6 +944,7 @@ impl Keyboard {
     }
     pub fn cancel_pending(&mut self) {
         self.map.clear_pending_sequence();
+        self.count.borrow_mut().take();
         self.deadline = None;
         self.sequence_id = self.sequence_id.wrapping_add(1);
     }
@@ -937,6 +1064,8 @@ impl Keyboard {
             let registry = self.registry.clone();
             let result = self.result.clone();
             let blocked = rule.action.is_none();
+            let count = self.count.clone();
+            let count_spec = rule.count;
             let canonical = parse_key(&self.map, &rule.key, &rule.source).expect("validated key");
             let mut registrations = Vec::new();
             let key = if canonical.len() == 1 {
@@ -955,7 +1084,20 @@ impl Keyboard {
                 Key::Text(sequence)
             };
             let binding = Binding::new(key).run(move |_| {
-                *result.borrow_mut() = Some(if blocked {
+                let supplied_count = *count.borrow();
+                *result.borrow_mut() = Some(if let Some(value) = supplied_count {
+                    match count_spec {
+                        Some(spec) if (spec.min..=spec.max).contains(&value) => {
+                            let mut invocation = invocation.clone();
+                            invocation.argument = Argument::Integer(value);
+                            registry.invoke(&invocation)
+                        },
+                        Some(_) => {
+                            Err("The count is outside this action's supported range.".into())
+                        },
+                        None => Err("This binding does not accept a count.".into()),
+                    }
+                } else if blocked {
                     Ok(())
                 } else {
                     registry.invoke(&invocation)
@@ -970,6 +1112,20 @@ impl Keyboard {
         }
         self.interaction = Some(interaction);
     }
+    fn accepts_count(&self) -> bool {
+        if !self.installed_rules.iter().any(|rule| rule.count.is_some()) {
+            return false;
+        }
+        let mut seen = Vec::new();
+        self.installed_rules.iter().any(|rule| {
+            let key = canonical_key(&rule.key).expect("validated binding");
+            if seen.contains(&key) {
+                return false;
+            }
+            seen.push(key);
+            rule.count.is_some()
+        })
+    }
     pub fn dispatch(
         &mut self,
         event: &KeyEvent,
@@ -983,7 +1139,36 @@ impl Keyboard {
         if event.kind == KeyEventKind::Release {
             return Dispatch::NoMatch;
         }
+        let has_count = self.count.borrow().is_some();
+        if event.matches("escape") && has_count {
+            self.cancel_pending();
+            return Dispatch::Consumed;
+        }
+        // A count is an optional numeric argument prefix, not another key matcher.
+        // Once a command chord starts, every subsequent stroke belongs to OpenTUI.
+        if self.map.pending_sequence().is_empty() &&
+            self.accepts_count() &&
+            let Some(digit) = decimal_digit(&Stroke::from_event(event)) &&
+            (has_count || digit != 0)
+        {
+            if event.kind == KeyEventKind::Repeat {
+                return Dispatch::Consumed;
+            }
+            let previous = (*self.count.borrow()).unwrap_or(0);
+            let value = previous.checked_mul(10).and_then(|value| value.checked_add(digit));
+            match value {
+                Some(value) => *self.count.borrow_mut() = Some(value),
+                None => {
+                    self.cancel_pending();
+                    return Dispatch::Unavailable("The count is too large.".into());
+                },
+            }
+            return Dispatch::Pending;
+        }
         if event.kind == KeyEventKind::Repeat {
+            if has_count {
+                return Dispatch::Consumed;
+            }
             if !self.map.pending_sequence().is_empty() {
                 return Dispatch::Consumed;
             }
@@ -1010,6 +1195,7 @@ impl Keyboard {
         let mut result = self.map.handle_key(event);
         // The mismatching event is fresh input; swallowed prefixes are never replayed.
         if result.reason == KeyReason::SequenceMiss {
+            self.count.borrow_mut().take();
             result = self.map.handle_key(event);
         }
         if result.reason == KeyReason::SequencePending {
@@ -1018,9 +1204,11 @@ impl Keyboard {
             return Dispatch::Pending;
         }
         self.deadline = None;
+        let had_count = self.count.borrow_mut().take().is_some();
         match self.result.borrow_mut().take() {
             Some(Err(reason)) => Dispatch::Unavailable(reason),
             Some(Ok(())) => Dispatch::Consumed,
+            None if had_count => Dispatch::Consumed,
             None => Dispatch::NoMatch,
         }
     }
@@ -1074,6 +1262,7 @@ mod tests {
             key: key.into(),
             action: Some(action.into()),
             argument: Argument::None,
+            count: None,
             provider: 0,
             source: "test".into(),
         }
@@ -1087,6 +1276,228 @@ mod tests {
     }
     fn key(key: &str) -> KeyEvent {
         KeyEvent::from_shortcut(key).unwrap()
+    }
+
+    fn counted_rule(key: &str) -> Rule {
+        let mut binding = rule("message", key, "move");
+        binding.argument = Argument::Integer(1);
+        binding.count = Some(Count { default: 1, min: 0, max: 10000 });
+        binding
+    }
+
+    fn counting_registry(calls: Rc<RefCell<Vec<i64>>>) -> (Registry, Disposer) {
+        let registry = Registry::default();
+        let registration = registry
+            .register("move".into(), Action {
+                title: "Move".into(),
+                validate: Rc::new(|argument| {
+                    match argument {
+                        Argument::Integer(value) if (0..=10000).contains(value) => Ok(()),
+                        _ => Err("expected integer from zero through 10000".into()),
+                    }
+                }),
+                available: Rc::new(|_| Ok(())),
+                invoke: Rc::new(move |invocation| {
+                    let Argument::Integer(value) = invocation.argument else {
+                        unreachable!()
+                    };
+                    calls.borrow_mut().push(value);
+                    Ok(())
+                }),
+            })
+            .unwrap();
+        (registry, registration)
+    }
+
+    #[test]
+    fn numeric_counts_substitute_one_integer_without_timeout_or_replay() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let mut zero = rule("message", "0", "move");
+        zero.argument = Argument::Integer(0);
+        let generation =
+            Generation::compile(&registry, vec![counted_rule("j"), zero], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(keyboard.dispatch(&key("3"), origin(1), now), Dispatch::Pending);
+        assert!(keyboard.pending_timer().is_none());
+        assert_eq!(
+            keyboard.dispatch(&key("j"), origin(1), now + Duration::from_secs(20)),
+            Dispatch::Consumed
+        );
+        for digit in ["1", "2"] {
+            assert_eq!(keyboard.dispatch(&key(digit), origin(1), now), Dispatch::Pending);
+        }
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(keyboard.dispatch(&key("0"), origin(1), now), Dispatch::Consumed);
+        for digit in ["1", "0"] {
+            assert_eq!(keyboard.dispatch(&key(digit), origin(1), now), Dispatch::Pending);
+        }
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![1, 3, 12, 0, 10]);
+    }
+
+    #[test]
+    fn numeric_counts_cancel_on_identity_escape_paste_and_activation() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let generation = Generation::compile(&registry, vec![counted_rule("j")], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation.clone());
+        let now = Instant::now();
+        for cancel in 0..5 {
+            assert_eq!(keyboard.dispatch(&key("3"), origin(1), now), Dispatch::Pending);
+            let mut target = origin(1);
+            match cancel {
+                0 => {
+                    keyboard.dispatch(&key("escape"), target.clone(), now);
+                },
+                1 => target.instance = 2,
+                2 => target.session = 2,
+                3 => keyboard.cancel_pending(), // Native paste uses this same operation.
+                _ => keyboard.replace(generation.clone()),
+            }
+            assert_eq!(keyboard.dispatch(&key("j"), target, now), Dispatch::Consumed);
+        }
+        assert_eq!(*calls.borrow(), vec![1; 5]);
+        // A composer/query interaction has no eligible counted navigation binding.
+        let composer = Interaction {
+            path: vec!["app".into(), "composer".into()],
+            ..origin(1)
+        };
+        assert_eq!(keyboard.dispatch(&key("3"), composer, now), Dispatch::NoMatch);
+    }
+
+    #[test]
+    fn numeric_count_press_repeat_release_does_not_duplicate_digits_or_invocations() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let generation = Generation::compile(&registry, vec![counted_rule("j")], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        assert_eq!(keyboard.dispatch(&key("2"), origin(1), now), Dispatch::Pending);
+        let mut digit = key("2");
+        digit.kind = KeyEventKind::Repeat;
+        assert_eq!(keyboard.dispatch(&digit, origin(1), now), Dispatch::Consumed);
+        digit.kind = KeyEventKind::Release;
+        assert_eq!(keyboard.dispatch(&digit, origin(1), now), Dispatch::NoMatch);
+        let mut motion = key("j");
+        motion.kind = KeyEventKind::Repeat;
+        assert_eq!(keyboard.dispatch(&motion, origin(1), now), Dispatch::Consumed);
+        assert!(calls.borrow().is_empty());
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![2]);
+    }
+
+    #[test]
+    fn numeric_count_chords_use_opentui_and_failed_replacement_retains_the_prefix() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let generation =
+            Generation::compile(&registry, vec![counted_rule("g t"), counted_rule("j")], vec![])
+                .unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        for stroke in ["1", "2", "g"] {
+            assert_eq!(keyboard.dispatch(&key(stroke), origin(1), now), Dispatch::Pending);
+        }
+        assert!(
+            keyboard
+                .replace_rules(vec![rule("message", "x", "missing")], vec![])
+                .is_err()
+        );
+        assert_eq!(keyboard.dispatch(&key("t"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![12]);
+        // A chord miss starts a fresh command and drops the failed chord's count.
+        for stroke in ["3", "g"] {
+            assert_eq!(keyboard.dispatch(&key(stroke), origin(1), now), Dispatch::Pending);
+        }
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![12, 1]);
+    }
+
+    #[test]
+    fn numeric_count_range_overflow_unavailable_and_noncount_commands_consume() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let _unavailable = registry
+            .register("unavailable".into(), Action {
+                title: "Unavailable".into(),
+                validate: Rc::new(|_| Ok(())),
+                available: Rc::new(|_| Err("Target unavailable".into())),
+                invoke: Rc::new(|_| panic!("unavailable action executed")),
+            })
+            .unwrap();
+        let mut unavailable = counted_rule("u");
+        unavailable.action = Some("unavailable".into());
+        let mut fixed = rule("message", "x", "move");
+        fixed.argument = Argument::Integer(2);
+        let generation =
+            Generation::compile(&registry, vec![counted_rule("j"), unavailable, fixed], vec![])
+                .unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        for digit in ["1", "0", "0", "0", "1"] {
+            keyboard.dispatch(&key(digit), origin(1), now);
+        }
+        assert!(matches!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Unavailable(_)));
+        for _ in 0..18 {
+            assert_eq!(keyboard.dispatch(&key("9"), origin(1), now), Dispatch::Pending);
+        }
+        assert!(matches!(keyboard.dispatch(&key("9"), origin(1), now), Dispatch::Unavailable(_)));
+        keyboard.dispatch(&key("3"), origin(1), now);
+        assert_eq!(
+            keyboard.dispatch(&key("u"), origin(1), now),
+            Dispatch::Unavailable("Target unavailable".into())
+        );
+        keyboard.dispatch(&key("3"), origin(1), now);
+        assert!(matches!(keyboard.dispatch(&key("x"), origin(1), now), Dispatch::Unavailable(_)));
+        assert!(calls.borrow().is_empty());
+        keyboard.dispatch(&key("3"), origin(1), now);
+        assert_eq!(keyboard.dispatch(&key("z"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![1]);
+    }
+
+    #[test]
+    fn numeric_count_ambiguity_is_rejected_but_removed_or_shadowed_count_rules_are_inactive() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls);
+        let counted = counted_rule("j");
+        let mut digit = rule("message", "3", "move");
+        digit.argument = Argument::Integer(3);
+        assert!(
+            Generation::compile(&registry, vec![counted.clone(), digit.clone()], vec![])
+                .err()
+                .unwrap()
+                .contains("digit binding")
+        );
+        let mut shadow = counted.clone();
+        shadow.count = None;
+        shadow.provider = 1;
+        assert!(
+            Generation::compile(&registry, vec![counted.clone(), shadow, digit.clone()], vec![])
+                .is_ok()
+        );
+        assert!(
+            Generation::compile(&registry, vec![counted, digit], vec![Removal {
+                context: "message".into(),
+                provider: 1,
+                action: Some("move".into()),
+                key: Some("3".into()),
+            }])
+            .is_ok()
+        );
+        for context in ["composer", "room_search", "login.query", "secret"] {
+            let mut invalid = counted_rule("j");
+            invalid.context = context.into();
+            assert!(
+                Generation::compile(&registry, vec![invalid], vec![])
+                    .err()
+                    .unwrap()
+                    .contains("navigation context")
+            );
+        }
     }
 
     #[test]

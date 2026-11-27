@@ -9,7 +9,7 @@ These are the authoritative queues for new work:
 
 | Queue | Status | Next step |
 | --- | --- | --- |
-| [Lua configuration and application data](lua-configuration.md) | Agreed direction documented; L0–L6 planned, no Lua loader implemented | Inventory/freeze contracts, split account data, implement Lua/profiles/migration/counts; scripts, macros and reload remain deferred |
+| [Lua configuration and application data](lua-configuration.md) | L0–L5 implemented; final workspace/native acceptance in progress | Complete L6 validation and record source/binary evidence; scripts, macros and reload remain deferred |
 | [Keyboard configuration](keyboard-configuration.md) | TOML/JSON v1 accepted locally on macOS | Delivered prerequisite; new configuration work belongs to the Lua plan |
 | [Keyboard foundation](keyboard-foundation.md) | F0–F5 accepted locally on macOS | TOML/JSON configuration follows in its separate implementation plan; scripting, macros and reload remain separate scopes |
 | [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Remaining Back/history and feature proposals; keymap foundation and generated Help now owned by the foundation plan |

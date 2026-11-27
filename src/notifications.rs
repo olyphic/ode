@@ -69,10 +69,10 @@ pub async fn register_notifications(
     settings: &ApplicationSettings,
     store: &AsyncProgramStore,
 ) {
-    if !settings.tunables.notifications.enabled {
-        return;
-    }
-    let notifications = settings.tunables.notifications.clone();
+    // Register once even when initially disabled: preference profiles can enable it live.
+    // Never retain ApplicationSettings here: its unlocked account owns the vault
+    // lease. The SDK may retain a notification handler beyond worker retirement.
+    let configured = settings.tunables.clone();
     let Some(startup_ts) = MilliSecondsSinceUnixEpoch::from_system_time(SystemTime::now()) else {
         return;
     };
@@ -81,8 +81,13 @@ pub async fn register_notifications(
     client
         .register_notification_handler(move |notification, room: MatrixRoom, client: Client| {
             let store = store.upgrade();
-            let notifications = notifications.clone();
+            let configured = configured.clone();
             async move {
+                let mut preferences = configured.clone();
+                crate::profile_settings::apply(&mut preferences);
+                if !preferences.notifications.enabled {
+                    return;
+                }
                 let Some(store) = store else {
                     return;
                 };
@@ -124,6 +129,12 @@ pub async fn register_notifications(
 
                                 let event_id =
                                     e.get_field::<OwnedEventId>("event_id").ok().flatten();
+                                let mut preferences = configured;
+                                crate::profile_settings::apply(&mut preferences);
+                                let notifications = preferences.notifications;
+                                if !notifications.enabled {
+                                    return;
+                                }
                                 send_notification(
                                     &notifications,
                                     &summary,

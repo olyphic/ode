@@ -69,9 +69,9 @@ where
     T: FromStr,
     <T as FromStr>::Err: fmt::Display,
 {
-    <Option<&'de str>>::deserialize(deserializer)?
+    <Option<String>>::deserialize(deserializer)?
         .map(|s| {
-            let t = T::from_str(s);
+            let t = T::from_str(&s);
             t.map_err(|e| D::Error::custom(format!("failed to parse string: {e}")))
         })
         .transpose()
@@ -783,6 +783,12 @@ pub struct ApplicationSettings {
 }
 
 impl ApplicationSettings {
+    pub(crate) fn effective_tunables(&self) -> TunableValues {
+        let mut values = self.tunables.clone();
+        crate::profile_settings::apply(&mut values);
+        values
+    }
+
     /// Build one explicitly selected profile without reading stdin or terminating the process.
     pub fn from_config(
         config: OdeConfig,
@@ -981,7 +987,7 @@ impl ApplicationSettings {
         if let Some(name) = self.tunables.users.get(user_id).and_then(|user| user.name.clone()) {
             return Cow::Owned(name);
         }
-        match self.tunables.username_display {
+        match self.effective_tunables().username_display {
             UserDisplayStyle::Username => Cow::Borrowed(user_id.as_str()),
             UserDisplayStyle::LocalPart => Cow::Borrowed(user_id.localpart()),
             UserDisplayStyle::DisplayName => {

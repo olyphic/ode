@@ -1,9 +1,12 @@
 //! Reusable, isolated terminal tests for a prebuilt ode. Rendering is parsed by vt100,
 //! never by a custom terminal emulator. All artifacts are sanitized before writing.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -94,6 +97,13 @@ impl Capture {
 pub struct Fixture {
     directory: TempDir,
     config: PathBuf,
+    generated: RefCell<Option<GeneratedConfiguration>>,
+}
+
+struct GeneratedConfiguration {
+    path: PathBuf,
+    source: Vec<u8>,
+    legacy: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 impl Fixture {
@@ -115,7 +125,7 @@ impl Fixture {
             serde_json::to_string(&directory.path().join("logs").to_string_lossy())?
         ));
         fs::write(&config, source)?;
-        Ok(Self { directory, config })
+        Ok(Self { directory, config, generated: RefCell::new(None) })
     }
 
     pub fn root(&self) -> &Path {
@@ -123,6 +133,173 @@ impl Fixture {
     }
     pub fn config(&self) -> &Path {
         &self.config
+    }
+
+    pub fn lua_config(&self) -> PathBuf {
+        self.config.with_extension("lua")
+    }
+
+    pub fn registry(&self) -> PathBuf {
+        self.root().join("data/application.sqlite3")
+    }
+
+    /// Public metadata only, read without creating or mutating the registry.
+    pub fn account_users(&self) -> Result<Vec<String>> {
+        if !self.registry().exists() {
+            return Ok(vec![]);
+        }
+        let connection = rusqlite::Connection::open_with_flags(
+            self.registry(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut query = connection
+            .prepare("SELECT user_id FROM accounts WHERE removed=0 ORDER BY position,name")?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn app_state(&self, key: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        if !self.registry().exists() {
+            return Ok(None);
+        }
+        let connection = rusqlite::Connection::open_with_flags(
+            self.registry(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        Ok(connection
+            .query_row("SELECT value FROM app_state WHERE key=?1", [key], |row| row.get(0))
+            .optional()?)
+    }
+
+    fn cli_environment(&self, command: &mut Command) {
+        command.env_clear().current_dir(self.root());
+        for name in ["PATH", "SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        for (name, value) in [
+            ("HOME", self.root().join("home")),
+            ("USERPROFILE", self.root().join("home")),
+            ("APPDATA", self.root().join("appdata")),
+            ("LOCALAPPDATA", self.root().join("localappdata")),
+            ("XDG_CONFIG_HOME", self.root().join("config")),
+            ("XDG_DATA_HOME", self.root().join("xdg-data")),
+            ("XDG_CACHE_HOME", self.root().join("xdg-cache")),
+            ("XDG_STATE_HOME", self.root().join("state")),
+            ("TMPDIR", self.root().join("tmp")),
+            ("TEMP", self.root().join("tmp")),
+            ("TMP", self.root().join("tmp")),
+        ] {
+            command.env(name, value);
+        }
+        command.env("LANG", "C.UTF-8");
+    }
+
+    /// Explicit fixture-only import. Never applies to a handwritten Lua entry.
+    /// The originals stay available as migration evidence and test inputs.
+    fn prepare_configuration(&self, binary: &Path, discover: bool) -> Result<()> {
+        fn legacy_files(
+            path: &Path,
+            result: &mut BTreeMap<PathBuf, Vec<u8>>,
+            depth: usize,
+        ) -> Result<()> {
+            anyhow::ensure!(depth <= 16, "Fixture configuration nesting exceeded its bound");
+            if !path.is_dir() {
+                return Ok(());
+            }
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    legacy_files(&entry.path(), result, depth + 1)?;
+                } else if entry.file_type()?.is_file() &&
+                    entry.file_name() != "account-state.json" &&
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "toml" || extension == "json")
+                {
+                    result.insert(entry.path(), fs::read(entry.path())?);
+                }
+            }
+            Ok(())
+        }
+        let mut legacy = BTreeMap::new();
+        let xdg = self.config.parent().context("Missing fixture config parent")?;
+        legacy_files(xdg, &mut legacy, 0)?;
+        if discover {
+            legacy_files(
+                &self.root().join("home/Library/Application Support/ode"),
+                &mut legacy,
+                0,
+            )?;
+            legacy_files(&self.root().join("appdata/ode"), &mut legacy, 0)?;
+        }
+        if let Some(generated) = self.generated.borrow().as_ref() {
+            if generated.legacy == legacy {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                fs::read(&generated.path)? == generated.source,
+                "Fixture attempted to replace a handwritten Lua configuration"
+            );
+            fs::remove_file(&generated.path)?;
+        } else {
+            let handwritten = self.lua_config().exists() ||
+                discover &&
+                    [
+                        self.root().join("home/Library/Application Support/ode/config.lua"),
+                        self.root().join("appdata/ode/config.lua"),
+                    ]
+                    .iter()
+                    .any(|path| path.exists());
+            if handwritten {
+                return Ok(());
+            }
+        }
+        if legacy.is_empty() {
+            return Ok(());
+        }
+        let mut command = Command::new(binary);
+        command.args(["config", "migrate", "--apply"]);
+        if !discover {
+            command.arg("-C").arg(xdg);
+        }
+        self.cli_environment(&mut command);
+        // The known CLI is bounded independently of PTY session timeouts. No raw
+        // output or credential material enters parent diagnostics.
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("Fixture configuration migration exceeded its deadline");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        anyhow::ensure!(status.success(), "Fixture configuration migration failed");
+        let target = [
+            self.root().join("home/Library/Application Support/ode/config.lua"),
+            self.root().join("appdata/ode/config.lua"),
+            self.lua_config(),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+        .context("Fixture migration produced no Lua entry")?;
+        let source = fs::read(&target)?;
+        *self.generated.borrow_mut() =
+            Some(GeneratedConfiguration { path: target, source, legacy });
+        Ok(())
     }
 
     pub fn profile(&self, name: &str) -> PathBuf {
@@ -274,6 +451,7 @@ impl Terminal {
         if !binary.is_absolute() || !binary.is_file() {
             bail!("ODE_TEST_BINARY must name an existing absolute file");
         }
+        fixture.prepare_configuration(&binary, options.discover_config)?;
         let rows_nonzero = NonZeroU16::new(rows).context("PTY rows must be positive")?;
         let columns_nonzero = NonZeroU16::new(columns).context("PTY columns must be positive")?;
         let pair = portable_pty::native_pty_system().openpty(PtySize {

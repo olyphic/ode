@@ -8,6 +8,8 @@ use super::model::{MessageItem, RoomItem, ViewKey};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Palette,
+    PreferenceProfiles,
+    PreferenceProfile(String),
     RoomPicker,
     SpacePicker,
     Accounts,
@@ -179,6 +181,14 @@ impl Definition {
 }
 
 const DEFINITIONS: &[Definition] = &[
+    Definition::new(
+        Action::PreferenceProfiles,
+        "profiles.switch",
+        "Switch preference profile…",
+        "Choose application preferences and keyboard maps",
+        "Configuration",
+    )
+    .global(),
     Definition::new(
         Action::Send,
         "composer.send",
@@ -871,6 +881,7 @@ pub fn shortcut_action(key: &KeyEvent) -> Option<Action> {
                             key: (*binding).into(),
                             action: Some(definition.id.into()),
                             argument: keyboard::Argument::None,
+                            count: None,
                             provider: 0,
                             source: format!("commands::{}", definition.id),
                         });
@@ -996,7 +1007,12 @@ mod tests {
             .filter(|command| command.scope == Scope::Global)
             .map(|command| command.action)
             .collect();
-        assert_eq!(global, [Action::Palette, Action::Help, Action::Quit]);
+        assert_eq!(global, [
+            Action::PreferenceProfiles,
+            Action::Palette,
+            Action::Help,
+            Action::Quit
+        ]);
         assert_eq!(shortcut_scope(&Action::Room("!room:example.org".into())), Scope::Base);
     }
 

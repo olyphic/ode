@@ -707,6 +707,7 @@ impl Eq for Snapshot {}
 
 #[derive(Clone, Debug)]
 pub enum Intent {
+    RefreshPreferences,
     ResolveReply {
         view: ViewKey,
         source: String,

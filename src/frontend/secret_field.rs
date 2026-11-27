@@ -289,6 +289,7 @@ mod keyboard_tests {
                 key: "ctrl+b".into(),
                 action: Some("secret.left".into()),
                 argument: Argument::None,
+                count: None,
                 provider: 1,
                 source: "test Rust provider".into(),
             });

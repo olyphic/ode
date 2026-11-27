@@ -37,6 +37,12 @@ use unlock_ui::UnlockUi;
 pub(super) enum LoginAction {
     Help,
     CloseHelp,
+    Palette,
+    Profiles,
+    CloseOverlay,
+    AcceptOverlay,
+    OverlayNext,
+    OverlayPrevious,
     Copy,
     Quit,
     Back,
@@ -64,6 +70,17 @@ fn login_session(app: u64, controller: u32, attempt: u64, epoch: u64) -> u64 {
 /// Pure action/default metadata; this does not create or inspect native controls.
 pub(super) fn binding_specs() -> Vec<BindingSpec<LoginAction>> {
     let mut specs = vec![
+        BindingSpec::new("app", "command.palette.show", "ctrl+shift+p", LoginAction::Palette),
+        BindingSpec::unbound("app", "profiles.switch", LoginAction::Profiles),
+        BindingSpec::unbound("app", "help.shortcuts", LoginAction::Help),
+        BindingSpec::new("app", "help.shortcuts", "f1", LoginAction::Help),
+        BindingSpec::new("app", "app.quit", "ctrl+q", LoginAction::Quit),
+        BindingSpec::new("palette", "interaction.cancel", "escape", LoginAction::CloseOverlay),
+        BindingSpec::new("palette", "focus.next", "tab", LoginAction::FocusNext),
+        BindingSpec::new("palette", "focus.previous", "shift+tab", LoginAction::FocusPrevious),
+        BindingSpec::new("palette.query", "control.activate", "enter", LoginAction::AcceptOverlay),
+        BindingSpec::new("palette.query", "selection.next", "down", LoginAction::OverlayNext),
+        BindingSpec::new("palette.query", "selection.previous", "up", LoginAction::OverlayPrevious),
         BindingSpec::new("login", "help.toggle", "f1", LoginAction::Help),
         BindingSpec::unbound("login", "help.shortcuts", LoginAction::Help),
         BindingSpec::unbound("login", "selection.copy", LoginAction::Copy),
@@ -183,6 +200,12 @@ enum Step {
     Unlock,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerMode {
+    Commands,
+    Profiles,
+}
+
 #[derive(Clone)]
 struct RemovalMessage {
     attempt: u64,
@@ -219,6 +242,16 @@ struct LoginUi {
     redirect: Input,
     status: Text,
     keyboard_help: Text,
+    main_content: View,
+    picker: View,
+    picker_title: Text,
+    picker_query: Input,
+    picker_results: Select,
+    picker_mode: Rc<Cell<Option<PickerMode>>>,
+    picker_entries: Rc<RefCell<Vec<(String, String)>>>,
+    picker_origin: Rc<RefCell<Option<Interaction>>>,
+    picker_return_focus: Rc<RefCell<Option<opentui::widget::WeakWidget>>>,
+    preference_label: Text,
     help_origin: Rc<RefCell<Option<Interaction>>>,
     help_focus: Rc<RefCell<Option<opentui::widget::WeakWidget>>>,
     _keyboard_subscription: Rc<opentui::app::AppProxy>,
@@ -413,6 +446,16 @@ impl LoginUi {
         let scroll = ScrollBox::new(app).grow(1.0);
         scroll.content_view().align_items(Align::Center).justify(Justify::Center);
         let unlock = UnlockUi::new(app);
+        let picker_query = Input::new(app).placeholder("Search commands…").height(1);
+        let picker_results = Select::new(app).height(6).show_description(false);
+        let picker_title = Text::new(app, "Command palette").bold();
+        let picker = View::new(app)
+            .gap(1)
+            .visible(false)
+            .child(&picker_title)
+            .child(&picker_query)
+            .child(&picker_results)
+            .child(&Text::new(app, "Enter selects · Esc returns").fg(theme.muted));
         let ui = Self {
             accounts: Rc::new(RefCell::new(accounts)),
             bindings: login_bindings(app),
@@ -445,6 +488,20 @@ impl LoginUi {
                 .wrap(WrapMode::Word)
                 .shrink(0.0)
                 .visible(false),
+            main_content: View::new(app).gap(1),
+            picker,
+            picker_title,
+            picker_query,
+            picker_results,
+            picker_mode: Rc::new(Cell::new(None)),
+            picker_entries: Rc::new(RefCell::new(Vec::new())),
+            picker_origin: Rc::new(RefCell::new(None)),
+            picker_return_focus: Rc::new(RefCell::new(None)),
+            preference_label: Text::new(
+                app,
+                format!("Preference profile: {}", super::preference_profiles::active_label()),
+            )
+            .fg(theme.muted),
             help_origin: Rc::new(RefCell::new(None)),
             help_focus: Rc::new(RefCell::new(None)),
             _keyboard_subscription: keyboard_surfaces::subscribe_generation(app),
@@ -501,6 +558,7 @@ impl LoginUi {
         let redirect_id = ui.redirect.id();
         let unlock_prompt = ui.unlock.prompt_state();
         let step = Rc::downgrade(&ui.step);
+        let picker = ui.picker.downgrade_typed();
         ui.bindings.set_availability(move |operation, invocation| {
             let owner = owner.upgrade().ok_or_else(|| {
                 "The originating sign-in session is no longer available.".to_owned()
@@ -522,6 +580,21 @@ impl LoginUi {
                     login_session(owner.instance_id(), controller, attempt.get(), epoch.get())
             {
                 return Err("The originating sign-in interaction has been replaced.".into());
+            }
+            if matches!(operation, LoginAction::Profiles) &&
+                !super::preference_profiles::available()
+            {
+                return Err("Preference profiles are unavailable until configuration loads.".into());
+            }
+            if matches!(
+                operation,
+                LoginAction::CloseOverlay |
+                    LoginAction::AcceptOverlay |
+                    LoginAction::OverlayNext |
+                    LoginAction::OverlayPrevious
+            ) && picker.upgrade().is_none_or(|picker| !picker.is_shown())
+            {
+                return Err("The originating command picker is no longer available.".into());
             }
             let id = invocation.origin.instance as u32;
             let (requires_target, target) = match operation {
@@ -616,7 +689,7 @@ impl LoginUi {
             .child(&ui.primary)
             .child(&ui.add_account)
             .child(&ui.manage_accounts);
-        ui.panel
+        ui.main_content
             .add(&header)
             .add(&ui.account_sidebar)
             .add(&ui.form)
@@ -624,7 +697,20 @@ impl LoginUi {
             .add(&ui.unlock.group)
             .add(&ui.browser_group)
             .add(&actions)
-            .add(&ui.browser_toggle)
+            .add(&ui.browser_toggle);
+        let profile_controls = View::new(app)
+            .row()
+            .gap(2)
+            .align_items(Align::Center)
+            .child(&ui.preference_label.grow(1.0))
+            .child(&ui.action_button(app, "Commands", {
+                let ui = ui.clone();
+                move |cx| ui.open_picker(cx, PickerMode::Commands)
+            }));
+        ui.panel
+            .add(&ui.main_content)
+            .add(&ui.picker)
+            .add(&profile_controls)
             .add(&ui.status)
             .add(&ui.keyboard_help);
         ui.scroll.add(&ui.panel);
@@ -725,6 +811,11 @@ impl LoginUi {
         } else {
             ui.show_identity(app);
         }
+        if let Some(notice) = super::preference_profiles::notice() &&
+            ui.status.text().is_empty()
+        {
+            ui.status.set_text(notice);
+        }
         keyboard_surfaces::activate_current()
             .expect("the complete login binding generation must validate");
         ui
@@ -785,6 +876,158 @@ impl LoginUi {
             });
             self.account_list.add(&card);
             self.account_cards.borrow_mut().push(card);
+        }
+    }
+
+    fn open_picker(&self, app: &App, mode: PickerMode) {
+        if self.picker_mode.get().is_none() {
+            *self.picker_origin.borrow_mut() = Some(self.keyboard_interaction(app));
+            *self.picker_return_focus.borrow_mut() =
+                app.focused().map(|control| control.downgrade());
+        }
+        self.bindings.cancel_pending();
+        self.picker_mode.set(Some(mode));
+        self.keyboard_help.visible(false);
+        self.main_content.visible(false);
+        self.picker.visible(true);
+        self.picker_title.set_text(if mode == PickerMode::Commands {
+            "Command palette"
+        } else {
+            "Switch preference profile"
+        });
+        self.picker_query.placeholder(if mode == PickerMode::Commands {
+            "Search commands…"
+        } else {
+            "Search preference profiles…"
+        });
+        self.picker_query.set_value("");
+        self.render_picker();
+        self.picker_query.focus();
+    }
+
+    fn render_picker(&self) {
+        let Some(mode) = self.picker_mode.get() else {
+            return;
+        };
+        let query = self.picker_query.value().trim().to_lowercase();
+        let entries: Vec<(String, String)> = match mode {
+            PickerMode::Commands => {
+                vec![
+                    ("profiles.switch".into(), "Switch preference profile…".into()),
+                    ("help.shortcuts".into(), "Keyboard shortcuts".into()),
+                    ("app.quit".into(), "Quit ode".into()),
+                ]
+            },
+            PickerMode::Profiles => {
+                super::preference_profiles::entries()
+                    .into_iter()
+                    .map(|(id, label, selected)| {
+                        (
+                            id,
+                            if selected {
+                                format!("{label} · active")
+                            } else {
+                                label
+                            },
+                        )
+                    })
+                    .collect()
+            },
+        }
+        .into_iter()
+        .filter(|(id, label)| {
+            query.is_empty() ||
+                label.to_lowercase().contains(&query) ||
+                id.to_lowercase().contains(&query)
+        })
+        .collect();
+        let selected = self
+            .picker_entries
+            .borrow()
+            .get(self.picker_results.selected())
+            .map(|(id, _)| id.clone());
+        let selected = selected
+            .and_then(|selected| entries.iter().position(|(id, _)| id == &selected))
+            .or_else(|| {
+                (mode == PickerMode::Profiles)
+                    .then(|| entries.iter().position(|(_, label)| label.ends_with(" · active")))
+                    .flatten()
+            })
+            .unwrap_or(0);
+        self.picker_results
+            .options(entries.iter().map(|(_, label)| label.clone()))
+            .select(selected);
+        *self.picker_entries.borrow_mut() = entries;
+    }
+
+    fn close_picker(&self, app: &App) {
+        self.bindings.cancel_pending();
+        self.picker_mode.set(None);
+        self.picker.visible(false);
+        self.main_content.visible(true);
+        self.picker_query.set_value("");
+        self.picker_entries.borrow_mut().clear();
+        let focus = self
+            .picker_return_focus
+            .borrow_mut()
+            .take()
+            .and_then(|focus| focus.upgrade());
+        if let Some(focus) = focus.filter(|focus| {
+            focus.is_shown() && focus.is_focusable() && super::dialog::is_attached(app, focus)
+        }) {
+            focus.focus();
+        } else {
+            self.primary.focus();
+        }
+    }
+
+    fn accept_picker(&self, app: &App) {
+        let Some(mode) = self.picker_mode.get() else {
+            return;
+        };
+        let Some((id, _)) =
+            self.picker_entries.borrow().get(self.picker_results.selected()).cloned()
+        else {
+            return;
+        };
+        if mode == PickerMode::Profiles {
+            match super::preference_profiles::switch(&id) {
+                Ok(message) => {
+                    self.close_picker(app);
+                    self.preference_label.set_text(format!(
+                        "Preference profile: {}",
+                        super::preference_profiles::active_label()
+                    ));
+                    self.status.set_text(message);
+                },
+                Err(reason) => {
+                    self.status.set_text(reason);
+                },
+            }
+            return;
+        }
+        let Some(origin) = self.picker_origin.borrow().clone() else {
+            return;
+        };
+        let selected = self.bindings.invoke(&id, super::keyboard::Argument::None, origin.clone());
+        match selected {
+            Selection::Action(LoginAction::Profiles) => self.open_picker(app, PickerMode::Profiles),
+            Selection::Action(LoginAction::Help) => {
+                let focus = self.picker_return_focus.borrow().clone();
+                self.close_picker(app);
+                *self.help_origin.borrow_mut() = Some(origin);
+                *self.help_focus.borrow_mut() = focus;
+                self.render_keyboard_help(app);
+                self.keyboard_help.visible(true);
+            },
+            Selection::Action(action) => {
+                self.close_picker(app);
+                self.perform_keyboard_action(app, action, &origin);
+            },
+            Selection::Unavailable(reason) => {
+                self.status.set_text(reason);
+            },
+            _ => {},
         }
     }
 
@@ -859,6 +1102,34 @@ impl LoginUi {
     }
 
     fn keyboard_interaction(&self, cx: &App) -> Interaction {
+        if self.picker_mode.get().is_some() {
+            let focused = cx.focused();
+            let query = self.picker_query.is_focused();
+            return Interaction {
+                path: vec![
+                    "app".into(),
+                    "palette".into(),
+                    if query {
+                        "palette.query".into()
+                    } else {
+                        "palette.results".into()
+                    },
+                ],
+                instance: cx.focus_generation().rotate_left(32) ^
+                    focused.map_or(0, |focus| u64::from(focus.id())),
+                app_instance: cx.instance_id(),
+                session: self.keyboard_session(cx),
+                capabilities: [if query { "editable" } else { "selectable" }.to_owned()]
+                    .into_iter()
+                    .collect(),
+                facts: if query {
+                    ["editing".to_owned()].into_iter().collect()
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            };
+        }
         let editor = [&self.server, &self.user, &self.profile, &self.redirect]
             .into_iter()
             .find(|input| input.is_focused());
@@ -994,6 +1265,18 @@ impl LoginUi {
                 });
         match action {
             LoginAction::Help => self.toggle_keyboard_help(app),
+            LoginAction::Palette => self.open_picker(app, PickerMode::Commands),
+            LoginAction::Profiles => self.open_picker(app, PickerMode::Profiles),
+            LoginAction::CloseOverlay => self.close_picker(app),
+            LoginAction::AcceptOverlay => self.accept_picker(app),
+            LoginAction::OverlayNext | LoginAction::OverlayPrevious => {
+                self.picker_results.perform(if matches!(action, LoginAction::OverlayNext) {
+                    SelectAction::MoveDown
+                } else {
+                    SelectAction::MoveUp
+                });
+                self.picker_results.focus();
+            },
             LoginAction::CloseHelp => {
                 self.keyboard_help.visible(false);
             },
@@ -1007,6 +1290,15 @@ impl LoginUi {
             },
             LoginAction::Quit => app.quit(),
             LoginAction::Back => self.go_back(app),
+            LoginAction::FocusNext | LoginAction::FocusPrevious
+                if self.picker_mode.get().is_some() =>
+            {
+                if self.picker_query.is_focused() {
+                    self.picker_results.focus();
+                } else {
+                    self.picker_query.focus();
+                }
+            },
             LoginAction::FocusNext => app.focus_next(),
             LoginAction::FocusPrevious => app.focus_previous(),
             LoginAction::Primary => self.primary_action(app),
@@ -1061,6 +1353,24 @@ impl LoginUi {
     }
 
     fn bind(&self, app: &App) {
+        let ui = self.clone();
+        keyboard_surfaces::bind_input_with_origin(
+            app,
+            &self.picker_query,
+            "palette.query",
+            move |app| ui.keyboard_interaction(app),
+        );
+        let ui = self.clone();
+        keyboard_surfaces::bind_select_with_origin(
+            app,
+            &self.picker_results,
+            "palette.results",
+            move |app| ui.keyboard_interaction(app),
+        );
+        let ui = self.clone();
+        self.picker_query.on_change(move |_, _| ui.render_picker());
+        let ui = self.clone();
+        self.picker_results.on_select(move |cx, _, _| ui.accept_picker(cx));
         for input in [&self.server, &self.user, &self.profile, &self.redirect] {
             input.set_keymap(opentui::input::Keymap::new());
         }
@@ -1141,6 +1451,11 @@ impl LoginUi {
         });
         let ui = self.clone();
         app.on_message(move |cx, _: &keyboard_surfaces::GenerationChanged| {
+            ui.preference_label.set_text(format!(
+                "Preference profile: {}",
+                super::preference_profiles::active_label()
+            ));
+            ui.render_picker();
             if ui.keyboard_help.is_visible() {
                 ui.render_keyboard_help(cx);
             }
@@ -2089,6 +2404,15 @@ mod captured_keyboard_tests {
         let fixture = tempfile::tempdir().unwrap();
         let config = fixture.path().join("ode");
         std::fs::create_dir(&config).unwrap();
+        std::fs::write(
+            config.join("config.lua"),
+            format!(
+                "return {{storage={{data_directory={:?},cache_directory={:?}}}}}",
+                fixture.path().join("data"),
+                fixture.path().join("cache")
+            ),
+        )
+        .unwrap();
         let cli = Ode::parse_from(["ode", "--login", "-C", config.to_str().unwrap()]);
         let app = TestApp::with_options(120, 50, appearance::options());
         let ui = LoginUi::build(&app, Accounts::load(&cli).unwrap());
@@ -2177,6 +2501,15 @@ mod captured_keyboard_tests {
         let fixture = tempfile::tempdir().unwrap();
         let config = fixture.path().join("ode");
         std::fs::create_dir(&config).unwrap();
+        std::fs::write(
+            config.join("config.lua"),
+            format!(
+                "return {{storage={{data_directory={:?},cache_directory={:?}}}}}",
+                fixture.path().join("data"),
+                fixture.path().join("cache")
+            ),
+        )
+        .unwrap();
         let cli = Ode::parse_from(["ode", "--login", "-C", config.to_str().unwrap()]);
         let current = LoginUi::build(&app, Accounts::load(&cli).unwrap());
         assert_ne!(origin.session, current.keyboard_interaction(&app).session);

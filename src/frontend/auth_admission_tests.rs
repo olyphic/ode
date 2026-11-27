@@ -21,6 +21,8 @@ fn form() -> (tempfile::TempDir, TestApp, LoginUi) {
         "-C",
         directory.path().join("ode").to_str().unwrap(),
     ]);
+    let location = crate::config::ConfigLocation::from_cli(&cli).unwrap();
+    crate::config_migration::run(&location, true).unwrap();
     let app = TestApp::with_options(110, 40, appearance::options());
     let ui = LoginUi::build(&app, Accounts::load(&cli).unwrap());
     (directory, app, ui)

@@ -1,3 +1,5 @@
+# LEGACY IMPORT REFERENCE: runtime configuration now uses config.lua.
+# Use `ode config migrate` to preview import; see docs/guides/lua-configuration.md.
 # Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 # Example of the native client's account, network, storage, and display settings.
 # Replace the example account and paths before use. Most values below are defaults.

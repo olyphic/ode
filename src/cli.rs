@@ -59,7 +59,7 @@ pub struct Ode {
     #[clap(long, value_parser, conflicts_with_all = ["profile", "uri"])]
     pub completions: Option<clap_complete::Shell>,
 
-    /// Select the named account profile for this launch without changing the default.
+    /// Select the saved account alias for this launch (legacy --profile spelling).
     #[clap(short = 'P', long, value_parser)]
     pub profile: Option<String>,
 
@@ -73,7 +73,7 @@ pub struct Ode {
     )]
     pub config_directory: Option<PathBuf>,
 
-    /// Load this exact TOML or JSON file, bypassing normal configuration discovery.
+    /// Load this exact Lua file (TOML/JSON accepted for inspection or migration).
     #[clap(long = "config", value_name = "FILE", global = true)]
     pub config_file: Option<PathBuf>,
 
@@ -116,6 +116,11 @@ pub enum Command {
 
 #[derive(clap::Subcommand)]
 pub enum ConfigCommand {
+    /// Preview legacy TOML/JSON import; --apply publishes Lua and account data.
+    Migrate {
+        #[clap(long)]
+        apply: bool,
+    },
     /// Show configuration paths in discovery order.
     Path,
     /// Validate configuration without accessing credentials.
@@ -236,7 +241,8 @@ mod tests {
         let mut help = Vec::new();
         Ode::command().write_long_help(&mut help).unwrap();
         let help = String::from_utf8(help).unwrap();
-        assert!(help.contains("without changing the default"));
+        assert!(help.contains("saved account alias"));
+        assert!(help.contains("Lua file"));
         assert!(help.contains("Print shell completions"));
         assert!(help.contains("exact directory"));
     }

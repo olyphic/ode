@@ -30,6 +30,14 @@ impl Fixture {
                 base.join("downloads").to_str().unwrap()
             );
             std::fs::write(base.join("ode/config.toml"), source).unwrap();
+            let cli = Ode::parse_from(["ode", "-C", base.join("ode").to_str().unwrap()]);
+            let location = crate::config::ConfigLocation::from_cli(&cli).unwrap();
+            crate::config_migration::run(&location, true).unwrap();
+        } else {
+            std::fs::write(base.join("ode/config.lua"), format!(
+                "return {{ storage = {{ data_directory = {:?}, cache_directory = {:?}, downloads_directory = {:?} }} }}",
+                base.join("data").to_str().unwrap(), base.join("cache").to_str().unwrap(), base.join("downloads").to_str().unwrap(),
+            )).unwrap();
         }
         Self { base }
     }
@@ -57,6 +65,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        super::super::preference_profiles::reset_for_test();
         let _ = std::fs::remove_dir_all(&self.base);
     }
 }
@@ -417,7 +426,12 @@ fn continue_button_padding_advances_once_without_authentication_or_empty_passwor
     assert!(frame.text().contains("@alice:example.org"));
     assert!(frame.text().contains("Password"));
     assert!(!frame.text().contains("Enter your password, or choose"));
-    assert!(std::fs::read_dir(fixture.base.join("ode")).unwrap().next().is_none());
+    let files: Vec<_> = std::fs::read_dir(fixture.base.join("ode"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(files, vec![std::ffi::OsString::from("config.lua")]);
+    assert!(!fixture.base.join("data").exists(), "navigation must not create an account registry");
 }
 
 #[test]
@@ -560,7 +574,9 @@ fn active_revocation_with_failed_metadata_write_cannot_return_to_signed_out_chat
         Some("first".into()),
     );
     ui.open_remove(&app);
-    std::fs::write(fixture.base.join("ode/config.toml"), "invalid = [").unwrap();
+    let location = crate::config::ConfigLocation::from_cli(&fixture.cli()).unwrap();
+    let registry = location.registry_path(&location.load().unwrap().config).unwrap();
+    std::fs::write(registry, "not a SQLite database").unwrap();
     ui.finish_removal(&app, &RemovalMessage {
         attempt: 0,
         profile: "first".into(),
@@ -967,7 +983,7 @@ fn unlock_enter_validates_the_prompt_while_the_authentication_task_is_waiting() 
 }
 
 #[test]
-fn public_global_configuration_executes_at_login_and_missing_actions_consume() {
+fn public_global_configuration_executes_at_login_and_unavailable_actions_consume() {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -980,7 +996,7 @@ fn public_global_configuration_executes_at_login_and_missing_actions_consume() {
     let _reset = Reset;
     let document = serde_json::from_value(serde_json::json!({"bind":[
         {"context":"app","keys":["alt+q"],"action":"app.quit"},
-        {"context":"app","keys":["z"],"action":"command.palette.show"},
+        {"context":"app","keys":["z"],"action":"profiles.switch"},
         {"context":"app","keys":["alt+h"],"action":"help.shortcuts"}
     ]}))
     .unwrap();
@@ -1009,4 +1025,99 @@ fn public_global_configuration_executes_at_login_and_missing_actions_consume() {
     );
     app.press("alt+q");
     assert!(app.is_quitting());
+}
+
+#[test]
+fn login_palette_preserves_password_and_uses_a_separate_query_boundary() {
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    app.paste("synthetic-profile-switch-secret");
+    let identity = ui.user.value();
+    app.press("ctrl+shift+p");
+    assert_eq!(ui.picker_mode.get(), Some(PickerMode::Commands));
+    assert!(ui.picker_query.is_focused());
+    assert!(!ui.password.is_shown());
+    app.type_text("g3");
+    assert_eq!(ui.picker_query.value(), "g3");
+    assert!(ui.picker_entries.borrow().is_empty());
+    assert_eq!(ui.keyboard_interaction(&app).path, vec!["app", "palette", "palette.query"]);
+    app.press("tab");
+    assert!(ui.picker_results.is_focused());
+    assert_eq!(ui.keyboard_interaction(&app).path, vec!["app", "palette", "palette.results"]);
+    app.press("escape");
+    assert_eq!(ui.picker_mode.get(), None);
+    assert_eq!(ui.step.get(), Step::Password);
+    assert!(ui.password.is_focused());
+    assert_eq!(ui.user.value(), identity);
+    assert_eq!(
+        ui.password.with(|field| field.secret.text.clone()),
+        "synthetic-profile-switch-secret"
+    );
+    assert!(!app.render().text().contains("synthetic-profile-switch-secret"));
+}
+
+#[test]
+fn login_palette_help_keeps_the_originating_secret_context_without_secret_values() {
+    let fixture = Fixture::new(false);
+    let (app, ui) = fixture.password_ui();
+    let origin = ui.keyboard_interaction(&app);
+    app.press("ctrl+shift+p");
+    app.type_text("Keyboard");
+    app.press("enter");
+    assert_eq!(ui.picker_mode.get(), None);
+    assert!(ui.keyboard_help.is_visible());
+    assert_eq!(*ui.help_origin.borrow(), Some(origin));
+    assert!(ui.keyboard_help.text().contains("secret"));
+    assert!(!ui.keyboard_help.text().contains("origin unavailable"));
+}
+
+#[test]
+fn login_profile_switcher_selects_default_and_named_profiles_without_changing_credentials() {
+    let fixture = Fixture::new(false);
+    let lua = format!(
+        "return {{ default_profile='c', storage={{data_directory={:?},cache_directory={:?}}}, profiles={{c={{label='C'}},d={{label='Work'}}}} }}",
+        fixture.base.join("data").to_str().unwrap(),
+        fixture.base.join("cache").to_str().unwrap(),
+    );
+    std::fs::write(fixture.base.join("ode/config.lua"), lua).unwrap();
+    let location = crate::config::ConfigLocation::from_cli(&fixture.cli()).unwrap();
+    super::super::preference_profiles::initialize(&location).unwrap();
+    let (app, ui) = fixture.password_ui();
+    app.paste("synthetic-retained-password");
+    assert!(ui.preference_label.text().contains("C"));
+    app.press("ctrl+shift+p");
+    app.press("enter");
+    assert_eq!(ui.picker_mode.get(), Some(PickerMode::Profiles));
+    assert!(ui.picker_entries.borrow().iter().any(|(id, _)| id == "default"));
+    app.type_text("Work");
+    app.press("enter");
+    assert_eq!(ui.picker_mode.get(), None);
+    assert_eq!(super::super::preference_profiles::active_label(), "Work");
+    assert!(ui.preference_label.text().contains("Work"));
+    assert!(ui.password.is_focused());
+    assert_eq!(ui.password.with(|field| field.secret.text.clone()), "synthetic-retained-password");
+    assert!(!app.render().text().contains("synthetic-retained-password"));
+    ui.open_picker(&app, PickerMode::Profiles);
+    app.type_text("Default");
+    app.press("enter");
+    assert_eq!(super::super::preference_profiles::active_label(), "Default");
+    assert!(ui.password.is_focused());
+}
+
+#[test]
+fn missing_remembered_preference_profile_shows_a_login_fallback_notice() {
+    let fixture = Fixture::new(false);
+    let location = crate::config::ConfigLocation::from_cli(&fixture.cli()).unwrap();
+    let config = location.load().unwrap().config;
+    let registry = location.registry_path(&config).unwrap();
+    crate::account_registry::AccountRegistry::open(&registry)
+        .unwrap()
+        .select_profile(Some("gone"))
+        .unwrap();
+    super::super::preference_profiles::initialize(&location).unwrap();
+    let (app, ui) = fixture.ui();
+    assert_eq!(super::super::preference_profiles::active_label(), "Default");
+    assert!(!ui.status.text().is_empty());
+    assert!(ui.status.text().contains("remembered preference profile"));
+    assert!(app.render().text().contains("remembered preference profile"));
 }

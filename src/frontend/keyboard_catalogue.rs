@@ -287,6 +287,7 @@ pub(super) fn add_specs<A>(
                 key,
                 action: Some(action.clone()),
                 argument: Argument::None,
+                count: None,
                 provider: spec.provider,
                 source: format!("Rust defaults: {action}"),
             });
@@ -376,6 +377,7 @@ mod tests {
                     keys: vec!["ctrl+alt+r".into()],
                     action: "message.reply".into(),
                     argument: None,
+                    count: None,
                     capability: None,
                     when: Default::default(),
                 }],
@@ -400,6 +402,7 @@ mod tests {
                         keys: vec!["ctrl+alt+x".into()],
                         action: action.into(),
                         argument: None,
+                        count: None,
                         capability: None,
                         when: Default::default(),
                     }],

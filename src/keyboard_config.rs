@@ -49,12 +49,19 @@ impl ValueArgument {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Count {
+    pub default: i64,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Binding {
     pub context: String,
     pub keys: Vec<String>,
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument: Option<ValueArgument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<Count>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -164,6 +171,7 @@ impl Catalogue {
                     previous.facts == rule.facts &&
                     previous.provider == rule.provider &&
                     previous.argument == rule.argument &&
+                    previous.count == rule.count &&
                     keyboard::canonical_key(&previous.key).ok() ==
                         keyboard::canonical_key(&rule.key).ok()
             });
@@ -300,8 +308,26 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
                     &binding.context,
                     binding.capability.as_deref(),
                 )?;
-                let argument =
-                    binding.argument.as_ref().map_or(Argument::None, ValueArgument::argument);
+                let (argument, count) = if let Some(count) = &binding.count {
+                    if binding.argument.is_some() {
+                        return Err("count and a fixed argument are mutually exclusive".into());
+                    }
+                    if !keyboard::count_context(&binding.context) {
+                        return Err("counts require a navigation context".into());
+                    }
+                    let Signature::Integer { min, max } = &metadata.signature else {
+                        return Err("count requires an action with an integer argument".into());
+                    };
+                    (
+                        Argument::Integer(count.default),
+                        Some(keyboard::Count { default: count.default, min: *min, max: *max }),
+                    )
+                } else {
+                    (
+                        binding.argument.as_ref().map_or(Argument::None, ValueArgument::argument),
+                        None,
+                    )
+                };
                 metadata.signature.validate(&argument)?;
                 let facts = conditions(&binding.when)?;
                 Ok(keys(&binding.keys)?
@@ -311,6 +337,7 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
                         rule.explicit = true;
                         rule.capability = binding.capability.clone();
                         rule.argument = argument.clone();
+                        rule.count = count;
                         rule.facts = facts.clone();
                         rule.provider = rank;
                         rule.source = source.clone();
@@ -320,7 +347,7 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
             };
             let rules = prepare().map_err(|error| format!("{source}: {error}"))?;
             for rule in &rules {
-                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":binding.argument,"when":binding.when,"capability":binding.capability}));
+                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":binding.argument,"count":binding.count,"when":binding.when,"capability":binding.capability}));
             }
             compiled.rules.extend(rules);
         }
@@ -409,6 +436,33 @@ mod tests {
             Rule::new("message", "j", "selection.next").condition("text_selected", false),
         ]);
         catalogue
+    }
+
+    #[test]
+    fn numeric_count_descriptors_are_typed_scoped_and_visible_in_inspection() {
+        let source = layer(
+            "counts.lua",
+            json!({"bind":[{
+                "context":"message","keys":["j"],"action":"selection.move","count":{"default":1}
+            }]}),
+        );
+        let compiled = compile(&[source]).unwrap();
+        let rule = &compiled.rules()[0];
+        assert_eq!(rule.argument, Argument::Integer(1));
+        assert_eq!(rule.count, Some(keyboard::Count { default: 1, min: -10000, max: 10000 }));
+        assert_eq!(compiled.inspection()["rules"][0]["count"]["default"], 1);
+        for binding in [
+            json!({"context":"message","keys":["j"],"action":"selection.move","count":{"default":1},"argument":2}),
+            json!({"context":"message","keys":["j"],"action":"selection.next","count":{"default":1}}),
+            json!({"context":"composer","keys":["j"],"action":"editor.newline","count":{"default":1}}),
+            json!({"context":"message","keys":["j"],"action":"selection.move","count":{"default":10001}}),
+            json!({"context":"message","keys":["3 j"],"action":"selection.move","count":{"default":1}}),
+        ] {
+            assert!(compile(&[layer("counts.lua", json!({"bind":[binding]}))]).is_err());
+        }
+        assert!(serde_json::from_value::<Document>(json!({"bind":[{
+            "context":"message","keys":["j"],"action":"selection.move","count":{"default":1,"unknown":true}
+        }]})).is_err());
     }
 
     #[test]

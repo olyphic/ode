@@ -3,479 +3,261 @@
 .Dt ODE 5
 .Os
 .Sh NAME
-.Nm config.toml
-.Nd account and advanced settings for ode
+.Nm config.lua
+.Nd policy, preference profiles and keyboard configuration for ode
 .Sh DESCRIPTION
-The native sign-in screen creates account profiles;
-editing configuration is optional.
-Configuration loads from
-.Pa $XDG_CONFIG_HOME/ode/config.toml ,
+The native sign-in screen manages accounts in application data.
+Configuration is optional and never contains account identities or credentials.
+Ode evaluates one Lua entry at startup, validates every declared preference
+profile, and activates a complete configuration.
+Editing files requires restarting; selecting an already loaded profile does not
+rerun Lua.
+Action scripts, macros and hot reload are not supported.
+.Sh DISCOVERY
+Ode checks
+.Pa $XDG_CONFIG_HOME/ode/config.lua ,
 falling back to
-.Pa ~/.config/ode/config.toml
+.Pa ~/.config/ode/config.lua
 when
 .Ev XDG_CONFIG_HOME
-is unset or not absolute, on every platform.
+is unset or not absolute.
 On macOS,
-.Pa ~/Library/Application Support/ode/config.toml
-loads afterward; on Windows,
-.Pa %APPDATA%\eode\econfig.toml
-loads afterward.
-Later values override earlier values; profiles and settings merge.
-Includes are relative to the directory of the file containing them.
-The
-.Fl C
-command-line option uses the exact supplied directory and disables other
-discovery.
-.Fl Fl config Ar FILE
-uses one exact TOML or JSON file and is mutually exclusive with
-.Fl C .
+.Pa ~/Library/Application Support/ode/config.lua
+takes precedence; on Windows,
+.Pa %APPDATA%\eode\econfig.lua
+takes precedence.
+Only the selected entry is evaluated; discovered Lua files are not merge layers.
+.Fl C Ar DIRECTORY
+selects an exact directory.
+.Fl Fl config Ar FILE.lua
+selects one exact file.
 .Pp
-TOML is preferred.
-.Pa config.json
-is read instead when no TOML file exists.
-Unknown or retired fields are errors.
-Missing, unreadable, or malformed includes and unsupported nested includes are
-visible errors before authentication.
-Use
-.Cm ode config check
-to validate without opening the TUI or unlocking credentials.
-Account editing preserves unrelated TOML fields.
-It updates only the highest-priority existing file, leaving lower files
-intact.
-Without existing configuration, first sign-in creates the XDG file
-on Linux/macOS,
-or the AppData file on Windows.
-Removed inherited accounts are excluded locally
-without editing their source file.
-Remembered selection and removal masks live in the non-secret
-.Pa ode/account-state.json
-under the platform local-data directory.
-Explicit config scopes instead keep
-.Pa account-state.json
-beside their config file.
-These values are application state, separate from
-configured defaults and encrypted credentials.
-.Sh TOP-LEVEL KEYS
+The entry returns a table.
+Explicit local
+.Fn require
+calls resolve dotted module names beneath the entry directory.
+Modules can return reusable values or functions.
+Profile files are not automatically discovered.
+Unknown fields, invalid values and invalid inactive profiles are errors.
+.Sh PROCESS POLICY
+These root tables remain independent of profile selection:
 .Bl -tag -width Ds
-.It Sy profiles
-A table of named account profiles; see
-.Sx PROFILES .
-.It Sy default_profile
-The configured startup preference.
-.Fl P
-overrides it for one launch.
-Without either, ode uses the remembered last-used
-account or opens the picker.
-Account switches do not rewrite this setting.
-A nonexistent explicit or configured profile is an error; an account
-deliberately
-removed from the picker is excluded from automatic selection.
-.It Sy include
-A list of additional configuration paths, absolute or relative to the
-configuration directory, supporting shell-variable and home-directory
-expansion.
-Later includes override earlier values and the main file.
-Directory includes load files ending in
-.Pa .toml
-or
-.Pa .json
-in lexicographic order.
-Nested includes are errors.
-.It Sy keyboard
-Process-wide keyboard declarations, including sign-in; see
-.Sx KEYBOARD .
-Profile keyboard overrides are not supported.
-.It Sy settings
-Global settings, overridden by each profile's settings.
-.It Sy logging
-Process-wide logging; see
-.Sx LOGGING .
-.It Sy dirs
-Global storage directories, overridden by each profile's dirs.
-.El
-.Sh PROFILES
-Profile names must start with an ASCII letter or digit and contain only ASCII
-letters, digits, periods, and hyphens.
-Each profile accepts these fields:
-.Bl -tag -width Ds
-.It Sy user_id
-The full Matrix user ID, such as
-.Dq @user:matrix.org .
-.It Sy url
-An optional homeserver URL overriding automatic discovery.
-.It Sy settings
-Per-profile settings with the same keys as
-.Sx SETTINGS .
-.It Sy dirs
-Per-profile directory overrides with the same keys as
-.Sx DIRECTORIES .
-.El
-.Pp
-Passwords and access tokens do not belong in the configuration file.
-Password and browser authentication run through the native sign-in screen.
-Saved tokens and device information are stored separately under the profile's
-data directory.
-Session tokens and private encryption records are encrypted using a
-per-account
-key held in the system credential store, or protected by an explicit local
-storage passphrase.
-Ordinary message and media caches are not encrypted by this
-setting.
-Logout retains local encryption keys and removes the saved session.
-.Bd -literal -offset indent
-[profiles.personal]
-user_id = "@user:matrix.org"
-
-[profiles.work]
-user_id = "@user:example.org"
-url = "https://matrix.example.org"
-
-[profiles.work.settings]
-default_markup = "plaintext"
-.Ed
-.Sh KEYBOARD
-The optional
-.Dq [keyboard]
-table accepts
-.Sy version
-(default 1), and arrays of
-.Sy bind ,
-.Sy unbind
-and
-.Sy block
-records.
-Unknown fields, versions, contexts, actions, conditions, capabilities,
-invalid arguments and conflicting declarations are errors before
-authentication.
-Configuration loads at startup; restart after editing.
-Lua execution and hot
-reload are not supported.
-.Pp
-A bind requires
-.Sy context ,
-.Sy keys
-and
-.Sy action .
-The keys array lists aliases; each string is one sequence with spaces between
-strokes.
-For example,
-.Dq g g
-and
-.Dq ctrl+k ctrl+t
-can be listed as two alternative chords.
-Use
-.Dq space
-for a space key.
-One sequence invokes one action, not a macro.
-Optional
-.Sy argument
-is an action-validated integer or string;
-.Sy capability
-selects a supported implementation;
-.Sy when
-is a table of named boolean conditions.
-Quote dotted condition names in TOML.
-.Pp
-An unbind requires context and at least one of action or keys.
-With both
-selectors, only their intersection is removed.
-It removes inherited assignments
-from lower providers, including defaults, while retaining new declarations in
-its own file.
-It does not unregister actions, globally edit parent contexts or
-erase independent child-context declarations.
-An unbound key may reach another
-binding or ordinary text input.
-.Pp
-A block requires context and keys, with optional when conditions.
-It consumes
-the key when it wins, with the same specificity as a bind; it is not a global
-veto.
-Explicitly unbind inherited key assignments if they must also be suppressed.
-There is no per-record mode field, and textual record order within one source
-does not create precedence.
-.Pp
-More specific contexts and state variants retain ownership.
-Ordinary composer
-Enter remaps preserve Enter accepting visible completion.
-Ordinary message
-remaps retain the text-selection guard unless an explicit supported condition
-selects another situation.
-Redundant guards do not add precedence.
-Capabilities
-narrow applicability without granting unavailable operations or demoting an
-explicit assignment to built-in-default priority.
-.Pp
-Context mismatches skip bindings.
-Once a binding wins, an unavailable action
-consumes the key and explains why.
-An app binding also applies at sign-in; a
-known action with no current implementation reports unavailability rather than
-falling through.
-Open F1 Help's Context inspector to discover semantic contexts,
-action IDs and effective bindings.
-Internal identity facts and historical engine
-context aliases are not public configuration names.
-.Pp
-Supported boolean conditions are completion_visible, emoji_exact, failed_send,
-editing, text_selected, message_target, finder.shown, readers.modal,
-readers.filter, help.visible, image.canvas, video.canvas and upload.
-Capabilities are editable, selectable, scrollable, activatable and
-secret_editable.
-Generic control.activate bindings require the activatable selector.
-.Pp
-Keyboard documents accumulate in existing discovery/include order instead of
-replacing earlier arrays.
-Later files win within the same context/state
-specificity.
-Use
-.Cm ode config check
-without accounts, native UI or credential unlock, and
-.Cm ode config show --sources
-for normalized records with file and source-local table origins.
-.Bd -literal -offset indent
-[keyboard]
-version = 1
-
-[[keyboard.bind]]
-context = "composer"
-keys = ["enter"]
-action = "editor.newline"
-
-[[keyboard.unbind]]
-context = "composer"
-action = "composer.send"
-
-[[keyboard.bind]]
-context = "composer"
-keys = ["ctrl+enter"]
-action = "composer.send"
-
-[[keyboard.bind]]
-context = "message"
-keys = ["g 3"]
-action = "selection.move"
-argument = 3
-.Ed
-.Pp
-selection.move accepts integers from -10000 through 10000; room.select accepts
-a Matrix room ID string in the chat context.
-Most actions take no argument.
-See docs/guides/keyboard-configuration.md for further examples and scope
-rules.
-.Sh SETTINGS
-.Bl -tag -width Ds
-.It Sy security.provider
-The provider for new account keys:
+.It Sy storage
+.Sy data_directory , cache_directory , downloads_directory
+support home/environment expansion and paths relative to the entry.
+Changing a root does not migrate existing accounts.
+.Sy new_vault_provider
+is
 .Dq keyring
-(the default; macOS Keychain, Windows Credential Manager, or Linux Secret
-Service)
 or
-.Dq passphrase
-(an explicitly chosen storage passphrase, entered through the terminal UI).
-Set this under
-.Dq [settings.security]
-or
-.Dq [profiles.NAME.settings.security] .
-An existing account's vault retains its provider.
-ode never silently falls back
-to plaintext storage or replaces a missing account key.
-.It Sy default_markup
-Outgoing message interpretation:
-.Dq markdown
-(the default),
-.Dq html ,
-or
-.Dq plaintext .
-.It Sy default_room
-An optional room ID, alias, user ID, or known room name to open initially.
-The current view restored during an account switch takes precedence.
-.It Sy request_timeout
-Maximum time per request in seconds; defaults to 120.
-.It Sy sync_retry_delay_ms
-Delay before retrying after the sync loop exits, in milliseconds; defaults to
-250.
-This does not delay successful sync requests.
-.It Sy ssl_verify
-Verify server TLS certificates; defaults to true.
-.It Sy read_receipt_send
-Send public read receipts for viewed conversations; defaults to true.
-False uses private read receipts instead.
-.It Sy read_receipt_display
-Show other users' public read positions; defaults to true.
-.It Sy typing_notice_send
-Send typing notifications; defaults to true.
-.It Sy typing_notice_display
-Show typing notifications; defaults to true.
-.It Sy state_event_display
-Include supported state events in the conversation; defaults to true.
-.It Sy username_display
-Notification name style:
-.Dq username
-(the default),
-.Dq localpart ,
-or
-.Dq displayname .
-.It Sy users
-A table keyed by Matrix user ID with an optional
-.Sy name
-override for notifications.
-.It Sy rooms
-A table keyed by room ID, alias, or direct-message user ID, with optional
-.Sy name
-overrides.
-.It Sy proxy
-Proxy configuration; see
-.Sx PROXY .
-.It Sy notifications
-Notification configuration; see
-.Sx NOTIFICATIONS .
-.It Sy cache_policy
-Media-cache retention policy; see
-.Sx MEDIA CACHE .
-.It Sy history
-Loaded conversation limits; see
-.Sx LOADED HISTORY .
-.El
-.Sh PROXY
-Omitting the proxy table uses system proxy settings.
-A
-.Sy url
-of an empty string disables proxying; otherwise supply a proxy URL.
-Optional
-.Sy auth
-and
-.Sy headers
-set Proxy-Authorization and additional proxy request headers.
-A profile proxy replaces the complete global proxy table, so credentials and
-headers are never inherited by a different profile proxy.
-.Bd -literal -offset indent
-[settings.proxy]
-url = "socks5://localhost:1080"
-.Ed
-.Sh NOTIFICATIONS
-Notifications are disabled by default.
-Overrides merge per property: changing message previews preserves inherited
-enablement and delivery settings.
-.Bl -tag -width Ds
-.It Sy enabled
-Enable notifications.
-.It Sy via
-.Dq bell ,
-.Dq desktop ,
-or
-.Dq desktop|bell .
-Desktop delivery requires a build with desktop support.
-.It Sy show_message
-Include message contents; defaults to true when the table is configured.
-.It Sy sound_hint
-Optional desktop notification sound hint.
-.El
-.Sh MEDIA CACHE
-Omitted properties retain ode defaults: 400 MiB total, 20 MiB per entry,
-expiration after 60 days without access, and daily cleanup.
-This also applies when a profile overrides only one property.
-Limits can be exceeded between cleanups.
-Size values use readable units; duration values use units such as s, m, h, and
-d.
-Use
-.Dq unlimited
-for size or idle limits, or
-.Dq disabled
-for the cleanup interval, to opt out explicitly.
-.Bd -literal -offset indent
-[settings.cache_policy]
-max_size = "400MiB"
-max_file_size = "20MiB"
-max_idle = "60d"
-cleanup_interval = "1d"
-.Ed
-.Pp
-Images, generated video posters, and avatars share the selected profile's SDK
-media store.
-Cached previews are decoded media; this store is not an encrypted archive.
-Original playback files are private temporary files removed when released.
-.Sh LOADED HISTORY
-Configure in-memory conversation limits globally in
-.Dq [settings.history]
-or per profile in
-.Dq [profiles.NAME.settings.history] .
-.Bl -tag -width Ds
-.It Sy window_events
-Maximum loaded history window; defaults to 2000.
-Accepts integers from 256 through 65535.
-One referenced thread root may accompany the window as context.
-.It Sy cached_rooms
-Maximum materialized conversation rooms, including the active room;
-defaults to 8.
-Accepts integers from 1 through 1024.
-Pending local sends retain their own state beyond this room budget.
-.El
-.Pp
-Complete member and reader lists remain available for cached conversations.
-These limits do not remove server messages or durable SDK room history,
-and do not change media-cache policy.
-Focused context-only history may still require the server when reloaded.
-.Bd -literal -offset indent
-[settings.history]
-window_events = 2000
-cached_rooms = 8
-.Ed
-.Sh LOGGING
-Logging is application-wide in
-.Dq [logging] ,
-not a profile setting.
-.Bl -tag -width Ds
-.It Sy level
-Tracing filter; defaults to
+.Dq passphrase ;
+existing vaults retain their actual provider.
+.It Sy network
+.Sy request_timeout
+is seconds;
+.Sy sync_retry_delay_ms
+is milliseconds.
+.Sy verify_tls
+controls TLS verification.
+Omit
+.Sy proxy
+to use system settings;
+.Dq proxy = { url = "" }
+disables proxying.
+Explicit proxies accept
+.Sy url , auth , headers .
+.It Sy logging
+.Sy level
+is a tracing filter, default
 .Dq off .
+.Sy max_files
+defaults to 7 and must be positive.
+.Sy directory
+supports the same path expansion.
 .Ev RUST_LOG
 takes precedence.
-.It Sy max_files
-Maximum retained log files; defaults to 7.
-.It Sy directory
-Defaults to
-.Pa ode/logs
-inside the platform cache directory, independently of profile cache overrides.
-.El
-.Sh DIRECTORIES
-Directory values support environment variables and
-.Ql ~
-expansion.
-Relative values resolve against the file declaring them, including
-included files.
-Loading and inspection do not create directories; runtime
-services create them when needed.
-.Bl -tag -width Ds
 .It Sy cache
-Defaults to
-.Pa ode
-inside the platform cache directory.
-.It Sy data
-Defaults to
-.Pa ode
-inside the platform data directory.
-.It Sy downloads
-Defaults to the platform Downloads directory, when available.
+.Sy max_size , max_file_size , max_idle , cleanup_interval
+retain defaults
+.Dq 400MiB , 20MiB , 60d , 1d .
+Size and idle limits accept
+.Dq unlimited ;
+cleanup interval accepts
+.Dq disabled .
+.It Sy history
+.Sy window_events
+defaults to 2000, range 256 to 65535.
+.Sy cached_rooms
+defaults to 8, range 1 to 1024.
+Pending sends and real drafts are preserved.
+These are loaded-history limits, not server deletion or media-cache policy.
+.It Sy events
+.Sy show_state_events
+controls event visibility at startup.
+This ingestion policy does not change with preference profiles.
+.El
+.Sh PREFERENCE PROFILES
+.Sy profiles
+explicitly maps stable IDs to profile tables.
+IDs start with an ASCII letter/digit and contain ASCII letters/digits, periods
+or hyphens.
+.Dq default
+is reserved for built-in Default.
+Each profile accepts
+.Sy label , messaging , notifications , keys .
+.Sy profile_defaults
+provides common messaging, notification and key declarations.
+Omitted preference fields inherit individually.
+.Pp
+.Sy messaging
+accepts
+.Sy default_markup
+(markdown, html or plaintext),
+.Sy typing_notices = { send, display }
+and
+.Sy read_receipts = { send, display } .
+False receipt send uses private read receipts.
+.Sy notifications
+accepts
+.Sy enabled , via , show_message , sound_hint , name_format .
+Name format is username, localpart or displayname.
+Delivery is bell, or desktop/desktop|bell when built with desktop support.
+.Pp
+Choose
+.Dq Switch preference profile...
+in the command palette, at sign-in or in chat.
+Selection is application-wide, survives restart and does not follow accounts.
+A still-defined remembered ID wins over root
+.Sy default_profile ;
+otherwise the configured fallback or built-in Default is used.
+An undefined configured default is an error.
+Removed remembered profiles fall back with a notice.
+Account CLI option
+.Fl P
+still selects an account, not a preference profile.
+.Bd -literal -offset indent
+return {
+  default_profile = "quiet",
+  profile_defaults = {
+    messaging = { default_markup = "markdown" },
+  },
+  profiles = {
+    quiet = { notifications = { enabled = false } },
+    work = require("profiles.work"),
+  },
+}
+.Ed
+.Sh KEYMAPS
+.Fn require "ode.keys"
+provides immutable keymap values.
+.Fn keys.compose
+combines ordered layers; later layers win only at equal context/state
+specificity.
+Specific completion remains eligible over an ordinary composer remap.
+Selected unavailable actions consume the key and report a reason.
+Complete profiles are validated before activation; failed replacement retains
+the
+previous configuration.
+.Bl -tag -width Ds
+.It Fn keys.action id argument
+One named invocation, optionally with an integer/string argument or count
+descriptor.
+.It Fn keys.map table
+Context-to-sequence shorthand, or an array of full binding records.
+.It Fn keys.when conditions action
+Boolean live eligibility predicates, distinct from action availability.
+.It Fn keys.capability name action
+An eligibility filter; it never grants an operation to an unsupported widget.
+.It Fn keys.block
+A consuming map value without an action.
+.It Fn keys.unbind_action context action
+Remove inherited action aliases.
+.It Fn keys.unbind record
+Match inherited assignments by context and keys/action selectors.
+At least one of keys or action is required.
+.It Fn keys.records document
+Full bind/unbind/block arrays, including aliases and migration declarations.
 .El
 .Pp
-Each profile's data directory contains
-.Pa profiles/NAME/session.json ,
-.Pa profiles/NAME/device.json ,
-and the
-.Pa profiles/NAME/sqlite
-SDK state and encryption store.
-The cache directory contains
-.Pa profiles/NAME/sqlite
-for the SDK media store.
-Only encrypted sessions in the data directory are supported.
-Plaintext sessions and legacy configuration-directory session files are not
-imported.
-.Sh APPEARANCE
-Appearance is selected through the native command palette: Auto follows the
-terminal palette, and Light or Dark provide explicit overrides.
-Appearance selection applies to the current session.
-Unknown or retired
-configuration tables are rejected.
+Spaces separate strokes:
+.Dq g g
+means two presses, and each record's keys array supplies aliases.
+Lua silently overwrites duplicate literal keys; use array records for
+conditional
+alternatives on one key.
+Conflicting normalized rules within one layer fail validation.
+.Bd -literal -offset indent
+local k = require("ode.keys")
+return k.compose(
+  k.unbind_action("composer", "composer.send"),
+  k.map { composer = {
+    enter = k.action("editor.newline"),
+    ["ctrl+enter"] = k.action("composer.send"),
+  } }
+)
+.Ed
+.Pp
+.Fn keys.count "{ default = 1 }"
+lets a supported navigation action accept an optional numeric prefix.
+For a counted j binding, j means one, 3j means three and 12j means twelve.
+The command terminates the number; Enter or a timeout is not needed.
+Counts start with 1-9; zero can occur within a count.
+A standalone leading zero keeps its ordinary binding.
+Digits remain text in editor, search, login and secret contexts.
+Escape, paste, interaction changes and successful profile switches cancel
+pending input.
+F1 Help shows effective bindings and originating context.
+.Sh LUA ENVIRONMENT
+.Fn require "ode.environment"
+provides os and arch strings,
+.Fn getenv name
+and
+.Fn hostname .
+Table, string, math and UTF-8 operations are available.
+There is no OS/IO/debug library, shell/network/native-module loading,
+coroutine runtime, live widget/credential access or keypress callback API.
+Dynamic loading and pcall/xpcall are unavailable.
+.Pp
+Limits are 32 MiB Lua memory, two million instructions, two seconds execution,
+1 MiB per source, 4 MiB total, 128 source files and 64 profiles including
+Default.
+Keymaps allow at most 1024 layers and 2048 configured operations.
+Diagnostics retain trusted source/profile/declaration information without
+arbitrary
+runtime error payloads or credentials.
+.Sh ACCOUNTS AND APPLICATION DATA
+Public account metadata and remembered account/profile selection live in
+.Pa application.sqlite3
+under the application data root, separately from per-account SDK databases.
+Names, existing storage identities and store paths are distinct.
+Renaming an account does not relocate stores or alter vault binding.
+Account management never edits user Lua.
+Credentials, vaults, SDK stores, drafts and server-owned room state retain their
+appropriate existing owners and encryption contracts.
+.Sh INSPECTION AND MIGRATION
+.Cm ode config path ,
+.Cm ode config check
+and
+.Cm ode config show --sources
+inspect configuration without native widgets, registry creation, credential
+unlock or authentication.
+TOML/JSON remains available for legacy inspection and import, not runtime
+overlay.
+.Cm ode config migrate
+previews an import without writes;
+.Cm ode config migrate --apply
+explicitly imports account/state data and publishes Lua while preserving
+originals
+and existing stores.
+Conflicting account-specific process policy blocks application with a report.
+Legacy account preferences become selectable imported profiles, no longer
+selected
+automatically by account switches.
+Legacy default_profile named an account and is not reinterpreted as the new
+preference-profile default.
+An existing different Lua entry is not overwritten.
 .Sh SEE ALSO
 .Xr ode 1
+.Pp
+See docs/guides/lua-configuration.md and docs/examples/lua-profiles/ for
+examples.

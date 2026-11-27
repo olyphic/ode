@@ -245,7 +245,7 @@ fn validate_scope(
             rule.provider,
             canonical,
             rule.action.clone(),
-            format!("{:?}", rule.argument),
+            format!("{:?}", (rule.argument.clone(), rule.count)),
         );
         defaults.entry(identity).or_insert_with(|| rule.clone());
     }
@@ -693,6 +693,7 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                     key,
                     action: Some(spec.action.clone()),
                     argument: Argument::None,
+                    count: None,
                     provider: spec.provider,
                     source: format!("Rust defaults: {}", spec.action),
                 });

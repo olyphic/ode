@@ -1,5 +1,5 @@
 .\" ode(1) manual page, mdoc(7) source.
-.Dd November 21, 2026
+.Dd November 26, 2026
 .Dt ODE 1
 .Os
 .Sh NAME
@@ -15,6 +15,9 @@
 .Nm
 .Cm config path | check | show
 .Op Fl Fl sources
+.Nm
+.Cm config migrate
+.Op Fl Fl apply
 .Sh DESCRIPTION
 .Nm
 is a terminal client for the Matrix communication protocol.
@@ -40,15 +43,16 @@ Open the native sign-in and account picker.
 Cannot be combined with
 .Fl Fl demo .
 .It Fl P , Fl Fl profile Ar profile
-Select a named saved profile for this launch without changing the configured
-default.
+Select a named saved account for this launch.
+The legacy option name does not select a preference profile.
 .It Fl C , Fl Fl config-directory Ar directory
 Use the exact
 .Pa directory
 as the only configuration directory,
 bypassing XDG and platform-specific discovery.
 .It Fl Fl config Ar file
-Load this exact TOML or JSON configuration file, bypassing discovery.
+Load this exact Lua entry, bypassing discovery.
+Legacy TOML/JSON files are accepted for inspection and explicit migration.
 Cannot be combined with
 .Fl C .
 .It Fl Fl completions Ar shell
@@ -76,6 +80,11 @@ prints effective values with sensitive settings redacted;
 adds value origins.
 These commands do not authenticate, unlock credentials, or create directories.
 Configuration inspection cannot be combined with TUI action options.
+.Cm ode config migrate
+previews the legacy import without writes.
+.Cm ode config migrate --apply
+explicitly imports accounts/state and publishes Lua, preserving original files
+and existing secure stores.
 .Sh INTERACTION
 Click rooms to open them, and message cards to reveal contextual actions.
 Use Tab and Shift-Tab to move between controls, Enter or Space to activate
@@ -83,8 +92,10 @@ them,
 and Escape to cancel a dialog.
 The command palette lists available actions and shortcuts.
 .Bl -tag -width "Alt-Shift-Up/Down"
-.It Ctrl-P
+.It Ctrl-Shift-P
 Open the command palette.
+.It Ctrl-P
+Open the room picker.
 .It Ctrl-H
 Focus the room list, or return from the right panel.
 .It Ctrl-J
@@ -121,7 +132,9 @@ Emoji and mention suggestions consume Enter or Tab to insert a choice
 without sending.
 .Pp
 Log out, account management, encryption recovery, verification, appearance,
-and help are available through the command palette.
+preference-profile switching and help are available through the command palette.
+Preference profiles combine settings/keymaps, are selected application-wide and
+stay selected across account changes and restarts.
 Logging out signs out the current saved device session while preserving the
 profile and local encryption store.
 Removing an account from the picker does not delete the Matrix account.
@@ -133,13 +146,19 @@ Inline images and video playback use supported terminal graphics protocols;
 avatars use Kitty graphics and otherwise fall back to initials.
 .Sh FILES
 .Bl -tag -width Ds
-.It Pa $XDG_CONFIG_HOME/ode/config.toml
-Optional account and advanced settings.
+.It Pa $XDG_CONFIG_HOME/ode/config.lua
+Optional policy, preference profiles and keyboard maps.
 When
 .Ev XDG_CONFIG_HOME
-is unset, the platform configuration directory is used.
-.It Pa config.json
-Supported as a fallback when no TOML configuration exists.
+is unset or not absolute,
+.Pa ~/.config/ode/config.lua
+is checked.
+Native macOS/Windows entries take precedence; see
+.Xr ode 5 .
+.It Pa application.sqlite3
+Public account registry and remembered application state under the data root.
+.It Pa config.toml , config.json
+Legacy import sources; no ongoing runtime overlay.
 .El
 .Sh SEE ALSO
 .Xr ode 5

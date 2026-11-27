@@ -46,7 +46,7 @@ cargo run -- --login
 ```
 
 First launch opens account setup automatically when no profile exists. You can
-also open **Sign in / Accounts** from the demo. No manual TOML file is required.
+also open **Sign in / Accounts** from the demo. No configuration file is required.
 
 Enter your full Matrix ID, such as `@you:example.org`, then choose **Continue**.
 The next step shows the account you are signing into and a password field.
@@ -91,19 +91,18 @@ device session and remove it from the picker. This keeps local encryption
 data and other saved accounts, and does not delete the Matrix account on the
 server. `Escape` or the initially focused **Cancel** leaves it unchanged.
 
-ode uses its own configuration, saved sessions, encryption stores, and cache
-under the `ode` namespace. It reads the XDG config (`~/.config/ode/config.toml`
-by default) first, then merges macOS `~/Library/Application Support/ode/config.toml`
-or Windows `%APPDATA%\ode\config.toml` when present. Platform-specific values
-override XDG values, and relative includes stay relative to their own file.
-Account edits update the highest-priority existing file. First sign-in creates
-the XDG file on Linux/macOS, or the AppData file on Windows, when no files exist.
-`-C DIRECTORY` uses that exact directory; `--config FILE` selects one exact file.
-Both disable other config discovery. Unknown keys and invalid includes are errors.
+ode uses its own configuration, saved sessions, encryption stores and cache under
+the `ode` namespace. One selected `config.lua` entry defines policy, preferences
+and keymaps; see [Lua configuration](lua-configuration.md) for discovery and modules.
+`-C DIRECTORY` selects an exact directory; `--config FILE` selects an exact entry.
+Accounts and remembered selection live in application data, and account management
+never rewrites Lua. **Switch preference profile…** in the command palette selects
+an application-wide set of preferences/keymaps before sign-in or in chat.
+`default_profile` is the fallback preference profile, not an account declaration.
 `ode config path`, `ode config check`, and `ode config show --sources` inspect
-configuration without opening the TUI or unlocking credentials. Account switches
-remember the selection separately and do not rewrite `default_profile`.
-Data and cache locations are unaffected by configuration discovery.
+configuration without opening the TUI or unlocking credentials. Existing TOML/JSON
+files require explicit `config migrate` preview and `config migrate --apply` import;
+original files and account stores are preserved.
 ode does not automatically reuse an iamb installation;
 sign in and restore encrypted history to set up a fresh device. Existing iamb
 files remain untouched. [Configuration files](../../README.md#configuration-and-storage) are
@@ -458,8 +457,9 @@ and restores invoking focus without changing drafts. **Switch space…** is a
 separate action; choosing a Space changes the sidebar and restores its last room.
 The palette, shortcut dispatch, and keyboard help share action identities and
 query the effective binding generation. The shortcuts above are the built-in
-defaults. [Keyboard configuration](keyboard-configuration.md) supports contextual
-TOML/JSON remaps, chords, arguments, unbinds and blocks; restart after editing.
+defaults. [Lua configuration](lua-configuration.md) supports contextual remaps,
+chords, arguments, unbinds, blocks and opted-in navigation counts. Named profiles
+compose reusable maps and switch through the command palette; restart after file edits.
 
 Dialogs use a shared compact layout that fits the terminal. Longer content
 scrolls, and **Tab / Shift+Tab** moves between dialog controls and actions,
@@ -477,12 +477,10 @@ historical views offer **Newer** and **Latest** controls, also available through
 `Ctrl+Shift+P`. Loading history keeps the visible anchor and draft in place. A failed
 request leaves the displayed conversation available to retry.
 
-Optional global or per-profile settings control these counts:
+Optional process-wide Lua policy controls these counts:
 
-```toml
-[settings.history]
-window_events = 2000
-cached_rooms = 8
+```lua
+return { history = { window_events = 2000, cached_rooms = 8 } }
 ```
 
 `window_events` accepts 256–65,535 events; `cached_rooms` accepts 1–1,024 and
@@ -769,5 +767,5 @@ Escape dismisses that help before backing out of the sign-in step. Media keys
 are searchable from authenticated Help. The accepted
 [foundation plan](../planning/keyboard-foundation.md) records keyboard migration.
 Defaults are supplied in Rust and can be customized through the
-[keyboard configuration guide](keyboard-configuration.md). Scripting runtimes,
-macros and hot reload remain deferred.
+[Lua configuration guide](lua-configuration.md). Action scripts, macros and hot
+reload remain deferred.

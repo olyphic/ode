@@ -2651,7 +2651,7 @@ impl Requester {
             self.receipts.close(CloseReason::SessionExpired);
             return Err(ReceiptError::Closed);
         }
-        let receipt_type = if settings.tunables.read_receipt_send {
+        let receipt_type = if settings.effective_tunables().read_receipt_send {
             ReceiptType::Read
         } else {
             ReceiptType::ReadPrivate

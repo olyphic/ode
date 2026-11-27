@@ -1,122 +1,115 @@
-//! Account discovery and metadata persistence for native sign-in.
+//! Account discovery and application-owned public metadata persistence.
 //!
-//! Discovery is read-only. Successful authentication records last-used state and only writes
-//! configuration for a new public account identity; passwords and tokens do not belong here.
+//! Configuration is read-only. Successful authentication updates the application
+//! registry; session envelopes, keys and SDK stores retain their existing owners.
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use matrix_sdk::ruma::OwnedUserId;
-use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::account_registry::{AccountRegistry, Snapshot, StoredAccount};
 use crate::cli::Ode;
-use crate::config::{ApplicationSettings, ConfigLocation, OdeConfig, validate_profile_name};
+use crate::config::{
+    ApplicationSettings,
+    ConfigLocation,
+    Directories,
+    OdeConfig,
+    ProfileConfig,
+    Tunables,
+    validate_profile_name,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
+    /// Stable account alias, independent of the preference profile selection.
     pub name: String,
     pub user_id: String,
     pub homeserver: String,
 }
 
-/// Public UI state, independent of configured defaults and encrypted credentials.
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AccountState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_used: Option<String>,
-    #[serde(default)]
-    removed_profiles: BTreeSet<String>,
-}
-
-impl AccountState {
-    fn read(location: &ConfigLocation) -> Result<Self, String> {
-        let path = location.state_path();
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            },
-            Err(error) => {
-                return Err(format!("Could not read account state {}: {error}", path.display()));
-            },
-        };
-        let state: Self = serde_json::from_str(&source)
-            .map_err(|error| format!("Could not read account state {}: {error}", path.display()))?;
-        for name in state.last_used.iter().chain(state.removed_profiles.iter()) {
-            check_profile(name)
-                .map_err(|error| format!("Invalid account state {}: {error}", path.display()))?;
-        }
-        Ok(state)
-    }
-
-    fn write(&self, location: &ConfigLocation) -> Result<(), String> {
-        let mut bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        bytes.push(b'\n');
-        atomic_write(&location.state_path(), &bytes)
-    }
-
-    fn apply(&self, config: &mut OdeConfig) {
-        for name in &self.removed_profiles {
-            config.profiles.remove(name);
-        }
-        // Explicit account removal also masks a default inherited from an untouched include.
-        if config
-            .default_profile
-            .as_ref()
-            .is_some_and(|name| self.removed_profiles.contains(name))
-        {
-            config.default_profile = None;
-        }
-    }
-}
-
-/// Serialize ode's account metadata/state edits across accounts and processes.
-/// The lock is only created for an actual save or removal, never for discovery.
-fn edit_lock(location: &ConfigLocation) -> Result<fs::File, String> {
-    let path = location.state_path().with_extension("lock");
-    let parent = path.parent().ok_or("Account state path has no parent directory.")?;
-    let mut directory = fs::DirBuilder::new();
-    directory.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory
-        .create(parent)
-        .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&path).map_err(|error| {
-        format!("Could not open account state lock {}: {error}", path.display())
-    })?;
-    file.lock()
-        .map_err(|error| format!("Could not lock account state {}: {error}", path.display()))?;
-    Ok(file)
-}
-
 type Identity = (OwnedUserId, Option<Url>);
+
+/// Registry placement is process policy; each stored account retains its own original roots.
+pub(crate) fn registry_path(config: &OdeConfig) -> Result<PathBuf, String> {
+    Ok(config.global_directories()?.data.join("application.sqlite3"))
+}
+
+/// Bridge public account metadata into existing runtime settings without moving any stores.
+/// The loader and `config check` deliberately do not call this function.
+pub(crate) fn materialize_config(
+    config: &mut OdeConfig,
+    snapshot: &Snapshot,
+) -> Result<(), String> {
+    config.profiles.clear();
+    config.default_profile = None;
+    let globals = config.settings.get_or_insert_with(Tunables::default);
+    if let Some(local) = snapshot.local_state.get("global") {
+        apply_local(globals, local)?;
+    }
+    for account in snapshot.accounts.iter().filter(|account| !account.removed) {
+        let identity = stored_identity(account)?;
+        let mut settings = Tunables::default();
+        if let Some(local) = snapshot.local_state.get(&format!("account:{}", account.storage_name))
+        {
+            apply_local(&mut settings, local)?;
+        }
+        config.profiles.insert(account.storage_name.clone(), ProfileConfig {
+            user_id: Some(identity.0),
+            url: identity.1,
+            settings: Some(settings),
+            dirs: Some(Directories {
+                data: Some(path_text(&account.data_root)?.into()),
+                cache: Some(path_text(&account.cache_root)?.into()),
+                downloads: account
+                    .downloads_root
+                    .as_deref()
+                    .map(path_text)
+                    .transpose()?
+                    .map(str::to_owned),
+            }),
+        });
+    }
+    Ok(())
+}
+
+fn path_text(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| "Account storage paths must be valid UTF-8.".into())
+}
+
+fn apply_local(
+    settings: &mut Tunables,
+    local: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(users) = local.get("users") {
+        settings.users = Some(
+            serde_json::from_str(users)
+                .map_err(|_| "Stored user naming overrides are invalid.".to_owned())?,
+        );
+    }
+    if let Some(rooms) = local.get("rooms") {
+        settings.rooms = Some(
+            serde_json::from_str(rooms)
+                .map_err(|_| "Stored room naming overrides are invalid.".to_owned())?,
+        );
+    }
+    if let Some(room) = local.get("last_room") {
+        settings.default_room = Some(room.clone());
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct Accounts {
     pub entries: Vec<Account>,
     pub selected: Option<String>,
     location: ConfigLocation,
+    registry_path: PathBuf,
     config: OdeConfig,
-    // Retain raw identities for idempotent cleanup of a profile hidden by removal state.
-    configured_identities: HashMap<String, Identity>,
-    // Reusing a failed sign-in's new store is safe only for exactly the same account/server.
+    reserved: HashMap<String, StoredAccount>,
     drafts: Rc<RefCell<HashMap<String, Identity>>>,
 }
 
@@ -131,24 +124,19 @@ impl Accounts {
 
     fn at(location: ConfigLocation, requested: Option<&str>) -> Result<Self, String> {
         let mut config = location.load()?.config;
-        let state = AccountState::read(&location)?;
-        let configured_identities = config
-            .profiles
+        let registry_path = registry_path(&config)?;
+        let snapshot = AccountRegistry::read(&registry_path)?;
+        materialize_config(&mut config, &snapshot)?;
+        let entries: Vec<_> = snapshot
+            .accounts
             .iter()
-            .filter_map(|(name, entry)| {
-                Some((name.clone(), (entry.user_id.clone()?, entry.url.clone())))
-            })
-            .collect();
-        state.apply(&mut config);
-        let entries: Vec<_> = config
-            .profiles
-            .iter()
-            .filter_map(|(name, profile)| {
-                Some(Account {
-                    name: name.clone(),
-                    user_id: profile.user_id.as_ref()?.to_string(),
-                    homeserver: profile.url.as_ref().map(Url::to_string).unwrap_or_default(),
-                })
+            .filter(|account| !account.removed)
+            .map(|account| {
+                Account {
+                    name: account.storage_name.clone(),
+                    user_id: account.user_id.clone(),
+                    homeserver: account.homeserver.clone(),
+                }
             })
             .collect();
         let exists = |name: &str| entries.iter().any(|entry| entry.name == name);
@@ -156,38 +144,36 @@ impl Accounts {
             !exists(requested)
         {
             return Err(format!(
-                "No configured account named {requested:?}. Open sign-in without -P to add it."
-            ));
-        }
-        if let Some(default) = &config.default_profile &&
-            !exists(default)
-        {
-            return Err(format!(
-                "Configured default_profile {default:?} does not name an available account."
+                "No saved account named {requested:?}. Open sign-in without -P to add it."
             ));
         }
         let selected = requested
             .map(str::to_owned)
-            .or(config.default_profile.clone())
-            .or(state.last_used.filter(|name| exists(name)));
+            .or(snapshot.last_used.filter(|name| exists(name)));
+        let reserved = snapshot
+            .accounts
+            .into_iter()
+            .map(|account| (account.storage_name.clone(), account))
+            .collect();
         Ok(Self {
             entries,
             selected,
             location,
+            registry_path,
             config,
-            configured_identities,
+            reserved,
             drafts: Rc::new(RefCell::new(HashMap::new())),
         })
     }
 
-    /// Validate identity fields without preparing directories, stores, or a network request.
+    /// Validate identity fields without preparing directories, stores or a network request.
     pub fn validate_account(
         &self,
         profile: &str,
         user_id: &str,
         homeserver: &str,
     ) -> Result<(), String> {
-        let identity = parse_identity(user_id, homeserver)?;
+        let identity = self.supplied_identity(profile, user_id, homeserver)?;
         if !profile.trim().is_empty() {
             check_profile(profile.trim())?;
             self.check_identity(profile.trim(), &identity)?;
@@ -201,15 +187,14 @@ impl Accounts {
             .map_err(|error| error.to_string())
     }
 
-    /// Resolve a blank profile field once before authentication, then use this same returned name
-    /// for `draft_settings` and `save`. Explicit names never switch an existing store's identity.
+    /// Resolve a blank alias once, then reuse it for draft settings and authenticated save.
     pub fn profile_name(
         &self,
         profile: &str,
         user_id: &str,
         homeserver: &str,
     ) -> Result<String, String> {
-        let identity = parse_identity(user_id, homeserver)?;
+        let identity = self.supplied_identity(profile, user_id, homeserver)?;
         if !profile.trim().is_empty() {
             let profile = profile.trim();
             check_profile(profile)?;
@@ -230,24 +215,20 @@ impl Accounts {
             .collect();
         let slug = slug.trim_matches(|character: char| !character.is_ascii_alphanumeric());
         let base = if slug.is_empty() { "account" } else { slug };
-        let mut suffix = 1;
-        loop {
+        for suffix in 1_u64.. {
             let candidate = if suffix == 1 {
                 base.to_owned()
             } else {
                 format!("{base}-{suffix}")
             };
-            if !self.config.profiles.contains_key(&candidate) &&
-                !self.drafts.borrow().contains_key(&candidate)
+            if !self.reserved.contains_key(&candidate) &&
+                !self.drafts.borrow().contains_key(&candidate) &&
+                !has_account_data(&self.build_settings(&candidate, &identity)?)
             {
-                // A removed profile may still own a crypto store; do not repurpose it implicitly.
-                let settings = self.build_settings(&candidate, &identity)?;
-                if !has_account_data(&settings) {
-                    return Ok(candidate);
-                }
+                return Ok(candidate);
             }
-            suffix += 1;
         }
+        Err("Could not allocate an account name.".into())
     }
 
     pub fn draft_settings(
@@ -256,34 +237,80 @@ impl Accounts {
         user_id: &str,
         homeserver: &str,
     ) -> Result<ApplicationSettings, String> {
-        let identity = parse_identity(user_id, homeserver)?;
+        let identity = self.supplied_identity(profile, user_id, homeserver)?;
         let profile = self.profile_name(profile, user_id, homeserver)?;
         self.check_identity(&profile, &identity)?;
         let settings = self.build_settings(&profile, &identity)?;
-        if !self.config.profiles.contains_key(&profile) &&
+        if !self.reserved.contains_key(&profile) &&
             !self.drafts.borrow().contains_key(&profile) &&
             has_account_data(&settings)
         {
             return Err(format!(
-                "Profile {profile:?} already has account data. Choose a new profile name to keep its encryption keys separate."
+                "Account {profile:?} already has account data. Choose a new account name to keep its encryption keys separate."
             ));
         }
         self.drafts.borrow_mut().insert(profile, identity);
         Ok(settings)
     }
 
+    /// Existing imported identities may use a remote HTTP endpoint. Trust only the
+    /// exact reserved identity; this must not relax the policy for a new account,
+    /// a changed server/user, or a blank/generated account alias.
+    fn supplied_identity(
+        &self,
+        profile: &str,
+        user_id: &str,
+        homeserver: &str,
+    ) -> Result<Identity, String> {
+        match parse_identity(user_id, homeserver) {
+            Ok(identity) => Ok(identity),
+            Err(reason) => {
+                let Some(account) = self.reserved.get(profile.trim()) else {
+                    return Err(reason);
+                };
+                let trusted = stored_identity(account)?;
+                let Ok(user) = user_id.trim().parse::<OwnedUserId>() else {
+                    return Err(reason);
+                };
+                let server = homeserver.trim();
+                let supplied = if server.is_empty() {
+                    None
+                } else {
+                    let endpoint = if server.contains("://") {
+                        server.to_owned()
+                    } else {
+                        format!("https://{server}")
+                    };
+                    let Ok(url) = Url::parse(&endpoint) else {
+                        return Err(reason);
+                    };
+                    Some(url)
+                };
+                if trusted == (user, supplied) {
+                    Ok(trusted)
+                } else {
+                    Err(reason)
+                }
+            },
+        }
+    }
+
     fn check_identity(&self, profile: &str, identity: &Identity) -> Result<(), String> {
-        if let Some(existing) = self.config.profiles.get(profile) {
-            if existing.user_id.as_ref() != Some(&identity.0) || existing.url != identity.1 {
+        if let Some(existing) = self.reserved.get(profile) {
+            let stored = stored_identity(existing)?;
+            if &stored != identity {
                 return Err(format!(
-                    "Profile {profile:?} belongs to another user or homeserver. Choose a new profile name."
+                    "Account {profile:?} belongs to another user or homeserver. Choose a new account name."
                 ));
             }
-        } else if let Some(existing) = self.drafts.borrow().get(profile) &&
-            existing != identity
+        } else if self
+            .drafts
+            .borrow()
+            .get(profile)
+            .is_some_and(|existing| existing != identity)
         {
             return Err(format!(
-                "Profile {profile:?} was prepared for another account. Choose a new profile name."
+                "Account {profile:?} was prepared for another account. Choose a new account name."
             ));
         }
         Ok(())
@@ -298,76 +325,32 @@ impl Accounts {
         let entry = config.profiles.entry(profile.to_owned()).or_default();
         entry.user_id = Some(identity.0.clone());
         entry.url = identity.1.clone();
+        if let Some(account) = self.reserved.get(profile) {
+            entry.dirs = Some(Directories {
+                data: Some(path_text(&account.data_root)?.into()),
+                cache: Some(path_text(&account.cache_root)?.into()),
+                downloads: account
+                    .downloads_root
+                    .as_deref()
+                    .map(path_text)
+                    .transpose()?
+                    .map(str::to_owned),
+            });
+        }
         ApplicationSettings::from_config(config, profile).map_err(|error| error.to_string())
     }
 
-    /// Remove public account metadata after its saved device session has been revoked.
-    /// Encryption stores, device metadata, and included configuration files are preserved.
+    /// Remove registry metadata only after revoking the saved device session.
     pub fn remove(&mut self, profile: &str) -> Result<(), String> {
-        self.remove_with_writer(profile, write_config)
-    }
-
-    fn remove_with_writer(
-        &mut self,
-        profile: &str,
-        write: impl FnOnce(&Path, Option<&str>, &str) -> Result<(), String>,
-    ) -> Result<(), String> {
         check_profile(profile)?;
-        let _lock = edit_lock(&self.location)?;
-        let latest = self.location.load()?.config;
-        let mut state = AccountState::read(&self.location)?;
-        let expected = self.configured_identities.get(profile);
-        let current = latest
-            .profiles
-            .get(profile)
-            .and_then(|entry| Some((entry.user_id.clone()?, entry.url.clone())));
-        if state.removed_profiles.contains(profile) &&
-            (expected.is_none() || current.as_ref() != expected)
-        {
-            // Cleanup may already have removed the overriding entry before its caller stopped.
-            // The inherited/replaced identity is masked; never delete it as a retry side effect.
-            let drafts = self.drafts.clone();
-            *self = Self::at(self.location.clone(), None)?;
-            self.drafts = drafts;
-            return Ok(());
-        }
-        if expected.is_none() || current.as_ref() != expected {
-            return Err("This account changed while removal was in progress. Reopen accounts and try again.".into());
-        }
-        // Persist the logical removal before optional config cleanup: an interruption must not
-        // expose a same-name profile inherited from an include or lower-priority config file.
-        state.removed_profiles.insert(profile.to_owned());
-        if state.last_used.as_deref() == Some(profile) {
-            state.last_used = None;
-        }
-        state.write(&self.location)?;
-        let path = self.location.write_path();
-        let source = read_config_snapshot(&path)?;
-        if let Some(source) = source.as_deref() {
-            let writable: OdeConfig =
-                if path.extension().is_some_and(|extension| extension == "json") {
-                    serde_json::from_str(source)
-                        .map_err(|error| format!("Could not read {}: {error}", path.display()))?
-                } else {
-                    toml::from_str(source)
-                        .map_err(|error| format!("Could not read {}: {error}", path.display()))?
-                };
-            let expected = expected.expect("validated identity");
-            if let Some(entry) = writable.profiles.get(profile) &&
-                (entry.user_id.as_ref().is_some_and(|user| user != &expected.0) ||
-                    entry.url.as_ref().is_some_and(|url| Some(url) != expected.1.as_ref()))
-            {
-                return Err("This account changed while removal was in progress. Reopen accounts and try again.".into());
-            }
-        }
-        let output = if path.extension().is_some_and(|extension| extension == "json") {
-            remove_json(source.as_deref().unwrap_or_default(), profile)?
-        } else {
-            remove_toml(source.as_deref().unwrap_or_default(), profile)?
-        };
-        if output != source.as_deref().unwrap_or_default() {
-            write(&path, source.as_deref(), &output)?;
-        }
+        let expected = self.reserved.get(profile).ok_or(
+            "This account changed while removal was in progress. Reopen accounts and try again.",
+        )?;
+        AccountRegistry::open(&self.registry_path)?.remove(
+            &expected.name,
+            &expected.user_id,
+            &expected.homeserver,
+        )?;
         let drafts = self.drafts.clone();
         drafts.borrow_mut().remove(profile);
         *self = Self::at(self.location.clone(), None)?;
@@ -375,56 +358,43 @@ impl Accounts {
         Ok(())
     }
 
-    /// Persist metadata only after the Matrix worker reports an authenticated connection.
+    /// Persist public identity only after authentication; never edit user configuration.
     pub fn save(&mut self, profile: &str, user_id: &str, homeserver: &str) -> Result<(), String> {
-        self.save_with_writer(profile, user_id, homeserver, write_config)
-    }
-
-    fn save_with_writer(
-        &mut self,
-        profile: &str,
-        user_id: &str,
-        homeserver: &str,
-        write: impl FnOnce(&Path, Option<&str>, &str) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let identity = parse_identity(user_id, homeserver)?;
+        let identity = self.supplied_identity(profile, user_id, homeserver)?;
         let profile = self.profile_name(profile, user_id, homeserver)?;
         self.check_identity(&profile, &identity)?;
-        let _lock = edit_lock(&self.location)?;
-        // Reload before editing so changes made by the user while signing in are preserved.
-        let latest = self.location.load()?.config;
-        let mut state = AccountState::read(&self.location)?;
-        if let Some(existing) = latest.profiles.get(&profile) &&
-            (existing.user_id.as_ref() != Some(&identity.0) || existing.url != identity.1)
-        {
-            return Err(format!(
-                "Profile {profile:?} changed while signing in. Choose a new profile name."
-            ));
+        let settings = self.build_settings(&profile, &identity)?;
+        let mut account = StoredAccount::from_settings(&profile, &settings);
+        if let Some(existing) = self.reserved.get(&profile) {
+            account.id = existing.id.clone();
+            account.name = existing.name.clone();
+            account.nickname = existing.nickname.clone();
         }
-        // An existing identity needs no config write, including profiles supplied by includes.
-        // Restoring or switching only updates remembered state, never the configured default.
-        if !latest.profiles.contains_key(&profile) {
-            let path = self.location.write_path();
-            let source = read_config_snapshot(&path)?;
-            let output = if path.extension().is_some_and(|extension| extension == "json") {
-                update_json(source.as_deref().unwrap_or_default(), &profile, &identity)?
-            } else {
-                update_toml(source.as_deref().unwrap_or_default(), &profile, &identity)?
-            };
-            write(&path, source.as_deref(), &output)?;
-        }
-        let verified = self.location.load()?.config;
-        verify_saved_identity(&verified, &profile, &identity)?;
-        state.last_used = Some(profile.clone());
-        state.removed_profiles.remove(&profile);
-        state.write(&self.location)?;
+        AccountRegistry::open(&self.registry_path)?.save(account)?;
         let drafts = self.drafts.clone();
-        let reloaded = Self::at(self.location.clone(), Some(&profile))?;
-        verify_saved_identity(&reloaded.config, &profile, &identity)?;
-        *self = reloaded;
+        *self = Self::at(self.location.clone(), Some(&profile))?;
         self.drafts = drafts;
         Ok(())
     }
+}
+
+// Existing account metadata already passed registry validation. Preserve a valid legacy
+// HTTP endpoint rather than applying the stricter new-signin loopback rule on restore.
+fn stored_identity(account: &StoredAccount) -> Result<Identity, String> {
+    account.validate()?;
+    let user = account
+        .user_id
+        .parse()
+        .map_err(|_| "Stored account identity is invalid.".to_owned())?;
+    let server = if account.homeserver.is_empty() {
+        None
+    } else {
+        Some(
+            Url::parse(&account.homeserver)
+                .map_err(|_| "Stored account homeserver is invalid.".to_owned())?,
+        )
+    };
+    Ok((user, server))
 }
 
 fn check_profile(profile: &str) -> Result<(), String> {
@@ -496,701 +466,130 @@ fn has_account_data(settings: &ApplicationSettings) -> bool {
     .any(|path| path.exists())
 }
 
-fn identity_changed(profile: &str) -> String {
-    format!("Profile {profile:?} changed while signing in. Choose a new profile name.")
-}
-
-fn verify_saved_identity(
-    config: &OdeConfig,
-    profile: &str,
-    identity: &Identity,
-) -> Result<(), String> {
-    match config.profiles.get(profile) {
-        Some(entry) if entry.user_id.as_ref() == Some(&identity.0) && entry.url == identity.1 => {
-            Ok(())
-        },
-        _ => Err(identity_changed(profile)),
-    }
-}
-
-fn validate_source_identity(
-    config: &OdeConfig,
-    profile: &str,
-    identity: &Identity,
-) -> Result<(), String> {
-    if let Some(entry) = config.profiles.get(profile) &&
-        (entry.user_id.as_ref().is_some_and(|user| user != &identity.0) ||
-            entry.url.as_ref().is_some_and(|url| Some(url) != identity.1.as_ref()) ||
-            (entry.user_id.is_some() && entry.url != identity.1))
-    {
-        return Err(identity_changed(profile));
-    }
-    Ok(())
-}
-
-fn read_config_snapshot(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(source) => Ok(Some(source)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
-    }
-}
-
-fn write_config(path: &Path, source: Option<&str>, output: &str) -> Result<(), String> {
-    atomic_write_checked(path, output.as_bytes(), Some(source.map(str::as_bytes)))
-}
-
-fn update_toml(source: &str, profile: &str, identity: &Identity) -> Result<String, String> {
-    use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
-    let parsed: OdeConfig =
-        toml::from_str(source).map_err(|error| format!("Could not update TOML: {error}"))?;
-    validate_source_identity(&parsed, profile, identity)?;
-    let mut document: DocumentMut =
-        source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
-    if document.get("profiles").is_none() {
-        document["profiles"] = Item::Table(Table::new());
-    }
-    if !document["profiles"].is_table_like() {
-        return Err("Configuration profiles must be a table.".into());
-    }
-    if document["profiles"].get(profile).is_none() {
-        document["profiles"][profile] = if document["profiles"].is_inline_table() {
-            Item::Value(toml_edit::Value::InlineTable(InlineTable::new()))
-        } else {
-            Item::Table(Table::new())
-        };
-    }
-    if !document["profiles"][profile].is_table_like() {
-        return Err(format!("Profile {profile:?} must be a table."));
-    }
-    if document["profiles"][profile].get("user_id").is_none() {
-        document["profiles"][profile]["user_id"] = value(identity.0.as_str());
-    }
-    if let Some(url) = &identity.1 &&
-        document["profiles"][profile].get("url").is_none()
-    {
-        document["profiles"][profile]["url"] = value(url.as_str());
-    }
-    let output = document.to_string();
-    let _: OdeConfig = toml::from_str(&output)
-        .map_err(|error| format!("Updated configuration is invalid: {error}"))?;
-    Ok(output)
-}
-
-fn update_json(source: &str, profile: &str, identity: &Identity) -> Result<String, String> {
-    use serde_json::{Map, Value};
-    let mut document: Value = if source.trim().is_empty() {
-        Value::Object(Map::new())
-    } else {
-        serde_json::from_str(source).map_err(|error| format!("Could not update JSON: {error}"))?
-    };
-    let parsed: OdeConfig = serde_json::from_value(document.clone())
-        .map_err(|error| format!("Could not update JSON: {error}"))?;
-    validate_source_identity(&parsed, profile, identity)?;
-    let root = document.as_object_mut().ok_or("Configuration must be a JSON object.")?;
-    root.entry("profiles").or_insert_with(|| Value::Object(Map::new()));
-    if !root["profiles"].is_object() {
-        return Err("Configuration profiles must be an object.".into());
-    }
-    let profiles = root.get_mut("profiles").and_then(Value::as_object_mut).unwrap();
-    let entry = profiles
-        .entry(profile)
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| format!("Profile {profile:?} must be an object."))?;
-    entry
-        .entry("user_id")
-        .or_insert_with(|| Value::String(identity.0.to_string()));
-    if let Some(url) = &identity.1 {
-        entry.entry("url").or_insert_with(|| Value::String(url.to_string()));
-    }
-    let _: OdeConfig =
-        serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
-    serde_json::to_string_pretty(&document)
-        .map(|mut output| {
-            output.push('\n');
-            output
-        })
-        .map_err(|error| error.to_string())
-}
-
-fn remove_toml(source: &str, profile: &str) -> Result<String, String> {
-    use toml_edit::{DocumentMut, Item};
-    let mut document: DocumentMut =
-        source.parse().map_err(|error| format!("Could not update TOML: {error}"))?;
-    let mut preserved_prefix = String::new();
-    if let Some(table) = document
-        .get("profiles")
-        .and_then(|item| item.get(profile))
-        .and_then(Item::as_table) &&
-        let Some(prefix) = table.decor().prefix().and_then(|prefix| prefix.as_str())
-    {
-        preserved_prefix.push_str(prefix);
-    }
-    if let Some(profiles) = document.get_mut("profiles").and_then(Item::as_table_like_mut) {
-        profiles.remove(profile);
-    }
-    if document.get("default_profile").and_then(Item::as_str) == Some(profile) {
-        if let Some((key, _)) = document.as_table().get_key_value("default_profile") &&
-            let Some(prefix) = key.leaf_decor().prefix().and_then(|prefix| prefix.as_str())
-        {
-            preserved_prefix.push_str(prefix);
-        }
-        document.remove("default_profile");
-    }
-    Ok(format!("{preserved_prefix}{document}"))
-}
-
-fn remove_json(source: &str, profile: &str) -> Result<String, String> {
-    use serde_json::{Map, Value};
-    if source.trim().is_empty() {
-        return Ok(String::new());
-    }
-    let mut document: Value =
-        serde_json::from_str(source).map_err(|error| format!("Could not update JSON: {error}"))?;
-    let root = document.as_object_mut().ok_or("Configuration must be a JSON object.")?;
-    if let Some(profiles) = root.get_mut("profiles").and_then(Value::as_object_mut) {
-        profiles.remove(profile);
-    }
-    if root.get("default_profile").and_then(Value::as_str) == Some(profile) {
-        root.remove("default_profile");
-    }
-    // Avoid reformatting a file that supplied neither this account nor its default.
-    let before: Map<String, Value> =
-        serde_json::from_str(source).map_err(|error| error.to_string())?;
-    if *root == before {
-        return Ok(source.to_owned());
-    }
-    serde_json::to_string_pretty(&document)
-        .map(|mut output| {
-            output.push('\n');
-            output
-        })
-        .map_err(|error| error.to_string())
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_checked(path, bytes, None)
-}
-
-fn atomic_write_checked(
-    path: &Path,
-    bytes: &[u8],
-    expected: Option<Option<&[u8]>>,
-) -> Result<(), String> {
-    let parent = path.parent().ok_or("Configuration path has no parent directory.")?;
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(parent)
-        .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let temporary = parent.join(format!(
-        ".ode-config-{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut created = false;
-    let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        created = true;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        if let Some(expected) = expected {
-            let current = match fs::read(path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
-            if current.as_deref() != expected {
-                return Err(std::io::Error::other(
-                    "Configuration changed while editing. Retry the account operation.",
-                ));
-            }
-        }
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() && created {
-        let _ = fs::remove_file(&temporary);
-    }
-    result.map_err(|error: std::io::Error| format!("Could not save {}: {error}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use clap::Parser;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
 
     use super::*;
 
     struct Fixture {
-        base: PathBuf,
+        root: tempfile::TempDir,
     }
 
     impl Fixture {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let base = std::env::temp_dir().join(format!(
-                "ode-accounts-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&base);
-            fs::create_dir_all(base.join("ode")).unwrap();
-            Self { base }
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("config")).unwrap();
+            let source = format!(
+                "return {{ storage = {{ data_directory = {:?}, cache_directory = {:?}, downloads_directory = {:?} }} }}\n",
+                root.path().join("data").to_str().unwrap(),
+                root.path().join("cache").to_str().unwrap(),
+                root.path().join("downloads").to_str().unwrap(),
+            );
+            fs::write(root.path().join("config/config.lua"), source).unwrap();
+            Self { root }
         }
+
         fn location(&self) -> ConfigLocation {
-            ConfigLocation::from_bases(Some(self.base.join("ode")), None, None).unwrap()
+            ConfigLocation::from_bases(Some(self.root.path().join("config")), None, None).unwrap()
         }
-        fn path(&self) -> PathBuf {
-            self.location().write_path()
-        }
-        fn directories(&self) -> String {
-            format!(
-                "[dirs]\ncache = {:?}\ndata = {:?}\ndownloads = {:?}\n",
-                self.base.join("cache").to_str().unwrap(),
-                self.base.join("data").to_str().unwrap(),
-                self.base.join("downloads").to_str().unwrap()
-            )
-        }
-        fn write(&self, source: &str) {
-            fs::write(
-                self.base.join("ode/config.toml"),
-                format!("{source}\n{}", self.directories()),
-            )
-            .unwrap();
-        }
+
         fn accounts(&self) -> Accounts {
             Accounts::at(self.location(), None).unwrap()
         }
-        fn layers(&self) -> (ConfigLocation, PathBuf, PathBuf) {
-            let xdg = self.base.join("xdg");
-            let native = self.base.join("native");
-            fs::create_dir_all(xdg.join("ode")).unwrap();
-            fs::create_dir_all(native.join("ode")).unwrap();
-            let location =
-                ConfigLocation::from_bases(None, Some(xdg.clone()), Some(native.clone()))
-                    .unwrap()
-                    .with_state_path(self.base.join("state/account-state.json"));
-            (location, xdg.join("ode").join("config.toml"), native.join("ode").join("config.toml"))
+
+        fn registry(&self) -> PathBuf {
+            self.root.path().join("data/application.sqlite3")
         }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.base);
+
+        fn original(&self) -> Vec<u8> {
+            fs::read(self.root.path().join("config/config.lua")).unwrap()
         }
     }
 
     #[test]
-    fn config_discovery_merges_xdg_then_native_and_preserves_inherited_settings() {
+    fn discovery_and_validation_do_not_write_registry_config_or_account_data() {
         let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        fs::write(
-            &xdg,
-            r#"
-default_profile = "alice"
-[profiles.alice]
-user_id = "@alice:example.org"
-[profiles.bob]
-user_id = "@bob:example.org"
-[settings]
-request_timeout = 37
-typing_notice_send = true
-"#,
-        )
-        .unwrap();
-        fs::write(
-            &native,
-            r#"
-default_profile = "bob"
-[profiles.alice.settings]
-request_timeout = 11
-[settings]
-typing_notice_send = false
-"#,
-        )
-        .unwrap();
-        let accounts = Accounts::at(location.clone(), None).unwrap();
-        assert_eq!(accounts.entries.len(), 2);
-        assert_eq!(accounts.selected.as_deref(), Some("bob"));
-        assert_eq!(
-            accounts.config.profiles["alice"].user_id.as_ref().unwrap().as_str(),
-            "@alice:example.org"
-        );
-        let settings = accounts.config.settings.clone().unwrap().values();
-        assert_eq!(settings.request_timeout, 37);
-        assert!(!settings.typing_notice_send);
-        assert_eq!(
-            accounts.config.profiles["alice"]
-                .settings
-                .clone()
-                .unwrap()
-                .values()
-                .request_timeout,
-            11
-        );
-        assert_eq!(location.write_path(), native);
-    }
-
-    #[test]
-    fn config_layers_resolve_includes_relative_to_each_source() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        for path in [&xdg, &native] {
-            fs::write(path, "include = [\"options.toml\"]\n").unwrap();
-        }
-        fs::write(xdg.with_file_name("options.toml"), "[settings]\nrequest_timeout = 19\n")
-            .unwrap();
-        fs::write(
-            native.with_file_name("options.toml"),
-            "[settings]\ntyping_notice_send = false\n",
-        )
-        .unwrap();
-        let config = location.load().unwrap().config;
-        let settings = config.settings.unwrap().values();
-        assert!(!settings.typing_notice_send);
-        assert_eq!(settings.request_timeout, 19);
-    }
-
-    #[test]
-    fn restoring_inherited_account_leaves_every_config_layer_unchanged() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        let lower = "# portable account\n[profiles.alice]\nuser_id = \"@alice:example.org\"\n";
-        let upper = "# machine options\n[settings]\nrequest_timeout = 17\n";
-        fs::write(&xdg, lower).unwrap();
-        fs::write(&native, upper).unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert_eq!(fs::read_to_string(&xdg).unwrap(), lower);
-        let saved = fs::read_to_string(&native).unwrap();
-        assert!(saved.contains("# machine options"));
-        assert!(saved.contains("request_timeout = 17"));
-        assert_eq!(saved, upper);
-        assert_eq!(Accounts::at(location, None).unwrap().selected.as_deref(), Some("alice"));
-    }
-
-    #[test]
-    fn removing_and_readding_inherited_account_does_not_edit_lower_layer() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        let lower = "[profiles.alice]\nuser_id = \"@alice:example.org\"\n[profiles.bob]\nuser_id = \"@bob:example.org\"\n";
-        fs::write(&xdg, lower).unwrap();
-        fs::write(&native, "# local account changes\n").unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        accounts.remove("alice").unwrap();
-        let reloaded = Accounts::at(location.clone(), None).unwrap();
-        assert_eq!(reloaded.entries.len(), 1);
-        assert_eq!(reloaded.entries[0].name, "bob");
-        assert_eq!(fs::read_to_string(&xdg).unwrap(), lower);
-        assert!(
-            fs::read_to_string(location.state_path())
-                .unwrap()
-                .contains("removed_profiles")
-        );
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert_eq!(Accounts::at(location, None).unwrap().entries.len(), 2);
-        assert_eq!(fs::read_to_string(&xdg).unwrap(), lower);
-    }
-
-    #[test]
-    fn fresh_installation_writes_xdg_or_windows_appdata_without_touching_other_layer() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        let (expected, untouched) = if cfg!(target_os = "windows") {
-            (&native, &xdg)
-        } else {
-            (&xdg, &native)
-        };
-        assert_eq!(&location.write_path(), expected);
-        assert!(!xdg.exists() && !native.exists());
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert!(expected.exists());
-        assert!(!untouched.exists());
-        assert_eq!(&location.write_path(), expected);
-    }
-
-    #[test]
-    fn xdg_only_installation_keeps_its_existing_write_location() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        fs::write(&xdg, "# portable configuration\n").unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert!(xdg.exists());
-        assert!(!native.exists());
-        assert_eq!(location.write_path(), xdg);
-    }
-
-    #[test]
-    fn account_identity_changed_in_higher_layer_cannot_be_overwritten_on_save() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        fs::write(&xdg, "[profiles.alice]\nuser_id = \"@alice:example.org\"\n").unwrap();
-        fs::write(&native, "# local overrides\n").unwrap();
-        let mut accounts = Accounts::at(location, None).unwrap();
-        let changed = "[profiles.alice]\nuser_id = \"@other:example.org\"\n";
-        fs::write(&native, changed).unwrap();
-        assert!(accounts.save("alice", "@alice:example.org", "").is_err());
-        assert_eq!(fs::read_to_string(&native).unwrap(), changed);
-    }
-
-    #[test]
-    fn native_only_installation_keeps_its_existing_write_location() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        fs::write(&native, "# existing native config\n").unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert!(!xdg.exists());
-        assert_eq!(location.write_path(), native);
-        assert!(fs::read_to_string(&native).unwrap().contains("# existing native config"));
-    }
-
-    #[test]
-    fn explicit_config_directory_ignores_other_discovery_locations() {
-        let fixture = Fixture::new();
-        let (_, xdg, native) = fixture.layers();
-        fs::write(&xdg, "[profiles.xdg]\nuser_id = \"@xdg:example.org\"\n").unwrap();
-        fs::write(&native, "[profiles.native]\nuser_id = \"@native:example.org\"\n").unwrap();
-        let location = ConfigLocation::from_bases(
-            Some(fixture.base.clone()),
-            Some(fixture.base.join("xdg")),
-            Some(fixture.base.join("native")),
-        )
-        .unwrap();
-        assert_eq!(location.paths(), vec![fixture.base.join("config.toml")]);
-        assert!(Accounts::at(location, None).unwrap().entries.is_empty());
-    }
-
-    #[test]
-    fn malformed_higher_layer_is_reported_without_falling_back_or_writing() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        fs::write(&xdg, "[profiles.alice]\nuser_id = \"@alice:example.org\"\n").unwrap();
-        fs::write(&native, "invalid = [").unwrap();
-        let error = location.load().err().expect("invalid native file must fail");
-        assert!(error.contains(native.to_str().unwrap()));
-        assert_eq!(fs::read_to_string(&native).unwrap(), "invalid = [");
-    }
-
-    #[test]
-    fn json_native_override_stays_json_and_inherits_toml_accounts() {
-        let fixture = Fixture::new();
-        let (location, xdg, native) = fixture.layers();
-        let json = native.with_extension("json");
-        fs::write(
-            &xdg,
-            "[profiles.alice]\nuser_id = \"@alice:example.org\"\n[settings]\nrequest_timeout = 7\n",
-        )
-        .unwrap();
-        fs::write(&json, r#"{"settings":{"request_timeout":13}}"#).unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        assert_eq!(accounts.config.settings.clone().unwrap().values().request_timeout, 13);
-        accounts.save("alice", "@alice:example.org", "").unwrap();
-        assert_eq!(location.write_path(), json);
-        assert!(!native.exists());
-        let saved: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
-        assert_eq!(saved["settings"]["request_timeout"], 13);
-        assert!(saved.get("profiles").is_none());
-    }
-
-    #[test]
-    fn discovery_deduplicates_locations_and_requires_one_usable_base() {
-        let fixture = Fixture::new();
-        let same = ConfigLocation::from_bases(
-            None,
-            Some(fixture.base.clone()),
-            Some(fixture.base.clone()),
-        )
-        .unwrap();
-        assert_eq!(same.paths().len(), 1);
-        assert!(ConfigLocation::from_bases(None, None, None).is_err());
-    }
-
-    #[test]
-    fn ode_does_not_discover_or_change_an_iamb_installation() {
-        let fixture = Fixture::new();
-        fs::remove_dir(fixture.base.join("ode")).unwrap();
-        let legacy = fixture.base.join("iamb");
-        fs::create_dir_all(&legacy).unwrap();
-        let original = "[profiles.old]\nuser_id = \"@old:example.org\"\n";
-        fs::write(legacy.join("config.toml"), original).unwrap();
-        let cli = Ode::try_parse_from(["ode", "-C", fixture.base.to_str().unwrap()]).unwrap();
-        let location = ConfigLocation::from_cli(&cli).unwrap();
-        assert_eq!(location.write_path().parent().unwrap(), fixture.base);
-        let accounts = Accounts::load(&cli).unwrap();
-        assert!(accounts.entries.is_empty());
-        assert_eq!(fs::read_to_string(legacy.join("config.toml")).unwrap(), original);
-        assert!(!fixture.base.join("ode").exists());
-    }
-
-    #[test]
-    fn discovering_missing_configuration_is_read_only_and_uses_explicit_location() {
-        let fixture = Fixture::new();
-        fs::remove_dir(fixture.base.join("ode")).unwrap();
-        let cli = Ode::try_parse_from(["ode", "-C", fixture.base.to_str().unwrap()]).unwrap();
-        let accounts = Accounts::load(&cli).unwrap();
+        let before = fixture.original();
+        let accounts = fixture.accounts();
         assert!(accounts.entries.is_empty());
         assert!(accounts.selected.is_none());
-        assert!(!fixture.base.join("ode").exists());
-        assert!(!fixture.base.join("cache").exists());
-    }
-
-    #[test]
-    fn invalid_account_fields_do_not_prepare_any_data_directories() {
-        let fixture = Fixture::new();
-        fixture.write("");
-        let accounts = fixture.accounts();
-        for (profile, user, server) in [
-            ("../escape", "@alice:example.org", ""),
-            ("work", "alice", ""),
-            ("work", "@alice:example.org", "ftp://example.org"),
-            ("work", "@alice:example.org", "https://user:secret@example.org"),
-            ("work", "@alice:example.org", "https://example.org/?access_token=secret"),
-            ("work", "@alice:example.org", "https://example.org/#fragment"),
+        assert!(!fixture.registry().exists());
+        assert!(!fixture.root.path().join("data").exists());
+        for (user, server) in [
+            ("alice", ""),
+            ("@alice:example.org", "ftp://example.org"),
+            ("@alice:example.org", "https://alice:secret@example.org"),
+            ("@alice:example.org", "http://remote.example.org"),
         ] {
-            assert!(accounts.draft_settings(profile, user, server).is_err());
+            assert!(accounts.validate_account("work", user, server).is_err());
         }
-        assert!(!fixture.base.join("cache").exists());
-        assert!(!fixture.base.join("data").exists());
+        assert!(!fixture.root.path().join("data").exists());
+        assert_eq!(fixture.original(), before);
     }
 
     #[test]
-    fn valid_homeservers_support_delegation_subpaths_and_local_test_servers() {
-        for server in [
-            "",
-            "https://matrix.example.org/matrix/",
-            "http://localhost:8008",
-            "http://127.0.0.1:8008",
-            "http://[::1]:8008",
-        ] {
-            assert!(parse_identity("@alice:example.org", server).is_ok(), "{server}");
-        }
-        assert!(parse_identity("@alice:example.org", "http://matrix.example.org").is_err());
-        assert_eq!(
-            parse_identity("@alice:example.org", "matrix.example.org")
-                .unwrap()
-                .1
-                .unwrap()
-                .as_str(),
-            "https://matrix.example.org/"
-        );
-        assert_eq!(
-            parse_identity("@alice:example.org", "matrix.example.org/subpath")
-                .unwrap()
-                .1
-                .unwrap()
-                .as_str(),
-            "https://matrix.example.org/subpath"
-        );
-    }
-
-    #[test]
-    fn saving_preserves_toml_comments_includes_other_profiles_and_options() {
+    fn saving_and_switching_accounts_update_database_without_touching_lua() {
         let fixture = Fixture::new();
-        let keyboard = "[keyboard]\nversion = 1 # Keep keyboard version\n[[keyboard.bind]]\ncontext = 'composer'\nkeys = ['ctrl+enter']\naction = 'composer.send'\n";
-        fixture.write(&format!("# Personal configuration\ninclude = ['included.toml'] # Keep this include\n[settings]\nrequest_timeout = 23 # Keep this option\n[profiles.work]\nuser_id = '@alice:example.org'\n{keyboard}"));
-        let included = "# Managed elsewhere\ndefault_profile = 'work'\n[profiles.second]\nuser_id = '@bob:example.org'\n";
-        fs::write(fixture.base.join("ode/included.toml"), included).unwrap();
+        let original = fixture.original();
         let mut accounts = fixture.accounts();
-        let settings = accounts
-            .draft_settings(
-                "new-account",
-                "@carol:example.net",
-                "https://matrix.example.net/subpath",
-            )
-            .unwrap();
-        assert_eq!(settings.user_id.as_str(), "@carol:example.net");
-        accounts
-            .save("new-account", "@carol:example.net", "https://matrix.example.net/subpath")
-            .unwrap();
-        let output = fs::read_to_string(fixture.path()).unwrap();
-        assert!(output.contains("# Personal configuration"));
-        assert!(output.contains("include = ['included.toml'] # Keep this include"));
-        assert!(output.contains("request_timeout = 23 # Keep this option"));
-        assert!(output.contains(keyboard));
-        assert_eq!(fixture.location().load().unwrap().keyboard_layers.len(), 1);
-        assert_eq!(fs::read_to_string(fixture.base.join("ode/included.toml")).unwrap(), included);
-        let reloaded = fixture.accounts();
-        assert_eq!(reloaded.entries.len(), 3);
-        assert_eq!(reloaded.selected.as_deref(), Some("work"));
-        assert_eq!(reloaded.settings("work").unwrap().user_id.as_str(), "@alice:example.org");
-        assert!(!output.contains("password"));
-        assert!(!output.contains("access_token"));
+        accounts.save("work", "@alice:example.org", "https://example.org").unwrap();
+        accounts.save("personal", "@bob:example.org", "").unwrap();
+        assert_eq!(accounts.selected.as_deref(), Some("personal"));
+        assert_eq!(accounts.entries.len(), 2);
+        accounts.save("work", "@alice:example.org", "https://example.org").unwrap();
+        assert_eq!(fixture.accounts().selected.as_deref(), Some("work"));
+        assert_eq!(fixture.original(), original);
+        let snapshot = AccountRegistry::read(&fixture.registry()).unwrap();
+        assert_eq!(snapshot.accounts.len(), 2);
+        assert_eq!(snapshot.last_used.as_deref(), Some("work"));
     }
 
     #[test]
-    fn saved_account_switching_updates_state_without_changing_configured_default() {
+    fn explicit_account_selection_does_not_change_remembered_selection() {
         let fixture = Fixture::new();
-        fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
         let mut accounts = fixture.accounts();
-        let before = fs::read_to_string(fixture.path()).unwrap();
-        accounts.settings("second").unwrap();
-        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), before);
-        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
-        accounts.save("second", "@bob:example.org", "").unwrap();
-        let reloaded = fixture.accounts();
-        assert_eq!(reloaded.selected.as_deref(), Some("first"));
+        accounts.save("work", "@alice:example.org", "").unwrap();
+        accounts.save("personal", "@bob:example.org", "").unwrap();
+        let explicit = Accounts::at(fixture.location(), Some("work")).unwrap();
+        assert_eq!(explicit.selected.as_deref(), Some("work"));
+        assert_eq!(fixture.accounts().selected.as_deref(), Some("personal"));
+        assert!(Accounts::at(fixture.location(), Some("missing")).is_err());
+    }
+
+    #[test]
+    fn removing_metadata_preserves_config_stores_and_other_accounts() {
+        let fixture = Fixture::new();
+        let original = fixture.original();
+        let mut accounts = fixture.accounts();
+        accounts.save("work", "@alice:example.org", "").unwrap();
+        let settings = accounts.settings("work").unwrap();
+        fs::create_dir_all(&settings.sqlite_dir).unwrap();
+        fs::write(settings.sqlite_dir.join("crypto-marker"), b"preserved encrypted fixture")
+            .unwrap();
+        accounts.save("personal", "@bob:example.org", "").unwrap();
+        accounts.remove("work").unwrap();
+        assert_eq!(accounts.entries.len(), 1);
+        assert_eq!(accounts.selected.as_deref(), Some("personal"));
         assert_eq!(
-            AccountState::read(&fixture.location()).unwrap().last_used.as_deref(),
-            Some("second")
+            fs::read(settings.sqlite_dir.join("crypto-marker")).unwrap(),
+            b"preserved encrypted fixture"
         );
-        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), before);
-        assert_eq!(reloaded.entries.len(), 2);
-        assert!(reloaded.entries.iter().any(|entry| entry.name == "first"));
+        assert_eq!(fixture.original(), original);
+        accounts.remove("work").unwrap(); // Revocation/metadata cleanup retries are idempotent.
+        assert_eq!(accounts.entries.len(), 1);
     }
 
     #[test]
-    fn saving_json_keeps_includes_and_existing_profile_settings() {
+    fn reserved_identity_cannot_be_reused_after_removal_even_without_saved_session() {
         let fixture = Fixture::new();
-        let source = serde_json::json!({
-            "include": [], "profiles": {
-                "first": {"user_id": "@alice:example.org", "settings": {"request_timeout": 17}}
-            }
-        });
-        fs::write(
-            fixture.base.join("ode/config.json"),
-            serde_json::to_string_pretty(&source).unwrap(),
-        )
-        .unwrap();
         let mut accounts = fixture.accounts();
-        accounts
-            .save("second", "@bob:example.org", "https://matrix.example.org")
-            .unwrap();
-        assert!(!fixture.base.join("ode/config.toml").exists());
-        let output: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
-        assert_eq!(output["include"], source["include"]);
-        assert_eq!(output["profiles"]["first"], source["profiles"]["first"]);
-        assert_eq!(fixture.accounts().entries.len(), 2);
-    }
-
-    #[test]
-    fn a_profile_cannot_reuse_another_users_or_homeservers_crypto_store() {
-        let fixture = Fixture::new();
-        fixture.write(
-            "[profiles.work]\nuser_id = '@alice:example.org'\nurl = 'https://matrix.example.org'\n",
-        );
-        let accounts = fixture.accounts();
+        accounts.save("work", "@alice:example.org", "https://example.org").unwrap();
+        accounts.remove("work").unwrap();
         assert!(
             accounts
-                .draft_settings("work", "@bob:example.org", "https://matrix.example.org")
+                .draft_settings("work", "@bob:example.org", "https://example.org")
                 .is_err()
         );
         assert!(
@@ -1198,516 +597,219 @@ typing_notice_send = false
                 .draft_settings("work", "@alice:example.org", "https://elsewhere.example.org")
                 .is_err()
         );
-        assert!(!fixture.base.join("data").exists());
-        let settings = accounts
-            .draft_settings("work", "@alice:example.org", "https://matrix.example.org")
-            .unwrap();
-        assert!(settings.sqlite_dir.ends_with("profiles/work/sqlite"));
+        accounts.save("work", "@alice:example.org", "https://example.org").unwrap();
+        assert_eq!(accounts.entries.len(), 1);
     }
 
     #[test]
-    fn failed_signin_retries_keep_their_store_but_cannot_change_identity() {
+    fn failed_signin_can_retry_its_own_store_but_not_change_identity() {
         let fixture = Fixture::new();
-        fixture.write("");
         let accounts = fixture.accounts();
-        let first = accounts.draft_settings("fresh", "@alice:example.org", "").unwrap();
+        let first = accounts.draft_settings("work", "@alice:example.org", "").unwrap();
         fs::create_dir_all(&first.sqlite_dir).unwrap();
-        let retry = accounts.draft_settings("fresh", "@alice:example.org", "").unwrap();
+        let retry = accounts.draft_settings("work", "@alice:example.org", "").unwrap();
         assert_eq!(first.sqlite_dir, retry.sqlite_dir);
-        assert!(accounts.draft_settings("fresh", "@bob:example.org", "").is_err());
-        assert!(fixture.accounts().entries.is_empty());
+        assert!(accounts.draft_settings("work", "@bob:example.org", "").is_err());
+        assert!(
+            accounts
+                .draft_settings("work", "@alice:example.org", "https://other.example.org")
+                .is_err()
+        );
     }
 
     #[test]
-    fn a_vault_without_a_session_still_reserves_its_profile_identity() {
+    fn unregistered_vault_and_data_reserve_generated_names() {
         let fixture = Fixture::new();
-        fixture.write("");
-        let directory = fixture.base.join("data/profiles/alice-example.org");
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("vault.json"), b"reserved account vault").unwrap();
         let accounts = fixture.accounts();
+        let reserved = accounts
+            .build_settings("alice-example.org", &parse_identity("@alice:example.org", "").unwrap())
+            .unwrap();
+        let directory = reserved.session_json.parent().unwrap();
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join("vault.json"), b"reserved fixture metadata").unwrap();
         assert_eq!(
             accounts.profile_name("", "@alice:example.org", "").unwrap(),
             "alice-example.org-2"
         );
         assert!(
             accounts
-                .draft_settings("alice-example.org", "@bob:example.org", "")
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn automatic_names_skip_reserved_profiles_and_removed_profiles_with_data() {
-        let fixture = Fixture::new();
-        fixture.write("");
-        fs::create_dir_all(fixture.base.join("data/profiles/alice-example.org/sqlite")).unwrap();
-        let accounts = fixture.accounts();
-        let profile = accounts.profile_name("", "@alice:example.org", "").unwrap();
-        assert_eq!(profile, "alice-example.org-2");
-        assert!(
-            accounts
                 .draft_settings("alice-example.org", "@alice:example.org", "")
                 .is_err()
         );
-        let first = accounts.draft_settings(&profile, "@alice:example.org", "").unwrap();
-        assert_ne!(
-            first.profile_name,
-            accounts.profile_name("", "@alice:example.org", "").unwrap()
-        );
     }
 
     #[test]
-    fn account_settings_keep_profile_paths_and_option_merges() {
+    fn imported_storage_roots_and_vault_binding_survive_global_root_changes() {
         let fixture = Fixture::new();
-        fixture.write("[settings]\nrequest_timeout = 31\n[profiles.work]\nuser_id = '@alice:example.org'\n[profiles.work.settings]\nrequest_timeout = 17\n");
-        let native = fixture.accounts().settings("work").unwrap();
-        assert!(native.sqlite_dir.ends_with("profiles/work/sqlite"));
-        assert!(native.sqlite_cache_dir.ends_with("profiles/work/sqlite"));
-        assert_ne!(native.sqlite_dir, native.sqlite_cache_dir);
-        assert!(native.session_json.ends_with("profiles/work/session.json"));
-        assert_eq!(native.tunables.request_timeout, 17);
-    }
-
-    #[test]
-    fn concurrent_user_edits_are_retained_and_saved_metadata_is_private() {
-        let fixture = Fixture::new();
-        fixture.write("");
         let mut accounts = fixture.accounts();
-        accounts.draft_settings("work", "@alice:example.org", "").unwrap();
-        let mut source = fs::read_to_string(fixture.path()).unwrap();
-        source.push_str("\n# Added while sign-in was in progress\n");
-        fs::write(fixture.path(), source).unwrap();
         accounts.save("work", "@alice:example.org", "").unwrap();
-        assert!(
-            fs::read_to_string(fixture.path())
-                .unwrap()
-                .contains("# Added while sign-in was in progress")
-        );
-        assert!(
-            fs::read_dir(fixture.base.join("ode"))
-                .unwrap()
-                .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(fixture.path()).unwrap().permissions().mode() & 0o777, 0o600);
-        }
-    }
-
-    #[test]
-    fn inline_profile_tables_and_existing_identity_comments_survive_account_updates() {
-        let fixture = Fixture::new();
-        fixture.write("default_profile = 'first' # Preferred account\nprofiles = { first = { user_id = '@alice:example.org' } } # Inline configuration\n");
-        let mut accounts = fixture.accounts();
-        accounts.save("second", "@bob:example.net", "").unwrap();
-        let output = fs::read_to_string(fixture.path()).unwrap();
-        assert!(output.contains("# Preferred account"));
-        assert!(output.contains("# Inline configuration"));
-        assert_eq!(fixture.accounts().entries.len(), 2);
-
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org' # Keep identity note\nurl = 'https://matrix.example.org' # Keep server note\n");
-        let mut accounts = fixture.accounts();
-        accounts
-            .save("first", "@alice:example.org", "https://matrix.example.org")
-            .unwrap();
-        let output = fs::read_to_string(fixture.path()).unwrap();
-        assert!(output.contains("user_id = '@alice:example.org' # Keep identity note"));
-        assert!(output.contains("url = 'https://matrix.example.org' # Keep server note"));
-    }
-    #[test]
-    fn removing_root_metadata_preserves_comments_other_accounts_and_encryption_data() {
-        let fixture = Fixture::new();
-        fixture.write("# Keep this note\ndefault_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.net'\n");
-        let mut accounts = fixture.accounts();
-        let settings = accounts.settings("first").unwrap();
-        fs::create_dir_all(&settings.sqlite_dir).unwrap();
-        fs::write(settings.sqlite_dir.join("crypto-marker"), b"preserved").unwrap();
-        fs::create_dir_all(settings.device_json.parent().unwrap()).unwrap();
-        fs::write(&settings.device_json, b"preserved-device").unwrap();
-        accounts.remove("first").unwrap();
-        assert_eq!(accounts.entries.len(), 1);
-        assert!(accounts.selected.is_none());
-        assert_eq!(fs::read(settings.sqlite_dir.join("crypto-marker")).unwrap(), b"preserved");
-        assert_eq!(fs::read(&settings.device_json).unwrap(), b"preserved-device");
-        let output = fs::read_to_string(fixture.path()).unwrap();
-        assert!(output.contains("# Keep this note"));
-        assert!(!output.contains("[profiles.first]"));
-        assert_eq!(fixture.accounts().entries[0].name, "second");
-    }
-
-    #[test]
-    fn removing_included_account_masks_in_state_and_preserves_include_source() {
-        let fixture = Fixture::new();
-        let included = "# Shared configuration\n[profiles.team]\nuser_id = '@alice:example.org'\n[profiles.team.settings]\nrequest_timeout = 17\n";
-        fs::write(fixture.base.join("ode/team.toml"), included).unwrap();
-        fixture.write("include = ['team.toml'] # Keep include\ndefault_profile = 'team'\n[profiles.personal]\nuser_id = '@bob:example.net'\n");
-        let mut accounts = fixture.accounts();
-        assert_eq!(accounts.entries.len(), 2);
-        accounts.remove("team").unwrap();
-        assert_eq!(fs::read_to_string(fixture.base.join("ode/team.toml")).unwrap(), included);
-        let output = fs::read_to_string(fixture.path()).unwrap();
-        assert!(output.contains("include = ['team.toml'] # Keep include"));
-        assert!(!output.contains("removed_profiles"));
-        assert!(
-            AccountState::read(&fixture.location())
-                .unwrap()
-                .removed_profiles
-                .contains("team")
-        );
-        assert_eq!(fixture.accounts().entries.len(), 1);
-        assert!(fixture.accounts().settings("team").is_err());
-        assert!(fixture.accounts().selected.is_none());
-    }
-
-    #[test]
-    fn removing_last_json_account_preserves_settings_and_clears_default() {
-        let fixture = Fixture::new();
-        let path = fixture.base.join("ode/config.json");
-        fs::write(&path, r#"{"default_profile":"first","profiles":{"first":{"user_id":"@alice:example.org"}},"settings":{"request_timeout":19}}"#).unwrap();
-        let mut accounts = fixture.accounts();
-        accounts.remove("first").unwrap();
-        let output: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        assert!(output.get("default_profile").is_none());
-        assert_eq!(output["settings"]["request_timeout"], 19);
-        assert!(fixture.accounts().entries.is_empty());
-        assert!(fixture.accounts().selected.is_none());
-    }
-    #[test]
-    fn selection_precedence_is_explicit_then_configured_then_remembered_then_picker() {
-        let fixture = Fixture::new();
-        fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
-        let location = fixture.location();
-        AccountState {
-            last_used: Some("second".into()),
-            ..AccountState::default()
-        }
-        .write(&location)
-        .unwrap();
+        let before = accounts.settings("work").unwrap();
+        let registry = AccountRegistry::read(&fixture.registry()).unwrap();
+        let mut config = fixture.location().load().unwrap().config;
+        config.dirs.as_mut().unwrap().data =
+            Some(fixture.root.path().join("new-data").to_str().unwrap().into());
+        config.dirs.as_mut().unwrap().cache =
+            Some(fixture.root.path().join("new-cache").to_str().unwrap().into());
+        materialize_config(&mut config, &registry).unwrap();
+        let after = ApplicationSettings::from_config(config, "work").unwrap();
+        assert_eq!(before.session_json, after.session_json);
+        assert_eq!(before.sqlite_dir, after.sqlite_dir);
+        assert_eq!(before.sqlite_cache_dir, after.sqlite_cache_dir);
         assert_eq!(
-            Accounts::at(location.clone(), Some("second")).unwrap().selected.as_deref(),
-            Some("second")
+            before.secret_context().unwrap().directory,
+            after.secret_context().unwrap().directory
         );
-        assert_eq!(
-            Accounts::at(location.clone(), None).unwrap().selected.as_deref(),
-            Some("first")
-        );
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
-        assert_eq!(
-            Accounts::at(location.clone(), None).unwrap().selected.as_deref(),
-            Some("second")
-        );
-        fs::remove_file(location.state_path()).unwrap();
-        assert!(Accounts::at(location.clone(), None).unwrap().selected.is_none());
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
-        assert!(
-            Accounts::at(location, None).unwrap().selected.is_none(),
-            "a single account still uses the picker without a preference"
-        );
+        assert_eq!(before.profile_name, after.profile_name);
     }
 
     #[test]
-    fn explicit_profile_override_and_restore_do_not_rewrite_default_or_profile_metadata() {
-        let fixture = Fixture::new();
-        fixture.write("# Stay on first at startup\ndefault_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
-        let before = fs::read(fixture.path()).unwrap();
-        let mut accounts = Accounts::at(fixture.location(), Some("second")).unwrap();
-        assert_eq!(accounts.selected.as_deref(), Some("second"));
-        for _ in 0..2 {
-            accounts.save("second", "@bob:example.org", "").unwrap();
-            assert_eq!(fs::read(fixture.path()).unwrap(), before);
-        }
-        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
-        assert_eq!(
-            AccountState::read(&fixture.location()).unwrap().last_used.as_deref(),
-            Some("second")
-        );
-    }
-
-    #[test]
-    fn missing_requested_and_configured_accounts_error_but_stale_state_uses_picker() {
-        let fixture = Fixture::new();
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
-        let location = fixture.location();
-        assert!(
-            Accounts::at(location.clone(), Some("missing"))
-                .err()
-                .unwrap()
-                .contains("missing")
-        );
-        AccountState {
-            last_used: Some("missing".into()),
-            ..AccountState::default()
-        }
-        .write(&location)
-        .unwrap();
-        assert!(Accounts::at(location.clone(), None).unwrap().selected.is_none());
-        fixture.write(
-            "default_profile = 'missing'\n[profiles.first]\nuser_id = '@alice:example.org'\n",
-        );
-        assert!(Accounts::at(location, None).err().unwrap().contains("default_profile"));
-    }
-
-    #[test]
-    fn missing_state_is_read_only_and_malformed_or_unknown_state_is_reported() {
-        let fixture = Fixture::new();
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
-        let location = fixture.location();
-        assert!(!location.state_path().exists());
-        assert!(Accounts::at(location.clone(), None).is_ok());
-        assert!(!location.state_path().exists());
-        assert!(!location.state_path().with_extension("lock").exists());
-        let config = fs::read(fixture.path()).unwrap();
-        for source in [
-            "{",
-            r#"{"last_used":false}"#,
-            r#"{"unexpected":true}"#,
-            r#"{"last_used":"../escape"}"#,
-        ] {
-            fs::write(location.state_path(), source).unwrap();
-            let error = Accounts::at(location.clone(), None).err().unwrap();
-            assert!(error.contains(location.state_path().to_str().unwrap()), "{error}");
-            assert_eq!(fs::read_to_string(location.state_path()).unwrap(), source);
-            assert_eq!(fs::read(fixture.path()).unwrap(), config);
-        }
-    }
-
-    #[test]
-    fn new_account_writes_public_identity_and_state_without_a_default() {
+    fn nickname_changes_leave_storage_alias_and_vault_identity_unchanged() {
         let fixture = Fixture::new();
         let mut accounts = fixture.accounts();
-        accounts
-            .save("first", "@alice:example.org", "https://matrix.example.org")
-            .unwrap();
-        let source = fs::read_to_string(fixture.path()).unwrap();
-        assert!(source.contains("@alice:example.org"));
-        assert!(!source.contains("default_profile"));
-        let state: serde_json::Value =
-            serde_json::from_slice(&fs::read(fixture.location().state_path()).unwrap()).unwrap();
-        assert_eq!(state["last_used"], "first");
-        assert_eq!(state.as_object().unwrap().len(), 2);
-        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(fixture.location().state_path()).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        assert!(
-            fs::read_dir(fixture.base.join("ode"))
-                .unwrap()
-                .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
-        );
-    }
-
-    #[test]
-    fn removing_an_inherited_default_masks_it_without_rewriting_shared_source() {
-        let fixture = Fixture::new();
-        let included =
-            "default_profile = 'team'\n[profiles.team]\nuser_id = '@alice:example.org'\n";
-        fs::write(fixture.base.join("ode/team.toml"), included).unwrap();
-        fixture
-            .write("include = ['team.toml']\n[profiles.personal]\nuser_id = '@bob:example.org'\n");
-        let before = fs::read(fixture.path()).unwrap();
-        let mut accounts = fixture.accounts();
-        assert_eq!(accounts.selected.as_deref(), Some("team"));
-        accounts.remove("team").unwrap();
-        assert!(accounts.selected.is_none());
-        assert!(Accounts::at(fixture.location(), Some("team")).is_err());
-        assert_eq!(fs::read(fixture.path()).unwrap(), before);
-        assert_eq!(fs::read_to_string(fixture.base.join("ode/team.toml")).unwrap(), included);
-        assert!(fixture.accounts().config.default_profile.is_none());
-    }
-
-    #[test]
-    fn removing_another_account_preserves_default_and_remembered_selection() {
-        let fixture = Fixture::new();
-        fixture.write("default_profile = 'first'\n[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
-        let mut accounts = fixture.accounts();
-        accounts.save("first", "@alice:example.org", "").unwrap();
-        accounts.remove("second").unwrap();
-        assert_eq!(fixture.accounts().selected.as_deref(), Some("first"));
-        assert_eq!(fixture.accounts().config.default_profile.as_deref(), Some("first"));
-        let state = AccountState::read(&fixture.location()).unwrap();
-        assert_eq!(state.last_used.as_deref(), Some("first"));
-        assert!(state.removed_profiles.contains("second"));
-    }
-
-    #[test]
-    fn explicit_config_scopes_do_not_share_account_state() {
-        let first = Fixture::new();
-        let second = Fixture::new();
-        for fixture in [&first, &second] {
-            fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n");
-        }
-        first.accounts().save("first", "@alice:example.org", "").unwrap();
-        let path = second.path();
-        let cli = Ode::parse_from(["ode", "--config", path.to_str().unwrap()]);
-        let accounts = Accounts::load(&cli).unwrap();
-        assert!(accounts.selected.is_none());
-        assert_ne!(first.location().state_path(), second.location().state_path());
-        assert!(!second.location().state_path().exists());
-    }
-
-    #[test]
-    fn concurrent_account_removals_preserve_both_masks() {
-        let fixture = Fixture::new();
-        fixture.write("[profiles.first]\nuser_id = '@alice:example.org'\n[profiles.second]\nuser_id = '@bob:example.org'\n");
-        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let handles: Vec<_> = ["first", "second"]
-            .into_iter()
-            .map(|profile| {
-                let location = fixture.location();
-                let start = start.clone();
-                std::thread::spawn(move || {
-                    let mut accounts = Accounts::at(location, None).unwrap();
-                    start.wait();
-                    accounts.remove(profile).unwrap();
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().unwrap();
-        }
-        let state = AccountState::read(&fixture.location()).unwrap();
-        assert_eq!(state.removed_profiles, BTreeSet::from(["first".into(), "second".into()]));
-        assert!(fixture.accounts().entries.is_empty());
-    }
-    #[test]
-    fn failed_config_cleanup_keeps_removal_mask_and_retry_cannot_resurrect_inherited_identity() {
-        let fixture = Fixture::new();
-        let (location, lower, upper) = fixture.layers();
-        fs::write(&lower, "[profiles.work]\nuser_id='@other:example.org'\n").unwrap();
-        fs::write(
-            &upper,
-            "default_profile='work'\n[profiles.work]\nuser_id='@alice:example.org'\n",
-        )
-        .unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
         accounts.save("work", "@alice:example.org", "").unwrap();
-        let original = fs::read(&upper).unwrap();
-        let error = accounts
-            .remove_with_writer("work", |_, _, _| Err("injected config cleanup failure".into()))
-            .unwrap_err();
-        assert!(error.contains("injected config cleanup failure"));
-        assert_eq!(fs::read(&upper).unwrap(), original);
-        let state = AccountState::read(&location).unwrap();
-        assert!(state.removed_profiles.contains("work"));
-        assert!(state.last_used.is_none());
-        let mut restarted = Accounts::at(location.clone(), None).unwrap();
-        assert!(
-            restarted.entries.is_empty(),
-            "the durable mask applies even before config cleanup"
-        );
-        restarted.remove("work").unwrap();
-        restarted.remove("work").unwrap();
-        assert!(!fs::read_to_string(&upper).unwrap().contains("@alice:example.org"));
+        let before = accounts.settings("work").unwrap();
+        AccountRegistry::open(&fixture.registry())
+            .unwrap()
+            .rename("work", "New display name")
+            .unwrap();
+        let after = fixture.accounts().settings("work").unwrap();
+        assert_eq!(before.session_json, after.session_json);
+        assert_eq!(before.profile_name, after.profile_name);
+        assert_eq!(fixture.accounts().entries[0].name, "work");
+    }
+
+    #[test]
+    fn imported_local_names_and_last_room_are_materialized_as_data() {
+        let fixture = Fixture::new();
+        let original = fixture.original();
+        let mut accounts = fixture.accounts();
+        accounts.save("work", "@alice:example.org", "").unwrap();
+        let mut registry = AccountRegistry::open(&fixture.registry()).unwrap();
+        registry
+            .set_local("global", "users", Some("{\"@alex:example.org\":{\"name\":\"Alex\"}}"))
+            .unwrap();
+        registry
+            .set_local("account:work", "rooms", Some("{\"#team:example.org\":{\"name\":\"Team\"}}"))
+            .unwrap();
+        registry
+            .set_local("account:work", "last_room", Some("#team:example.org"))
+            .unwrap();
+        let settings = fixture.accounts().settings("work").unwrap();
         assert_eq!(
-            location.load().unwrap().config.profiles["work"]
-                .user_id
-                .as_ref()
-                .unwrap()
-                .as_str(),
-            "@other:example.org"
+            settings.tunables.users[&OwnedUserId::try_from("@alex:example.org").unwrap()]
+                .name
+                .as_deref(),
+            Some("Alex")
         );
-        assert!(
-            Accounts::at(location, None).unwrap().entries.is_empty(),
-            "cleanup must not reveal the lower-layer account"
-        );
+        assert_eq!(settings.tunables.default_room.as_deref(), Some("#team:example.org"));
+        assert_eq!(fixture.original(), original);
     }
 
     #[test]
-    fn metadata_updates_reject_foreign_identities_in_the_writable_snapshot() {
-        let identity = parse_identity("@alice:example.org", "https://matrix.example.org").unwrap();
-        for source in [
-            "[profiles.work]\nuser_id='@other:example.org'\nurl='https://matrix.example.org'\n",
-            "[profiles.work]\nuser_id='@alice:example.org'\nurl='https://elsewhere.example.org'\n",
-            "[profiles.work]\nuser_id='@alice:example.org'\n",
+    fn concurrent_account_removals_preserve_both_reservations() {
+        let fixture = Fixture::new();
+        let mut original = fixture.accounts();
+        original.save("work", "@alice:example.org", "").unwrap();
+        original.save("personal", "@bob:example.org", "").unwrap();
+        let mut first = fixture.accounts();
+        let mut second = fixture.accounts();
+        first.remove("work").unwrap();
+        second.remove("personal").unwrap();
+        assert!(fixture.accounts().entries.is_empty());
+        let snapshot = AccountRegistry::read(&fixture.registry()).unwrap();
+        assert!(snapshot.accounts.iter().all(|account| account.removed));
+    }
+
+    #[test]
+    fn stale_save_cannot_overwrite_a_foreign_identity_or_its_paths() {
+        let fixture = Fixture::new();
+        let mut stale = fixture.accounts();
+        stale.draft_settings("work", "@alice:example.org", "").unwrap();
+        let mut current = fixture.accounts();
+        current.save("work", "@bob:example.org", "").unwrap();
+        assert!(stale.save("work", "@alice:example.org", "").is_err());
+        assert_eq!(fixture.accounts().entries[0].user_id, "@bob:example.org");
+    }
+
+    #[test]
+    fn import_honors_removal_masks_without_editing_legacy_sources() {
+        let fixture = Fixture::new();
+        let accounts = fixture.accounts();
+        let alice = accounts
+            .build_settings("work", &parse_identity("@alice:example.org", "").unwrap())
+            .unwrap();
+        let bob = accounts
+            .build_settings("personal", &parse_identity("@bob:example.org", "").unwrap())
+            .unwrap();
+        let mut registry = AccountRegistry::open(&fixture.registry()).unwrap();
+        registry
+            .import_with_state(
+                &[
+                    StoredAccount::from_settings("work", &alice),
+                    StoredAccount::from_settings("personal", &bob),
+                ],
+                Some("work"),
+                &BTreeSet::from(["work".into()]),
+                &BTreeMap::new(),
+                "fixture-import",
+            )
+            .unwrap();
+        let imported = fixture.accounts();
+        assert_eq!(imported.entries.len(), 1);
+        assert_eq!(imported.entries[0].name, "personal");
+        assert!(imported.selected.is_none());
+    }
+
+    #[test]
+    fn valid_homeservers_allow_delegation_subpaths_and_loopback_http() {
+        for server in [
+            "matrix.example.org",
+            "https://matrix.example.org/delegated/",
+            "http://localhost:1234",
+            "http://127.0.0.1:1234",
+            "http://[::1]:1234",
         ] {
-            assert!(
-                update_toml(source, "work", &identity)
-                    .unwrap_err()
-                    .contains("changed while signing in")
-            );
+            assert!(parse_identity("@alice:example.org", server).is_ok());
         }
-        for source in [
-            r#"{"profiles":{"work":{"user_id":"@other:example.org","url":"https://matrix.example.org"}}}"#,
-            r#"{"profiles":{"work":{"user_id":"@alice:example.org","url":"https://elsewhere.example.org"}}}"#,
-        ] {
-            assert!(
-                update_json(source, "work", &identity)
-                    .unwrap_err()
-                    .contains("changed while signing in")
-            );
-        }
-    }
-
-    #[test]
-    fn save_detects_config_edits_before_replacement_without_overwriting_them() {
-        let fixture = Fixture::new();
-        fixture.write("");
-        let mut accounts = fixture.accounts();
-        let changed = format!(
-            "# concurrent editor\n[profiles.work]\nuser_id='@other:example.org'\n{}",
-            fixture.directories()
-        );
-        let error = accounts
-            .save_with_writer("work", "@alice:example.org", "", |path, source, output| {
-                fs::write(path, &changed).unwrap();
-                write_config(path, source, output)
-            })
-            .unwrap_err();
-        assert!(error.contains("Configuration changed while editing"), "{error}");
-        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), changed);
-        assert!(!fixture.location().state_path().exists());
         assert!(
-            fs::read_dir(fixture.base.join("ode"))
-                .unwrap()
-                .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+            parse_identity("@alice:example.org", "https://example.org/?auth=private-canary")
+                .is_err()
         );
+        let error =
+            parse_identity("@alice:example.org", "https://private-canary@example.org").unwrap_err();
+        assert!(!error.contains("private-canary"));
     }
 
     #[test]
-    fn save_verifies_resolved_identity_after_writing_and_before_remembering_it() {
+    fn restored_legacy_http_account_can_validate_and_save_only_its_exact_reserved_identity() {
         let fixture = Fixture::new();
-        fixture.write("");
+        let original = fixture.original();
+        let identity = (
+            "@alice:example.org".parse().unwrap(),
+            Some(Url::parse("http://legacy.example.org/delegated/").unwrap()),
+        );
+        let settings = fixture.accounts().build_settings("work", &identity).unwrap();
+        let saved = AccountRegistry::open(&fixture.registry())
+            .unwrap()
+            .save(StoredAccount::from_settings("work", &settings))
+            .unwrap();
         let mut accounts = fixture.accounts();
-        let changed =
-            format!("[profiles.work]\nuser_id='@other:example.org'\n{}", fixture.directories());
-        let error = accounts
-            .save_with_writer("work", "@alice:example.org", "", |path, source, output| {
-                write_config(path, source, output)?;
-                fs::write(path, &changed).unwrap();
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(error.contains("changed while signing in"), "{error}");
-        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), changed);
-        assert!(!fixture.location().state_path().exists());
-        assert!(accounts.entries.is_empty());
-    }
-    #[test]
-    fn removal_retry_after_cleanup_committed_does_not_delete_the_inherited_identity() {
-        let fixture = Fixture::new();
-        let (location, lower, upper) = fixture.layers();
-        let inherited = "[profiles.work]\nuser_id='@other:example.org'\n";
-        fs::write(&lower, inherited).unwrap();
-        fs::write(&upper, "[profiles.work]\nuser_id='@alice:example.org'\n").unwrap();
-        let mut accounts = Accounts::at(location.clone(), None).unwrap();
-        let error = accounts
-            .remove_with_writer("work", |path, source, output| {
-                write_config(path, source, output)?;
-                Err("interrupted after cleanup".into())
-            })
-            .unwrap_err();
-        assert!(error.contains("interrupted after cleanup"));
-        accounts.remove("work").unwrap();
-        assert!(accounts.entries.is_empty());
-        assert_eq!(fs::read_to_string(lower).unwrap(), inherited);
-        assert!(AccountState::read(&location).unwrap().removed_profiles.contains("work"));
+        let server = "http://legacy.example.org/delegated/";
+        accounts.validate_account("work", "@alice:example.org", server).unwrap();
+        let restored = accounts.draft_settings("work", "@alice:example.org", server).unwrap();
+        accounts.save("work", "@alice:example.org", server).unwrap();
+        assert_eq!(restored.session_json, settings.session_json);
+        assert_eq!(AccountRegistry::read(&fixture.registry()).unwrap().accounts[0].id, saved.id);
+        for (name, user, endpoint) in [
+            ("new", "@alice:example.org", server),
+            ("", "@alice:example.org", server),
+            ("work", "@bob:example.org", server),
+            ("work", "@alice:example.org", "http://other.example.org/delegated/"),
+        ] {
+            assert!(accounts.validate_account(name, user, endpoint).is_err());
+            assert!(accounts.draft_settings(name, user, endpoint).is_err());
+            assert!(accounts.save(name, user, endpoint).is_err());
+        }
+        assert_eq!(fixture.original(), original);
     }
 }

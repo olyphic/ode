@@ -64,34 +64,43 @@ with the [documentation guide](docs/README.md).
 
 ## Configuration and storage
 
-ode loads configuration in this order, with later values overriding earlier ones:
+Ode uses one optional `config.lua` entry for behavior and policy. It checks
+`$XDG_CONFIG_HOME/ode/config.lua` (or `~/.config/ode/config.lua`). On macOS,
+`~/Library/Application Support/ode/config.lua` takes precedence; on Windows,
+`%APPDATA%\ode\config.lua` takes precedence. Only the selected entry is evaluated.
+Use ordinary local Lua modules to compose configuration explicitly.
+`ode -C DIRECTORY` selects one exact directory; `ode --config FILE.lua` selects
+one exact file. Unknown fields or invalid profiles fail validation before sign-in.
 
-1. `$XDG_CONFIG_HOME/ode/config.toml`, falling back to `~/.config/ode/config.toml`
-   when XDG_CONFIG_HOME is unset or not absolute, on every platform.
-2. On macOS, `~/Library/Application Support/ode/config.toml`; on Windows,
-   `%APPDATA%\ode\config.toml`.
+Accounts are managed through the sign-in/account UI and stored in an application
+SQLite registry, not in Lua. Account switches, nicknames and removals never rewrite
+user configuration. Credentials, vaults and SDK stores remain in their secure
+account storage; renaming an account does not move or recreate those stores.
+`-P/--profile NAME` still selects an **account** for compatibility.
 
-Profiles and settings merge across files. Relative includes resolve within each
-file's own directory. In each location, `config.json` is supported when
-`config.toml` does not exist. Invalid discovered config files report an error
-instead of being silently skipped. Unknown keys and missing, invalid, or nested
-includes are errors. `ode -C DIRECTORY` uses that exact directory;
-`ode --config FILE` uses one exact file. Both bypass discovery. Relative storage
-paths resolve against the file declaring them, including includes.
+Lua may define named **preference profiles** containing messaging preferences,
+notifications and composed keymaps. Choose **Switch preference profile…** in the
+command palette, at sign-in or in chat. Selection is application-wide and remembered
+across restart/account changes. A defined remembered selection wins over the
+root `default_profile` fallback. Process-wide storage, network, retention, event
+visibility and logging policy stay outside selectable profiles.
 
-Account changes update the highest-priority existing file and preserve lower
-files and TOML comments. With no configuration files, first sign-in creates the
-XDG file on Linux/macOS, or the AppData file on Windows. Removing an inherited
-account records a local exclusion so it stays removed without changing its source.
+```lua
+return {
+  profile_defaults = {
+    messaging = { default_markup = "markdown" },
+    notifications = { enabled = false },
+  },
+}
+```
 
-`default_profile` is an explicit preference: signing in or switching accounts never
-rewrites it. Startup uses `-P PROFILE`, then `default_profile`, then the remembered
-last account, or opens the picker. Remembered selection and removal masks are
-non-secret application state in the platform local-data directory at
-`ode/account-state.json`. Explicit config scopes keep their state beside the
-selected config instead, so test installations can stay isolated.
+See [config.example.lua](config.example.lua), the
+[modular C/D keymap example](docs/examples/lua-profiles/config.lua), the
+[Lua configuration guide](docs/guides/lua-configuration.md), and
+[configuration manual](docs/ode.5). Lua is evaluated at startup, not on each key or
+profile switch; hot reload and action scripts are not supported.
 
-Use these commands without opening the TUI or unlocking credentials:
+Inspect configuration without opening the TUI or unlocking credentials:
 
 ```sh
 ode config path
@@ -99,32 +108,29 @@ ode config check
 ode config show --sources
 ```
 
-Inspection includes effective defaults and configuration sources, with sensitive
-values redacted. Process-wide logging lives in `[logging]`; profile settings do
-not control it. Notification and media-cache overrides inherit omitted fields.
-See the configuration manual for readable cache size and duration values.
+Existing TOML/JSON installations use an explicit import:
 
-Data, encryption stores, sessions, and media caches live under the platform's
-`ode` data/cache directories, unless overridden in `[dirs]`.
-
-Saved sessions and private Matrix encryption records are encrypted using an
-account key held in the OS credential store. An explicit storage-passphrase
-option is available. See [local account secrets](docs/guides/accounts-and-security.md) for unlock,
-compatibility, and backup behavior.
-
-This fork does not automatically import or reuse an `iamb` installation. Its
-existing files remain on disk. Start ode and sign in to create a fresh device
-session, then restore encrypted history using your existing recovery method.
-
-The sign-in screen saves account metadata automatically. For advanced settings,
-see [config.example.toml](config.example.toml), [config.full.toml](config.full.toml),
-and the [configuration manual](docs/ode.5). A minimal manual profile is:
-
-```toml
-[profiles.work]
-user_id = "@you:example.org"
-# url = "https://matrix.example.org" # optional homeserver override
+```sh
+ode config migrate         # Preview; no writes.
+ode config migrate --apply # Import account state and publish config.lua.
 ```
+
+The import preserves original files and existing stores. Account-specific
+preferences become selectable imported preference profiles; conflicting
+account-specific process policy requires resolution in the preview. Legacy files
+are inspectable import sources, not ongoing runtime overlays. The old
+[examples](config.full.toml) remain available for migration reference.
+
+The data root contains `application.sqlite3` for public account metadata and
+remembered application state. Data/cache roots otherwise retain the platform's
+`ode` locations unless configured. A new root does not migrate existing accounts.
+Saved sessions and private Matrix records remain encrypted using account keys
+held in the OS credential store or protected with an explicit storage passphrase.
+See [local account secrets](docs/guides/accounts-and-security.md).
+
+This fork does not automatically import or reuse an `iamb` installation. Its files
+remain untouched. Start ode and sign in to create a fresh device session, then
+restore encrypted history using your existing recovery method.
 
 ## Development
 

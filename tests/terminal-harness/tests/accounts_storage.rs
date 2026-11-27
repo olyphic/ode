@@ -203,9 +203,7 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     let bob = Credentials::new("@bob:example.invalid", "bob");
     let mut terminal = spawn(&fixture, &server, &alice, "accounts-logout", &["--login"])?;
     sign_in(&mut terminal, &server, &alice)?;
-    let configured =
-        format!("default_profile = \"alice\"\n{}", fs::read_to_string(fixture.config())?);
-    fs::write(fixture.config(), &configured)?;
+    let configured = fs::read_to_string(fixture.config())?;
     terminal.focus_composer()?;
     terminal.paste("Unsent Alice account draft")?;
     wait_draft(&mut terminal, "Unsent Alice account draft")?;
@@ -215,11 +213,12 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
     open_accounts(&mut terminal)?;
     terminal.click("+ Add account")?;
     sign_in(&mut terminal, &server, &bob)?;
-    let configured = fs::read_to_string(fixture.config())?;
     terminal.require(
-        configured.starts_with("default_profile = \"alice\"\n") &&
-            !configured.contains("[opentui]"),
-        "signing into another account changed the configured default or wrote frontend metadata",
+        fs::read_to_string(fixture.config())? == configured &&
+            fixture.account_users()?.contains(&alice.user) &&
+            fixture.account_users()?.contains(&bob.user) &&
+            fixture.app_state("last_used")?.as_deref() == Some("bob"),
+        "signing into another account changed user configuration or failed to update the registry",
     )?;
     terminal.focus_composer()?;
     terminal.paste("Unsent Bob account draft")?;
@@ -268,10 +267,10 @@ fn accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts() -> Resul
         "logout retained the signed-out token file",
     )?;
     retained_keys(&mut terminal, &fixture, "alice")?;
-    let config = fs::read_to_string(fixture.config())?;
+    let accounts = fixture.account_users()?;
     terminal.require(
-        config.contains(&alice.user) && config.contains(&bob.user),
-        "logout removed saved account profiles",
+        accounts.contains(&alice.user) && accounts.contains(&bob.user),
+        "logout removed saved account registry entries",
     )?;
     terminal.require(
         fs::read(fixture.profile("bob").join("session.json"))? == bob_before,
@@ -330,10 +329,10 @@ fn inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft(
         "removed account remained visible in the picker",
     )?;
     retained_keys(&mut terminal, &fixture, "alice")?;
-    let config = fs::read_to_string(fixture.config())?;
+    let accounts = fixture.account_users()?;
     terminal.require(
-        !config.contains(&alice.user) && config.contains(&bob.user),
-        "inactive removal did not preserve the other account's metadata",
+        !accounts.contains(&alice.user) && accounts.contains(&bob.user),
+        "inactive removal did not preserve the other account's registry metadata",
     )?;
     let state = server.snapshot();
     terminal.require(
@@ -380,8 +379,7 @@ fn inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft(
         "saved-account removal deleted a Matrix server account",
     )?;
     terminal.require(
-        !fs::read_to_string(fixture.config())?.contains(&bob.user) &&
-            server.snapshot().message_sends.is_empty(),
+        !fixture.account_users()?.contains(&bob.user) && server.snapshot().message_sends.is_empty(),
         "last-account removal retained metadata or sent a draft",
     )?;
     terminal.quit_cleanly()
@@ -497,12 +495,12 @@ fn vault_setup_retry_restart_and_process_lock_preserve_private_credentials() -> 
     terminal.quit_cleanly()?;
     drop(terminal);
 
-    let config = fs::read_to_string(fixture.config())?;
-    let changed = config.replace("provider = \"passphrase\"", "provider = \"keyring\"");
+    let config = fs::read_to_string(fixture.lua_config())?;
+    let changed = config.replace("\"passphrase\"", "\"keyring\"");
     if config == changed {
         anyhow::bail!("fixture did not change its configured provider for the restart check");
     }
-    fs::write(fixture.config(), changed)?;
+    fs::write(fixture.lua_config(), changed)?;
     let mut terminal = spawn(&fixture, &server, &alice, "vault-restart", &[])?;
     terminal.register_secret(&wrong);
     wait_unlock_prompt(&mut terminal)?;

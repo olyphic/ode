@@ -174,6 +174,7 @@ struct Model {
     mention_dismissed: Option<(String, usize)>,
     palette_actions: Vec<Action>,
     palette_query: String,
+    preference_picker: bool,
     dialog: Option<Dialog>,
     appearance: Appearance,
     connection_status: ConnectionStatus,
@@ -494,8 +495,9 @@ impl ClientUi {
                 mention_dismissed: None,
                 palette_actions: vec![],
                 palette_query: String::new(),
+                preference_picker: false,
                 dialog: None,
-                appearance: Appearance::Auto,
+                appearance: super::preference_profiles::appearance(),
                 connection_status: ConnectionStatus::Connecting,
                 compose_permission: ComposePermission::Allowed,
                 trust_warnings: vec![],
@@ -837,6 +839,8 @@ impl ClientUi {
                     action,
                     Action::Palette |
                         Action::Help |
+                        Action::PreferenceProfiles |
+                        Action::PreferenceProfile(_) |
                         Action::Quit |
                         Action::Appearance(_) |
                         Action::Accounts |
@@ -1346,6 +1350,9 @@ impl ClientUi {
     }
 
     pub fn select_view(&self, app: &App, view: ViewKey) {
+        if let Err(reason) = super::preference_profiles::remember_room(&view.room) {
+            self.set_status(reason);
+        }
         self.record_navigation_view(app, &view);
         if self.model.borrow().view.as_ref() != Some(&view) {
             let mut state = self.foundation.borrow_mut();
@@ -3614,6 +3621,7 @@ impl ClientUi {
         }
         // The offline preview exercises the same UI and intent paths without a server.
         match intent {
+            Intent::RefreshPreferences => {},
             Intent::LoadAvatar { uri } => {
                 let result = if self.demo && uri == super::demo::SPACE_AVATAR_URI {
                     Ok(super::demo::space_avatar())
@@ -3962,8 +3970,13 @@ impl ClientUi {
 
     fn refresh_footer_hint(&self) {
         if let Ok(binding) = self.binding_hint("help.shortcuts") {
-            self.footer_hint
-                .set_text(binding.map_or_else(|| "Help".into(), |key| format!("{key} Help")));
+            let help = binding.map_or_else(|| "Help".into(), |key| format!("{key} Help"));
+            let profile = super::preference_profiles::active_label();
+            self.footer_hint.set_text(if super::preference_profiles::available() {
+                format!("{help} · {profile}")
+            } else {
+                help
+            });
         }
         self.footer_hint.visible(self.footer_width.get() >= 32);
     }
@@ -4911,6 +4924,30 @@ impl ClientUi {
     fn render_palette(&self, app: &App) {
         let query = self.modal_input.value().to_lowercase();
         let origin = self.help.borrow().palette_origin.clone();
+        if self.model.borrow().preference_picker {
+            self.modal_title.set_text("Switch preference profile…");
+            self.modal_input.placeholder("Search preference profiles…");
+            let entries: Vec<_> = super::preference_profiles::entries()
+                .into_iter()
+                .filter(|(id, label, _)| {
+                    format!("{id} {label}").to_lowercase().contains(query.trim())
+                })
+                .collect();
+            self.modal_list.options(entries.iter().map(|(_, label, active)| {
+                if *active {
+                    format!("{label} · Active")
+                } else {
+                    label.clone()
+                }
+            }));
+            let mut model = self.model.borrow_mut();
+            model.palette_actions = entries
+                .into_iter()
+                .map(|(id, _, _)| Action::PreferenceProfile(id))
+                .collect();
+            model.palette_query = query;
+            return;
+        }
         self.modal_title.set_text("Command palette");
         let selected_message = origin
             .message
@@ -5061,7 +5098,23 @@ impl ClientUi {
                     self.execute_message_action(app, &target, local);
                 }
             },
-            Action::Palette => self.open_dialog(app, Dialog::Palette),
+            Action::Palette => {
+                self.model.borrow_mut().preference_picker = false;
+                self.open_dialog(app, Dialog::Palette);
+            },
+            Action::PreferenceProfiles => {
+                self.model.borrow_mut().preference_picker = true;
+                self.open_dialog(app, Dialog::Palette);
+            },
+            Action::PreferenceProfile(id) => {
+                match super::preference_profiles::switch(&id) {
+                    Ok(label) => {
+                        self.set_status(format!("Preference profile: {label}"));
+                        self.emit(app, Intent::RefreshPreferences);
+                    },
+                    Err(reason) => self.set_status(reason),
+                }
+            },
             Action::RoomPicker => self.open_room_picker(app),
             Action::SpacePicker => self.open_space_picker(app),
             Action::FocusToggle => {
@@ -5215,6 +5268,10 @@ impl ClientUi {
             Action::Help => self.open_contextual_help(app),
             Action::Quit => app.quit(),
             Action::Appearance(value) => {
+                if let Err(reason) = super::preference_profiles::remember_appearance(value) {
+                    self.set_status(reason);
+                    return;
+                }
                 self.model.borrow_mut().appearance = value;
                 self.retheme(app);
                 self.set_status(format!("Appearance: {}", value.label()));
@@ -5246,6 +5303,8 @@ impl ClientUi {
                 let independent = matches!(
                     action,
                     Action::Help |
+                        Action::PreferenceProfiles |
+                        Action::PreferenceProfile(_) |
                         Action::Quit |
                         Action::Appearance(_) |
                         Action::Accounts |

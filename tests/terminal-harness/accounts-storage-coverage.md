@@ -23,7 +23,7 @@ alongside `widget_client::login_validation_masks_pasted_password_and_saves_no_cr
 | Drafts restore to correct account | Same test: composer-scoped Alice/Bob drafts; other draft absent |
 | Metadata contains no password; sessions encrypted | Same test: envelope schema, no access_token field, credential-byte scan across every fixture file |
 | Cancel Ctrl+Shift+P logout preserves chat/draft | Same test: Cancel, composer-scoped draft, no logout requests and identical encrypted session bytes |
-| Confirmed logout revokes only current session, preserves profile/device/crypto | Same test: exact Alice logout/token removal, session absent; vault/device/actual SDK crypto DB and both profiles retained |
+| Confirmed logout revokes only current session, preserves profile/device/crypto | Same test: exact Alice logout/token removal, session absent; vault/device/actual SDK crypto DB and both active account registry entries retained |
 | Other account retains saved session/draft after logout | Same test: Bob bytes unchanged, reopen Bob without extra login and recover composer draft |
 | Recovery automatically opens for configured secret storage | `recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage`: automatic recovery title and Skip control |
 | Invalid key remains masked and retryable | Same test: visible mask, registered-secret assertion, metadata fetch increments and key field/error returns |
@@ -35,10 +35,10 @@ alongside `widget_client::login_validation_masks_pasted_password_and_saves_no_cr
 | Removal preserves server account and another saved session | Same test: no deactivation, Alice remains server account, Bob token/session unchanged |
 | Current chat/draft remains after removing another account | Same test: Back to chat, composer-scoped Bob draft; unchanged login count |
 | Escape cancels active removal without revoking session | Same test: Escape, unchanged Bob session and logout list |
-| Last active removal returns to fresh setup, retains keys/server accounts | Same test: Matrix ID form, exact ordered Alice/Bob logouts, both server accounts and Bob vault/device/crypto retained; profile removed |
+| Last active removal returns to fresh setup, retains keys/server accounts | Same test: Matrix ID form, exact ordered Alice/Bob logouts, both server accounts and Bob vault/device/crypto retained; active account registry entry removed |
 | Storage setup masks fields and requires matching confirmation before writes | `vault_setup_retry_restart_and_process_lock_preserve_private_credentials`: no vault/session/SDK store before confirmation; mismatch error, masks and no new vault/message |
 | Authenticated setup stores encrypted session and wrapped key without plaintext | Same test: envelope, passphrase provider/wrapped-key metadata and full credential scan |
-| Restart follows stored provider; wrong key retries/cancels; no re-login | Same test: change config to keyring, existing passphrase prompt persists; wrong key leaves vault/counts unchanged; Escape clears field; correct key restores session |
+| Restart follows stored provider; wrong key retries/cancels; no re-login | Same test: change Lua provider preference to keyring, existing passphrase prompt persists; wrong key leaves vault/counts unchanged; Escape clears field; correct key restores session |
 | Second process cannot overwrite active profile; draft/TTY intact | Same test: separate PTY, actual account-busy error, identical vault/session bytes, primary composer draft, zero sends, unchanged logins |
 
 Every terminal exits through `Terminal::quit_cleanly`, checking successful exit,
@@ -46,3 +46,11 @@ registered-secret masking, alternate-screen restoration and Unix termios.
 Credential-at-rest checks use fixed failure messages rather than dumping file
 contents or tokens. Shared `tests/support/account_flow.rs` drives the same native
 forms and masked storage prompts for upload tests as well.
+
+
+For the Lua/account-registry cutover, retained synthetic TOML fixtures are explicitly
+imported before startup. Adding, selecting, logging out and removing accounts no
+longer edit configuration files. Active account metadata and last-used selection
+are asserted with read-only SQLite queries; encrypted sessions, vaults and SDK
+paths retain their original fixture storage names. New runtime evidence is owned
+by the Lua configuration integration record, not the earlier timings above.

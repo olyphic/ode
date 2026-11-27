@@ -48,8 +48,9 @@ fn xdg_discovery_preserves_location_and_restores_saved_session() -> Result<()> {
     sign_in(&mut terminal, &server, &credentials)?;
     let saved = fs::read_to_string(fixture.config())?;
     terminal.require(
-        saved.contains("# shared configuration") && saved.contains(&credentials.user),
-        "default discovery did not preserve and update the existing XDG configuration",
+        saved == source && fixture.lua_config().is_file() &&
+            fixture.account_users()?.contains(&credentials.user),
+        "default discovery did not preserve the XDG configuration and save the account in its registry",
     )?;
     terminal.require(
         !native_config(&fixture).exists(),

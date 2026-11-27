@@ -20,24 +20,92 @@ use crate::config::{
 
 pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> {
     let location = ConfigLocation::from_cli(cli)?;
+    if let ConfigCommand::Migrate { apply } = command {
+        return crate::config_migration::run(&location, *apply);
+    }
     let loaded = location.load()?;
     // Resolve every profile even for `check`, without opening stores or preparing directories.
     let mut effective = effective_config(&loaded.config)?;
     effective["keyboard"] = loaded.keyboard.inspection();
+    let mut inspection_profile = None;
+    if let Some(evaluated) = &loaded.lua {
+        let mut profiles = Map::new();
+        for (id, profile) in &evaluated.profiles {
+            let config = evaluated.apply_profile(id)?;
+            let mut value = effective_config(&config)?;
+            value["label"] = json!(profile.label);
+            value["keyboard"] = profile.keyboard.inspection();
+            profiles.insert(id.clone(), value);
+        }
+        effective["profiles"] = profiles.into();
+        effective["default_profile"] =
+            json!(evaluated.default_profile.as_deref().unwrap_or("default"));
+        effective["account_storage"] = json!("application registry (not opened)");
+        let entry = crate::profile_settings::cached_location(&location.cache_identity())
+            .map(|(path, _)| path)
+            .or_else(|| location.lua_path());
+        let selected = entry
+            .as_deref()
+            .and_then(crate::profile_settings::selected_for)
+            .filter(|id| evaluated.profiles.contains_key(id))
+            .or_else(|| evaluated.default_profile.clone())
+            .unwrap_or_else(|| crate::lua_config::DEFAULT_PROFILE.into());
+        effective["inspection_profile"] = json!(selected);
+        inspection_profile = Some(selected);
+    }
     let output = match command {
+        ConfigCommand::Migrate { .. } => unreachable!("handled before loading"),
         ConfigCommand::Path => {
-            json!({
-                "paths": location.paths(),
-                "loaded": loaded.sources,
-                "write_path": location.write_path(),
-                "state_path": location.state_path(),
-            })
+            if loaded.lua.is_some() {
+                let selected = loaded.sources.first().cloned();
+                let paths = location.paths();
+                let candidates = paths
+                    .iter()
+                    .map(|path| {
+                        if path.extension().is_some_and(|extension| extension == "lua") {
+                            path.clone()
+                        } else {
+                            path.parent().expect("configuration parent").join("config.lua")
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let target = selected.clone().unwrap_or_else(|| location.lua_write_path());
+                json!({
+                    "format":"lua",
+                    "selected_entry":selected,
+                    "paths":candidates,
+                    "discovery_order":"lowest to highest priority; one entry selected",
+                    "loaded":loaded.sources,
+                    "write_path":target,
+                    "registry_path":location.registry_path(&loaded.config)?,
+                    "legacy_migration":{
+                        "paths":paths.into_iter().filter(|path|path.extension().is_some_and(|extension|extension=="toml"||extension=="json")).collect::<Vec<_>>(),
+                        "account_state_path":location.state_path(),
+                    },
+                })
+            } else {
+                json!({
+                    "paths": location.paths(),
+                    "loaded": loaded.sources,
+                    "write_path": location.write_path(),
+                    "state_path": location.state_path(),
+                })
+            }
         },
         ConfigCommand::Check => return Ok("Configuration is valid.\n".into()),
         ConfigCommand::Show { sources: false } => effective,
         ConfigCommand::Show { sources: true } => {
-            let origins = effective_origins(&effective, &loaded);
-            json!({ "config": effective, "sources": loaded.sources, "origins": origins })
+            let origins = effective_origins(&effective, &loaded, inspection_profile.as_deref());
+            let mut output =
+                json!({ "config": effective, "sources": loaded.sources, "origins": origins });
+            if loaded.lua.is_some() {
+                output["provenance"] = json!({
+                    "scalar_granularity":"evaluation entry and declaration scope; ordinary computed/copied Lua values do not retain exact assignment modules or lines",
+                    "keymap_granularity":"typed helper module/file/line retained in each normalized rule source",
+                    "selection":"read-only inspection uses configured/default profile unless an in-process selection is already active; account registry is not opened",
+                });
+            }
+            output
         },
     };
     serde_json::to_string_pretty(&output)
@@ -45,7 +113,7 @@ pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> 
         .map_err(|_| "Could not format configuration output.".into())
 }
 
-fn effective_config(config: &OdeConfig) -> Result<Value, String> {
+pub(crate) fn effective_config(config: &OdeConfig) -> Result<Value, String> {
     if let Some(default) = &config.default_profile &&
         !config.profiles.contains_key(default)
     {
@@ -194,7 +262,14 @@ fn redact_url(url: &Url) -> String {
     value.to_string()
 }
 
-fn effective_origins(effective: &Value, loaded: &LoadedConfig) -> BTreeMap<String, String> {
+fn effective_origins(
+    effective: &Value,
+    loaded: &LoadedConfig,
+    inspection_profile: Option<&str>,
+) -> BTreeMap<String, String> {
+    if let Some(evaluated) = &loaded.lua {
+        return lua_origins(effective, evaluated, inspection_profile);
+    }
     fn walk(value: &Value, path: Vec<String>, output: &mut Vec<Vec<String>>) {
         match value {
             Value::Object(fields) if !fields.is_empty() => {
@@ -248,6 +323,78 @@ fn effective_origins(effective: &Value, loaded: &LoadedConfig) -> BTreeMap<Strin
         }
     }
     origins
+}
+
+fn lua_origins(
+    effective: &Value,
+    evaluated: &crate::lua_config::Evaluated,
+    selected: Option<&str>,
+) -> BTreeMap<String, String> {
+    fn lookup(map: &BTreeMap<String, String>, path: &[String]) -> Option<String> {
+        (1..=path.len())
+            .rev()
+            .find_map(|length| map.get(&path[..length].join(".")).cloned())
+    }
+    fn walk(value: &Value, path: Vec<String>, output: &mut Vec<Vec<String>>) {
+        match value {
+            Value::Object(fields) if !fields.is_empty() => {
+                for (name, value) in fields {
+                    let mut path = path.clone();
+                    path.push(name.clone());
+                    walk(value, path, output);
+                }
+            },
+            _ => output.push(path),
+        }
+    }
+    fn keyboard(value: &Value, prefix: &str, output: &mut BTreeMap<String, String>) {
+        output.insert(format!("{prefix}.version"), "<derived keyboard schema>".into());
+        if let Some(rules) = value["rules"].as_array() {
+            for (index, rule) in rules.iter().enumerate() {
+                if let Some(source) = rule["source"].as_str() {
+                    output.insert(format!("{prefix}.rules[{index}]"), source.into());
+                }
+            }
+        }
+    }
+    let mut leaves = Vec::new();
+    walk(effective, Vec::new(), &mut leaves);
+    let active = selected.and_then(|id| evaluated.profiles.get(id));
+    let mut output = BTreeMap::new();
+    for path in leaves {
+        if path.iter().any(|part| part == "keyboard") {
+            continue;
+        }
+        let name = path.join(".");
+        let origin = if path.first().is_some_and(|part| part == "profiles") && path.len() >= 3 {
+            let profile = evaluated.profiles.get(&path[1]);
+            profile
+                .and_then(|profile| lookup(&profile.origins, &path[2..]))
+                .or_else(|| lookup(&evaluated.origins, &path[2..]))
+        } else {
+            active
+                .and_then(|profile| lookup(&profile.origins, &path))
+                .or_else(|| lookup(&evaluated.origins, &path))
+        };
+        let origin = origin.unwrap_or_else(|| {
+            match name.as_str() {
+                "account_storage" => "<application registry policy>".into(),
+                "inspection_profile" => {
+                    "<profile chosen for read-only inspection; registry not opened>".into()
+                },
+                "profiles.default.label" => "<built-in preference profile>".into(),
+                _ => "<default>".into(),
+            }
+        });
+        output.insert(name, origin);
+    }
+    keyboard(&effective["keyboard"], "keyboard", &mut output);
+    if let Some(profiles) = effective["profiles"].as_object() {
+        for (id, profile) in profiles {
+            keyboard(&profile["keyboard"], &format!("profiles.{id}.keyboard"), &mut output);
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -529,5 +676,157 @@ user_id = "@reader:example.org"
                 .unwrap_err()
                 .contains("unknown profile")
         );
+    }
+
+    #[test]
+    fn lua_origins_distinguish_explicit_values_inheritance_and_builtins() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.lua");
+        std::fs::write(
+            &path,
+            r#"
+return {
+  default_profile = 'c',
+  storage = { data_directory = 'data', cache_directory = 'cache' },
+  network = { request_timeout = 42, proxy = {} },
+  profile_defaults = { notifications = { enabled = false, via = 'bell' } },
+  profiles = { c = { notifications = { show_message = false } } },
+}
+"#,
+        )
+        .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let output: Value = serde_json::from_str(
+            &inspect(directory.path(), ConfigCommand::Show { sources: true }).unwrap(),
+        )
+        .unwrap();
+        let origins = &output["origins"];
+        for (field, scope) in [
+            ("settings.request_timeout", "network.request_timeout"),
+            ("profiles.c.settings.request_timeout", "network.request_timeout"),
+            ("profiles.c.settings.notifications.enabled", "profile_defaults.notifications.enabled"),
+            (
+                "profiles.c.settings.notifications.show_message",
+                "profiles.c.notifications.show_message",
+            ),
+            (
+                "profiles.default.settings.notifications.enabled",
+                "profile_defaults.notifications.enabled",
+            ),
+            ("settings.proxy.auth", "network.proxy"),
+            ("dirs.data", "storage.data_directory"),
+        ] {
+            let value = origins[field].as_str().unwrap();
+            assert!(
+                value.contains(path.file_name().unwrap().to_str().unwrap()),
+                "{field}: {value}"
+            );
+            assert!(value.contains(scope), "{field}: {value}");
+            assert!(value.contains("assignment module/line unavailable"), "{field}: {value}");
+        }
+        assert_eq!(origins["profiles.c.settings.typing_notice_send"], "<default>");
+        assert_eq!(output["config"]["inspection_profile"], "c");
+        assert!(
+            output["provenance"]["scalar_granularity"]
+                .as_str()
+                .unwrap()
+                .contains("computed/copied")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+        assert!(!directory.path().join("data").exists());
+        assert!(!directory.path().join("cache").exists());
+    }
+
+    #[test]
+    fn lua_binding_sources_keep_module_helper_locations_for_every_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("shared.lua"),
+            r#"
+local keys = require('ode.keys')
+return keys.map {message = {['alt+y'] = keys.action('message.copy')}}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("config.lua"),
+            r#"
+return {
+  profile_defaults = { keys = require('shared') },
+  profiles = { c = {} },
+}
+"#,
+        )
+        .unwrap();
+        let output: Value = serde_json::from_str(
+            &inspect(directory.path(), ConfigCommand::Show { sources: true }).unwrap(),
+        )
+        .unwrap();
+        for path in [
+            "keyboard.rules[0]",
+            "profiles.default.keyboard.rules[0]",
+            "profiles.c.keyboard.rules[0]",
+        ] {
+            let origin = output["origins"][path].as_str().unwrap();
+            assert!(origin.contains("shared.lua:"), "{path}: {origin}");
+            assert!(!origin.contains("<default>"));
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn lua_path_reports_selected_entry_target_and_registry_without_creating_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("custom.lua");
+        std::fs::write(&path, "return {storage={data_directory='data',cache_directory='cache'}}")
+            .unwrap();
+        let cli = Ode::try_parse_from(["ode", "--config", path.to_str().unwrap()]).unwrap();
+        let output: Value =
+            serde_json::from_str(&run(&cli, &ConfigCommand::Path).unwrap()).unwrap();
+        let selected = path.canonicalize().unwrap();
+        assert_eq!(output["format"], "lua");
+        assert_eq!(output["selected_entry"], selected.to_str().unwrap());
+        assert_eq!(output["write_path"], selected.to_str().unwrap());
+        assert_eq!(output["paths"], json!([path]));
+        assert_eq!(
+            output["registry_path"],
+            directory
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("data/application.sqlite3")
+                .to_str()
+                .unwrap()
+        );
+        assert!(output.get("state_path").is_none());
+        assert!(
+            output["legacy_migration"]["account_state_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("account-state.json")
+        );
+        run(&cli, &ConfigCommand::Check).unwrap();
+        assert!(!directory.path().join("data").exists());
+        assert!(!directory.path().join("cache").exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn missing_config_path_uses_lua_target_and_labels_legacy_paths_explicitly() {
+        let directory = tempfile::tempdir().unwrap();
+        let output: Value =
+            serde_json::from_str(&inspect(directory.path(), ConfigCommand::Path).unwrap()).unwrap();
+        assert_eq!(output["format"], "lua");
+        assert!(output["selected_entry"].is_null());
+        assert_eq!(output["write_path"], directory.path().join("config.lua").to_str().unwrap());
+        assert_eq!(output["paths"], json!([directory.path().join("config.lua")]));
+        assert_eq!(
+            output["legacy_migration"]["paths"],
+            json!([directory.path().join("config.toml")])
+        );
+        assert!(output["registry_path"].as_str().unwrap().ends_with("application.sqlite3"));
+        assert!(inspect(directory.path(), ConfigCommand::Check).unwrap().contains("valid"));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

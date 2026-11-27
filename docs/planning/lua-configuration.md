@@ -7,8 +7,11 @@ status: active
 
 Agreed direction: 2026-11-26. Source examined: `2cc01e2` on main. This is an
 implementation plan, not supported syntax or evidence of runtime acceptance.
-The current application still loads TOML/JSON and writes account identities into
-those files. Implement coherent slices from current main, preserving newer work.
+At that starting source the application loaded TOML/JSON and wrote account
+identities into those files. L0–L5 are now implemented in the integration worktree;
+L6 workspace/native acceptance is in progress. The
+[execution record](../history/results/lua-configuration-results.md) distinguishes
+passing checkpoints from remaining checks. Preserve newer main changes.
 
 The [keyboard foundation](keyboard-foundation.md) and
 [TOML/JSON keyboard implementation](keyboard-configuration.md) are delivered
@@ -40,6 +43,10 @@ switching, composable keymaps and optional numeric command counts.
 
 ## Current source and architectural constraints
 
+The maintained [field and contract inventory](lua-configuration-inventory.md)
+records the L0 decisions, parallel ownership and pending validation. Work started
+from `2cc01e2`; the plan itself was committed as `7318f43`.
+
 | Surface | Current owner | Required change |
 | --- | --- | --- |
 | Discovery, ordered includes, paths | `src/config/loader.rs` | Lua entry/module loading and explicit legacy import |
@@ -70,7 +77,8 @@ OpenTUI widgets. Do not weaken existing encrypted-store or session-drain contrac
 | Existing account storage paths and vault-binding identity | Persisted account storage identity; immutable under nickname/profile changes |
 | Data/cache/download roots, new-vault provider preference | Process-wide configuration; changing a root is not a data migration |
 | Proxy/TLS/timeouts/retry policy, logging | Process-wide configuration; not switched with a preference profile |
-| Keyboard, default markup, typing/receipt preferences, notification behavior/name format, state-event display | Profile-capable behavior, with explicit shared defaults if needed |
+| Keyboard, default markup, typing/receipt preferences, notification behavior/name format | Profile-capable behavior, with explicit shared defaults if needed |
+| State-event visibility | Startup `events.show_state_events`; current ingestion filters summaries before projection, so live recovery is a separate transition |
 | Cache/history policy | Configuration policy; process-wide in the first version unless a tested live transition is implemented |
 | Default preference profile | Root configuration fallback; distinct from remembered selection |
 
@@ -321,13 +329,13 @@ configuration change may trigger silent physical data relocation.
 
 | Phase | Work | Required evidence | Status |
 | --- | --- | --- | --- |
-| L0: inventory and contracts | Complete field/discovery/write-owner inventory; freeze schemas, live-switch field list, Lua environment/API, startup/default rules, migration compatibility and failure ordering | Every existing field has a destination; literal maps/conditional records and count ambiguity have test vectors; scope and privacy contracts reviewed | Planned |
-| L1: application registry | Stable account IDs, storage references, versioned SQLite migrations, account lifecycle and remembered selections; decouple runtime account settings from `OdeConfig.profiles` | Transaction, concurrency, removal masking, rename/path stability, locked-store and restart tests; UI never rewrites Lua | Planned |
-| L2: Lua evaluation and inspection | Root discovery, explicit modules, bounded computation, typed values/key helpers, normalization, source-aware/redacted `check`/`show` | No-config and inactive-profile validation; module/type/errors/cycles/limits; environment conditions; inspection leaves fixtures unchanged | Planned |
-| L3: explicit migration | Preview, registry/state import, generated Lua and reusable preference/keymap fragments, staged cutover and restart recovery | TOML/JSON/include precedence, custom roots, removed accounts, distinct preferences, interruption/idempotency and unchanged secure-store identity | Planned |
-| L4: composable profiles | Ordered maps, profile compilation, live preference coordinator, palette picker, pre-login support, remembered/default selection, effective Help | C=Shared+A and D=Shared+B with no stale overrides; rollback/persistence faults; completion, inactive surfaces and stale discovery | Planned |
-| L5: count prefixes | Typed count descriptors, scoped parsing and action argument substitution through the shared key engine | `j/3j/12j`, zero/overflow/cancellation, count+chord, raw key lifecycle, editor/search/secret digit isolation and profile boundaries | Planned |
-| L6: cutover and acceptance | Retire legacy runtime config/account writes; update docs/examples/manual/CLI/coverage; independent source review | Focused/full suites, actual widgets, registered native PTY and integration checks on rebuilt source; source/binary manifest and platform limits | Planned |
+| L0: inventory and contracts | Complete field/discovery/write-owner inventory; freeze schemas, live-switch field list, Lua environment/API, startup/default rules, migration compatibility and failure ordering | Every existing field has a destination; literal maps/conditional records and count ambiguity have test vectors; scope and privacy contracts reviewed | Contracts frozen; source review closed |
+| L1: application registry | Stable account IDs, storage references, versioned SQLite migrations, account lifecycle and remembered selections; decouple runtime account settings from `OdeConfig.profiles` | Transaction, concurrency, removal masking, rename/path stability, locked-store and restart tests; UI never rewrites Lua | Implemented; final acceptance in progress |
+| L2: Lua evaluation and inspection | Root discovery, explicit modules, bounded computation, typed values/key helpers, normalization, source-aware/redacted `check`/`show` | No-config and inactive-profile validation; module/type/errors/cycles/limits; environment conditions; inspection leaves fixtures unchanged | Implemented; final acceptance in progress |
+| L3: explicit migration | Preview, registry/state import, generated Lua and reusable preference/keymap fragments, staged cutover and restart recovery | TOML/JSON/include precedence, custom roots, removed accounts, distinct preferences, interruption/idempotency and unchanged secure-store identity | Implemented; final acceptance in progress |
+| L4: composable profiles | Ordered maps, profile compilation, live preference coordinator, palette picker, pre-login support, remembered/default selection, effective Help | C=Shared+A and D=Shared+B with no stale overrides; rollback/persistence faults; completion, inactive surfaces and stale discovery | Implemented; final acceptance in progress |
+| L5: count prefixes | Typed count descriptors, scoped parsing and action argument substitution through the shared key engine | `j/3j/12j`, zero/overflow/cancellation, count+chord, raw key lifecycle, editor/search/secret digit isolation and profile boundaries | Implemented; final acceptance in progress |
+| L6: cutover and acceptance | Retire legacy runtime config/account writes; update docs/examples/manual/CLI/coverage; independent source review | Focused/full suites, actual widgets, registered native PTY and integration checks on rebuilt source; source/binary manifest and platform limits | In progress |
 
 L0 should resolve routine technical details from the contracts and current source.
 Ask only if an uncovered migration case requires a material product choice; record

@@ -23,6 +23,8 @@ latest S6 closure, then follow exact proofs in
 
 ## Keyboard interactions
 
+- [Lua configuration cutover record](results/lua-configuration-results.md):
+  account data separation, composed preference profiles, count prefixes and current validation.
 - [Keyboard configuration execution record](results/keyboard-configuration-results.md):
   public TOML/JSON documents, composition semantics, review and integration evidence.
 - [Keyboard foundation execution record](results/keyboard-foundation-results.md):

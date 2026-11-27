@@ -1019,3 +1019,152 @@ action = "selection.last"
     );
     Ok(())
 }
+
+fn choose_preference_profile(terminal: &mut Terminal, label: &str) -> Result<()> {
+    terminal.invoke_command("Switch preference profile")?;
+    terminal.wait_text("Search preference profiles")?;
+    terminal.paste(label)?;
+    terminal.wait("the filtered preference profile row is published", |screen| {
+        screen.contents().matches(label).count() >= 2
+    })?;
+    terminal.send(b"\r")?;
+    terminal.wait("the profile picker closes after activation", |screen| {
+        !screen.contents().contains("Switch preference profile")
+    })?;
+    terminal.wait_text(&format!("Preference profile: {label}"))
+}
+
+fn copy_with_shared_alias(terminal: &mut Terminal, expected: &str) -> Result<()> {
+    let checkpoint = terminal.output_checkpoint();
+    terminal.send(b"\x1b[121;3u")?; // Alt+Y comes only from Shared.
+    terminal.wait_state("the shared map copies the focused synthetic message", |terminal| {
+        terminal.clipboard_matches_since(expected, checkpoint)
+    })
+}
+
+#[test]
+#[ignore = "prebuilt ode; modular Lua C/D keymaps, profile switching/restart and navigation counts"]
+fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let parent = fixture.lua_config().parent().unwrap().to_owned();
+    fs::create_dir_all(parent.join("keymaps"))?;
+    fs::create_dir_all(parent.join("profiles"))?;
+    let path = |name: &str| serde_json::to_string(&fixture.root().join(name).to_string_lossy());
+    let source = format!(
+        "return {{ default_profile='c', storage={{data_directory={},cache_directory={},downloads_directory={},new_vault_provider='passphrase'}}, logging={{level='off',directory={}}}, profiles={{c=require('profiles.c'),d=require('profiles.d')}} }}\n",
+        path("data")?,
+        path("cache")?,
+        path("downloads")?,
+        path("logs")?
+    );
+    fs::write(fixture.lua_config(), &source)?;
+    fs::write(
+        parent.join("keymaps/shared.lua"),
+        r#"
+        local k=require('ode.keys')
+        return k.map { message={
+            ['alt+y']=k.action('message.copy'),
+            j=k.action('selection.move', k.count {default=1}),
+        } }
+    "#,
+    )?;
+    fs::write(
+        parent.join("keymaps/a.lua"),
+        r#"
+        local k=require('ode.keys')
+        return k.compose(k.unbind_action('composer','composer.send'),k.map {
+            composer={enter=k.action('editor.newline'),['ctrl+enter']=k.action('composer.send')}
+        })
+    "#,
+    )?;
+    fs::write(
+        parent.join("keymaps/b.lua"),
+        r#"
+        local k=require('ode.keys')
+        return k.compose(k.unbind_action('composer','composer.send'),k.map {
+            composer={enter=k.action('composer.send'),['ctrl+enter']=k.action('editor.newline')}
+        })
+    "#,
+    )?;
+    for (id, map, label) in [("c", "a", "Profile C"), ("d", "b", "Profile D")] {
+        fs::write(
+            parent.join(format!("profiles/{id}.lua")),
+            format!(
+                "local k=require('ode.keys');return {{label='{label}',keys=k.compose(require('keymaps.shared'),require('keymaps.{map}'))}}"
+            ),
+        )?;
+    }
+    let original_legacy = fs::read(fixture.config())?;
+    let mut login = Terminal::spawn(&fixture, "lua-profile-login", &[], 120, 40)?;
+    login.wait_text("Matrix ID")?;
+    login.wait_text("Preference profile: Profile C")?;
+    choose_preference_profile(&mut login, "Profile D")?;
+    login.require(
+        fixture.app_state("selected_profile")?.as_deref() == Some("d"),
+        "preauthentication profile selection was not remembered",
+    )?;
+    login.quit_cleanly()?;
+
+    let mut terminal = demo(&fixture, "lua-profile-demo")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    wait_conversation(&mut terminal, "Hey! This is a direct conversation.")?;
+    terminal.focus_composer()?;
+    terminal.paste("Profile D restored Enter send")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "Profile D restored Enter send")?;
+    choose_preference_profile(&mut terminal, "Profile C")?;
+    terminal.focus_composer()?;
+    terminal.paste("Profile C multiline canary")?;
+    terminal.send(b"\r")?;
+    terminal.paste(":thumbsup:")?;
+    wait_emoji(&mut terminal, "thumbsup")?;
+    terminal.send(b"\r")?;
+    wait_draft(&mut terminal, "Profile C multiline canary")?;
+    wait_draft(&mut terminal, "👍")?;
+    terminal.require(
+        conversation_row(terminal.screen(), "Profile C multiline canary").is_none(),
+        "profile C Enter sent instead of editing or accepting completion",
+    )?;
+    terminal.send(b"\x1b[13;5u")?;
+    wait_conversation(&mut terminal, "Profile C multiline canary")?;
+    terminal.focus_messages()?;
+    copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
+    terminal.send(b"gg")?;
+    terminal.send(b"12j")?;
+    copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
+    terminal.focus_composer()?;
+    terminal.paste("12j literal draft survives profile changes")?;
+    wait_draft(&mut terminal, "12j literal draft survives profile changes")?;
+    terminal.send(b"\x10")?;
+    terminal.wait_text("Find a room")?;
+    terminal.send(b"12j")?;
+    terminal.wait_text("No matching rooms")?;
+    terminal.wait_text("12j")?;
+    terminal.send(b"\x1b[27u")?;
+    terminal.wait("the literal numeric room query closes", |screen| {
+        !screen.contents().contains("No matching rooms")
+    })?;
+    choose_preference_profile(&mut terminal, "Profile D")?;
+    terminal.focus_composer()?;
+    wait_draft(&mut terminal, "12j literal draft survives profile changes")?;
+    terminal.send(b"\r")?;
+    wait_conversation(&mut terminal, "12j literal draft survives profile changes")?;
+    terminal.require(
+        fixture.app_state("selected_profile")?.as_deref() == Some("d"),
+        "authenticated profile selection was not remembered",
+    )?;
+    terminal.quit_cleanly()?;
+
+    let mut restarted = demo(&fixture, "lua-profile-restart")?;
+    restarted.focus_composer()?;
+    restarted.paste("Profile D survives restart")?;
+    restarted.send(b"\r")?;
+    wait_conversation(&mut restarted, "Profile D survives restart")?;
+    restarted.require(
+        fs::read(fixture.config())? == original_legacy &&
+            fs::read_to_string(fixture.lua_config())? == source,
+        "profile switching rewrote user configuration",
+    )?;
+    restarted.quit_cleanly()
+}

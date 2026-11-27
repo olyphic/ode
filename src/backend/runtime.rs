@@ -156,7 +156,7 @@ async fn wait_until(deadline: Option<tokio::time::Instant>) {
 }
 
 fn typing_deadline(store: &ProgramStore, view: Option<&ViewKey>) -> Option<tokio::time::Instant> {
-    if !store.application.settings.tunables.typing_notice_display {
+    if !store.application.settings.effective_tunables().typing_notice_display {
         return None;
     }
     let room: &RoomId = view?.room.as_str().try_into().ok()?;
@@ -663,6 +663,11 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             references.select(Some(view.clone()));
                             Some(move_history_view(&store, &selection, &view, true).await)
                         },
+                        Intent::RefreshPreferences => {
+                            // A normal store guard publishes an invalidation after release.
+                            drop(store.lock().await);
+                            Some(Ok(()))
+                        },
                         Intent::Focus(focused) => {
                             store.lock().await.application.focused = focused;
                             Some(Ok(()))
@@ -703,7 +708,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::Typing(view) => {
-                            if settings.tunables.typing_notice_send &&
+                            if settings.effective_tunables().typing_notice_send &&
                                 typing_sent
                                     .get(&view.room)
                                     .is_none_or(|last| last.elapsed() >= Duration::from_secs(3)) &&
@@ -958,6 +963,7 @@ async fn execute(
         Intent::LoadMore(_) |
         Intent::LoadNewer(_) |
         Intent::Latest(_) |
+        Intent::RefreshPreferences |
         Intent::Focus(_) |
         Intent::Read(_) |
         Intent::Typing(_) |
@@ -1412,12 +1418,12 @@ fn snapshot_cached(
         snapshot.messages.insert(0, message_item(root, info, &app.settings));
     }
     rich.collect_shown(&selected_messages, info);
-    if app.settings.tunables.read_receipt_display {
+    if app.settings.effective_tunables().read_receipt_display {
         project_read_receipts(&mut snapshot.messages, info, thread, &app.settings.user_id);
     }
     (snapshot.members, snapshot.member_suggestions) = cache.members(id, info);
     if let Some((received, users)) = &info.users_typing &&
-        app.settings.tunables.typing_notice_display &&
+        app.settings.effective_tunables().typing_notice_display &&
         received.elapsed() < Duration::from_secs(8)
     {
         let names: Vec<_> = users
@@ -2097,7 +2103,7 @@ async fn send(
     if room.state() != MatrixRoomState::Joined {
         return Err("Join this room before sending".into());
     }
-    let mut content = text_to_message(text.into(), settings.tunables.default_markup);
+    let mut content = text_to_message(text.into(), settings.effective_tunables().default_markup);
     // Copy relation events and joined IDs, then release the cache before parsing or sending.
     let (mut related, mut thread_last, member_ids) = {
         let locked = store.lock().await;

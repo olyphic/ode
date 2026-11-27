@@ -17,14 +17,15 @@ keychain, the prompt offers a retry or an explicit **Use a passphrase instead**
 choice. An existing vault never silently changes provider or creates a
 replacement key.
 
-To choose local passphrase storage explicitly:
+To choose local passphrase storage for new vaults in `config.lua`:
 
-```toml
-[settings.security]
-provider = "passphrase"
+```lua
+return {
+  storage = { new_vault_provider = "passphrase" },
+}
 ```
 
-A profile can override this under `[profiles.NAME.settings.security]`. On first
+This is process policy, independent of selectable preference profiles. On first
 setup, enter and confirm a separate storage passphrase of at least 12 characters.
 Later launches ask for that storage passphrase. It is distinct from your Matrix
 password and Matrix recovery key. Fields remain masked, including pasted text;
@@ -95,6 +96,21 @@ backup; ode does not reset or replace it automatically. Keep the vault and its
 matching keychain entry or storage passphrase together with backups of the local
 crypto store. Matrix encrypted-history recovery is a separate flow after the
 local account has been opened.
+
+## Account metadata and Lua preferences
+
+Accounts are application data, separate from Lua preference profiles. The
+application-owned `application.sqlite3` under the data root records public account
+identities, stable IDs, storage references, local names and remembered selection.
+It is readable before account unlock and does not contain passwords, tokens,
+vault keys or conversation bodies. This is not a claim of whole-file metadata
+encryption. Account management never rewrites user Lua.
+
+Imported accounts retain their existing secure storage identity and paths;
+renaming an account does not move stores or change the credential/vault binding.
+Preference-profile selection affects behavior/keymaps application-wide and remains
+selected across account switches. See [Lua configuration](lua-configuration.md)
+for explicit TOML/JSON migration and profile selection.
 
 ## Refresh and account cancellation
 

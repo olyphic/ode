@@ -13,11 +13,11 @@ pub(crate) struct ConfigLocation {
     directories: Vec<PathBuf>,
     exact_file: Option<PathBuf>,
     explicit: bool,
-    state_override: Option<PathBuf>,
 }
 
 pub(crate) struct LoadedConfig {
     pub config: OdeConfig,
+    pub lua: Option<crate::lua_config::Evaluated>,
     pub sources: Vec<PathBuf>,
     /// Keyboard documents accumulate in source/include order instead of replacing arrays.
     pub keyboard_layers: Vec<crate::keyboard_config::Layer>,
@@ -44,7 +44,6 @@ impl ConfigLocation {
                 directories: vec![path.parent().expect("absolute file has a parent").to_owned()],
                 exact_file: Some(path),
                 explicit: true,
-                state_override: None,
             });
         }
         Self::from_bases(cli.config_directory.clone(), xdg, native)
@@ -60,7 +59,6 @@ impl ConfigLocation {
                 directories: vec![absolute(&directory)?],
                 exact_file: None,
                 explicit: true,
-                state_override: None,
             });
         }
         let mut directories = Vec::new();
@@ -73,12 +71,7 @@ impl ConfigLocation {
         if directories.is_empty() {
             return Err("No configuration directory was found. Specify one with -C.".into());
         }
-        Ok(Self {
-            directories,
-            exact_file: None,
-            explicit: false,
-            state_override: None,
-        })
+        Ok(Self { directories, exact_file: None, explicit: false })
     }
 
     fn file_in(directory: &Path) -> PathBuf {
@@ -111,9 +104,6 @@ impl ConfigLocation {
     }
 
     pub(crate) fn state_path(&self) -> PathBuf {
-        if let Some(path) = &self.state_override {
-            return path.clone();
-        }
         if self.explicit {
             return self
                 .write_path()
@@ -133,15 +123,78 @@ impl ConfigLocation {
             })
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_state_path(mut self, path: PathBuf) -> Self {
-        self.state_override = Some(path);
-        self
+    pub(crate) fn lua_path(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.exact_file {
+            return (path.extension().is_some_and(|extension| extension == "lua"))
+                .then(|| path.clone());
+        }
+        self.directories
+            .iter()
+            .rev()
+            .map(|directory| directory.join("config.lua"))
+            .find(|path| path.exists())
+    }
+
+    pub(crate) fn lua_write_path(&self) -> PathBuf {
+        self.lua_path().unwrap_or_else(|| {
+            self.write_path().parent().expect("config parent").join("config.lua")
+        })
+    }
+
+    pub(crate) fn registry_path(&self, config: &OdeConfig) -> Result<PathBuf, String> {
+        Ok(config.global_directories()?.data.join("application.sqlite3"))
+    }
+
+    pub(crate) fn cache_identity(&self) -> String {
+        format!("{:?}|{:?}", self.directories, self.exact_file)
     }
 
     pub(crate) fn load(&self) -> Result<LoadedConfig, String> {
+        if let Some((path, evaluated)) =
+            crate::profile_settings::cached_location(&self.cache_identity())
+        {
+            return Self::from_lua(evaluated, Some(&path));
+        }
+        if let Some(path) = self.lua_path() {
+            return Self::from_lua(crate::lua_config::load(&path)?, Some(&path));
+        }
+        let legacy = self.load_legacy()?;
+        if !legacy.sources.is_empty() {
+            return Ok(legacy);
+        }
+        Self::from_lua(crate::lua_config::builtins()?, None)
+    }
+
+    fn from_lua(
+        evaluated: crate::lua_config::Evaluated,
+        path: Option<&Path>,
+    ) -> Result<LoadedConfig, String> {
+        let selected = path
+            .and_then(crate::profile_settings::selected_for)
+            .filter(|id| evaluated.profiles.contains_key(id))
+            .or_else(|| evaluated.default_profile.clone())
+            .unwrap_or_else(|| "default".into());
+        let profile = evaluated.profiles.get(&selected).ok_or("Unknown preference profile")?;
+        let mut config = evaluated.process.clone();
+        config.settings =
+            Some(profile.settings.clone().merge(config.settings.take().unwrap_or_default()));
+        config.global_directories()?;
+        config.logging_values()?;
+        Ok(LoadedConfig {
+            sources: evaluated.sources.clone(),
+            keyboard_layers: profile.keyboard_layers.clone(),
+            keyboard: profile.keyboard.clone(),
+            config,
+            lua: Some(evaluated),
+            origins: BTreeMap::new(),
+            profile_sources: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn load_legacy(&self) -> Result<LoadedConfig, String> {
         let mut loaded = LoadedConfig {
             config: OdeConfig::default(),
+            lua: None,
             sources: Vec::new(),
             keyboard_layers: Vec::new(),
             keyboard: crate::keyboard_config::compile(&[])?,
@@ -231,8 +284,13 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 
 fn supported(path: &Path) -> Result<(), String> {
     match path.extension().and_then(|extension| extension.to_str()) {
-        Some("toml" | "json") => Ok(()),
-        _ => Err(format!("Unsupported configuration file {}: use .toml or .json", path.display())),
+        Some("toml" | "json" | "lua") => Ok(()),
+        _ => {
+            Err(format!(
+                "Unsupported configuration file {}: use .lua (or .toml/.json for migration)",
+                path.display()
+            ))
+        },
     }
 }
 

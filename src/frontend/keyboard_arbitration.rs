@@ -232,6 +232,39 @@ mod tests {
     }
 
     #[test]
+    fn counts_share_capture_selection_and_cancel_on_successful_profile_activation() {
+        let _reset = Reset;
+        let surface =
+            SurfaceBindings::new([BindingSpec::unbound("message", "selection.move", 0_i64)]);
+        surface
+            .set_argument_handler("selection.move", |argument| {
+                match argument {
+                    keyboard::Argument::Integer(value) if (1..=10000).contains(value) => Ok(*value),
+                    _ => Err("expected a count".into()),
+                }
+            })
+            .unwrap();
+        let mut binding = Rule::new("message", "j", "selection.move");
+        binding.argument = keyboard::Argument::Integer(1);
+        binding.count = Some(keyboard::Count { default: 1, min: 1, max: 10000 });
+        prepare_all(std::slice::from_ref(&binding), &[])
+            .unwrap()
+            .activate()
+            .unwrap();
+        let origin = origin("message", 91);
+        begin_event(&key("3"), origin.clone());
+        assert_eq!(surface.dispatch(&key("3"), origin.clone()), Selection::Pending);
+        assert_eq!(surface.dispatch(&key("3"), origin.clone()), Selection::Pending);
+        begin_event(&key("j"), origin.clone());
+        assert_eq!(surface.dispatch(&key("j"), origin.clone()), Selection::Action(3));
+        begin_event(&key("2"), origin.clone());
+        assert_eq!(surface.dispatch(&key("2"), origin.clone()), Selection::Pending);
+        prepare_all(&[binding], &[]).unwrap().activate().unwrap();
+        begin_event(&key("j"), origin.clone());
+        assert_eq!(surface.dispatch(&key("j"), origin), Selection::Action(1));
+    }
+
+    #[test]
     fn contextual_provider_winner_is_shared_by_capture_and_native_adapter() {
         let _reset = Reset;
         let capture =

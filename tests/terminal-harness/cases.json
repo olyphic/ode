@@ -288,5 +288,10 @@
     "target": "widget_client",
     "name": "configured_keyboard_toml_drives_native_widgets_before_and_after_login",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
+    "platform": "all"
   }
 ]

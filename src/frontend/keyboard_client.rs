@@ -1397,4 +1397,51 @@ mod tests {
         app.type_text("z");
         assert!(ui.status.text().contains("recovery secret field"));
     }
+    #[test]
+    fn profile_persistence_failure_preserves_count_and_success_cancels_it() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::super::super::preference_profiles::reset_for_test();
+            }
+        }
+        let _reset = Reset;
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("config.lua");
+        std::fs::write(&entry,format!(r#"
+local keys=require('ode.keys')
+return {{ storage={{data_directory={:?},cache_directory={:?}}},default_profile='c',profiles={{
+c={{label='C',keys=keys.map{{message={{j=keys.action('selection.move',keys.count{{default=1}})}}}}}},
+d={{label='D',keys=keys.map{{message={{k=keys.action('selection.move',keys.count{{default=1}})}}}}}}
+}} }}
+"#,root.path().join("data"),root.path().join("cache"))).unwrap();
+        let cli = <crate::cli::Ode as clap::Parser>::parse_from([
+            "ode",
+            "--config",
+            entry.to_str().unwrap(),
+        ]);
+        let location = crate::config::ConfigLocation::from_cli(&cli).unwrap();
+        super::super::super::preference_profiles::initialize(&location).unwrap();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[0]);
+        app.type_text("12");
+        let registry = location.registry_path(&location.load().unwrap().config).unwrap();
+        crate::account_registry::AccountRegistry::open(&registry).unwrap();
+        let connection = rusqlite::Connection::open(&registry).unwrap();
+        connection.execute_batch("CREATE TRIGGER reject_profile BEFORE INSERT ON app_state WHEN NEW.key='selected_profile' BEGIN SELECT RAISE(ABORT,'synthetic rejection'); END;").unwrap();
+        assert!(super::super::super::preference_profiles::switch("d").is_err());
+        assert_eq!(super::super::super::preference_profiles::active_label(), "C");
+        app.press("j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[12].clone()));
+        connection.execute_batch("DROP TRIGGER reject_profile;").unwrap();
+        app.type_text("3");
+        super::super::super::preference_profiles::switch("d").unwrap();
+        app.press("k");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[13].clone()));
+        assert_eq!(ui.composer.text(), "Keep draft");
+        ui.execute_action(&app, Action::PreferenceProfiles);
+        assert!(ui.modal_title.text().contains("Switch preference profile"));
+        assert!(!ui.model.borrow().palette_actions.is_empty());
+    }
 }
