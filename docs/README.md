@@ -25,13 +25,14 @@ Keyboard foundation F0–F5 is accepted locally at `0d3a347`. Its
 [manifest](history/baselines/2026-11-25-keyboard-foundation.json) record final
 frontend/native validation and limits. The follow-up
 [keyboard configuration guide](guides/keyboard-configuration.md) documents
-TOML/JSON bindings; its [execution record](history/results/keyboard-configuration-results.md)
+the delivered TOML/JSON binding model, now an import format; its [execution record](history/results/keyboard-configuration-results.md)
 tracks validation. Scripts, macros and hot reload remain deferred.
 
-The [Lua configuration and application-data plan](planning/lua-configuration.md)
-owns the agreed next direction: an application account registry, modular Lua
-values, selectable preference profiles, composed keymaps and navigation counts.
-It is planned work; current guides still describe the implemented TOML/JSON loader.
+Lua configuration L0–L6 is accepted locally at `f9873af`: an application account
+registry, modular values, selectable preference profiles, composed keymaps and
+navigation counts. Use the [Lua guide](guides/lua-configuration.md) and
+[execution record](history/results/lua-configuration-results.md). TOML/JSON is
+retained for inspection and explicit migration, rather than runtime overlays.
 
 ## Reading paths
 

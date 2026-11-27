@@ -1,17 +1,17 @@
 ---
 kind: plan
-status: active
+status: accepted
 ---
 
 # Lua configuration, preference profiles and application data
 
-Agreed direction: 2026-11-26. Source examined: `2cc01e2` on main. This is an
-implementation plan, not supported syntax or evidence of runtime acceptance.
-At that starting source the application loaded TOML/JSON and wrote account
-identities into those files. L0–L5 are now implemented in the integration worktree;
-L6 workspace/native acceptance is in progress. The
-[execution record](../history/results/lua-configuration-results.md) distinguishes
-passing checkpoints from remaining checks. Preserve newer main changes.
+Agreed direction: 2026-11-26. Starting source: `2cc01e2`; implementation:
+`f9873af`. **L0–L6 is accepted locally on macOS arm64.** The integrated source
+passed workspace tests, strict lint/formatting, all 59 native PTY cases and a
+disposable Tuwunel integration check. Independent review closed its findings.
+The [execution record](../history/results/lua-configuration-results.md) and
+[manifest](../history/baselines/2026-11-27-lua-configuration.json) record exact
+source/binary identities, checkpoint distinctions and platform limits.
 
 The [keyboard foundation](keyboard-foundation.md) and
 [TOML/JSON keyboard implementation](keyboard-configuration.md) are delivered
@@ -44,7 +44,7 @@ switching, composable keymaps and optional numeric command counts.
 ## Current source and architectural constraints
 
 The maintained [field and contract inventory](lua-configuration-inventory.md)
-records the L0 decisions, parallel ownership and pending validation. Work started
+records the L0 decisions, parallel ownership and completed validation. Work started
 from `2cc01e2`; the plan itself was committed as `7318f43`.
 
 | Surface | Current owner | Required change |
@@ -98,8 +98,8 @@ profile flag. No new startup account/room setting is introduced in Lua.
 
 The root declares process policy, startup fallback and explicit stable profile
 IDs. Files organize code; renaming a file does not inherently rename a profile.
-These examples show the intended shape. L0 freezes exact exported names and
-record schemas before implementation; they are not loaded by the current binary.
+These examples show the implemented shape. See the
+[Lua guide](../guides/lua-configuration.md) for the complete public API.
 
 ```text
 config.lua
@@ -329,13 +329,13 @@ configuration change may trigger silent physical data relocation.
 
 | Phase | Work | Required evidence | Status |
 | --- | --- | --- | --- |
-| L0: inventory and contracts | Complete field/discovery/write-owner inventory; freeze schemas, live-switch field list, Lua environment/API, startup/default rules, migration compatibility and failure ordering | Every existing field has a destination; literal maps/conditional records and count ambiguity have test vectors; scope and privacy contracts reviewed | Contracts frozen; source review closed |
-| L1: application registry | Stable account IDs, storage references, versioned SQLite migrations, account lifecycle and remembered selections; decouple runtime account settings from `OdeConfig.profiles` | Transaction, concurrency, removal masking, rename/path stability, locked-store and restart tests; UI never rewrites Lua | Implemented; final acceptance in progress |
-| L2: Lua evaluation and inspection | Root discovery, explicit modules, bounded computation, typed values/key helpers, normalization, source-aware/redacted `check`/`show` | No-config and inactive-profile validation; module/type/errors/cycles/limits; environment conditions; inspection leaves fixtures unchanged | Implemented; final acceptance in progress |
-| L3: explicit migration | Preview, registry/state import, generated Lua and reusable preference/keymap fragments, staged cutover and restart recovery | TOML/JSON/include precedence, custom roots, removed accounts, distinct preferences, interruption/idempotency and unchanged secure-store identity | Implemented; final acceptance in progress |
-| L4: composable profiles | Ordered maps, profile compilation, live preference coordinator, palette picker, pre-login support, remembered/default selection, effective Help | C=Shared+A and D=Shared+B with no stale overrides; rollback/persistence faults; completion, inactive surfaces and stale discovery | Implemented; final acceptance in progress |
-| L5: count prefixes | Typed count descriptors, scoped parsing and action argument substitution through the shared key engine | `j/3j/12j`, zero/overflow/cancellation, count+chord, raw key lifecycle, editor/search/secret digit isolation and profile boundaries | Implemented; final acceptance in progress |
-| L6: cutover and acceptance | Retire legacy runtime config/account writes; update docs/examples/manual/CLI/coverage; independent source review | Focused/full suites, actual widgets, registered native PTY and integration checks on rebuilt source; source/binary manifest and platform limits | In progress |
+| L0: inventory and contracts | Complete field/discovery/write-owner inventory; freeze schemas, live-switch field list, Lua environment/API, startup/default rules, migration compatibility and failure ordering | Every existing field has a destination; literal maps/conditional records and count ambiguity have test vectors; scope and privacy contracts reviewed | Accepted: inventory/contracts and review |
+| L1: application registry | Stable account IDs, storage references, versioned SQLite migrations, account lifecycle and remembered selections; decouple runtime account settings from `OdeConfig.profiles` | Transaction, concurrency, removal masking, rename/path stability, locked-store and restart tests; UI never rewrites Lua | Accepted: focused/workspace/native verification |
+| L2: Lua evaluation and inspection | Root discovery, explicit modules, bounded computation, typed values/key helpers, normalization, source-aware/redacted `check`/`show` | No-config and inactive-profile validation; module/type/errors/cycles/limits; environment conditions; inspection leaves fixtures unchanged | Accepted: focused/workspace/native verification |
+| L3: explicit migration | Preview, registry/state import, generated Lua and reusable preference/keymap fragments, staged cutover and restart recovery | TOML/JSON/include precedence, custom roots, removed accounts, distinct preferences, interruption/idempotency and unchanged secure-store identity | Accepted: focused/workspace/native verification |
+| L4: composable profiles | Ordered maps, profile compilation, live preference coordinator, palette picker, pre-login support, remembered/default selection, effective Help | C=Shared+A and D=Shared+B with no stale overrides; rollback/persistence faults; completion, inactive surfaces and stale discovery | Accepted: focused/workspace/native verification |
+| L5: count prefixes | Typed count descriptors, scoped parsing and action argument substitution through the shared key engine | `j/3j/12j`, zero/overflow/cancellation, count+chord, raw key lifecycle, editor/search/secret digit isolation and profile boundaries | Accepted: focused/workspace/native verification |
+| L6: cutover and acceptance | Retire legacy runtime config/account writes; update docs/examples/manual/CLI/coverage; independent source review | Focused/full suites, actual widgets, registered native PTY and integration checks on rebuilt source; source/binary manifest and platform limits | Accepted: 1,181 workspace tests, 59 native cases, Tuwunel and review |
 
 L0 should resolve routine technical details from the contracts and current source.
 Ask only if an uncovered migration case requires a material product choice; record
@@ -377,5 +377,6 @@ Complete means a user can migrate an existing installation without losing accoun
 access or stores, maintain modular Lua policy and keymaps, select C/D safely before
 or after sign-in, restart into the remembered/fallback profile, inspect effective
 configuration/Help, and use opted-in numeric navigation without affecting typing.
-All planned acceptance gates and independent review must close. This document
-alone implements none of that behavior.
+All planned acceptance gates and independent review are closed locally. The
+execution record verifies this boundary; Linux/Windows runtime acceptance and
+the explicitly deferred scopes remain separate work.

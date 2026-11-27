@@ -1,0 +1,933 @@
+{
+  "schema": 1,
+  "scope": "Lua configuration, preference profiles, account data registry and numeric navigation counts L0\u2013L6",
+  "date": "2026-11-27",
+  "accepted_at_utc": "2026-11-27T05:00:07.512977+00:00",
+  "planning_base": "2cc01e2",
+  "plan_revision": "7318f43",
+  "source_revision": "f9873af55e7b59340ede369dd7187bebb1ef3f97",
+  "binary": {
+    "path": "target/debug/ode",
+    "sha256": "097640b6260bbcddb7749983e5ca82573a91ad308d85ba6982cce7aa4ccc920a",
+    "build_worktree": "clean"
+  },
+  "host": {
+    "os": "macOS",
+    "architecture": "arm64",
+    "rust": "1.96.1",
+    "rustfmt": "nightly-2026-11-20"
+  },
+  "checks": [
+    {
+      "name": "lua_evaluator",
+      "passed": 6,
+      "failed": 0,
+      "log": "target/lua-config-model-final.log",
+      "source_note": "Before subsequent provenance metadata additions; final workspace covers additions."
+    },
+    {
+      "name": "numeric_count_contracts",
+      "passed": 7,
+      "failed": 0,
+      "log": "target/lua-config-counts.log"
+    },
+    {
+      "name": "registry_filter",
+      "passed": 10,
+      "failed": 0,
+      "log": "target/lua-config-registry.log"
+    },
+    {
+      "name": "migration",
+      "passed": 15,
+      "failed": 0,
+      "log": "target/lua-config-migration-final.log"
+    },
+    {
+      "name": "accounts",
+      "passed": 15,
+      "failed": 0,
+      "log": "target/lua-config-accounts.log"
+    },
+    {
+      "name": "frontend_checkpoint",
+      "passed": 578,
+      "failed": 0,
+      "log": "target/lua-config-frontend.log",
+      "source_note": "Before final provenance metadata, notification ownership correction and profile-picker placeholder wording; final workspace/native cover those changes."
+    },
+    {
+      "name": "receipt_lease_regression",
+      "passed": 1,
+      "failed": 0,
+      "log": "target/lua-config-receipt-regression.log"
+    },
+    {
+      "name": "workspace_final",
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 1181,
+      "failed": 0,
+      "ignored": 83,
+      "groups": 51,
+      "application_passed": 1060,
+      "log": "target/lua-config-workspace-final.log",
+      "source_note": "Final behavior except one profile-picker placeholder wording change, covered by final native binary."
+    },
+    {
+      "name": "clippy_final",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "log": "target/lua-config-clippy-final.log"
+    },
+    {
+      "name": "format",
+      "command": "cargo +nightly-2026-11-20 fmt --all -- --check",
+      "passed": true
+    },
+    {
+      "name": "application_build",
+      "command": "cargo build --locked --bin ode",
+      "passed": true,
+      "log": "target/lua-config-build.log"
+    },
+    {
+      "name": "read_only_config_cli",
+      "passed": true,
+      "isolated_home_xdg": true,
+      "files": [
+        "config.example.lua",
+        "docs/examples/lua-profiles/config.lua"
+      ],
+      "verified": [
+        "all_profiles",
+        "explicit_origins",
+        "selected_entry",
+        "no_application_file_creation"
+      ]
+    },
+    {
+      "name": "native_terminal",
+      "command": "cargo run -p ode-test-driver --locked -- terminal --binary \"$PWD/target/debug/ode\" --artifacts \"$PWD/target/lua-config-terminal\"",
+      "passed": 59,
+      "failed": 0,
+      "exit_code": 0,
+      "artifacts": "target/lua-config-terminal",
+      "inventory_sha256": "03ed49490b3ae2e845257d7a53bcd8cb3c3f396b70710de683dd212175d799c9"
+    },
+    {
+      "name": "tuwunel",
+      "command": "cargo run -p ode-test-driver --locked -- tuwunel --artifacts \"$PWD/target/lua-config-tuwunel\"",
+      "passed": 1,
+      "failed": 0,
+      "cleanup_verified": true,
+      "artifacts": "target/lua-config-tuwunel"
+    }
+  ],
+  "review": {
+    "independent_source_review": "All actionable findings closed; notification ownership follow-up approved.",
+    "remaining_actionable_issues": []
+  },
+  "terminal_results": [
+    {
+      "target": "accounts_storage",
+      "name": "accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 17831,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/accounts_storage--accounts_switch_and_logout_preserve_other_sessions_keys_and_drafts"
+    },
+    {
+      "target": "accounts_storage",
+      "name": "inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 13631,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/accounts_storage--inactive_and_current_account_removal_preserve_keys_server_accounts_and_draft"
+    },
+    {
+      "target": "accounts_storage",
+      "name": "onboarding_and_returning_account_use_native_forms_without_writes",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 2123,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/accounts_storage--onboarding_and_returning_account_use_native_forms_without_writes"
+    },
+    {
+      "target": "accounts_storage",
+      "name": "recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6484,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/accounts_storage--recovery_key_is_masked_retryable_skippable_and_never_replaces_secret_storage"
+    },
+    {
+      "target": "accounts_storage",
+      "name": "vault_setup_retry_restart_and_process_lock_preserve_private_credentials",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 9958,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/accounts_storage--vault_setup_retry_restart_and_process_lock_preserve_private_credentials"
+    },
+    {
+      "target": "config_layers",
+      "name": "native_override_relative_include_preserves_lower_layers_and_restores_session",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6780,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/config_layers--native_override_relative_include_preserves_lower_layers_and_restores_session"
+    },
+    {
+      "target": "config_layers",
+      "name": "xdg_discovery_preserves_location_and_restores_saved_session",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 7538,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/config_layers--xdg_discovery_preserves_location_and_restores_saved_session"
+    },
+    {
+      "target": "galleries",
+      "name": "gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 9898,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/galleries--gallery_items_keep_distinct_pixels_keyboard_viewers_parent_actions_and_offline_cache"
+    },
+    {
+      "target": "graphics_stream",
+      "name": "native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5384,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/graphics_stream--native_kitty_pixels_and_modal_cleanup_are_observed_without_refetching"
+    },
+    {
+      "target": "history_windows",
+      "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 12427,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/history_windows--bounded_history_windows_preserve_order_drafts_and_other_room_updates"
+    },
+    {
+      "target": "images_blocks",
+      "name": "blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 10121,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/images_blocks--blocks_retry_original_controls_and_offline_cache_survive_a_fresh_process"
+    },
+    {
+      "target": "images_kitty",
+      "name": "kitty_image_retry_original_pan_modal_cleanup_and_cached_restore",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 8850,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/images_kitty--kitty_image_retry_original_pan_modal_cleanup_and_cached_restore"
+    },
+    {
+      "target": "message_context",
+      "name": "received_reply_inspection_follow_back_and_resize_preserve_current_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 8022,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_context--received_reply_inspection_follow_back_and_resize_preserve_current_draft"
+    },
+    {
+      "target": "message_context",
+      "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6375,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_context--unavailable_reply_original_preserves_view_and_current_draft_without_navigation"
+    },
+    {
+      "target": "message_context",
+      "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 7769,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_context--unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed"
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 7809,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_fallbacks--fallback_inspection_capabilities_and_redaction_preserve_a_narrow_unsent_draft"
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5612,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_fallbacks--malformed_outer_envelopes_preserve_valid_neighbors_without_phantom_messages"
+    },
+    {
+      "target": "message_fallbacks",
+      "name": "mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5113,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_fallbacks--mixed_fallback_content_is_visible_while_controls_and_relations_stay_quiet"
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_message_readers_reactions_navigation_preserves_anchor_and_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 10022,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_surfaces--received_message_readers_reactions_navigation_preserves_anchor_and_draft"
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_mixed_gallery_details_include_every_item_and_reject_changed_targets",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 8296,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_surfaces--received_mixed_gallery_details_include_every_item_and_reject_changed_targets"
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_reaction_participants_follow_live_changes_and_identity",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6958,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_surfaces--received_reaction_participants_follow_live_changes_and_identity"
+    },
+    {
+      "target": "message_surfaces",
+      "name": "received_thread_bundles_and_loaded_children_keep_truthful_counts",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 10841,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/message_surfaces--received_thread_bundles_and_loaded_children_keep_truthful_counts"
+    },
+    {
+      "target": "outgoing_receipts",
+      "name": "outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 21489,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/outgoing_receipts--outgoing_reads_preserve_observed_boundaries_privacy_and_drafts_across_room_updates"
+    },
+    {
+      "target": "read_receipts",
+      "name": "public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 18244,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/read_receipts--public_receipts_live_filters_context_keyboard_and_restart_preserve_privacy_and_draft"
+    },
+    {
+      "target": "read_receipts",
+      "name": "receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 10070,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/read_receipts--receipt_avatars_mix_fallbacks_hide_for_modals_and_restore_from_offline_disk_cache"
+    },
+    {
+      "target": "read_receipts",
+      "name": "receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6316,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/read_receipts--receipt_avatars_with_known_cell_geometry_render_real_downsampled_rgba"
+    },
+    {
+      "target": "rich_messages",
+      "name": "bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6744,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/rich_messages--bounded_html_and_media_captions_do_not_leak_or_fetch_inline_images"
+    },
+    {
+      "target": "rich_messages",
+      "name": "received_rich_styles_links_and_reply_fallback_preserve_literal_messages",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6273,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/rich_messages--received_rich_styles_links_and_reply_fallback_preserve_literal_messages"
+    },
+    {
+      "target": "rich_messages",
+      "name": "spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 10816,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/rich_messages--spoiler_disclosure_copy_search_and_revision_changes_preserve_the_draft"
+    },
+    {
+      "target": "space_avatars",
+      "name": "kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 12369,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/space_avatars--kitty_space_avatars_share_sources_clip_through_navigation_and_survive_restart"
+    },
+    {
+      "target": "space_avatars",
+      "name": "text_space_rows_keep_initials_and_drafts_without_loading_avatar_media",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 7306,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/space_avatars--text_space_rows_keep_initials_and_drafts_without_loading_avatar_media"
+    },
+    {
+      "target": "terminal_state",
+      "name": "independent_stdio_flags_and_termios_are_restored_after_demo_and_signin",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 1386,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/terminal_state--independent_stdio_flags_and_termios_are_restored_after_demo_and_signin"
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_preserves_server_order_and_reconciles_edits_redactions",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6202,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/timeline--timeline_preserves_server_order_and_reconciles_edits_redactions"
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_reconciles_local_echo_once_in_server_order",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6185,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/timeline--timeline_reconciles_local_echo_once_in_server_order"
+    },
+    {
+      "target": "timeline",
+      "name": "timeline_reconnects_and_paginates_overlapping_limited_history",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 7378,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/timeline--timeline_reconnects_and_paginates_overlapping_limited_history"
+    },
+    {
+      "target": "trust_accounts",
+      "name": "expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 9769,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/trust_accounts--expired_session_requires_fresh_signin_preserves_keys_and_restores_the_unsent_draft"
+    },
+    {
+      "target": "trust_accounts",
+      "name": "readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6746,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/trust_accounts--readonly_room_blocks_send_attach_and_typing_then_live_grant_preserves_the_draft"
+    },
+    {
+      "target": "upload_queue",
+      "name": "genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 32991,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/upload_queue--genuine_upload_progress_covers_queued_waiting_sending_completion_and_failure"
+    },
+    {
+      "target": "upload_queue",
+      "name": "multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 16203,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/upload_queue--multiple_failed_heads_allow_later_uploads_and_text_in_order_across_restart"
+    },
+    {
+      "target": "upload_queue",
+      "name": "permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 13060,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/upload_queue--permanent_failure_restores_without_resend_and_keyboard_retry_cancel_preserve_draft"
+    },
+    {
+      "target": "upload_queue",
+      "name": "preflight_limit_blocks_upload_and_send_without_losing_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5887,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/upload_queue--preflight_limit_blocks_upload_and_send_without_losing_the_draft"
+    },
+    {
+      "target": "video_uploads",
+      "name": "optional_video_encoder_failure_preserves_one_clean_video_only_send",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6326,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/video_uploads--optional_video_encoder_failure_preserves_one_clean_video_only_send"
+    },
+    {
+      "target": "video_uploads",
+      "name": "video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6896,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/video_uploads--video_attachment_uploads_real_thumbnail_metadata_and_paints_its_exact_pixels"
+    },
+    {
+      "target": "videos",
+      "name": "failed_optional_encoder_retains_a_paused_native_video_poster",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6074,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/videos--failed_optional_encoder_retains_a_paused_native_video_poster"
+    },
+    {
+      "target": "videos",
+      "name": "fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 11643,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/videos--fifteen_mib_generated_poster_persists_and_supports_pointer_and_enter_playback"
+    },
+    {
+      "target": "videos",
+      "name": "mov_generated_poster_and_native_playback_controls_preserve_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 8880,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/videos--mov_generated_poster_and_native_playback_controls_preserve_the_draft"
+    },
+    {
+      "target": "videos",
+      "name": "mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 9035,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/videos--mp4_matrix_thumbnail_and_native_playback_controls_preserve_the_draft"
+    },
+    {
+      "target": "videos",
+      "name": "unsupported_video_offers_external_fallback_without_activating_it",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5752,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/videos--unsupported_video_offers_external_fallback_without_activating_it"
+    },
+    {
+      "target": "widget_client",
+      "name": "configured_keyboard_toml_drives_native_widgets_before_and_after_login",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 3092,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--configured_keyboard_toml_drives_native_widgets_before_and_after_login"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 2473,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_attachment_review_requires_confirmation_and_send_button_queues_only_the_message"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 1351,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_directional_keyboard_and_lifecycle_preserve_a_composer_draft"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5416,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_emoji_and_mention_completion_preserve_literal_context_and_unsent_drafts"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6876,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_foundation_chords_and_help_origins_preserve_native_input_and_the_draft"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6780,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_message_actions_reactions_search_resize_and_half_pages_preserve_the_draft"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_message_search_finds_without_filtering_jumps_and_restores_context",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 2165,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_message_search_finds_without_filtering_jumps_and_restores_context"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 2727,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft"
+    },
+    {
+      "target": "widget_client",
+      "name": "demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 2198,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--demo_space_scopes_unread_navigation_and_room_pickers_preserve_drafts"
+    },
+    {
+      "target": "widget_client",
+      "name": "login_validation_masks_pasted_password_and_saves_no_credentials",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 1893,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--login_validation_masks_pasted_password_and_saves_no_credentials"
+    },
+    {
+      "target": "widget_client",
+      "name": "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 5213,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/widget_client--lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing"
+    }
+  ],
+  "tuwunel_result": {
+    "target": "real_server",
+    "name": "real_accounts_sync_messages_media_spaces_and_encrypted_store_restart",
+    "passed": true,
+    "failure": null,
+    "process": {
+      "exit_code": 0,
+      "stop": null,
+      "elapsed_ms": 6168,
+      "owned_descendants_cleaned": 0
+    },
+    "artifact_directory": "captures/real_server--real_accounts_sync_messages_media_spaces_and_encrypted_store_restart"
+  },
+  "initial_run_failures": {
+    "application_passed": 1048,
+    "failed": 12,
+    "log": "target/lua-config-workspace.log",
+    "disposition": "One stale CLI-help assertion updated; eleven unchanged receipt/retirement/teardown assertions exposed a notification callback retaining the vault lease. Primitive-only capture fixes ownership; focused regression and full workspace rerun pass."
+  },
+  "intentional_changes": [
+    "Lua is the runtime configuration format; TOML/JSON remain inspection/import sources.",
+    "Accounts and remembered application state are data, not Lua declarations.",
+    "Preference profiles are app-wide, explicitly composed and selected through the palette.",
+    "Legacy account-dependent preferences require selecting generated imported profiles; conflicting per-account process policy blocks automatic apply.",
+    "State-event visibility remains startup policy because ingestion filters summaries.",
+    "Counts are optional typed navigation arguments, not macros or arbitrary captures."
+  ],
+  "limits": [
+    "Local macOS arm64 runtime; Linux and Windows runtime unverified.",
+    "Scalar Lua provenance identifies evaluation root/scope, not exact assignment module/line; typed helpers retain source locations.",
+    "Lua execution hooks/budgets are not an OS sandbox or hard interruption of every C-library/filesystem call.",
+    "Action scripts, arbitrary numeric captures/operators, multi-action macros, hot reload and account-to-profile assignment deferred.",
+    "No vendored patches changed; count integration uses the existing OpenTUI mapping/sequence engine."
+  ]
+}

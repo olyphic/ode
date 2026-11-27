@@ -1,6 +1,6 @@
 ---
 kind: results
-status: active
+status: historical
 ---
 
 # Lua configuration cutover execution record
@@ -8,8 +8,20 @@ status: active
 Implementation follows the [Lua configuration and application-data plan](../../planning/lua-configuration.md)
 and [contract inventory](../../planning/lua-configuration-inventory.md). The
 starting runtime was `2cc01e2`; the plan was committed as `7318f43`.
-Final workspace/native acceptance is in progress. This record does not claim
-unexecuted checks or Linux/Windows runtime acceptance.
+**L0–L6 is accepted locally on macOS arm64.** All 1,181 workspace tests, 59
+registered native PTY cases, strict lint/formatting and disposable-server integration
+passed. Independent source and ownership reviews closed all actionable findings.
+The [manifest](../baselines/2026-11-27-lua-configuration.json) preserves typed outcomes
+and identities; no Linux/Windows runtime acceptance is implied.
+
+## Source and binary identity
+
+| Item | Value |
+| --- | --- |
+| Implementation checkpoint | `f9873af`, pushed to `origin/main` |
+| Application build | Clean `f9873af`; `cargo build --locked --bin ode`; `target/lua-config-build.log` |
+| Application SHA-256 | `097640b6260bbcddb7749983e5ca82573a91ad308d85ba6982cce7aa4ccc920a` |
+| Host/toolchain | macOS arm64; Rust 1.96.1; rustfmt nightly-2026-11-20 |
 
 ## Implementation and behavior changes
 
@@ -81,10 +93,15 @@ or desktop credential provider is a fixture.
 | Registry filter | `cargo test --locked --bin ode registry -- --test-threads=1`; `target/lua-config-registry.log` | 10 passed |
 | Migration | `cargo test --locked --bin ode config_migration -- --test-threads=1`; `target/lua-config-migration-final.log` | 15 passed |
 | Account lifecycle | `cargo test --locked --bin ode frontend::accounts -- --test-threads=1`; `target/lua-config-accounts.log` | 15 passed, including trusted HTTP restore/save |
-| Initial full frontend checkpoint | `cargo test --locked --bin ode frontend:: -- --test-threads=1`; `target/lua-config-frontend.log` | 578 passed, zero failures; subsequent scalar-origin/path metadata and lint-only cleanup are checked by final workspace/native runs |
+| Initial full frontend checkpoint | `cargo test --locked --bin ode frontend:: -- --test-threads=1`; `target/lua-config-frontend.log` | 578 passed, zero failures; subsequent scalar-origin/path metadata, notification ownership correction and lint cleanup are checked by final workspace/native runs |
 | Strict lint | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `target/lua-config-clippy.log` | Passed on integrated source after origin metadata and lint cleanup |
 | Notification lifetime regression | `cargo test --locked --bin ode receipt_refresh_is_durable -- --test-threads=1`; `target/lua-config-receipt-regression.log` | Passed after removing the lease capture; existing assertion retained |
 | Full workspace rerun | `cargo test --workspace --locked -- --test-threads=1`; `target/lua-config-workspace-final.log` | 1,181 passed across 51 groups, zero failures; 83 intentional ignored cases. Application: 1,060 passed, including all previous retirement/teardown failures. Final profile-picker placeholder wording is also checked in the native build. |
+| Final strict lint and formatting | `cargo clippy --workspace --all-targets --locked -- -D warnings`; `target/lua-config-clippy-final.log`; pinned rustfmt `--check` | Passed after the notification ownership fix and final UI wording |
+| Built-binary read-only CLI | Isolated HOME/XDG; `--config config.example.lua config check` and modular example `config check/show --sources/path` | Both examples valid; C/D/Default, explicit origins and selected Lua path verified; no application files created |
+| Focused native profile scenario | Bounded Rust driver with exact registered Lua case; `target/lua-config-terminal-focused` | Passed: Login selection, Shared+A/B, C/D switching, completion, counts, literal typing and remembered restart |
+| Full native inventory | `cargo run -p ode-test-driver --locked -- terminal --binary "$PWD/target/debug/ode" --artifacts "$PWD/target/lua-config-terminal"` | All 59 exact registered cases passed; driver exit 0; sanitized captures and typed per-case JSON retained |
+| Disposable Matrix integration | `cargo run -p ode-test-driver --locked -- tuwunel --artifacts "$PWD/target/lua-config-tuwunel"` | Real-server scenario passed; driver exit 0; disposable container removal verified |
 
 ## Limits and deferred scope
 

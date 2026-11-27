@@ -10,10 +10,9 @@ entry and explicitly required modules once at startup, validates every preferenc
 profile, then activates one complete configuration. Editing files requires a
 restart; switching an already loaded profile does not rerun Lua.
 
-The implementation is undergoing acceptance for the Lua cutover. This guide
-specifies its implemented interface; see the [plan](../planning/lua-configuration.md)
-for phase status and execution evidence. Do not treat examples as evidence of
-platform validation.
+The cutover is accepted locally on macOS arm64. See the
+[execution record](../history/results/lua-configuration-results.md) for source,
+validation and platform limits. This guide documents the implemented interface.
 
 ## Accounts are application data
 

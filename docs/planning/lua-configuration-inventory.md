@@ -5,9 +5,10 @@ status: current
 
 # Lua cutover inventory and contract ledger
 
-Starting source: `2cc01e2`; plan checkpoint `7318f43`. Implementation is in
-progress. This ledger tracks current contracts and acceptance, not completed
-runtime evidence. The [parent plan](lua-configuration.md) owns scope.
+Starting source: `2cc01e2`; plan checkpoint `7318f43`. Implementation `f9873af` is accepted locally on macOS arm64.
+The [execution record](../history/results/lua-configuration-results.md) and
+[manifest](../history/baselines/2026-11-27-lua-configuration.json) preserve exact
+source/binary identities and completed runtime evidence. The [parent plan](lua-configuration.md) owns scope.
 
 ## Field destinations
 
@@ -33,41 +34,41 @@ runtime evidence. The [parent plan](lua-configuration.md) owns scope.
 
 | ID | Frozen requirement | Acceptance |
 | --- | --- | --- |
-| LC01 | Registry uses the pinned rusqlite family (0.40.2), separate `application.sqlite3`, versioned transactional schema and restrictive permissions. Read-only discovery does not create a DB. Unknown/newer schema is an error. | Pending |
-| LC02 | Account alias/storage identity and roots survive import, nickname changes, save retries and removal. SDK stores, vault binding, credential IDs and leases remain unchanged. | Pending |
-| LC03 | Lua uses mlua 0.11.6 with vendored Lua 5.4; no native modules, shell/network or live secret/App access. Bounded evaluation; explicit local modules plus approved `ode.*` helpers. | Pending |
-| LC04 | One selected root; all profiles validated at startup without accounts/native widgets. Runtime caches that evaluated candidate instead of rerunning it while switching/login. Legacy parsing is available for read-only inspection and explicit migration, not implicit production startup. | Pending |
-| LC05 | Root IDs `profiles.c/d` are stable; C=Shared+A, D=Shared+B. Composition preserves provider ranks, context/state priority, completion and unbind/block contracts. Duplicate table-key limitations are documented. | Pending |
-| LC06 | Remembered valid preference ID wins over root `default_profile`; missing remembered ID falls back visibly; unknown configured default fails. Default remains usable without config. Account changes do not select a preference profile. | Pending |
-| LC07 | Profile switch prepares complete maps and preferences, handles persistence/activation failure, cancels pending input only on successful replacement, and updates effective Help/palette. No partial profile or stale bindings. | Pending |
-| LC08 | Live messaging/notification policy is read at actual consumers, not only UI. Already issued network work may settle under its original policy; later admissions use the selected policy. Drafts, queues and credentials remain owned/durable. | Pending |
-| LC09 | Migration previews preserve source files and logical removals, retain all account paths, import names/state, report account-dependent preference differences, stage generated Lua and DB publication, and are idempotent/restartable. | Pending |
-| LC10 | Counts are opted-in typed integer arguments, starting 1–9 with following 0–9. No Enter/timeout commits a count; leading 0 remains a command. Digit conflicts, limits, raw repeat/release, chord mismatch and cancellation are tested. | Pending |
-| LC11 | Count parsing never takes digits from composer/query/login/secret input; uses the existing keymap engine for commands and sequences. Static arguments remain supported. | Pending |
-| LC12 | Config check/show is read-only/redacted with honest source/profile provenance. All final tests use isolated roots and synthetic credentials; native builds serialized. | Pending |
+| LC01 | Registry uses the pinned rusqlite family (0.40.2), separate `application.sqlite3`, versioned transactional schema and restrictive permissions. Read-only discovery does not create a DB. Unknown/newer schema is an error. | Accepted locally; execution record |
+| LC02 | Account alias/storage identity and roots survive import, nickname changes, save retries and removal. SDK stores, vault binding, credential IDs and leases remain unchanged. | Accepted locally; execution record |
+| LC03 | Lua uses mlua 0.11.6 with vendored Lua 5.4; no native modules, shell/network or live secret/App access. Bounded evaluation; explicit local modules plus approved `ode.*` helpers. | Accepted locally; execution record |
+| LC04 | One selected root; all profiles validated at startup without accounts/native widgets. Runtime caches that evaluated candidate instead of rerunning it while switching/login. Legacy parsing is available for read-only inspection and explicit migration, not implicit production startup. | Accepted locally; execution record |
+| LC05 | Root IDs `profiles.c/d` are stable; C=Shared+A, D=Shared+B. Composition preserves provider ranks, context/state priority, completion and unbind/block contracts. Duplicate table-key limitations are documented. | Accepted locally; execution record |
+| LC06 | Remembered valid preference ID wins over root `default_profile`; missing remembered ID falls back visibly; unknown configured default fails. Default remains usable without config. Account changes do not select a preference profile. | Accepted locally; execution record |
+| LC07 | Profile switch prepares complete maps and preferences, handles persistence/activation failure, cancels pending input only on successful replacement, and updates effective Help/palette. No partial profile or stale bindings. | Accepted locally; execution record |
+| LC08 | Live messaging/notification policy is read at actual consumers, not only UI. Already issued network work may settle under its original policy; later admissions use the selected policy. Drafts, queues and credentials remain owned/durable. | Accepted locally; execution record |
+| LC09 | Migration previews preserve source files and logical removals, retain all account paths, import names/state, report account-dependent preference differences, stage generated Lua and DB publication, and are idempotent/restartable. | Accepted locally; execution record |
+| LC10 | Counts are opted-in typed integer arguments, starting 1–9 with following 0–9. No Enter/timeout commits a count; leading 0 remains a command. Digit conflicts, limits, raw repeat/release, chord mismatch and cancellation are tested. | Accepted locally; execution record |
+| LC11 | Count parsing never takes digits from composer/query/login/secret input; uses the existing keymap engine for commands and sequences. Static arguments remain supported. | Accepted locally; execution record |
+| LC12 | Config check/show is read-only/redacted with honest source/profile provenance. All final tests use isolated roots and synthetic credentials; native builds serialized. | Accepted locally; execution record |
 
 ## Build and review ownership
 
 Registry, Lua model and count foundations are independent agent slices. Root owns
 loader/migration/runtime/UI integration and serializes all Cargo/native builds.
-Independent review follows integration. Record concrete deviations and results
-here and in the parent phase table before claiming acceptance.
+Independent source and ownership reviews closed their findings. All builds were
+serialized; concrete findings and checkpoint distinctions are retained below.
 
 ## Implementation progress
 
 - Registry/account code, bounded Lua model, explicit staged migration, composed
-  profiles, Login/chat pickers and typed counts are implemented; integration is
-  being checked. Documentation and modular examples are written.
+  profiles, Login/chat pickers and typed counts are implemented and accepted.
+  Documentation and modular examples match the executed binary.
 - Executed focused checks: six Lua evaluator tests, seven `numeric_` count tests,
   ten `registry`-filtered tests, fifteen migration tests and fifteen account tests
   passed. These are checkpoint counts, not final workspace/native acceptance.
 - The first Login run passed 40/46. Follow-up corrected a real header-width
   regression and migrated remaining synthetic account fixtures; the full
-  frontend run will verify these changes.
+  frontend run passed 578 tests, and the final workspace/native runs verify these changes.
 - Independent review identified runtime root rediscovery, trusted legacy HTTP
   save validation, inaccurate Lua inspection origins/legacy path reporting, and
-  a missing normal-login fallback notice. Fixes and targeted regressions are in
-  progress or awaiting execution. A separate activation review moved persistence
+  a missing normal-login fallback notice. Fixes and targeted regressions passed
+  and independent re-review closed the findings. A separate activation review moved persistence
   before map commit so rejected writes retain pending counts/chords.
 - L0 field disposition: state-event visibility stays process-wide in this cutover.
   This follows the parent plan's restart-required-field rule. Live receipt/typing
@@ -78,5 +79,6 @@ here and in the parent phase table before claiming acceptance.
   store; the unchanged receipt-refresh regression passes and ownership review is
   closed. A stale CLI-help assertion was updated to the account-alias/Lua wording.
   The full workspace rerun passed: 1,181 tests across 51 groups, zero failures,
-  83 intentional ignored cases. Application: 1,060 passed. Native acceptance is
-  still pending.
+  83 intentional ignored cases. Application: 1,060 passed. All 59 exact native
+  PTY cases passed, as did disposable Tuwunel integration; container cleanup was
+  verified. Linux/Windows runtime acceptance remains separate platform work.
