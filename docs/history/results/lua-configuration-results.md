@@ -115,3 +115,43 @@ exposed. Lua scalar field assignment provenance is limited as described above.
 No vendor patch changed: counts remain an adapter to vendored OpenTUI mappings
 and sequences. Script actions, arbitrary numeric captures, operators, multi-action
 macros, hot reload and account-to-preference-profile assignment remain deferred.
+
+
+## Declaration API follow-up
+
+The 2026-11-27 follow-up adds startup-only `ode.set`, `ode.keymap` and
+`ode.profile` authoring. Existing returned-table configurations and migration
+output remain supported; mixing root styles fails validation. Declaration-only
+modules run once, forward references resolve after evaluation, and builder handles
+seal at evaluation end. Settings use scalar dotted paths; proxy headers are a
+bounded, copied structured leaf. No account-data migration is needed.
+
+Each map has one provider layer. Its removals affect inherited bindings, preserving
+its own bindings regardless of statement order. Named sets validate metadata and
+internal conflicts without assuming defaults; composed profiles then validate
+against inherited defaults. This permits a Shared unbind to make a later map's
+prefix binding valid. Conditional blocks retain the existing `when` semantics.
+
+Validation on macOS arm64, with serialized builds and isolated fixtures:
+
+- `cargo test --locked --bin ode config -- --test-threads=1`: **105 passed**, zero
+  failures; includes 20 Lua evaluator/declaration tests and actual-widget keyboard
+  replacement, completion and discovery checks.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: passed.
+- `cargo +nightly-2026-11-20 fmt --all -- --check` and `git diff --check`: passed.
+- Fresh debug application build; packaged minimal and modular declaration examples
+  passed `config check` with isolated HOME/XDG roots; no files created there.
+- Exact native case
+  `lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing`
+  passed through the bounded driver. It now uses declaration-only modules, repeated
+  `require` and forward references while preserving profile selection before login,
+  Shared+A/B composition, completion ownership, numeric counts, literal typing and
+  remembered restart. Artifact: `target/declaration-api-native/`.
+- Independent agent review found and closed the inherited-default prefix issue,
+  proxy-header representation gap and conditional-block parity gap. Added regression
+  tests cover each; review reported no remaining substantive findings.
+
+These are focused follow-up results, not a new full-workspace/full-native or Matrix
+server run. Those historical cutover results above remain tied to their earlier
+source. Linux/Windows execution remains unverified for this follow-up. Deferred
+custom action callbacks are the next slice; Lua still executes only at startup.

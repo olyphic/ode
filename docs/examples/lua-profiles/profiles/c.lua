@@ -1,6 +1,7 @@
-local keys = require("ode.keys")
-return {
-  label = "C · Compose",
-  notifications = { enabled = false },
-  keys = keys.compose(require("keymaps.shared"), require("keymaps.a")),
-}
+local ode = require("ode")
+
+ode.profile("c", function(profile)
+  profile:label("C · Compose")
+  profile:use_keymaps("shared", "a")
+  profile:set("notifications.enabled", false)
+end)

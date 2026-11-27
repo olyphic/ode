@@ -270,6 +270,17 @@ pub fn compile(layers: &[Layer]) -> Result<Compiled, String> {
         compile_with(layers, &CATALOGUE)
     }
 }
+/// Validate a reusable declaration set without assuming its inherited layers.
+/// Full profile composition is subsequently validated against built-in defaults.
+pub(crate) fn compile_declarations(layers: &[Layer]) -> Result<Compiled, String> {
+    static CATALOGUE: std::sync::LazyLock<Catalogue> = std::sync::LazyLock::new(|| {
+        let mut catalogue = crate::frontend::keyboard_catalogue::catalogue();
+        catalogue.defaults.clear();
+        catalogue
+    });
+    compile_with(layers, &CATALOGUE)
+}
+
 pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled, String> {
     let registry = Registry::default();
     let mut registrations = Vec::new();

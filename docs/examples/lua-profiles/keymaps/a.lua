@@ -1,10 +1,7 @@
-local keys = require("ode.keys")
-return keys.compose(
-  keys.unbind_action("composer", "composer.send"),
-  keys.map {
-    composer = {
-      enter = keys.action("editor.newline"),
-      ["ctrl+enter"] = keys.action("composer.send"),
-    },
-  }
-)
+local ode = require("ode")
+
+ode.keymap("a", function(map)
+  map:unbind("composer", { action = "composer.send" })
+  map:bind("composer", "enter", "editor.newline")
+  map:bind("composer", "ctrl+enter", "composer.send")
+end)

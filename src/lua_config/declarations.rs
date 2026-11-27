@@ -1,0 +1,648 @@
+//! Declaration authoring over the same candidate tables and typed keyboard layers.
+//!
+//! Nothing here mutates application state. Builders share a per-evaluation phase
+//! guard, including handles retained by configuration callbacks.
+use mlua::LuaSerdeExt;
+
+use super::*;
+
+#[derive(Clone)]
+pub(super) struct Collector(Rc<RefCell<State>>);
+
+struct State {
+    sealed: bool,
+    used: bool,
+    root: Table,
+    maps: BTreeMap<String, Rc<RefCell<Layer>>>,
+    profiles: BTreeMap<String, Profile>,
+}
+
+struct Profile {
+    table: Table,
+    maps: Rc<RefCell<Vec<String>>>,
+}
+
+impl Collector {
+    pub(super) fn mark_used(&self) -> mlua::Result<()> {
+        let mut state = self.0.borrow_mut();
+        if state.sealed {
+            return Err(failure("configuration declarations are only available during evaluation"));
+        }
+        state.used = true;
+        Ok(())
+    }
+
+    pub(super) fn seal(&self) {
+        self.0.borrow_mut().sealed = true;
+    }
+
+    pub(super) fn finish(&self, lua: &Lua, returned: Value) -> mlua::Result<Table> {
+        self.seal();
+        let state = self.0.borrow();
+        match returned {
+            Value::Table(table) if !state.used => return Ok(table),
+            Value::Table(_) => {
+                return Err(failure("cannot mix declarations with a returned configuration table"));
+            },
+            Value::Nil => {},
+            _ => return Err(failure("configuration must return a table or use declarations")),
+        }
+        // Validate unused sets too: a typo must not stay latent until a profile
+        // starts using the declaration. This compiles only declared layers, so
+        // each set need not be independently usable atop built-in defaults.
+        for layer in state.maps.values() {
+            compile_layers_using(&[layer.borrow().clone()], keyboard_config::compile_declarations)?;
+        }
+        let profiles = lua.create_table()?;
+        for (id, profile) in &state.profiles {
+            let mut layers = Vec::new();
+            for name in profile.maps.borrow().iter() {
+                let layer = state
+                    .maps
+                    .get(name)
+                    .ok_or_else(|| failure("profile refers to an unknown keymap set"))?;
+                layers.push(layer.borrow().clone());
+                if layers.len() > MAX_LAYERS || binding_count(&layers) > MAX_BINDINGS {
+                    return Err(failure("keymap composition budget exceeded"));
+                }
+            }
+            profile.table.set("keys", lua.create_userdata(KeySet(layers))?)?;
+            profiles.set(id.as_str(), profile.table.clone())?;
+        }
+        state.root.set("profiles", profiles)?;
+        Ok(state.root.clone())
+    }
+}
+
+fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -> mlua::Result<()> {
+    let parts: Vec<_> = path.split('.').collect();
+    if parts.is_empty() || parts.len() > 8 || parts.iter().any(|part| part.is_empty()) {
+        return Err(failure("invalid setting path"));
+    }
+    let preference = matches!(parts[0], "messaging" | "notifications");
+    if profile && !preference {
+        return Err(failure("profile settings must be messaging or notifications preferences"));
+    }
+    if !preference &&
+        !matches!(
+            parts[0],
+            "storage" | "network" | "logging" | "cache" | "history" | "events" | "default_profile"
+        )
+    {
+        return Err(failure("unknown setting scope"));
+    }
+    // Header names are opaque keys (including periods), and header values may
+    // be arrays. This one structured leaf is copied through bounded JSON so a
+    // caller cannot later mutate the collected configuration through an alias.
+    let value = if path == "network.proxy.headers" {
+        if !matches!(value, Value::Table(_)) {
+            return Err(failure("proxy headers must be a table"));
+        }
+        let headers = to_json(value)?;
+        let _: crate::config::Proxy = decode(json!({"headers": headers}), "proxy headers")?;
+        lua.to_value(&headers)?
+    } else {
+        if path.starts_with("network.proxy.headers.") {
+            return Err(failure("assign proxy headers as one table to preserve header names"));
+        }
+        // Other settings require scalar leaves, preventing accidental scope
+        // replacement and mutable aliases to caller-owned nested tables.
+        if matches!(value, Value::Nil | Value::Table(_) | Value::Function(_) | Value::UserData(_)) {
+            return Err(failure("set expects a scalar preference or policy value"));
+        }
+        to_json(value.clone())?;
+        value
+    };
+    if (parts[0] == "default_profile" && parts.len() != 1) ||
+        (parts[0] != "default_profile" && parts.len() < 2)
+    {
+        return Err(failure("set expects a complete setting path"));
+    }
+    let mut destination = table.clone();
+    if !profile && preference {
+        destination = child_table(lua, &destination, "profile_defaults")?;
+    }
+    for part in &parts[..parts.len() - 1] {
+        destination = child_table(lua, &destination, part)?;
+    }
+    destination.set(parts[parts.len() - 1], value)
+}
+
+fn child_table(lua: &Lua, parent: &Table, key: &str) -> mlua::Result<Table> {
+    match parent.get::<Value>(key)? {
+        Value::Nil => {
+            let child = lua.create_table()?;
+            parent.set(key, child.clone())?;
+            Ok(child)
+        },
+        Value::Table(table) => Ok(table),
+        _ => Err(failure("setting path crosses a scalar value")),
+    }
+}
+
+fn binding_action(action: Value, options: Option<Value>) -> mlua::Result<ActionValue> {
+    let mut action = match action {
+        Value::String(name) => {
+            ActionValue {
+                action: Some(name.to_str()?.to_owned()),
+                argument: None,
+                count: None,
+                when: BTreeMap::new(),
+                capability: None,
+            }
+        },
+        value => userdata::<ActionValue>(value)?,
+    };
+    match options {
+        None | Some(Value::Nil) => {},
+        Some(Value::UserData(value)) => action.count = Some(value.borrow::<CountValue>()?.0),
+        Some(value @ (Value::Integer(_) | Value::String(_))) => {
+            action.argument = Some(to_json(value)?)
+        },
+        Some(Value::Table(options)) => {
+            fields(&options, &["argument", "count", "when", "capability"])?;
+            if let value @ (Value::Integer(_) | Value::String(_)) =
+                options.get::<Value>("argument")?
+            {
+                action.argument = Some(to_json(value)?);
+            } else if !matches!(options.get::<Value>("argument")?, Value::Nil) {
+                return Err(failure("action argument must be an integer or string"));
+            }
+            match options.get::<Value>("count")? {
+                Value::Nil => {},
+                Value::UserData(value) => action.count = Some(value.borrow::<CountValue>()?.0),
+                _ => return Err(failure("count must be a typed count descriptor")),
+            }
+            if let Some(when) = optional_table(&options, "when")? {
+                action.when = decode(to_json(Value::Table(when))?, "when")?;
+            }
+            if let Some(capability) = options.get::<Option<String>>("capability")? {
+                action.capability = Some(capability);
+            }
+        },
+        _ => return Err(failure("invalid binding options")),
+    }
+    if action.action.is_none() {
+        return Err(failure("bind requires an action; use block to consume a key"));
+    }
+    if action.argument.is_some() && action.count.is_some() {
+        return Err(failure("binding cannot have both an argument and a count"));
+    }
+    Ok(action)
+}
+
+fn reserve_operation(layer: &Layer) -> mlua::Result<()> {
+    let document = &layer.document;
+    if document.bind.len() + document.unbind.len() + document.block.len() >= MAX_BINDINGS {
+        Err(failure("keymap binding budget exceeded"))
+    } else {
+        Ok(())
+    }
+}
+
+fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> mlua::Result<Table> {
+    let builder = lua.create_table()?;
+    let owner = collector.clone();
+    let target = layer.clone();
+    builder.set(
+        "bind",
+        host_function(
+            lua,
+            move |_,
+                  (_, context, key, action, options): (
+                Table,
+                String,
+                String,
+                Value,
+                Option<Value>,
+            )| {
+                owner.mark_used()?;
+                let value = binding_action(action, options)?;
+                let record = decode(action_record(&context, json!([key]), value), "bind")?;
+                let mut target = target.borrow_mut();
+                reserve_operation(&target)?;
+                target.document.bind.push(record);
+                Ok(())
+            },
+        )?,
+    )?;
+    let owner = collector.clone();
+    let target = layer.clone();
+    builder.set(
+        "unbind",
+        host_function(lua, move |_, (_, context, selector): (Table, String, Table)| {
+            owner.mark_used()?;
+            fields(&selector, &["action", "keys"])?;
+            let mut record = to_json(Value::Table(selector))?;
+            if let Some(keys) = record.get("keys").and_then(JsonValue::as_str).map(str::to_owned) {
+                record["keys"] = json!([keys]);
+            }
+            record["context"] = context.into();
+            let record = decode(record, "unbind")?;
+            let mut target = target.borrow_mut();
+            reserve_operation(&target)?;
+            target.document.unbind.push(record);
+            Ok(())
+        })?,
+    )?;
+    let owner = collector.clone();
+    builder.set(
+        "block",
+        host_function(
+            lua,
+            move |_, (_, context, key, options): (Table, String, String, Option<Table>)| {
+                owner.mark_used()?;
+                let mut record = json!({"context":context,"keys":[key]});
+                if let Some(options) = options {
+                    fields(&options, &["when"])?;
+                    if let Some(when) = optional_table(&options, "when")? {
+                        record["when"] = to_json(Value::Table(when))?;
+                    }
+                }
+                let record = decode(record, "block")?;
+                let mut target = layer.borrow_mut();
+                reserve_operation(&target)?;
+                target.document.block.push(record);
+                Ok(())
+            },
+        )?,
+    )?;
+    Ok(builder)
+}
+
+fn profile_builder(
+    lua: &Lua,
+    collector: &Collector,
+    table: Table,
+    maps: Rc<RefCell<Vec<String>>>,
+) -> mlua::Result<Table> {
+    let builder = lua.create_table()?;
+    let owner = collector.clone();
+    let destination = table.clone();
+    builder.set(
+        "set",
+        host_function(lua, move |lua, (_, path, value): (Table, String, Value)| {
+            owner.mark_used()?;
+            set_path(lua, &destination, &path, value, true)
+        })?,
+    )?;
+    let owner = collector.clone();
+    builder.set(
+        "label",
+        host_function(lua, move |_, (_, label): (Table, String)| {
+            owner.mark_used()?;
+            table.set("label", label)
+        })?,
+    )?;
+    let owner = collector.clone();
+    builder.set(
+        "use_keymaps",
+        host_function(lua, move |_, mut names: MultiValue| {
+            owner.mark_used()?;
+            if !matches!(names.pop_front(), Some(Value::Table(_))) {
+                return Err(failure("use_keymaps must be called as a profile method"));
+            }
+            let names = names.into_iter().map(string).collect::<mlua::Result<Vec<_>>>()?;
+            let mut target = maps.borrow_mut();
+            if target.len() + names.len() > MAX_LAYERS {
+                return Err(failure("keymap composition budget exceeded"));
+            }
+            target.extend(names);
+            Ok(())
+        })?,
+    )?;
+    Ok(builder)
+}
+
+pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)> {
+    let collector = Collector(Rc::new(RefCell::new(State {
+        sealed: false,
+        used: false,
+        root: lua.create_table()?,
+        maps: BTreeMap::new(),
+        profiles: BTreeMap::new(),
+    })));
+    let module = lua.create_table()?;
+    module.set("keys", keys)?;
+    let owner = collector.clone();
+    module.set(
+        "set",
+        host_function(lua, move |lua, (path, value): (String, Value)| {
+            owner.mark_used()?;
+            let root = owner.0.borrow().root.clone();
+            set_path(lua, &root, &path, value, false)
+        })?,
+    )?;
+    let owner = collector.clone();
+    module.set(
+        "keymap",
+        host_function(lua, move |lua, (name, define): (String, Function)| {
+            owner.mark_used()?;
+            let layer = Rc::new(RefCell::new(Layer {
+                source: format!("{}: keymap", origin(lua)),
+                document: Document::default(),
+            }));
+            {
+                let mut state = owner.0.borrow_mut();
+                if name.is_empty() || state.maps.contains_key(&name) {
+                    return Err(failure("empty or duplicate keymap set name"));
+                }
+                if state.maps.len() >= MAX_LAYERS {
+                    return Err(failure("too many keymap sets"));
+                }
+                state.maps.insert(name, layer.clone());
+            }
+            define.call::<()>(map_builder(lua, &owner, layer)?)
+        })?,
+    )?;
+    let owner = collector.clone();
+    module.set(
+        "profile",
+        host_function(lua, move |lua, (name, define): (String, Function)| {
+            owner.mark_used()?;
+            let table = lua.create_table()?;
+            let maps = Rc::new(RefCell::new(Vec::new()));
+            {
+                let mut state = owner.0.borrow_mut();
+                if name == DEFAULT_PROFILE ||
+                    !crate::config::validate_profile_name(&name) ||
+                    state.profiles.contains_key(&name)
+                {
+                    return Err(failure("invalid, reserved or duplicate preference profile ID"));
+                }
+                if state.profiles.len() >= MAX_PROFILES - 1 {
+                    return Err(failure("too many preference profiles"));
+                }
+                state
+                    .profiles
+                    .insert(name, Profile { table: table.clone(), maps: maps.clone() });
+            }
+            define.call::<()>(profile_builder(lua, &owner, table, maps)?)
+        })?,
+    )?;
+    Ok((module, collector))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (Lua, Collector) {
+        let lua = Lua::new();
+        let keys = key_module(&lua).unwrap();
+        let (ode, collector) = install(&lua, keys).unwrap();
+        lua.globals().set("ode", ode).unwrap();
+        (lua, collector)
+    }
+
+    fn candidate(lua: &Lua, collector: &Collector, source: &str) -> mlua::Result<Table> {
+        let returned = lua.load(source).set_name("@declarations-test.lua").eval::<Value>()?;
+        collector.finish(lua, returned)
+    }
+
+    #[test]
+    fn forward_references_compose_sets_and_keep_same_document_removals() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.set('default_profile', 'c')
+            ode.set('notifications.enabled', true)
+            ode.set('notifications.enabled', false)
+            ode.profile('c', function(p)
+                p:label('Custom')
+                p:set('messaging.default_markup', 'markdown')
+                p:use_keymaps('shared', 'a')
+            end)
+            ode.keymap('shared', function(m)
+                m:bind('message', 'alt+y', 'message.copy')
+            end)
+            ode.keymap('a', function(m)
+                m:unbind('composer', { action = 'composer.send' })
+                m:bind('composer', 'enter', 'editor.newline')
+                m:bind('composer', 'ctrl+enter', 'composer.send')
+            end)
+        "#,
+        )
+        .unwrap();
+        let evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+        assert_eq!(evaluated.default_profile.as_deref(), Some("c"));
+        assert!(evaluated.profiles["default"].keyboard_layers.is_empty());
+        let profile = &evaluated.profiles["c"];
+        assert_eq!(profile.label, "Custom");
+        assert_eq!(profile.keyboard_layers.len(), 2);
+        let document = &profile.keyboard_layers[1].document;
+        assert_eq!(document.bind.len(), 2);
+        assert_eq!(document.unbind.len(), 1);
+        assert!(profile.keyboard_layers[0].source.contains("declarations-test.lua:"));
+    }
+
+    #[test]
+    fn settings_last_assignment_wins_without_aliases() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.set('notifications.enabled', true)
+            ode.set('notifications.enabled', false)
+            ode.set('network.request_timeout', 50)
+        "#,
+        )
+        .unwrap();
+        let defaults: Table = root.get("profile_defaults").unwrap();
+        let notifications: Table = defaults.get("notifications").unwrap();
+        assert!(!notifications.get::<bool>("enabled").unwrap());
+        let network: Table = root.get("network").unwrap();
+        assert_eq!(network.get::<i64>("request_timeout").unwrap(), 50);
+    }
+
+    #[test]
+    fn duplicate_and_unknown_set_declarations_fail() {
+        for source in [
+            "ode.keymap('a', function(m) end); ode.keymap('a', function(m) end)",
+            "ode.profile('c', function(p) end); ode.profile('c', function(p) end)",
+            "ode.profile('c', function(p) p:use_keymaps('missing') end)",
+            "ode.keymap('a', function(m) m:bind('message','alt+y','missing.action') end)",
+        ] {
+            let (lua, collector) = setup();
+            assert!(candidate(&lua, &collector, source).is_err());
+        }
+    }
+
+    #[test]
+    fn normalized_duplicates_remain_one_source_and_fail() {
+        let (lua, collector) = setup();
+        assert!(
+            candidate(
+                &lua,
+                &collector,
+                r#"
+            ode.keymap('a', function(m)
+                m:bind('message', 'alt+y', 'message.copy')
+                m:bind('message', 'alt+y', 'message.copy')
+            end)
+        "#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn options_preserve_argument_count_guards_and_capability() {
+        let action = Lua::new();
+        let options = action.create_table().unwrap();
+        options.set("argument", 3).unwrap();
+        options.set("capability", "editor").unwrap();
+        let conditions = action.create_table().unwrap();
+        conditions.set("completion_visible", true).unwrap();
+        options.set("when", conditions).unwrap();
+        let value = binding_action(
+            Value::String(action.create_string("selection.move").unwrap()),
+            Some(Value::Table(options)),
+        )
+        .unwrap();
+        assert_eq!(value.argument, Some(json!(3)));
+        assert_eq!(value.capability.as_deref(), Some("editor"));
+        assert_eq!(value.when.get("completion_visible"), Some(&true));
+        let value = binding_action(
+            Value::String(action.create_string("selection.move").unwrap()),
+            Some(Value::UserData(action.create_userdata(CountValue(1)).unwrap())),
+        )
+        .unwrap();
+        assert_eq!(value.count, Some(1));
+    }
+
+    #[test]
+    fn returned_tables_remain_compatible_and_mixing_fails() {
+        let (lua, collector) = setup();
+        let table = candidate(&lua, &collector, "return {default_profile = 'default'}").unwrap();
+        assert_eq!(table.get::<String>("default_profile").unwrap(), "default");
+        let (lua, collector) = setup();
+        assert!(
+            candidate(&lua, &collector, "ode.set('default_profile', 'default'); return {}")
+                .is_err()
+        );
+        let (lua, collector) = setup();
+        assert!(candidate(&lua, &collector, "return 1").is_err());
+    }
+
+    #[test]
+    fn global_and_escaped_builder_calls_are_sealed_after_evaluation() {
+        let (lua, collector) = setup();
+        candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.keymap('a', function(m) escaped_map = m end)
+            ode.profile('c', function(p) escaped_profile = p end)
+        "#,
+        )
+        .unwrap();
+        for source in [
+            "ode.set('notifications.enabled', false)",
+            "ode.keymap('b', function(m) end)",
+            "ode.profile('d', function(p) end)",
+            "escaped_map:bind('message', 'alt+y', 'message.copy')",
+            "escaped_map:unbind('composer', {action='composer.send'})",
+            "escaped_map:block('message', 'alt+y')",
+            "escaped_profile:set('notifications.enabled', false)",
+            "escaped_profile:label('Changed')",
+            "escaped_profile:use_keymaps('a')",
+        ] {
+            assert!(lua.load(source).exec().is_err());
+        }
+    }
+
+    #[test]
+    fn conditional_block_preserves_guards_and_validates_the_candidate() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            ode.keymap('a', function(m)
+                m:block('composer', 'alt+x', {when={completion_visible=true}})
+            end)
+            ode.profile('c', function(p) p:use_keymaps('a') end)
+        "#,
+        )
+        .unwrap();
+        let evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+        assert_eq!(
+            evaluated.profiles["c"].keyboard_layers[0].document.block[0]
+                .when
+                .get("completion_visible"),
+            Some(&true)
+        );
+        for source in [
+            "ode.keymap('a', function(m) m:block('composer', 'alt+x', {when={unknown_condition=true}}) end)",
+            "ode.keymap('a', function(m) m:block('composer', 'alt+x', {when={completion_visible='secret-canary'}}) end)",
+            "ode.keymap('a', function(m) m:block('composer', 'alt+x', {when=true}) end)",
+            "ode.keymap('a', function(m) m:block('composer', 'alt+x', {unknown=true}) end)",
+        ] {
+            let (lua, collector) = setup();
+            let error = candidate(&lua, &collector, source).unwrap_err();
+            assert!(!diagnostic(Path::new("config.lua"), error).contains("secret-canary"));
+        }
+    }
+
+    #[test]
+    fn proxy_headers_preserve_opaque_names_and_multiple_values_without_aliases() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            r#"
+            local values = {'one', 'two'}
+            local headers = { ['X.Trace'] = values, ['X-Single'] = 'original' }
+            ode.set('network.proxy.headers', headers)
+            values[1] = 'mutated'
+            headers['X-Single'] = 'mutated'
+            headers['X-New'] = 'mutated'
+        "#,
+        )
+        .unwrap();
+        let network: Table = root.get("network").unwrap();
+        let proxy: Table = network.get("proxy").unwrap();
+        assert_eq!(
+            to_json(proxy.get("headers").unwrap()).unwrap(),
+            json!({
+                "X.Trace": ["one", "two"], "X-Single": "original"
+            })
+        );
+        assemble(root, Path::new("config.lua"), vec![]).unwrap();
+    }
+
+    #[test]
+    fn invalid_proxy_headers_fail_with_redacted_errors() {
+        for source in [
+            "ode.set('network.proxy.headers', 'secret-canary')",
+            "ode.set('network.proxy.headers', {['secret-canary'] = 7})",
+            "ode.set('network.proxy.headers', {['X-Test'] = {'secret-canary', 7}})",
+            "ode.set('network.proxy.headers', {['X-Test'] = 'secret-canary\\ninvalid'})",
+            "local t={}; t.loop=t; ode.set('network.proxy.headers', t)",
+            "ode.set('network.proxy.headers.X.Trace', 'secret-canary')",
+        ] {
+            let (lua, collector) = setup();
+            let error = candidate(&lua, &collector, source).unwrap_err();
+            let message = diagnostic(Path::new("config.lua"), error);
+            assert!(!message.contains("secret-canary"));
+        }
+    }
+
+    #[test]
+    fn profile_process_settings_and_non_scalar_assignments_fail() {
+        for source in [
+            "ode.profile('c', function(p) p:set('network.proxy', 'example') end)",
+            "ode.set('notifications', {enabled=false})",
+            "ode.set('notifications.enabled', nil)",
+            "ode.set('default_profile.extra', 'c')",
+            "ode.set('unknown.field', true)",
+        ] {
+            let (lua, collector) = setup();
+            assert!(candidate(&lua, &collector, source).is_err());
+        }
+    }
+}

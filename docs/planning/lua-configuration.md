@@ -21,6 +21,9 @@ switching, composable keymaps and optional numeric command counts.
 
 ## Decisions and scope
 
+These are the accepted L0–L6 decisions. The declaration API follow-up below
+supersedes the returned-root authoring preference while preserving compatibility.
+
 - Lua becomes the single user-authored configuration format. Existing TOML/JSON
   is an import source during migration, not a second ongoing configuration layer.
 - Use ordinary Lua modules returning values and one explicit root document.
@@ -380,3 +383,50 @@ configuration/Help, and use opted-in numeric navigation without affecting typing
 All planned acceptance gates and independent review are closed locally. The
 execution record verifies this boundary; Linux/Windows runtime acceptance and
 the explicitly deferred scopes remain separate work.
+
+
+## Follow-up: declaration-style Lua authoring
+
+Requested 2026-11-27, after the accepted cutover. This is an authoring-layer
+extension over the same typed settings, profile compilation and coherent keyboard
+activation. The L0–L6 acceptance counts above describe their original revision;
+they are not acceptance evidence for this follow-up.
+
+- Expose `require("ode")` with `set`, `keymap` and `profile` declarations.
+  Dotted setting paths avoid a large nested root table. Shared messaging and
+  notification settings supply profile defaults; process policy stays independent.
+  Settings take scalar leaves, with a defensive-copy structured leaf for
+  `network.proxy.headers` so literal header names and repeated values are retained.
+- Collect declarations into one per-evaluation candidate. Repeated setting leaves
+  use the last assignment. Duplicate named keymaps/profiles fail rather than
+  silently replacing definitions. Validate the complete candidate before use.
+- Use scoped builder callbacks for named keymap sets and profiles. Callbacks run
+  during startup evaluation, not during keypresses or profile switches. Keymap
+  composition is explicit and ordered; forward references resolve after evaluation.
+  Definitions alone do not activate a map.
+- Keep unbind and block separate: unbind removes inherited matches; block consumes
+  a winning event. A named map is one layer, so its unbinds do not remove its own
+  declarations, and conflicts inside that set remain validation errors.
+- Allow explicitly required declaration-only modules with no returned value and
+  evaluate each once. Keep returned-root configuration and `ode.keys` values
+  compatible, including migration output. Mixing root declarations and a returned
+  configuration table is an error.
+- Preserve existing limits, redacted diagnostics, source provenance and failed
+  replacement behavior. No account-data migration is required for this API.
+- Custom action execution remains the next separate slice; this follow-up does
+  not retain Lua callbacks after startup or introduce a general plugin runtime.
+
+Required evidence: focused declaration/compatibility/module/error tests, packaged
+example checks, existing profile/keyboard widget checks and relevant isolated
+native PTY scenarios, strict lint/formatting and independent review. Record actual
+results after execution; earlier cutover evidence remains historical.
+
+Follow-up completed locally on macOS arm64. The `config` filter passed 105 tests,
+including 20 Lua declaration/evaluator tests and existing actual-widget keyboard
+checks. Both declaration examples pass read-only CLI validation in an empty
+HOME/XDG tree. The adapted registered native C/D scenario passed through the
+bounded driver, retaining completion, count, literal typing, profile switching
+and restart assertions. Strict workspace/all-target Clippy and pinned formatting
+passed. Independent review closed inherited-prefix composition, structured proxy
+headers and conditional-block parity findings. See the appended
+[execution evidence](../history/results/lua-configuration-results.md#declaration-api-follow-up).

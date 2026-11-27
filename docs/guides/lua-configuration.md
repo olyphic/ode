@@ -44,28 +44,47 @@ are unavailable. Merely placing a profile file in a directory does not register 
 
 ```lua
 -- config.lua
-return {
-  default_profile = "c",
-  profile_defaults = {
-    messaging = { default_markup = "markdown" },
-    notifications = { via = "bell" },
-  },
-  profiles = {
-    c = require("profiles.c"),
-    d = require("profiles.d"),
-  },
-}
+local ode = require("ode")
+
+ode.set("default_profile", "c")
+ode.set("messaging.default_markup", "markdown")
+ode.set("notifications.via", "bell")
+
+require("keymaps.shared")
+require("keymaps.a")
+require("keymaps.b")
+require("profiles.c")
+require("profiles.d")
 ```
 
-IDs (`c`, `d`) are stable references; labels can change independently. IDs use
-ASCII letters/digits, periods and hyphens, starting with a letter or digit.
-`default` is reserved for the built-in profile. Modules may export values or
-functions you call to construct values; profile switching itself invokes no Lua
-callback. See the complete [modular example](../examples/lua-profiles/config.lua).
+`ode.set(path, value)` sets a dotted setting path. Messaging and notification paths
+supply shared profile defaults; process paths such as `network.request_timeout`
+set process policy. Settings take individual scalar leaves, for example
+`ode.set("messaging.typing_notices.send", false)`. The structured
+`network.proxy.headers` leaf accepts a header table, copied at declaration time;
+other settings do not accept nested tables. Repeating a setting leaf uses the
+last assignment. Unknown paths and invalid values fail validation. No returned
+root table is needed.
+
+IDs (`c`, `d`) are stable references; labels can change independently. Profile IDs
+use ASCII letters/digits, periods and hyphens, starting with a letter or digit.
+`default` is reserved for the built-in profile. Duplicate profile or keymap set
+names are errors. Definitions can refer to named maps declared later; references
+resolve after evaluation. An undefined reference fails the complete candidate.
+
+Required modules may declare settings, maps and profiles without returning a
+value. Each module evaluates once per startup. Modules may also export reusable
+values or functions. Profile switching invokes no Lua callback. See the complete
+[modular example](../examples/lua-profiles/config.lua).
+
+Existing configurations that return a root table remain supported, including
+migration output and `ode.keys` composition. Choose one root style: combining
+`ode` declarations with a returned configuration table is an error. Requiring
+`ode` alone does not count as a declaration.
 
 ## Process policy and profile preferences
 
-| Root field | Contents | Switches with profile? |
+| Setting namespace | Contents | Switches with profile? |
 | --- | --- | --- |
 | `storage` | `data_directory`, `cache_directory`, `downloads_directory`, `new_vault_provider` (`keyring` or `passphrase`) | No |
 | `network` | `request_timeout` seconds, `sync_retry_delay_ms`, `verify_tls`, `proxy` | No |
@@ -73,14 +92,17 @@ callback. See the complete [modular example](../examples/lua-profiles/config.lua
 | `cache` | `max_size`, `max_file_size`, `max_idle`, `cleanup_interval` | No |
 | `history` | `window_events`, `cached_rooms` | No |
 | `events` | `show_state_events` | No; changing ingestion policy requires restart |
-| `profile_defaults` | Common `messaging`, `notifications` and `keys` | Supplies shared profile defaults |
-| `profiles` | Explicit named preference profiles | Select one |
+| `messaging`, `notifications` | Shared preference defaults, overridable with `profile:set` | Supplies shared profile defaults |
+| `ode.profile(...)` | Explicit named preference profiles with ordered keymap sets | Select one |
 | `default_profile` | Startup fallback preference-profile ID | Does not overwrite remembered selection |
 
-Each named profile accepts `label`, `messaging`, `notifications` and `keys`.
-Unknown fields and unsupported process settings in a profile are errors.
-Preferences merge field by field over `profile_defaults`, then application/built-in
-defaults. Explicit Lua values override remembered UI preferences where applicable.
+Use `profile:label(text)`, `profile:set(path, value)` and
+`profile:use_keymaps(...)` inside an `ode.profile` callback. Profile settings accept
+`messaging` and `notifications` paths. Unsupported process paths in a profile are
+errors. Preferences merge field by field over shared defaults, then
+application/built-in defaults. In the compatible returned-root form, these are
+`profile_defaults`, `profiles` and profile `keys` fields. Explicit Lua values
+override remembered UI preferences where applicable.
 Profile switching starts from the target's defaults and declarations; old profile
 values do not accumulate.
 
@@ -92,9 +114,21 @@ local read tracking. Notifications accept `enabled`, `via`, `show_message`,
 `bell`, or `desktop`/`desktop|bell` when built with desktop support. Personal room
 and user name overrides are application data, not Lua declarations.
 
-Proxy configuration is optional. Omit it to honor system proxy settings; set
-`proxy = { url = "" }` to disable proxying. An explicit proxy can contain `url`,
-`auth` and `headers`. Config inspection redacts sensitive values.
+Proxy configuration is optional. Omit it to honor system proxy settings; use
+`ode.set("network.proxy.url", "")` to disable proxying. An explicit proxy can
+contain `url`, `auth` and `headers` leaves. For example:
+
+```lua
+ode.set("network.proxy.url", "http://localhost:8080")
+ode.set("network.proxy.auth", "Bearer example") -- Replace with your proxy authorization.
+ode.set("network.proxy.headers", {
+  ["X.Example"] = { "one", "two" },
+})
+```
+
+Header names are literal table keys, so periods are preserved. Each value can be
+a string or a list of strings. Changing the original Lua table after `set` does
+not change the declared headers. Config inspection redacts sensitive values.
 
 Paths support home/environment expansion and resolve relative to the entry file.
 Changing a root does not relocate existing account stores. Existing vaults retain
@@ -103,84 +137,95 @@ Cache size/idle limits accept `"unlimited"`; `cleanup_interval` accepts `"disabl
 History defaults are 2,000 events and 8 rooms; supported ranges are 256–65,535 events
 and 1–1,024 cached rooms. Pending sends and real unsent drafts remain protected.
 
-## Composable keymap values
+## Composable keymap sets
 
 ```lua
 -- keymaps/shared.lua
+local ode = require("ode")
 local keys = require("ode.keys")
-return keys.map {
-  message = {
-    ["alt+y"] = keys.action("message.copy"),
-    j = keys.action("selection.move", keys.count { default = 1 }),
-  },
-}
-```
 
-```lua
--- profiles/c.lua
-local keys = require("ode.keys")
-return {
-  label = "C",
-  keys = keys.compose(require("keymaps.shared"), require("keymaps.a")),
-}
+ode.keymap("shared", function(map)
+  map:bind("message", "alt+y", "message.copy")
+  map:bind("message", "j", "selection.move", keys.count { default = 1 })
+end)
 ```
 
 ```lua
 -- keymaps/a.lua
-local keys = require("ode.keys")
-return keys.compose(
-  keys.unbind_action("composer", "composer.send"),
-  keys.map {
-    composer = {
-      enter = keys.action("editor.newline"),
-      ["ctrl+enter"] = keys.action("composer.send"),
-    },
-  }
-)
+local ode = require("ode")
+
+ode.keymap("a", function(map)
+  map:unbind("composer", { action = "composer.send" })
+  map:bind("composer", "enter", "editor.newline")
+  map:bind("composer", "ctrl+enter", "composer.send")
+end)
+```
+
+```lua
+-- profiles/c.lua
+local ode = require("ode")
+
+ode.profile("c", function(profile)
+  profile:label("C · Compose")
+  profile:use_keymaps("shared", "a")
+  profile:set("notifications.enabled", false)
+end)
 ```
 
 C is built-in defaults + Shared + A; another profile can use Shared + B instead.
-A set has no effect until a profile includes it. `compose` creates a new value,
-leaving inputs unchanged. Later layers win at equal context/state specificity;
-conditional completion and more-specific contexts retain ownership. In this
-example, ordinary Enter inserts a newline while a visible completion still
-accepts Enter. Selected unavailable actions consume the key and report a reason.
+A set has no effect until a profile includes it. `use_keymaps` appends named sets
+in explicit order; later sets win at equal context/state specificity. Conditional
+completion and more-specific contexts retain ownership. In this example, ordinary
+Enter inserts a newline while a visible completion still accepts Enter. Selected
+unavailable actions consume the key and report a reason.
 
-| Helper | Meaning |
+| Builder method | Meaning |
 | --- | --- |
-| `keys.action(id, argument?)` | One named invocation, with an optional integer/string argument or count descriptor |
-| `keys.map { context = { sequence = action } }` | Concise contextual declarations |
-| `keys.when(conditions, action)` | Boolean eligibility conditions such as `{ failed_send = true }` |
-| `keys.capability(name, action)` | An explicit capability eligibility filter, not a capability grant |
-| `keys.block()` | Consuming map value without an action |
-| `keys.unbind_action(context, action)` | Remove inherited aliases for an action |
-| `keys.unbind { context, keys?, action? }` | Remove inherited key/action matches; at least one selector is required |
-| `keys.compose(...)` | Ordered composition of keymap values |
-| `keys.records { bind, unbind, block }` | Full record form for aliases, conditions and migration |
+| `map:bind(context, key, action, argument?)` | One named invocation, optionally with an integer/string argument or `keys.count` descriptor |
+| `map:bind(context, key, action, options)` | Options: `argument`, `count`, `when`, `capability`; argument and count are mutually exclusive |
+| `map:unbind(context, { action?, keys? })` | Remove inherited key/action matches; at least one selector is required |
+| `map:block(context, key, options?)` | Consume a winning event without invoking an action; optional `when` conditions |
+| `profile:use_keymaps(...)` | Append named sets in order |
+| `profile:set(path, value)` | Override a messaging or notification preference |
+| `profile:label(text)` | Set the profile's display name |
 
-Each string is a sequence with spaces between strokes: `"g g"`, not `"gg"`.
-In record form, `keys = { "ctrl+enter", "alt+enter" }` supplies aliases.
-Unbinds affect lower layers, not independent child-context declarations.
-Blocks use normal binding priority rather than globally vetoing a key.
+Each key string is a sequence with spaces between strokes: `"g g"`, not `"gg"`.
+Call `bind` again to declare an alias. An unbind's `keys` selector accepts a string
+or a list of sequence strings. Unbinds affect lower layers, not declarations in
+the same named set or independent child-context declarations. Blocks use normal
+binding priority rather than globally vetoing a key. A capability option is an
+eligibility filter, not a capability grant.
 
-For multiple conditional rules on one key, use records rather than duplicate Lua
-literal keys, which Lua overwrites before the validator can inspect them:
+For multiple conditional rules on one key, use separate calls:
 
 ```lua
-local keys = require("ode.keys")
-return keys.map {
-  { context = "message", keys = { "alt+r" },
-    action = "message.reply", when = { failed_send = false } },
-  { context = "message", keys = { "alt+r" },
-    action = "message.send.retry", when = { failed_send = true } },
-  { context = "message", keys = { "ctrl+d" }, block = true },
-}
+local ode = require("ode")
+
+ode.keymap("retry", function(map)
+  map:bind("message", "alt+r", "message.reply", {
+    when = { failed_send = false },
+  })
+  map:bind("message", "alt+r", "message.send.retry", {
+    when = { failed_send = true },
+  })
+  -- Consume Ctrl+D only while the selected message has a failed send.
+  map:block("message", "ctrl+d", { when = { failed_send = true } })
+end)
 ```
 
-Normalized duplicate/conflicting rules within a layer, invalid prefixes, unknown
+Normalized duplicate/conflicting rules within a set, invalid prefixes, unknown
 contexts/actions/conditions/capabilities and invalid arguments fail validation.
-F1 Help shows effective keys, availability and the captured originating context.
-A failed profile replacement retains the previous active configuration.
+All named sets have their metadata and internal conflicts checked, including sets
+not used by a profile. Every complete profile and the shared defaults are also
+validated against inherited bindings. F1 Help shows effective keys, availability
+and the captured originating context. A failed profile replacement retains the
+previous active configuration.
+
+The compatible value API remains available through `require("ode.keys")`:
+`action`, `count`, `map`, `when`, `capability`, `block`, `unbind_action`, `unbind`,
+`compose` and `records`. These helpers construct typed keymap values for the
+returned-root form. Declaration builders also accept a typed action value in
+place of an action ID.
 
 ## Navigation counts
 
@@ -199,12 +244,11 @@ interaction changes and successful profile switches cancel pending input.
 ## Computation and limits
 
 ```lua
+local ode = require("ode")
 local env = require("ode.environment")
 local remote = env.getenv("SSH_CONNECTION") ~= nil
-return {
-  network = { request_timeout = remote and 180 or 120 },
-  logging = { level = env.getenv("ODE_DEBUG") and "debug" or "off" },
-}
+ode.set("network.request_timeout", remote and 180 or 120)
+ode.set("logging.level", env.getenv("ODE_DEBUG") and "debug" or "off")
 ```
 
 Environment helpers expose `os`, `arch`, `getenv(name)` and `hostname()`.

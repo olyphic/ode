@@ -1043,7 +1043,7 @@ fn copy_with_shared_alias(terminal: &mut Terminal, expected: &str) -> Result<()>
 }
 
 #[test]
-#[ignore = "prebuilt ode; modular Lua C/D keymaps, profile switching/restart and navigation counts"]
+#[ignore = "prebuilt ode; declaration Lua C/D keymaps, profile switching/restart and navigation counts"]
 fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing()
 -> Result<()> {
     let fixture = Fixture::new()?;
@@ -1052,7 +1052,21 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
     fs::create_dir_all(parent.join("profiles"))?;
     let path = |name: &str| serde_json::to_string(&fixture.root().join(name).to_string_lossy());
     let source = format!(
-        "return {{ default_profile='c', storage={{data_directory={},cache_directory={},downloads_directory={},new_vault_provider='passphrase'}}, logging={{level='off',directory={}}}, profiles={{c=require('profiles.c'),d=require('profiles.d')}} }}\n",
+        r#"local ode=require('ode')
+        ode.set('default_profile','c')
+        ode.set('storage.data_directory',{})
+        ode.set('storage.cache_directory',{})
+        ode.set('storage.downloads_directory',{})
+        ode.set('storage.new_vault_provider','passphrase')
+        ode.set('logging.level','off')
+        ode.set('logging.directory',{})
+        require('profiles.c')
+        require('profiles.d')
+        require('keymaps.shared')
+        require('keymaps.shared') -- Side-effect modules must run only once.
+        require('keymaps.a')
+        require('keymaps.b')
+        "#,
         path("data")?,
         path("cache")?,
         path("downloads")?,
@@ -1062,36 +1076,41 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
     fs::write(
         parent.join("keymaps/shared.lua"),
         r#"
+        local ode=require('ode')
         local k=require('ode.keys')
-        return k.map { message={
-            ['alt+y']=k.action('message.copy'),
-            j=k.action('selection.move', k.count {default=1}),
-        } }
+        ode.keymap('shared',function(map)
+            map:bind('message','alt+y','message.copy')
+            map:bind('message','j','selection.move',k.count {default=1})
+        end)
     "#,
     )?;
     fs::write(
         parent.join("keymaps/a.lua"),
         r#"
-        local k=require('ode.keys')
-        return k.compose(k.unbind_action('composer','composer.send'),k.map {
-            composer={enter=k.action('editor.newline'),['ctrl+enter']=k.action('composer.send')}
-        })
+        local ode=require('ode')
+        ode.keymap('a',function(map)
+            map:unbind('composer',{action='composer.send'})
+            map:bind('composer','enter','editor.newline')
+            map:bind('composer','ctrl+enter','composer.send')
+        end)
     "#,
     )?;
     fs::write(
         parent.join("keymaps/b.lua"),
         r#"
-        local k=require('ode.keys')
-        return k.compose(k.unbind_action('composer','composer.send'),k.map {
-            composer={enter=k.action('composer.send'),['ctrl+enter']=k.action('editor.newline')}
-        })
+        local ode=require('ode')
+        ode.keymap('b',function(map)
+            map:unbind('composer',{action='composer.send'})
+            map:bind('composer','enter','composer.send')
+            map:bind('composer','ctrl+enter','editor.newline')
+        end)
     "#,
     )?;
     for (id, map, label) in [("c", "a", "Profile C"), ("d", "b", "Profile D")] {
         fs::write(
             parent.join(format!("profiles/{id}.lua")),
             format!(
-                "local k=require('ode.keys');return {{label='{label}',keys=k.compose(require('keymaps.shared'),require('keymaps.{map}'))}}"
+                "local ode=require('ode');ode.profile('{id}',function(profile) profile:label('{label}');profile:use_keymaps('shared','{map}') end)"
             ),
         )?;
     }

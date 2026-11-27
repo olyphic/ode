@@ -1,5 +1,6 @@
-local keys = require("ode.keys")
-return {
-  label = "D · Direct send",
-  keys = keys.compose(require("keymaps.shared"), require("keymaps.b")),
-}
+local ode = require("ode")
+
+ode.profile("d", function(profile)
+  profile:label("D · Direct send")
+  profile:use_keymaps("shared", "b")
+end)

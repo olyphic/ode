@@ -99,13 +99,15 @@ against the rebuilt application; registering the case alone is not a passing cla
 
 `lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing`
 is registered for all supported terminal platforms. It writes a real Lua entry
-and separate Shared/A/B/profile C/D modules, so the fixture does not import or
-replace its handwritten Lua. Execution acceptance belongs to the rebuilt-source
+and separate declaration-style Shared/A/B/profile C/D modules, so the fixture does
+not import or replace its handwritten Lua. The entry registers profiles before their
+named maps and requires the side-effect Shared module twice; successful startup
+therefore verifies forward map references and once-only module evaluation. Execution acceptance belongs to the rebuilt-source
 record; this table describes assertions rather than claiming an unrun result.
 
 | Contract | Native assertion |
 | --- | --- |
-| Explicit profile discovery and C/D composition | Root imports C/D; C composes Shared+A and D composes Shared+B. Shared Alt+Y copies known exact synthetic bodies in C. |
+| Explicit declarations, forward references and C/D composition | Root imports C/D before registering their maps; C uses Shared+A and D uses Shared+B. Requiring Shared twice does not re-register it. Shared Alt+Y copies known exact synthetic bodies in C. |
 | Preauthentication selection | Login starts in configured C, opens the command/profile pickers, selects D and persists `selected_profile=d` in SQLite without account credentials. |
 | Remembered selection wins over configured fallback | A fresh demo process uses D's Enter-to-send behavior despite root `default_profile=c`; a later process restart retains D. |
 | Profile replacement has no stale binding override | C's Enter-to-newline and Ctrl+Enter-to-send replace D, then D's Enter-to-send replaces C again; drafts survive the switch. |

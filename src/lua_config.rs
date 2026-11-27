@@ -32,6 +32,8 @@ use serde_json::{Map, Value as JsonValue, json};
 use crate::config::{Directories, OdeConfig, Tunables};
 use crate::keyboard_config::{self, Document, Layer};
 
+mod declarations;
+
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 4 * MAX_SOURCE_BYTES;
 const MAX_MODULES: usize = 128;
@@ -129,10 +131,17 @@ fn binding_count(layers: &[Layer]) -> usize {
 }
 
 fn compile_layers(layers: &[Layer]) -> mlua::Result<keyboard_config::Compiled> {
+    compile_layers_using(layers, keyboard_config::compile)
+}
+
+fn compile_layers_using(
+    layers: &[Layer],
+    compile: fn(&[Layer]) -> Result<keyboard_config::Compiled, String>,
+) -> mlua::Result<keyboard_config::Compiled> {
     if binding_count(layers) > MAX_BINDINGS {
         return Err(failure("keymap binding budget exceeded"));
     }
-    keyboard_config::compile(layers).map_err(|error| {
+    compile(layers).map_err(|error| {
         let mut locations = Vec::new();
         for layer in layers {
             for (name, length) in [
@@ -577,7 +586,9 @@ fn read_source(path: &Path, state: &Rc<RefCell<EvaluationState>>) -> mlua::Resul
     Ok(source)
 }
 
-fn runtime(path: &Path) -> mlua::Result<(Lua, Rc<RefCell<EvaluationState>>)> {
+fn runtime(
+    path: &Path,
+) -> mlua::Result<(Lua, Rc<RefCell<EvaluationState>>, declarations::Collector)> {
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
         LuaOptions::default(),
@@ -615,16 +626,17 @@ fn runtime(path: &Path) -> mlua::Result<(Lua, Rc<RefCell<EvaluationState>>)> {
     let cache = lua.create_table()?;
     let keys = key_module(&lua)?;
     let environment = environment_module(&lua)?;
+    let (ode, collector) = declarations::install(&lua, keys.clone())?;
+    cache.set("ode", ode)?;
     cache.set("ode.keys", keys)?;
     cache.set("ode.environment", environment)?;
     let require_state = state.clone();
     lua.globals().set(
         "require",
         host_function(&lua, move |lua, name: String| {
-            if let value @ (Value::Table(_) | Value::UserData(_) | Value::Function(_)) =
-                cache.get::<Value>(name.as_str())?
-            {
-                return Ok(value);
+            let cached = cache.get::<Value>(name.as_str())?;
+            if !matches!(cached, Value::Nil) {
+                return Ok(cached);
             }
             if name.is_empty() ||
                 name.len() > 128 ||
@@ -655,17 +667,23 @@ fn runtime(path: &Path) -> mlua::Result<(Lua, Rc<RefCell<EvaluationState>>)> {
             let source = read_source(&path, &require_state)?;
             let result = lua.load(source).set_name(format!("@{}", path.display())).eval::<Value>();
             require_state.borrow_mut().loading.remove(&name);
-            let value = result?;
-            if !matches!(value, Value::Table(_) | Value::UserData(_) | Value::Function(_)) {
+            let value = match result? {
+                Value::Nil => Value::Boolean(true),
+                value => value,
+            };
+            if !matches!(
+                value,
+                Value::Table(_) | Value::UserData(_) | Value::Function(_) | Value::Boolean(true)
+            ) {
                 return Err(failure(
-                    "configuration module must return a table, function or keymap value",
+                    "configuration module must return a table, function, keymap value or no value",
                 ));
             }
             cache.set(name, value.clone())?;
             Ok(value)
         })?,
     )?;
-    Ok((lua, state))
+    Ok((lua, state, collector))
 }
 
 fn preferences(table: &Table, context: &str) -> mlua::Result<Tunables> {
@@ -1115,13 +1133,14 @@ pub(crate) fn load(path: &Path) -> Result<Evaluated, String> {
     let path = path
         .canonicalize()
         .map_err(|_| format!("{}: could not read Lua configuration", path.display()))?;
-    let (lua, state) = runtime(&path).map_err(|error| diagnostic(&path, error))?;
+    let (lua, state, collector) = runtime(&path).map_err(|error| diagnostic(&path, error))?;
     let source = read_source(&path, &state).map_err(|error| diagnostic(&path, error))?;
     let root = lua
         .load(source)
         .set_name(format!("@{}", path.display()))
-        .eval::<Table>()
+        .eval::<Value>()
         .map_err(|error| diagnostic(&path, error))?;
+    let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
     assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))
 }
@@ -1136,14 +1155,15 @@ pub(crate) fn evaluate_source(path: &Path, source: &str) -> Result<Evaluated, St
         .canonicalize()
         .map_err(|_| "Configuration source directory is unavailable.")?;
     let path = parent.join(path.file_name().ok_or("Configuration source needs a file name.")?);
-    let (lua, state) = runtime(&path).map_err(|error| diagnostic(&path, error))?;
+    let (lua, state, collector) = runtime(&path).map_err(|error| diagnostic(&path, error))?;
     state.borrow_mut().bytes = source.len();
     state.borrow_mut().sources.push(path.clone());
     let root = lua
         .load(source)
         .set_name(format!("@{}", path.display()))
-        .eval::<Table>()
+        .eval::<Value>()
         .map_err(|error| diagnostic(&path, error))?;
+    let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
     assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))
 }
@@ -1167,6 +1187,106 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, source).unwrap();
         path
+    }
+
+    #[test]
+    fn declarations_resolve_forward_references_and_cache_side_effect_modules_once() {
+        let directory = tempfile::tempdir().unwrap();
+        write(
+            directory.path(),
+            "shared.lua",
+            r#"
+            local ode = require('ode')
+            ode.keymap('shared', function(map)
+                map:bind('message', 'alt+y', 'message.copy')
+            end)
+        "#,
+        );
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r#"
+            local ode = require('ode')
+            ode.set('network.request_timeout', 42)
+            ode.set('messaging.typing_notices.send', false)
+            ode.set('notifications.enabled', true)
+            ode.set('notifications.enabled', false)
+            ode.profile('c', function(profile)
+                profile:use_keymaps('shared', 'a')
+                profile:set('notifications.show_message', false)
+            end)
+            require('shared')
+            require('shared')
+            ode.keymap('a', function(map)
+                map:unbind('composer', {action='composer.send'})
+                map:bind('composer', 'enter', 'editor.newline')
+                map:bind('composer', 'ctrl+enter', 'composer.send')
+            end)
+            ode.set('default_profile', 'c')
+        "#,
+        );
+        let evaluated = load(&path).unwrap();
+        assert_eq!(evaluated.sources.len(), 2);
+        assert_eq!(evaluated.select(None).0, "c");
+        assert_eq!(evaluated.process.settings.as_ref().unwrap().request_timeout, Some(42));
+        let c = &evaluated.profiles["c"];
+        assert_eq!(c.settings.typing_notice_send, Some(false));
+        assert_eq!(c.settings.notifications.as_ref().unwrap().enabled, Some(false));
+        assert_eq!(c.settings.notifications.as_ref().unwrap().show_message, Some(false));
+        assert_eq!(c.keyboard_layers.len(), 2);
+        assert!(c.keyboard_layers[0].source.contains("shared.lua"));
+        assert_eq!(c.keyboard_layers[1].document.bind.len(), 2);
+        assert_eq!(c.keyboard_layers[1].document.unbind.len(), 1);
+        assert!(evaluated.profiles[DEFAULT_PROFILE].keyboard_layers.is_empty());
+    }
+
+    #[test]
+    fn reusable_declarations_validate_without_assuming_builtin_prefixes_remain() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r#"
+            local ode = require('ode')
+            ode.keymap('shared', function(map)
+                map:unbind('message', {action='selection.first'})
+            end)
+            ode.keymap('a', function(map)
+                map:bind('message', 'g', 'message.copy')
+            end)
+            ode.profile('c', function(profile)
+                profile:use_keymaps('shared', 'a')
+            end)
+        "#,
+        );
+        assert!(load(&path).is_ok(), "prior unbind must resolve the inherited gg prefix");
+        let source = std::fs::read_to_string(&path).unwrap().replace("'shared', 'a'", "'a'");
+        write(directory.path(), "config.lua", &source);
+        assert!(load(&path).is_err(), "full profiles must still validate inherited conflicts");
+    }
+
+    #[test]
+    fn declarations_reject_mixed_models_unknown_references_and_invalid_inactive_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        for source in [
+            "local o=require('ode'); o.set('notifications.enabled',false); return {}",
+            "local o=require('ode'); o.profile('c',function(p) p:use_keymaps('missing') end)",
+            "local o=require('ode'); o.keymap('a',function(m) end); o.keymap('a',function(m) end)",
+            "local o=require('ode'); o.profile('c',function(p) end); o.profile('c',function(p) end)",
+            "local o=require('ode'); o.profile('c',function(p) p:set('network.verify_tls',false) end)",
+            "local o=require('ode'); o.set('messaging.unknown',true)",
+            "local o=require('ode'); o.keymap('a',function(m) m:bind('unknown','x','message.copy') end); o.profile('inactive',function(p) p:use_keymaps('a') end)",
+            "local o=require('ode'); o.keymap('a',function(m) m:bind('composer','alt+x','editor.newline'); m:bind('composer','alt+x','editor.newline') end); o.profile('inactive',function(p) p:use_keymaps('a') end)",
+        ] {
+            let path = write(directory.path(), "config.lua", source);
+            assert!(load(&path).is_err(), "unexpected valid declaration candidate");
+        }
+        let path = write(
+            directory.path(),
+            "config.lua",
+            "local o=require('ode'); o.set('notifications.enabled',false)",
+        );
+        assert!(load(&path).is_ok(), "a failed load must not leak its collector to a replacement");
     }
 
     #[test]
