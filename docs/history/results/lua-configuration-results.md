@@ -302,3 +302,15 @@ of arbitrary C-library work. Full native inventory and Matrix-server reruns are
 not claimed for this bounded command trial; protocol/store implementation is
 unchanged. Structured action arguments and broader plugin capabilities remain
 separate design work.
+
+
+Custom-action release publication completed from **`3eab286`** using
+`cargo build --release --locked --bin ode` (3m 58s). Binary size **58,014,336 bytes**;
+SHA-256 **`d21a03c86f3d1b62fb87677649d461a7a94828c93ba515530a64ddd8192b8ebf`**.
+Installed at the existing user binary location after backing it up. The personal
+config was separately backed up and atomically published; installed-binary
+`config check` passed. Minimal, modular and custom-action examples passed release
+validation with isolated HOME/XDG and no application files created. Effective
+personal preferences/storage paths matched before/after. The generated editor
+library remains external to the runtime configuration directory. Only acceptance
+documentation changed after this runtime-source release checkpoint.

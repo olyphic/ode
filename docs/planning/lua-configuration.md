@@ -523,3 +523,9 @@ removing four directory overrides that exactly match native defaults. Final
 publication uses a matching release and backups; user-facing controls are Alt+S,
 Alt+Shift+S and the composer-origin palette entry. The execution record owns
 source snapshots, evidence and the bounded capability/platform limitations.
+
+Personal publication completed with release `3eab286` (58,014,336 bytes). The binary
+and config were backed up, atomically replaced and validated. Native default
+storage roots/preferences remained equal; the new callback remains opt-in through
+its shortcuts/palette. CA01–CA06 are accepted locally; no required trial work
+remains. Broader plugin and navigation/count redesigns remain separate scopes.

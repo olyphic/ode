@@ -100,8 +100,8 @@ Custom action runtimes, reset/get APIs and other platforms remain separate scope
 CA01 registration/typed metadata; CA02 bounded deferred invocation and expiring
 contexts; CA03 queued insertion commit only on success; CA04 shared key/palette/
 Help registration with origin/session ownership; CA05 inspection/redaction and
-editor hints; CA06 isolated native/personal demo. CA01–CA05 are locally accepted on macOS arm64:
+editor hints; CA06 isolated native/personal demo. CA01–CA06 are locally accepted on macOS arm64:
 1,226 workspace tests, 55 focused tests, both relevant native scenarios, LuaLS,
-strict lint/formatting and independent review passed. CA06 native and personal
-preview validation passed; publish the backed-up personal config with its matching
-release. Details and platform limits are in the custom-action execution record.
+strict lint/formatting and independent review passed. Release `3eab286` and the
+backed-up personal config were published and validated together. Details and
+platform limits are in the custom-action execution record.

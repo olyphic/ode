@@ -44,5 +44,13 @@
     "general plugins",
     "hot reload",
     "multi-action invocation API"
-  ]
+  ],
+  "release": {
+    "source_commit": "3eab286",
+    "bytes": 58014336,
+    "sha256": "d21a03c86f3d1b62fb87677649d461a7a94828c93ba515530a64ddd8192b8ebf",
+    "installed": true,
+    "personal_config_published": true,
+    "preferences_and_storage_preserved": true
+  }
 }
