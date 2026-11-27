@@ -569,3 +569,7 @@ keeps the earlier broad application checkpoint distinct from final review fixes.
 Linux/Windows runtime acceptance remains separate platform work. Personal
 publication removes redundant helper-based mappings and retains the existing
 preferences/composer action with the matching release.
+
+Published navigation release `63b3ce6` (58,064,080 bytes), with validated,
+backed-up personal config and preserved effective preferences. Installed-binary
+check passes. NA01–NA04 publication is complete; restart ode to use the new binary.

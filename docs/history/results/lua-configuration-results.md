@@ -385,3 +385,22 @@ Workspace/all-target Clippy with `-D warnings`, pinned rustfmt, whitespace and
 vendored patch reverse-application checks passed. Personal config preview validates
 with redundant navigation map/helper import removed, preserving the composer
 trial and other preferences.
+
+Release publication completed from **`63b3ce6`**, built with
+`cargo build --release --locked --bin ode` in **4m 10s**. Size **58,064,080 bytes**
+(55.4 MiB); SHA-256
+`e7a71084ea2e1a2c3338fe9c0715a459d25aae2edcba9fa58dbea6a88e56a5d1`.
+The current modular and custom-action examples plus canonical navigation example
+validate with this release under isolated HOME/XDG; inspection creates no files.
+The earlier `keyboard-model.lua` is explicitly historical design material, not a
+runtime config entry, and is not included among validated current examples.
+
+Installed binary and personal config were backed up together under
+`~/.local/state/ode-agent-backups/navigation-20261127T221128Z/`, then replaced
+atomically per file. A concurrent-edit hash guard protected the original config.
+Release inspection verifies all effective non-keyboard preferences remain equal;
+only the redundant helper import/navigation map was removed. The custom composer
+action and editing shortcuts are retained, with built-in j/k and numeric prefixes.
+Installed version and `config check` passed. Running app/editor sessions were not
+restarted or reloaded. The [follow-up manifest](../baselines/2026-11-27-navigation-arguments.json)
+records exact source, release and evidence distinctions.

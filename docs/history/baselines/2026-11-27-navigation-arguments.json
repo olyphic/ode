@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "scope": "Automatic navigation arguments NA01-NA04 / KF25",
+  "accepted_at_utc": "2026-11-27T22:12:02.457313+00:00",
+  "source_revision": "63b3ce6cafc8bb99f71f91e5ed594d26ec73edc6",
+  "host": {
+    "os": "macOS",
+    "architecture": "arm64"
+  },
+  "release": {
+    "revision": "63b3ce6",
+    "version": "ode 0.14.0-alpha.1 (63b3ce6)",
+    "bytes": 58064080,
+    "sha256": "e7a71084ea2e1a2c3338fe9c0715a459d25aae2edcba9fa58dbea6a88e56a5d1",
+    "backup": "/Users/robb/.local/state/ode-agent-backups/navigation-20261127T221128Z",
+    "preferences_preserved": true,
+    "examples_checked": 3
+  },
+  "validation": {
+    "broad_application_checkpoint": {
+      "passed": 1115,
+      "failed": 1,
+      "ignored": 6,
+      "disposition": "Expected stale annotations; regenerated and exact packaged test passes in final Lua suite. Predates final review adapter/widget additions."
+    },
+    "final_keyboard": {
+      "passed": 141,
+      "failed": 0,
+      "log": "target/navigation-api-keyboard-final.log"
+    },
+    "final_navigation": {
+      "passed": 50,
+      "failed": 0,
+      "log": "target/navigation-api-navigation.log"
+    },
+    "final_lua": {
+      "passed": 57,
+      "failed": 0,
+      "log": "target/navigation-api-lua.log"
+    },
+    "remaining_workspace": {
+      "passed": 121,
+      "groups": 50,
+      "failed": 0,
+      "log": "target/navigation-api-workspace-libs.log"
+    },
+    "native_cases_passed": [
+      "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
+      "lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects",
+      "lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport"
+    ],
+    "strict_clippy": "passed",
+    "pinned_format": "passed",
+    "vendor_reverse_patch": "passed",
+    "luals": "zero problems",
+    "independent_review": "clear after login argument and room heading corrections"
+  },
+  "limits": [
+    "Focused suites overlap; counts are not additive.",
+    "Native/runtime evidence is macOS arm64; Linux/Windows execution remains platform work.",
+    "No Matrix protocol/store integration rerun; no protocol/store ownership implementation changed.",
+    "Legacy count helpers and signed/half-page action IDs remain compatibility APIs."
+  ]
+}
