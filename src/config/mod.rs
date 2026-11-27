@@ -508,6 +508,72 @@ pub struct SecuritySettings {
     pub provider: SecretProvider,
 }
 
+/// A fixed scroll distance, or a distance computed from the live viewport.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NavigationScrollLines {
+    #[default]
+    Auto,
+    Lines(u16),
+}
+
+impl NavigationScrollLines {
+    pub fn lines(self) -> Option<i64> {
+        match self {
+            Self::Auto => None,
+            Self::Lines(lines) => Some(i64::from(lines)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NavigationScrollLines {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Lines(u16),
+            Auto(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Lines(lines @ 1..=10000) => Ok(Self::Lines(lines)),
+            Raw::Auto(value) if value == "auto" => Ok(Self::Auto),
+            _ => Err(D::Error::custom("expected an integer from 1 to 10000 or 'auto'")),
+        }
+    }
+}
+
+impl Serialize for NavigationScrollLines {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Lines(lines) => serializer.serialize_u16(*lines),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationSettings {
+    pub scroll_lines: Option<NavigationScrollLines>,
+}
+
+impl NavigationSettings {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            scroll_lines: self.scroll_lines.or(other.scroll_lines),
+        }
+    }
+    fn values(self) -> NavigationValues {
+        NavigationValues {
+            scroll_lines: self.scroll_lines.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NavigationValues {
+    pub scroll_lines: NavigationScrollLines,
+}
+
 /// Effective account settings after applying per-profile overrides.
 #[derive(Clone)]
 pub struct TunableValues {
@@ -525,6 +591,7 @@ pub struct TunableValues {
     pub username_display: UserDisplayStyle,
     pub default_room: Option<String>,
     pub notifications: Notifications,
+    pub navigation: NavigationValues,
     pub ssl_verify: bool,
     pub cache_policy: MediaRetentionPolicy,
     pub history: HistoryPolicy,
@@ -555,6 +622,7 @@ pub struct Tunables {
     pub username_display: Option<UserDisplayStyle>,
     pub default_room: Option<String>,
     pub notifications: Option<NotificationSettings>,
+    pub navigation: Option<NavigationSettings>,
     pub ssl_verify: Option<bool>,
     pub cache_policy: Option<CachePolicy>,
     pub history: Option<HistorySettings>,
@@ -579,6 +647,7 @@ impl Tunables {
             username_display: self.username_display.or(other.username_display),
             default_room: self.default_room.or(other.default_room),
             notifications: merge_options!(self.notifications, other.notifications),
+            navigation: merge_options!(self.navigation, other.navigation),
             ssl_verify: self.ssl_verify.or(other.ssl_verify),
             cache_policy: merge_options!(self.cache_policy, other.cache_policy),
             history: merge_options!(self.history, other.history),
@@ -602,6 +671,7 @@ impl Tunables {
             username_display: self.username_display.unwrap_or_default(),
             default_room: self.default_room,
             notifications: self.notifications.unwrap_or_default().values(),
+            navigation: self.navigation.unwrap_or_default().values(),
             ssl_verify: self.ssl_verify.unwrap_or(true),
             cache_policy: self.cache_policy.unwrap_or_default().values(),
             history: self.history.unwrap_or_default().values(),
@@ -1004,6 +1074,45 @@ mod tests {
 
     use super::*;
     use crate::cli::Ode;
+
+    #[test]
+    fn navigation_scroll_distance_has_strict_portable_values_and_inheritance() {
+        for value in [
+            serde_json::json!(1),
+            serde_json::json!(10000),
+            serde_json::json!("auto"),
+        ] {
+            let parsed: NavigationScrollLines = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+        }
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(10001),
+            serde_json::json!(1.5),
+            serde_json::json!(true),
+            serde_json::json!("10"),
+            serde_json::Value::Null,
+        ] {
+            assert!(serde_json::from_value::<NavigationScrollLines>(value).is_err());
+        }
+        let fixed: Tunables =
+            serde_json::from_value(serde_json::json!({"navigation":{"scroll_lines":10}})).unwrap();
+        let auto: Tunables =
+            serde_json::from_value(serde_json::json!({"navigation":{"scroll_lines":"auto"}}))
+                .unwrap();
+        assert_eq!(
+            Tunables::default()
+                .merge(fixed.clone())
+                .values()
+                .navigation
+                .scroll_lines
+                .lines(),
+            Some(10)
+        );
+        assert_eq!(auto.merge(fixed).values().navigation.scroll_lines.lines(), None);
+        assert_eq!(Tunables::default().values().navigation.scroll_lines.lines(), None);
+    }
 
     #[test]
     fn test_profile_name_invalid() {

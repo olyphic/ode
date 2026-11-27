@@ -979,3 +979,22 @@ Pure and actual-widget regressions passed in the full workspace checkpoint. The
 updated native C/D scenario verifies exact copied selection bodies after `k` and
 `3k`, alongside positive movement, completion and literal input. Accepted locally
 on macOS arm64; see Lua ergonomics execution evidence.
+
+**KF25 — ordinary navigation arguments and row distances.** Replace opt-in count
+helper boilerplate with optional positive arguments on named next/previous and
+viewport up/down actions. This is an intentional authoring/default behavior
+change: supported navigation surfaces accept prefixes without a user binding;
+text-entry surfaces keep literal digits. Preserve omitted arguments until the
+widget resolves its live default. Native selection applies one clamped movement
+with one change notification, and scrolling counts rendered terminal rows using
+binding amount, profile distance, then half the current viewport. Explicit one
+never means a computed half-page. Legacy signed movement/count descriptors remain
+compatible. Fresh widget/native acceptance is tracked by NA01–NA04 in the Lua
+plan and execution record.
+
+KF25 acceptance: focused engine/widget/Lua suites and the registered native
+profile/count/custom-action and row-scrolling scenarios passed locally on macOS
+arm64. Login fixed amounts and room-picker heading skips were review-discovered
+adapter corrections, with widget regressions. Padded viewport geometry, explicit
+one, profile switch and terminal resize are verified. See NA01–NA04 execution
+record for source checkpoint distinctions and platform limits.

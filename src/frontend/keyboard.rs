@@ -234,11 +234,11 @@ impl Registry {
 
 /// Validated command-count substitution. Counts are collected before the command,
 /// while OpenTUI remains the sole matcher for the command and any chord.
-/// A prefix supplies a magnitude, retaining the default argument's direction:
-/// default -5 invokes -5 without a prefix, and -3 for a prefix of 3.
+/// None preserves the action's dynamic default until invocation. A prefix replaces
+/// the fallback amount. Legacy negative defaults retain their direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Count {
-    pub default: i64,
+    pub default: Option<i64>,
     pub min: i64,
     pub max: i64,
 }
@@ -637,10 +637,13 @@ impl Generation {
                 if !count_context(&rule.context) {
                     return Err(format!("{}: counts require a navigation context", rule.source));
                 }
-                if rule.argument != Argument::Integer(count.default) ||
-                    count.min > count.default ||
-                    count.default > count.max ||
-                    (count.default >= 0 && count.max < 1)
+                let fallback = count.default.map_or(Argument::None, Argument::Integer);
+                if rule.argument != fallback ||
+                    count.min > count.max ||
+                    count
+                        .default
+                        .is_some_and(|default| default < count.min || default > count.max) ||
+                    (count.default.is_none_or(|default| default >= 0) && count.max < 1)
                 {
                     return Err(format!("{}: invalid count default or integer range", rule.source));
                 }
@@ -1090,7 +1093,7 @@ impl Keyboard {
                 *result.borrow_mut() = Some(if let Some(value) = supplied_count {
                     match count_spec {
                         Some(spec) => {
-                            let argument = if spec.default < 0 {
+                            let argument = if spec.default.is_some_and(|default| default < 0) {
                                 value.checked_neg()
                             } else {
                                 Some(value)
@@ -1295,7 +1298,7 @@ mod tests {
     fn counted_rule(key: &str) -> Rule {
         let mut binding = rule("message", key, "move");
         binding.argument = Argument::Integer(1);
-        binding.count = Some(Count { default: 1, min: 0, max: 10000 });
+        binding.count = Some(Count { default: Some(1), min: 0, max: 10000 });
         binding
     }
 
@@ -1321,6 +1324,46 @@ mod tests {
             })
             .unwrap();
         (registry, registration)
+    }
+
+    #[test]
+    fn optional_navigation_default_is_preserved_and_prefix_overrides_fallback() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let registry = Registry::default();
+        let output = calls.clone();
+        let _registration = registry
+            .register("scroll".into(), Action {
+                title: "scroll".into(),
+                validate: Rc::new(|argument| {
+                    match argument {
+                        Argument::None | Argument::Integer(1..=10000) => Ok(()),
+                        _ => Err("expected positive rows".into()),
+                    }
+                }),
+                available: Rc::new(|_| Ok(())),
+                invoke: Rc::new(move |invocation| {
+                    output.borrow_mut().push(invocation.argument.clone());
+                    Ok(())
+                }),
+            })
+            .unwrap();
+        let mut dynamic = rule("message", "d", "scroll");
+        dynamic.count = Some(Count { default: None, min: 1, max: 10000 });
+        let mut fixed = rule("message", "j", "scroll");
+        fixed.argument = Argument::Integer(5);
+        fixed.count = Some(Count { default: Some(5), min: 1, max: 10000 });
+        let generation = Generation::compile(&registry, vec![dynamic, fixed], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        for command in ["d", "3", "d", "j", "2", "j"] {
+            keyboard.dispatch(&key(command), origin(1), now);
+        }
+        assert_eq!(*calls.borrow(), vec![
+            Argument::None,
+            Argument::Integer(3),
+            Argument::Integer(5),
+            Argument::Integer(2)
+        ]);
     }
 
     #[test]
@@ -1358,7 +1401,7 @@ mod tests {
         let (registry, _registration) = counting_registry(calls.clone());
         let mut backward = counted_rule("k");
         backward.argument = Argument::Integer(-5);
-        backward.count = Some(Count { default: -5, min: -10, max: -1 });
+        backward.count = Some(Count { default: Some(-5), min: -10, max: -1 });
         let generation =
             Generation::compile(&registry, vec![counted_rule("j"), backward], vec![]).unwrap();
         let mut keyboard = Keyboard::new(registry, generation);

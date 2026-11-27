@@ -14,6 +14,7 @@ use crate::keyboard_config::Signature;
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Boolean,
+    IntegerOrAuto { min: u64, max: u64 },
     Integer { min: u64, max: u64 },
     String,
     Choices(&'static [&'static str]),
@@ -37,6 +38,13 @@ const NOTIFY_VIA: &[&str] = &["bell"];
 
 pub(crate) fn settings() -> &'static [Setting] {
     static SETTINGS: &[Setting] = &[
+        Setting {
+            path: "navigation.scroll_lines",
+            target: "settings.navigation.scroll_lines",
+            profile: true,
+            kind: Kind::IntegerOrAuto { min: 1, max: 10000 },
+            expected: "integer from 1 to 10000 or 'auto'",
+        },
         Setting {
             path: "default_profile",
             target: "default_profile",
@@ -296,6 +304,10 @@ pub(crate) fn validate_setting(path: &str, value: &Value, profile: bool) -> Resu
     }
     let valid_type = match setting.kind {
         Kind::Boolean => value.is_boolean(),
+        Kind::IntegerOrAuto { min, max } => {
+            value.as_str() == Some("auto") ||
+                value.as_u64().is_some_and(|value| (min..=max).contains(&value))
+        },
         Kind::Integer { min, max } => {
             value.as_u64().is_some_and(|value| (min..=max).contains(&value))
         },
@@ -334,6 +346,9 @@ pub(crate) fn argument_schema(signature: &Signature) -> Value {
     match signature {
         Signature::None => json!({"type":"none"}),
         Signature::Integer { min, max } => json!({"type":"integer","minimum":min,"maximum":max}),
+        Signature::OptionalInteger { min, max } => {
+            json!({"type":"integer","minimum":min,"maximum":max,"optional":true})
+        },
         Signature::RoomId => json!({"type":"string","format":"matrix-room-id"}),
         Signature::Text => json!({"type":"string","max_bytes":32768}),
     }
@@ -347,15 +362,20 @@ pub(crate) fn custom_actions(runtime: &crate::lua_actions::Runtime) -> Value {
             Argument::Integer(_) | Argument::Text(_) => json!("[redacted]"),
         };
         json!({"id":definition.id,"title":definition.title,"description":definition.description,
-            "context":definition.context,"argument":argument_schema(&definition.signature),"default_argument":default})
+            "context":definition.context,"argument":argument_schema(&definition.signature),"default_argument":default,"countable":false})
     }).collect()
 }
 
 pub(crate) fn actions() -> Value {
     let catalogue = keyboard_catalogue::catalogue();
     let actions: Vec<_> = catalogue.actions.into_iter().map(|(id, metadata)| {
-        let argument = argument_schema(&metadata.signature);
-        json!({"id":id,"declared_contexts":metadata.contexts,"argument":argument,"capability_selectors":metadata.selectors})
+        let mut argument = argument_schema(&metadata.signature);
+        if matches!(id.as_str(), "selection.next" | "selection.previous") {
+            argument["default"] = json!(1);
+        } else if matches!(id.as_str(), "viewport.scroll_up" | "viewport.scroll_down") {
+            argument["default"] = json!("navigation.scroll_lines or half of the current viewport, minimum one line");
+        }
+        json!({"id":id,"declared_contexts":metadata.contexts,"argument":argument,"capability_selectors":metadata.selectors,"countable":metadata.countable})
     }).collect();
     json!({"version":1,"actions":actions})
 }
@@ -378,6 +398,12 @@ pub(crate) fn schema() -> Result<Value, String> {
             });
             match setting.kind {
                 Kind::Boolean => value["type"] = json!("boolean"),
+                Kind::IntegerOrAuto { min, max } => {
+                    value["type"] = json!(["integer", "string"]);
+                    value["minimum"] = json!(min);
+                    value["maximum"] = json!(max);
+                    value["canonical_values"] = json!(["auto"]);
+                },
                 Kind::Integer { min, max } => {
                     value["type"] = json!("integer");
                     value["minimum"] = json!(min);
@@ -403,7 +429,7 @@ pub(crate) fn schema() -> Result<Value, String> {
     Ok(json!({
         "version":1,"settings":settings,"actions":actions()["actions"],"contexts":contexts,
         "conditions":keyboard_catalogue::PUBLIC_CONDITIONS,"capabilities":keyboard_catalogue::PUBLIC_CAPABILITIES,
-        "counts":{"default":"signed fallback argument; its sign sets direction", "prefix":"positive magnitude; binding direction is preserved"},
+        "counts":{"automatic":"navigation actions accept positive numeric prefixes in navigation contexts", "contexts":keyboard_catalogue::PUBLIC_CONTEXTS.iter().filter(|context| crate::frontend::keyboard::count_context(context)).collect::<Vec<_>>(), "disabled":"count=false preserves a fixed binding argument", "legacy":"keys.count remains supported for compatibility"},
         "keymap_layers":{"use_keymaps":"append in declaration order; shared defaults precede profile maps", "unbind":"remove inherited matches, never bindings in the same named set"},
     }))
 }
@@ -416,6 +442,7 @@ fn alias(output: &mut String, name: &str, values: impl IntoIterator<Item = impl 
 fn lua_kind(kind: Kind) -> String {
     match kind {
         Kind::Boolean => "boolean".into(),
+        Kind::IntegerOrAuto { .. } => "integer|\"auto\"".into(),
         Kind::Integer { .. } => "integer".into(),
         Kind::String => "string".into(),
         Kind::Choices(values) => {
@@ -457,7 +484,7 @@ pub(crate) fn lua_types(module: &str) -> Result<String, String> {
                 r#"
 ---@class OdeBindingOptions
 ---@field argument? integer|string
----@field count? OdeCount
+---@field count? false|OdeCount
 ---@field when? table<OdeCondition, boolean>
 ---@field capability? OdeCapability
 
@@ -567,7 +594,8 @@ return ode
 
 ---@class OdeKeys
 local keys = {}
----@param options? {default?: integer} Negative default means backward counted movement.
+---@deprecated Navigation actions accept numeric prefixes automatically.
+---@param options? {default?: integer} Legacy signed fallback amount.
 ---@return OdeCount
 function keys.count(options) end
 ---@param name OdeActionId

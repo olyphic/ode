@@ -246,7 +246,7 @@ mod tests {
             .unwrap();
         let mut binding = Rule::new("message", "j", "selection.move");
         binding.argument = keyboard::Argument::Integer(1);
-        binding.count = Some(keyboard::Count { default: 1, min: 1, max: 10000 });
+        binding.count = Some(keyboard::Count { default: Some(1), min: 1, max: 10000 });
         prepare_all(std::slice::from_ref(&binding), &[])
             .unwrap()
             .activate()

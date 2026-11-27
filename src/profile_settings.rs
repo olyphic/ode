@@ -63,6 +63,18 @@ pub(crate) fn apply(values: &mut TunableValues) {
     values.read_receipt_display = profile.read_receipt_display;
     values.username_display = profile.username_display;
     values.notifications = profile.notifications;
+    values.navigation = profile.navigation;
+}
+
+/// Live profile scroll distance; absence means compute half of the current viewport.
+pub(crate) fn navigation_scroll_lines() -> Option<i64> {
+    live()
+        .read()
+        .expect("profile preferences lock")
+        .as_ref()
+        .and_then(|settings| settings.navigation.as_ref())
+        .and_then(|settings| settings.scroll_lines)
+        .and_then(|value| value.lines())
 }
 
 #[cfg(test)]
@@ -91,7 +103,7 @@ mod tests {
             ..Default::default()
         }
         .values();
-        let profile: Tunables=serde_json::from_value(serde_json::json!({"default_markup":"plaintext","typing_notice_send":false,"read_receipt_send":false,"notifications":{"enabled":true,"show_message":false}})).unwrap();
+        let profile: Tunables=serde_json::from_value(serde_json::json!({"default_markup":"plaintext","typing_notice_send":false,"read_receipt_send":false,"notifications":{"enabled":true,"show_message":false},"navigation":{"scroll_lines":10}})).unwrap();
         activate(Path::new("fixture.lua"), "quiet", &profile);
         apply(&mut account);
         assert_eq!(account.request_timeout, 321);
@@ -100,11 +112,22 @@ mod tests {
         assert!(!account.read_receipt_send);
         assert!(account.notifications.enabled);
         assert!(!account.notifications.show_message);
+        assert_eq!(navigation_scroll_lines(), Some(10));
+        assert_eq!(account.navigation.scroll_lines.lines(), Some(10));
+        let automatic: Tunables =
+            serde_json::from_value(serde_json::json!({"navigation":{"scroll_lines":"auto"}}))
+                .unwrap();
+        activate(Path::new("fixture.lua"), "adaptive", &automatic);
+        apply(&mut account);
+        assert_eq!(navigation_scroll_lines(), None);
+        assert_eq!(account.navigation.scroll_lines.lines(), None);
         activate(Path::new("fixture.lua"), "default", &Tunables::default());
         apply(&mut account);
         assert!(account.typing_notice_send);
         assert!(account.read_receipt_send);
         assert_eq!(account.default_markup, crate::config::MarkupFormat::Markdown);
         assert_eq!(account.request_timeout, 321);
+        clear();
+        assert_eq!(navigation_scroll_lines(), None);
     }
 }

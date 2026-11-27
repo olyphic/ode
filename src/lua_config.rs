@@ -98,7 +98,7 @@ impl UserData for CountValue {}
 struct ActionValue {
     action: Option<String>,
     argument: Option<JsonValue>,
-    count: Option<i64>,
+    count: Option<crate::keyboard_config::CountConfig>,
     when: BTreeMap<String, bool>,
     capability: Option<String>,
 }
@@ -337,8 +337,8 @@ fn action_record(context: &str, keys: JsonValue, value: ActionValue) -> JsonValu
             if let Some(argument) = value.argument {
                 record["argument"] = argument;
             }
-            if let Some(default) = value.count {
-                record["count"] = json!({"default":default});
+            if let Some(count) = value.count {
+                record["count"] = json!(count);
             }
             if let Some(capability) = value.capability {
                 record["capability"] = capability.into();
@@ -376,7 +376,9 @@ fn key_module(lua: &Lua) -> mlua::Result<Table> {
             match argument {
                 None | Some(Value::Nil) => {},
                 Some(Value::UserData(value)) => {
-                    action.count = Some(value.borrow::<CountValue>()?.0)
+                    action.count = Some(crate::keyboard_config::CountConfig::Legacy(
+                        crate::keyboard_config::Count { default: value.borrow::<CountValue>()?.0 },
+                    ))
                 },
                 Some(value @ (Value::Integer(_) | Value::String(_))) => {
                     action.argument = Some(to_json(value)?)
@@ -757,7 +759,7 @@ fn insert_setting(output: &mut Map<String, JsonValue>, path: &str, value: JsonVa
 
 fn preferences(table: &Table, context: &str) -> mlua::Result<Tunables> {
     let mut result = Map::new();
-    for scope in ["messaging", "notifications"] {
+    for scope in ["messaging", "notifications", "navigation"] {
         if let Some(value) = optional_table(table, scope)? {
             validate_scope(&value, scope)?;
             if scope == "notifications" {
@@ -898,6 +900,16 @@ fn preference_origins(
             }
         }
     }
+    if let Some(navigation) = optional_table(table, "navigation")? {
+        remember_origin(
+            &navigation,
+            "scroll_lines",
+            "settings.navigation.scroll_lines",
+            &format!("{scope}.navigation"),
+            entry,
+            &mut output,
+        )?;
+    }
     if let Some(notifications) = optional_table(table, "notifications")? {
         for field in ["enabled", "via", "show_message", "sound_hint"] {
             remember_origin(
@@ -973,7 +985,7 @@ fn profile(
     entry: &Path,
     definitions: &[crate::lua_actions::Definition],
 ) -> mlua::Result<PreferenceProfile> {
-    fields(&table, &["label", "messaging", "notifications", "keys"])?;
+    fields(&table, &["label", "messaging", "notifications", "navigation", "keys"])?;
     let settings = preferences(&table, "profile preferences")?.merge(defaults.clone());
     let mut keyboard_layers = base_layers.to_vec();
     if let value @ Value::UserData(_) = table.get::<Value>("keys")? {
@@ -1084,7 +1096,7 @@ fn assemble_with_actions(
     };
     let (defaults, base_layers) = if let Some(defaults) = optional_table(&root, "profile_defaults")?
     {
-        fields(&defaults, &["messaging", "notifications", "keys"])?;
+        fields(&defaults, &["messaging", "notifications", "navigation", "keys"])?;
         let preferences = preferences(&defaults, "profile_defaults")?;
         let layers = match defaults.get::<Value>("keys")? {
             Value::Nil => vec![],
@@ -1394,6 +1406,7 @@ mod tests {
                 _ => {
                     match setting.kind {
                         Kind::Boolean => json!(!before.as_bool().unwrap()),
+                        Kind::IntegerOrAuto { min, .. } => json!(min),
                         Kind::Integer { min, max } => {
                             json!(if before.as_u64() == Some(min) && min < max {
                                 min + 1
@@ -1436,6 +1449,61 @@ mod tests {
                     setting.path
                 );
             }
+        }
+    }
+
+    #[test]
+    fn navigation_preference_inherits_and_explicit_auto_resets_root_distance() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r#"
+            local ode = require('ode')
+            ode.set('navigation.scroll_lines', 10)
+            ode.profile('inherited', function(p) end)
+            ode.profile('adaptive', function(p) p:set('navigation.scroll_lines', 'auto') end)
+            ode.keymap('navigation', function(map)
+                map:bind('room_list', 'j', 'selection.next')
+                map:bind('room_list', 'alt+j', 'selection.next', {argument=4, count=false})
+            end)
+            ode.use_keymaps('navigation')
+        "#,
+        );
+        let value = load(&path).unwrap();
+        assert_eq!(
+            value.profiles["inherited"]
+                .settings
+                .clone()
+                .values()
+                .navigation
+                .scroll_lines
+                .lines(),
+            Some(10)
+        );
+        assert_eq!(
+            value.profiles["adaptive"]
+                .settings
+                .clone()
+                .values()
+                .navigation
+                .scroll_lines
+                .lines(),
+            None
+        );
+        assert!(
+            value.profiles["adaptive"].origins["settings.navigation.scroll_lines"]
+                .contains("config.lua:")
+        );
+        for invalid in ["0", "10001", "-1", "1.5", "true", "'private-canary'"] {
+            let path = write(
+                directory.path(),
+                "config.lua",
+                &format!("local o=require('ode'); o.set('navigation.scroll_lines', {invalid})"),
+            );
+            let error = load(&path).err().unwrap();
+            assert!(error.contains("navigation.scroll_lines"), "{error}");
+            assert!(!error.contains("private-canary"));
         }
     }
 
@@ -1571,7 +1639,12 @@ mod tests {
             .iter()
             .find(|binding| binding.action == "selection.move")
             .unwrap();
-        assert_eq!(movement.count.as_ref().unwrap().default, 1);
+        assert!(matches!(
+            movement.count,
+            Some(crate::keyboard_config::CountConfig::Legacy(crate::keyboard_config::Count {
+                default: 1
+            }))
+        ));
         assert!(movement.argument.is_none());
         assert_eq!(layers[0].document.block.len(), 1);
         assert_eq!(layers[1].document.bind.len(), 1);

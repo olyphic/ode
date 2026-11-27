@@ -207,6 +207,8 @@ The App patch exposes a unique application-lifetime identity and synchronous
 focus-transition generation for stale invocation/chord rejection. UI-local
 `defer_message` delivers generation notifications after coherent activation even
 when the cross-thread proxy mailbox is full.
+The read-only `ScrollBox::viewport_rect()` accessor exposes the actual clipped
+viewport geometry, so automatic row scrolling excludes borders and padding.
 Existing generic weak handles remain unchanged. `opentui-pin.json` records the sparse source
 inventory and explains omitted upstream fixture generators. Generated fixtures
 are retained; the generators are unnecessary to build or test these bindings.

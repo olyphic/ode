@@ -52,6 +52,14 @@ impl ValueArgument {
 pub struct Count {
     pub default: i64,
 }
+
+/// `false` fixes the configured argument; the legacy descriptor stays readable.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum CountConfig {
+    Enabled(bool),
+    Legacy(Count),
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -61,7 +69,7 @@ pub struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument: Option<ValueArgument>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count: Option<Count>,
+    pub count: Option<CountConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -102,6 +110,7 @@ impl Layer {
 pub enum Signature {
     None,
     Integer { min: i64, max: i64 },
+    OptionalInteger { min: i64, max: i64 },
     RoomId,
     Text,
 }
@@ -109,9 +118,11 @@ impl Signature {
     pub fn validate(&self, argument: &Argument) -> Result<(), String> {
         match (self, argument) {
             (Self::None, Argument::None) => Ok(()),
-            (Self::Integer { min, max }, Argument::Integer(n)) if (*min..=*max).contains(n) => {
-                Ok(())
-            },
+            (Self::OptionalInteger { .. }, Argument::None) => Ok(()),
+            (
+                Self::Integer { min, max } | Self::OptionalInteger { min, max },
+                Argument::Integer(n),
+            ) if (*min..=*max).contains(n) => Ok(()),
             (Self::Text, Argument::Text(text)) if text.len() <= 32 * 1024 => Ok(()),
             (Self::RoomId, Argument::Text(room))
                 if matrix_sdk::ruma::RoomId::parse(room).is_ok() =>
@@ -119,7 +130,7 @@ impl Signature {
                 Ok(())
             },
             (Self::None, _) => Err("this action takes no argument".into()),
-            (Self::Integer { min, max }, _) => {
+            (Self::Integer { min, max } | Self::OptionalInteger { min, max }, _) => {
                 Err(format!("expected an integer argument from {min} through {max}"))
             },
             (Self::RoomId, _) => Err("expected a Matrix room ID argument".into()),
@@ -127,11 +138,41 @@ impl Signature {
         }
     }
 }
+/// Canonical navigation accepts a positive count; absence is an action default.
+/// Only these named actions opt in automatically, never arbitrary integer actions.
+pub(crate) fn navigation_signature(action: &str) -> Option<Signature> {
+    matches!(
+        action,
+        "selection.next" | "selection.previous" | "viewport.scroll_up" | "viewport.scroll_down"
+    )
+    .then_some(Signature::OptionalInteger { min: 1, max: 10_000 })
+}
+
+pub(crate) fn navigation_count(
+    action: &str,
+    context: &str,
+    argument: &Argument,
+) -> Option<keyboard::Count> {
+    let Signature::OptionalInteger { min, max } = navigation_signature(action)? else {
+        return None;
+    };
+    if !keyboard::count_context(context) {
+        return None;
+    }
+    let default = match argument {
+        Argument::None => None,
+        Argument::Integer(value) => Some(*value),
+        _ => return None,
+    };
+    Some(keyboard::Count { default, min, max })
+}
+
 #[derive(Clone, Debug)]
 pub struct ActionMetadata {
     pub contexts: BTreeSet<String>,
     pub signature: Signature,
     pub default_argument: Argument,
+    pub countable: bool,
     pub selectors: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 #[derive(Default)]
@@ -157,10 +198,13 @@ impl Catalogue {
                 contexts: BTreeSet::new(),
                 signature: signature.clone(),
                 default_argument: Argument::None,
+                countable: false,
                 selectors: BTreeMap::new(),
             }
         });
         metadata.contexts.extend(contexts);
+        metadata.countable |= matches!(signature, Signature::OptionalInteger { .. }) &&
+            navigation_signature(action).is_some();
         if signature != Signature::None {
             metadata.signature = signature;
         }
@@ -365,28 +409,46 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
                     &binding.context,
                     binding.capability.as_deref(),
                 )?;
-                let (argument, count) = if let Some(count) = &binding.count {
-                    if binding.argument.is_some() {
-                        return Err("count and a fixed argument are mutually exclusive".into());
-                    }
-                    if !keyboard::count_context(&binding.context) {
-                        return Err("counts require a navigation context".into());
-                    }
-                    let Signature::Integer { min, max } = &metadata.signature else {
-                        return Err("count requires an action with an integer argument".into());
-                    };
-                    (
-                        Argument::Integer(count.default),
-                        Some(keyboard::Count { default: count.default, min: *min, max: *max }),
-                    )
-                } else {
-                    (
-                        binding.argument.as_ref().map_or_else(
-                            || metadata.default_argument.clone(),
-                            ValueArgument::argument,
-                        ),
-                        None,
-                    )
+                let argument = binding
+                    .argument
+                    .as_ref()
+                    .map_or_else(|| metadata.default_argument.clone(), ValueArgument::argument);
+                let (argument, count) = match &binding.count {
+                    Some(CountConfig::Legacy(count)) => {
+                        if binding.argument.is_some() {
+                            return Err("count and a fixed argument are mutually exclusive".into());
+                        }
+                        if !keyboard::count_context(&binding.context) {
+                            return Err("counts require a navigation context".into());
+                        }
+                        let (min, max) = match metadata.signature {
+                            Signature::Integer { min, max } |
+                            Signature::OptionalInteger { min, max } => (min, max),
+                            _ => {
+                                return Err(
+                                    "count requires an action with an integer argument".into()
+                                );
+                            },
+                        };
+                        (
+                            Argument::Integer(count.default),
+                            Some(keyboard::Count { default: Some(count.default), min, max }),
+                        )
+                    },
+                    Some(CountConfig::Enabled(false)) => (argument, None),
+                    Some(CountConfig::Enabled(true)) => {
+                        if !metadata.countable {
+                            return Err("action does not accept a navigation count".into());
+                        }
+                        let count = navigation_count(&binding.action, &binding.context, &argument)
+                            .ok_or("counts require a navigation context")?;
+                        (argument, Some(count))
+                    },
+                    None if metadata.countable => {
+                        let count = navigation_count(&binding.action, &binding.context, &argument);
+                        (argument, count)
+                    },
+                    None => (argument, None),
                 };
                 metadata.signature.validate(&argument)?;
                 let facts = conditions(&binding.when)?;
@@ -413,7 +475,14 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
                 } else {
                     serde_json::to_value(&binding.argument).expect("argument serialization")
                 };
-                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":argument,"count":binding.count,"when":binding.when,"capability":binding.capability}));
+                let effective_count = rule.count.map(|count| {
+                    json!({
+                        "default": count.default,
+                        "minimum": count.min,
+                        "maximum": count.max,
+                    })
+                });
+                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":argument,"count":binding.count,"effective_count":effective_count,"when":binding.when,"capability":binding.capability}));
             }
             compiled.rules.extend(rules);
         }
@@ -506,6 +575,67 @@ mod tests {
     }
 
     #[test]
+    fn named_navigation_counts_are_implicit_and_can_be_fixed() {
+        let mut catalogue = Catalogue::new();
+        for action in [
+            "selection.next",
+            "selection.previous",
+            "viewport.scroll_down",
+        ] {
+            catalogue.declare(
+                action,
+                ["message".into(), "login.accounts".into()],
+                navigation_signature(action).unwrap(),
+            );
+        }
+        catalogue
+            .declare("user.amount", ["message".into()], Signature::Integer { min: 1, max: 10000 });
+        let compiled = compile_with(&[layer("navigation.lua", json!({"bind":[
+            {"context":"message","keys":["j"],"action":"selection.next"},
+            {"context":"message","keys":["k"],"action":"selection.previous","argument":5},
+            {"context":"message","keys":["ctrl+d"],"action":"viewport.scroll_down"},
+            {"context":"message","keys":["x"],"action":"selection.next","argument":7,"count":false},
+            {"context":"message","keys":["y"],"action":"user.amount","argument":9},
+            {"context":"login.accounts","keys":["down"],"action":"selection.next"}
+        ]}))], &catalogue).unwrap();
+        let rules = compiled.rules();
+        assert_eq!(rules[0].argument, Argument::None);
+        assert_eq!(rules[0].count, Some(keyboard::Count { default: None, min: 1, max: 10000 }));
+        assert_eq!(rules[1].count.unwrap().default, Some(5));
+        assert_eq!(
+            rules[2].argument,
+            Argument::None,
+            "computed scroll defaults stay unresolved until invocation"
+        );
+        assert!(rules[2].count.is_some());
+        assert_eq!(rules[3].argument, Argument::Integer(7));
+        assert!(rules[3].count.is_none());
+        assert!(
+            rules[4].count.is_none(),
+            "integer script arguments do not opt into navigation prefixes"
+        );
+        assert!(rules[5].count.is_none(), "login selectors never capture digits");
+        let inspection = compiled.inspection();
+        assert_eq!(
+            inspection["rules"][0]["count"],
+            Value::Null,
+            "raw declaration remains available"
+        );
+        assert_eq!(
+            inspection["rules"][0]["effective_count"],
+            json!({"default":null,"minimum":1,"maximum":10000})
+        );
+        assert_eq!(inspection["rules"][1]["effective_count"]["default"], 5);
+        assert_eq!(inspection["rules"][3]["count"], false);
+        assert_eq!(inspection["rules"][3]["effective_count"], Value::Null);
+        for value in [0, -1, 10001] {
+            assert!(compile_with(&[layer("invalid.lua", json!({"bind":[{
+                "context":"message", "keys":["j"], "action":"selection.next", "argument":value
+            }]}))], &catalogue).is_err());
+        }
+    }
+
+    #[test]
     fn numeric_count_descriptors_are_typed_scoped_and_visible_in_inspection() {
         let source = layer(
             "counts.lua",
@@ -516,11 +646,11 @@ mod tests {
         let compiled = compile(&[source]).unwrap();
         let rule = &compiled.rules()[0];
         assert_eq!(rule.argument, Argument::Integer(1));
-        assert_eq!(rule.count, Some(keyboard::Count { default: 1, min: -10000, max: 10000 }));
+        assert_eq!(rule.count, Some(keyboard::Count { default: Some(1), min: -10000, max: 10000 }));
         assert_eq!(compiled.inspection()["rules"][0]["count"]["default"], 1);
         for binding in [
             json!({"context":"message","keys":["j"],"action":"selection.move","count":{"default":1},"argument":2}),
-            json!({"context":"message","keys":["j"],"action":"selection.next","count":{"default":1}}),
+            json!({"context":"message","keys":["j"],"action":"selection.next","count":{"default":0}}),
             json!({"context":"composer","keys":["j"],"action":"editor.newline","count":{"default":1}}),
             json!({"context":"message","keys":["j"],"action":"selection.move","count":{"default":10001}}),
             json!({"context":"message","keys":["3 j"],"action":"selection.move","count":{"default":1}}),
@@ -542,7 +672,7 @@ mod tests {
         }]}))], &catalogue).unwrap();
         let rule = &compiled.rules()[0];
         assert_eq!(rule.argument, Argument::Integer(-5));
-        assert_eq!(rule.count, Some(keyboard::Count { default: -5, min: -10, max: -1 }));
+        assert_eq!(rule.count, Some(keyboard::Count { default: Some(-5), min: -10, max: -1 }));
         assert_eq!(compiled.inspection()["rules"][0]["count"]["default"], -5);
     }
 

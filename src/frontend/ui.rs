@@ -1127,7 +1127,7 @@ impl ClientUi {
         });
         let ui = self.clone();
         self.modal_input.on_key(move |cx, key| {
-            let operation = ui.navigation_action(
+            let operation = ui.navigation_action_with_argument(
                 cx,
                 key,
                 "dialog.query.selection",
@@ -1135,14 +1135,22 @@ impl ClientUi {
                 keyboard_ui::navigation_defaults("dialog.query.selection"),
             );
             match operation {
-                Some("selection.next") if ui.model.borrow().dialog == Some(Dialog::Help) => {
+                Some(("selection.next", _)) if ui.model.borrow().dialog == Some(Dialog::Help) => {
                     ui.modal_body.focusable(true).focus();
                 },
-                Some("selection.next") => {
-                    ui.modal_list.perform(SelectAction::MoveDown);
+                Some(("selection.next", argument)) => {
+                    super::keyboard_surfaces::perform_select_navigation(
+                        &ui.modal_list,
+                        SelectAction::MoveDown,
+                        &argument,
+                    );
                 },
-                Some("selection.previous") => {
-                    ui.modal_list.perform(SelectAction::MoveUp);
+                Some(("selection.previous", argument)) => {
+                    super::keyboard_surfaces::perform_select_navigation(
+                        &ui.modal_list,
+                        SelectAction::MoveUp,
+                        &argument,
+                    );
                 },
                 Some(_) => {},
                 None => return,
@@ -3280,6 +3288,36 @@ impl ClientUi {
     }
 
     fn jump_message_half_page(&self, app: &App, current: &message_interaction::Target, down: bool) {
+        let rows = (f64::from(self.timeline.rect().height) / 2.0).floor().max(1.0);
+        self.scroll_message_distance(app, current, down, rows);
+    }
+
+    fn scroll_message_rows(
+        &self,
+        app: &App,
+        current: &message_interaction::Target,
+        down: bool,
+        argument: Option<i64>,
+    ) {
+        let rows = argument
+            .or_else(crate::profile_settings::navigation_scroll_lines)
+            .map(|rows| rows as f64)
+            .unwrap_or_else(|| {
+                (f64::from(self.timeline.viewport_rect().height) / 2.0).floor().max(1.0)
+            });
+        self.scroll_message_distance(app, current, down, rows);
+    }
+
+    /// Move in rendered terminal rows, then select the nearest card in that
+    /// direction. Geometry is read at invocation time, so resizing and tall cards
+    /// do not turn the distance into an implicit number of messages.
+    fn scroll_message_distance(
+        &self,
+        app: &App,
+        current: &message_interaction::Target,
+        down: bool,
+        rows: f64,
+    ) {
         let targets = self.visible_message_targets();
         let Some(index) = targets.iter().position(|target| target == current) else {
             return;
@@ -3288,9 +3326,8 @@ impl ClientUi {
         let Some(card) = cards.get(current).and_then(WeakWidget::upgrade) else {
             return;
         };
-        let viewport = self.timeline.rect();
-        let half = (f64::from(viewport.height) / 2.0).floor().max(1.0);
-        let delta = if down { half } else { -half };
+        let viewport = self.timeline.viewport_rect();
+        let delta = if down { rows } else { -rows };
         let anchor = card.rect().screen_y.clamp(
             viewport.screen_y,
             viewport.screen_y + f64::from(viewport.height).max(1.0) - 1.0,

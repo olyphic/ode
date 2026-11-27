@@ -482,13 +482,14 @@ impl ClientUi {
             return false;
         }
         let focused = self.search.is_focused() || self.finder_results.is_focused();
-        let operation = self.navigation_action(
+        let selected = self.navigation_action_with_argument(
             app,
             key,
             "conversation_search.controls",
             "conversation_search",
             super::keyboard_ui::navigation_defaults("conversation_search.controls"),
         );
+        let operation = selected.as_ref().map(|(operation, _)| *operation);
         let next = operation == Some("search.next");
         let previous = operation == Some("search.previous");
         if next || previous {
@@ -561,11 +562,15 @@ impl ClientUi {
             return true;
         }
         if operation == Some("selection.next") || operation == Some("selection.previous") {
-            self.finder_results.perform(if operation == Some("selection.next") {
-                SelectAction::MoveDown
-            } else {
-                SelectAction::MoveUp
-            });
+            super::super::keyboard_surfaces::perform_select_navigation(
+                &self.finder_results,
+                if operation == Some("selection.next") {
+                    SelectAction::MoveDown
+                } else {
+                    SelectAction::MoveUp
+                },
+                &selected.as_ref().unwrap().1,
+            );
             return true;
         }
         if operation == Some("search.result.open") {

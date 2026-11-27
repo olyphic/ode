@@ -1078,11 +1078,10 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
         parent.join("keymaps/shared.lua"),
         r#"
         local ode=require('ode')
-        local k=require('ode.keys')
         ode.keymap('shared',function(map)
             map:bind('message','alt+y','message.copy')
-            map:bind('message','j','selection.move',{count=k.count {default=1}})
-            map:bind('message','k','selection.move',{count=k.count {default=-1}})
+            map:bind('message','j','selection.next')
+            map:bind('message','k','selection.previous')
         end)
     "#,
     )?;
@@ -1284,6 +1283,123 @@ fn lua_composer_actions_accept_arguments_preserve_context_and_commit_only_succes
             fs::read(fixture.config())? == original_legacy &&
             fs::read_to_string(fixture.lua_config())? == source,
         "Lua composer actions sent a message or changed user configuration",
+    )?;
+    terminal.quit_cleanly()
+}
+
+fn first_scroll_marker(screen: &vt100::Screen) -> Option<(u16, u16)> {
+    let (left, right, top, _) = composer_bounds(screen)?;
+    (0..top).find_map(|row| {
+        let text = row_text(screen, row, left, right);
+        let start = text.find("ODE_ROW_")? + "ODE_ROW_".len();
+        let index = text.get(start..start + 3)?.parse().ok()?;
+        Some((index, row))
+    })
+}
+
+fn scroll_marker_delta(terminal: &mut Terminal, bytes: &[u8], delta: i32) -> Result<()> {
+    let before = first_scroll_marker(terminal.screen());
+    terminal.require(before.is_some(), "a tall plaintext message exposes row markers")?;
+    let (index, row) = before.unwrap();
+    let expected = i32::from(index) + delta;
+    terminal.send(bytes)?;
+    terminal.wait(
+        "row navigation moves the painted plaintext by the exact terminal-row distance",
+        |screen| {
+            first_scroll_marker(screen)
+                .is_some_and(|(next, next_row)| i32::from(next) == expected && next_row == row)
+        },
+    )
+}
+
+fn position_scroll_markers(terminal: &mut Terminal) -> Result<()> {
+    terminal.send(b"1000\x04")?;
+    wait_conversation(terminal, "ODE_ROW_139")?;
+    terminal.send(b"40\x15")?;
+    terminal.wait("the tall message is scrolled away from both boundaries", |screen| {
+        first_scroll_marker(screen).is_some_and(|(index, _)| (20..110).contains(&index)) &&
+            conversation_row(screen, "Jump to latest").is_some()
+    })
+}
+
+#[test]
+#[ignore = "prebuilt ode; native terminal-row navigation, live scroll preferences and resize"]
+fn lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport() -> Result<()>
+{
+    let fixture = Fixture::new()?;
+    let original_legacy = fs::read(fixture.config())?;
+    let path = |name: &str| serde_json::to_string(&fixture.root().join(name).to_string_lossy());
+    let source = format!(
+        r#"
+        local ode=require('ode')
+        ode.set('storage.data_directory',{})
+        ode.set('storage.cache_directory',{})
+        ode.set('storage.new_vault_provider','passphrase')
+        ode.set('logging.level','off')
+        ode.set('logging.directory',{})
+        ode.set('messaging.default_markup','plaintext')
+        ode.set('default_profile','fixed')
+        ode.keymap('rows',function(map)
+            map:bind('message','x','viewport.scroll_down',{{argument=3}})
+        end)
+        ode.use_keymaps('rows')
+        ode.profile('fixed',function(p)
+            p:label('Seven rows')
+            p:set('navigation.scroll_lines',7)
+        end)
+        ode.profile('auto',function(p)
+            p:label('Automatic rows')
+            p:set('navigation.scroll_lines','auto')
+        end)
+    "#,
+        path("data")?,
+        path("cache")?,
+        path("logs")?
+    );
+    fs::write(fixture.lua_config(), &source)?;
+    let mut terminal = demo(&fixture, "lua-navigation-rows")?;
+    click_sidebar(&mut terminal, "Maya Chen")?;
+    terminal.focus_composer()?;
+    let message = (0..140).map(|n| format!("ODE_ROW_{n:03}")).collect::<Vec<_>>().join("\n");
+    terminal.paste(&message)?;
+    terminal.send(b"\r")?;
+    terminal.wait("the tall plaintext message is painted", |screen| {
+        first_scroll_marker(screen).is_some()
+    })?;
+    terminal.focus_messages()?;
+    position_scroll_markers(&mut terminal)?;
+    scroll_marker_delta(&mut terminal, b"\x15", -7)?; // Ctrl+U: live preference.
+    scroll_marker_delta(&mut terminal, b"1\x04", 1)?; // Explicit one stays one.
+    scroll_marker_delta(&mut terminal, b"x", 3)?; // Binding argument overrides preference.
+    scroll_marker_delta(&mut terminal, b"2x", 2)?; // Prefix overrides binding argument.
+    scroll_marker_delta(&mut terminal, b"\x15", -7)?; // Prefix is not remembered.
+    choose_preference_profile(&mut terminal, "Automatic rows")?;
+    terminal.focus_messages()?;
+    position_scroll_markers(&mut terminal)?;
+    let (_, viewport_top) = first_scroll_marker(terminal.screen()).unwrap();
+    let latest = conversation_row(terminal.screen(), "Jump to latest").unwrap();
+    let half = i32::from((latest - viewport_top) / 2).max(1);
+    scroll_marker_delta(&mut terminal, b"\x15", -half)?;
+    terminal.resize(120, 28)?;
+    terminal.wait("the resized composer and tall-message viewport are painted", |screen| {
+        screen.size().0.get() == 28 &&
+            composer_bounds(screen).is_some() &&
+            first_scroll_marker(screen).is_some() &&
+            conversation_row(screen, "Jump to latest").is_some()
+    })?;
+    // Establish an interior anchor after resize; native focus/reveal and layout
+    // may adjust the offset, but the next invocation must use the new height.
+    position_scroll_markers(&mut terminal)?;
+    let (_, viewport_top) = first_scroll_marker(terminal.screen()).unwrap();
+    let latest = conversation_row(terminal.screen(), "Jump to latest").unwrap();
+    let resized_half = i32::from((latest - viewport_top) / 2).max(1);
+    terminal
+        .require(resized_half < half, "resizing reduces the computed half-viewport distance")?;
+    scroll_marker_delta(&mut terminal, b"\x15", -resized_half)?;
+    terminal.require(
+        fs::read(fixture.config())? == original_legacy &&
+            fs::read_to_string(fixture.lua_config())? == source,
+        "navigation or profile switching changed user configuration",
     )?;
     terminal.quit_cleanly()
 }

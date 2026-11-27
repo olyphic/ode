@@ -628,6 +628,9 @@ fn resolve_operation<A: Clone>(
     let resolver = resolvers.borrow().get(action).cloned();
     if let Some(resolve) = resolver {
         resolve(&invocation.argument)
+    } else if let Some(signature) = crate::keyboard_config::navigation_signature(action) {
+        signature.validate(&invocation.argument)?;
+        Ok(operation.clone())
     } else if invocation.argument == Argument::None {
         Ok(operation.clone())
     } else {
@@ -693,7 +696,11 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                     key,
                     action: Some(spec.action.clone()),
                     argument: Argument::None,
-                    count: None,
+                    count: crate::keyboard_config::navigation_count(
+                        &spec.action,
+                        spec.context,
+                        &Argument::None,
+                    ),
                     provider: spec.provider,
                     source: format!("Rust defaults: {}", spec.action),
                 });
@@ -721,6 +728,11 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                                 validation_arguments.borrow().get(&validation_name).cloned();
                             if let Some(resolve) = resolver {
                                 return resolve(argument).map(|_| ());
+                            }
+                            if let Some(signature) =
+                                crate::keyboard_config::navigation_signature(&validation_name)
+                            {
+                                return signature.validate(argument);
                             }
                             if *argument == Argument::None {
                                 Ok(())
@@ -987,6 +999,38 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
     }
 
     pub fn dispatch(&self, key: &KeyEvent, interaction: Interaction) -> Selection<A> {
+        match self.dispatch_with_invocation(key, interaction) {
+            Selection::Action((operation, _)) => Selection::Action(operation),
+            Selection::Pending => Selection::Pending,
+            Selection::Blocked => Selection::Blocked,
+            Selection::Unavailable(reason) => Selection::Unavailable(reason),
+            Selection::NoMatch => Selection::NoMatch,
+        }
+    }
+
+    pub fn dispatch_with_argument(
+        &self,
+        key: &KeyEvent,
+        interaction: Interaction,
+    ) -> Selection<(A, Argument)> {
+        match self.dispatch_with_invocation(key, interaction) {
+            Selection::Action((operation, invocation)) => {
+                Selection::Action((operation, invocation.argument))
+            },
+            Selection::Pending => Selection::Pending,
+            Selection::Blocked => Selection::Blocked,
+            Selection::Unavailable(reason) => Selection::Unavailable(reason),
+            Selection::NoMatch => Selection::NoMatch,
+        }
+    }
+
+    /// Keep the typed invocation with its selected native operation; this is not
+    /// a second dispatch and never reconstructs arguments from mutable state.
+    pub fn dispatch_with_invocation(
+        &self,
+        key: &KeyEvent,
+        interaction: Interaction,
+    ) -> Selection<(A, keyboard::Invocation)> {
         let selected = arbitration::selection(key, interaction);
         if let Selection::Unavailable(reason) = &selected {
             return Selection::Unavailable(reason.clone());
@@ -1008,7 +1052,17 @@ impl<A: Clone + 'static> SurfaceBindings<A> {
                 if rank.is_none() || rank != best_adapter_rank(&invocation) {
                     return Selection::NoMatch;
                 }
-                self.invoke(&invocation.action, invocation.argument, invocation.origin)
+                match self.invoke(
+                    &invocation.action,
+                    invocation.argument.clone(),
+                    invocation.origin.clone(),
+                ) {
+                    Selection::Action(operation) => Selection::Action((operation, invocation)),
+                    Selection::Pending => Selection::Pending,
+                    Selection::Blocked => Selection::Blocked,
+                    Selection::Unavailable(reason) => Selection::Unavailable(reason),
+                    Selection::NoMatch => Selection::NoMatch,
+                }
             },
             Selection::Pending => Selection::Pending,
             Selection::Blocked => Selection::Blocked,
@@ -1171,12 +1225,15 @@ pub(super) fn select_specs(context: &'static str) -> Vec<BindingSpec<SelectActio
 }
 
 pub(super) fn scroll_specs(context: &'static str) -> Vec<BindingSpec<ScrollAction>> {
-    ScrollBox::default_keymap()
+    let mut specs: Vec<_> = ScrollBox::default_keymap()
         .iter()
         .map(|(key, operation)| {
             BindingSpec::new(context, scroll_action_name(operation), key.to_string(), operation)
         })
-        .collect()
+        .collect();
+    specs.push(BindingSpec::unbound(context, "viewport.scroll_up", ScrollAction::Up));
+    specs.push(BindingSpec::unbound(context, "viewport.scroll_down", ScrollAction::Down));
+    specs
 }
 
 pub(super) fn bind_input_with_origin(
@@ -1247,10 +1304,10 @@ pub(super) fn bind_select_with_origin(
         let Some(control) = control.upgrade() else {
             return;
         };
-        let selection = select_bindings.dispatch(key, origin(cx));
+        let selection = select_bindings.dispatch_with_argument(key, origin(cx));
         if selection.consumed() {
-            if let Selection::Action(operation) = selection {
-                control.perform(operation);
+            if let Selection::Action((operation, argument)) = selection {
+                perform_select_navigation(&control, operation, &argument);
             }
             cx.prevent_default();
             cx.stop_propagation();
@@ -1267,9 +1324,15 @@ pub(super) fn bind_scroll_with_origin(
 ) -> SurfaceBindings<ScrollAction> {
     let origin: OriginResolver = Rc::new(origin);
     let map = scroll.keymap();
-    let specs = map.iter().map(|(key, operation)| {
-        BindingSpec::new(context, scroll_action_name(operation), key.to_string(), operation)
-    });
+    let specs = map
+        .iter()
+        .map(|(key, operation)| {
+            BindingSpec::new(context, scroll_action_name(operation), key.to_string(), operation)
+        })
+        .chain([
+            BindingSpec::unbound(context, "viewport.scroll_up", ScrollAction::Up),
+            BindingSpec::unbound(context, "viewport.scroll_down", ScrollAction::Down),
+        ]);
     let bindings = SurfaceBindings::new(specs);
     bindings.set_app_instance(app.instance_id());
     native_availability(&bindings, app, scroll.downgrade(), origin.clone(), false);
@@ -1280,16 +1343,74 @@ pub(super) fn bind_scroll_with_origin(
         let Some(control) = control.upgrade() else {
             return;
         };
-        let selection = scroll_bindings.dispatch(key, origin(cx));
+        let selection = scroll_bindings.dispatch_with_invocation(key, origin(cx));
         if selection.consumed() {
-            if let Selection::Action(operation) = selection {
-                control.perform(operation);
+            if let Selection::Action((operation, invocation)) = selection {
+                if matches!(
+                    invocation.action.as_str(),
+                    "viewport.scroll_up" | "viewport.scroll_down"
+                ) {
+                    let amount = match invocation.argument {
+                        Argument::Integer(value) => value,
+                        _ => {
+                            crate::profile_settings::navigation_scroll_lines().unwrap_or_else(
+                                || {
+                                    (f64::from(control.viewport_rect().height) / 2.0)
+                                        .floor()
+                                        .max(1.0) as i64
+                                },
+                            )
+                        },
+                    };
+                    let direction = if invocation.action == "viewport.scroll_up" {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    control.scroll_by(0.0, direction * amount as f64);
+                } else {
+                    control.perform(operation);
+                }
             }
             cx.prevent_default();
             cx.stop_propagation();
         }
     });
     bindings
+}
+
+/// Counted native selection is one clamped edit and emits at most one change.
+/// Ordinary uncounted navigation retains the widget's established behavior.
+pub(super) fn perform_select_navigation(
+    select: &Select,
+    operation: SelectAction,
+    argument: &Argument,
+) {
+    let Argument::Integer(amount) = argument else {
+        select.perform(operation);
+        return;
+    };
+    if !matches!(operation, SelectAction::MoveUp | SelectAction::MoveDown) {
+        select.perform(operation);
+        return;
+    }
+    let current = select.selected();
+    let amount = usize::try_from(*amount).unwrap_or(0);
+    let last = select.option_count().saturating_sub(1);
+    let destination = if operation == SelectAction::MoveUp {
+        current.saturating_sub(amount)
+    } else {
+        current.saturating_add(amount).min(last)
+    };
+    if destination == current {
+        return;
+    }
+    // select() is silent; the final native step emits exactly one on_change.
+    if destination < current {
+        select.select(destination + 1).perform(SelectAction::MoveUp);
+    } else {
+        select.select(destination - 1).perform(SelectAction::MoveDown);
+    }
 }
 
 pub(super) fn scroll_action_name(action: ScrollAction) -> &'static str {
@@ -1324,6 +1445,131 @@ mod tests {
     use opentui::prelude::Container;
 
     use super::*;
+
+    #[test]
+    fn automatic_row_scroll_uses_the_padded_native_viewport() {
+        use opentui::prelude::*;
+        use opentui::testing::TestApp;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::super::preference_profiles::reset_for_test();
+                prepare_configuration(&crate::keyboard_config::Compiled::default())
+                    .unwrap()
+                    .activate()
+                    .unwrap();
+            }
+        }
+        let _reset = Reset;
+        crate::profile_settings::activate(
+            std::path::Path::new("viewport-test"),
+            "default",
+            &crate::config::Tunables::default(),
+        );
+        let app = TestApp::new(40, 20);
+        let scroll = ScrollBox::new(&app).height(12).width(30).padding(1).scrollbars(false);
+        scroll.add(
+            &Text::new(
+                &app,
+                (0..60).map(|row| format!("row {row}")).collect::<Vec<_>>().join("\n"),
+            )
+            .shrink(0.0),
+        );
+        app.root().add(&scroll);
+        let origin = |app: &App| {
+            Interaction {
+                path: vec!["details.body".into()],
+                app_instance: app.instance_id(),
+                instance: app.focus_generation().rotate_left(32) ^
+                    app.focused().map_or(0, |widget| u64::from(widget.id())),
+                session: app.instance_id(),
+                ..Default::default()
+            }
+        };
+        let _bindings = bind_scroll_with_origin(&app, &scroll, "details.body", origin);
+        let document = serde_json::from_value(serde_json::json!({"bind":[{
+            "context":"details.body","keys":["alt+d"],"action":"viewport.scroll_down"
+        }]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            origins: Default::default(),
+            source: "viewport.lua".into(),
+            document,
+        }])
+        .unwrap();
+        prepare_configuration(&compiled).unwrap().activate().unwrap();
+        app.on_key_capture(move |app, key| begin_event(key, origin(app)));
+        scroll.focus();
+        app.render();
+        let viewport_height = scroll.viewport_rect().height;
+        assert!(
+            viewport_height < scroll.rect().height,
+            "outer padding reduces the scrolling viewport"
+        );
+        let expected = (f64::from(viewport_height) / 2.0).floor().max(1.0);
+        assert_ne!(expected, (f64::from(scroll.rect().height) / 2.0).floor());
+        app.press("alt+d");
+        app.render();
+        assert_eq!(scroll.scroll_position().1, expected);
+    }
+
+    #[test]
+    fn native_select_implicit_counts_clamp_once_and_reset_between_instances() {
+        use opentui::testing::TestApp;
+        let app = TestApp::new(40, 12);
+        let first = Select::new(&app).options((0..20).map(|i| format!("row {i}"))).height(5);
+        let second = Select::new(&app).options((0..20).map(|i| format!("other {i}"))).height(5);
+        app.root().add(&first).add(&second);
+        let session = Rc::new(Cell::new(1));
+        let current = session.clone();
+        let origin: Rc<dyn Fn(&App) -> Interaction> = Rc::new(move |app| {
+            Interaction {
+                path: vec!["dialog.results".into()],
+                app_instance: app.instance_id(),
+                instance: app.focus_generation().rotate_left(32) ^
+                    app.focused().map_or(0, |widget| u64::from(widget.id())),
+                session: current.get(),
+                ..Default::default()
+            }
+        });
+        let first_origin = origin.clone();
+        let _first_bindings =
+            bind_select_with_origin(&app, &first, "dialog.results", move |app| first_origin(app));
+        let second_origin = origin.clone();
+        let _second_bindings =
+            bind_select_with_origin(&app, &second, "dialog.results", move |app| second_origin(app));
+        let capture = origin.clone();
+        app.on_key_capture(move |app, key| begin_event(key, capture(app)));
+        let changes = Rc::new(Cell::new(0));
+        let output = changes.clone();
+        first.on_change(move |_, _, _| output.set(output.get() + 1));
+        first.focus();
+        app.render();
+        for key in ["3", "down"] {
+            app.press(key);
+        }
+        assert_eq!(first.selected(), 3);
+        assert_eq!(changes.get(), 1, "a count is one native change event");
+        for key in ["9", "9", "down"] {
+            app.press(key);
+        }
+        assert_eq!(first.selected(), 19);
+        assert_eq!(changes.get(), 2);
+        app.press("down");
+        assert_eq!(changes.get(), 2, "clamped movement emits no spurious change");
+        app.press("4");
+        second.focus();
+        app.press("down");
+        assert_eq!(
+            second.selected(),
+            1,
+            "equal semantic context does not preserve a different instance's prefix"
+        );
+        app.press("5");
+        session.set(2);
+        app.press("down");
+        assert_eq!(second.selected(), 2, "session replacement cancels pending prefix");
+    }
 
     #[test]
     fn trusted_rule_without_current_implementation_prevents_native_text_insertion() {

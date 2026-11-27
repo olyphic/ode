@@ -1216,8 +1216,8 @@ impl LoginUi {
             .find(|input| input.is_focused());
         let interaction = self.keyboard_interaction(cx);
         keyboard_surfaces::begin_event(key, interaction.clone());
-        let selection = self.bindings.dispatch(key, interaction.clone());
-        let action = match selection {
+        let selection = self.bindings.dispatch_with_argument(key, interaction.clone());
+        let (action, argument) = match selection {
             Selection::Action(action) => action,
             Selection::NoMatch => {
                 if self.busy.get() &&
@@ -1242,13 +1242,28 @@ impl LoginUi {
                 return;
             },
         };
-        self.perform_keyboard_action(cx, action, &interaction);
+        self.perform_keyboard_action_with_argument(cx, action, &interaction, &argument);
 
         cx.prevent_default();
         cx.stop_propagation();
     }
 
     fn perform_keyboard_action(&self, app: &App, action: LoginAction, origin: &Interaction) {
+        self.perform_keyboard_action_with_argument(
+            app,
+            action,
+            origin,
+            &super::keyboard::Argument::None,
+        );
+    }
+
+    fn perform_keyboard_action_with_argument(
+        &self,
+        app: &App,
+        action: LoginAction,
+        origin: &Interaction,
+        argument: &super::keyboard::Argument,
+    ) {
         if origin.app_instance != app.instance_id() || origin.session != self.keyboard_session(app)
         {
             self.status
@@ -1270,11 +1285,15 @@ impl LoginUi {
             LoginAction::CloseOverlay => self.close_picker(app),
             LoginAction::AcceptOverlay => self.accept_picker(app),
             LoginAction::OverlayNext | LoginAction::OverlayPrevious => {
-                self.picker_results.perform(if matches!(action, LoginAction::OverlayNext) {
-                    SelectAction::MoveDown
-                } else {
-                    SelectAction::MoveUp
-                });
+                keyboard_surfaces::perform_select_navigation(
+                    &self.picker_results,
+                    if matches!(action, LoginAction::OverlayNext) {
+                        SelectAction::MoveDown
+                    } else {
+                        SelectAction::MoveUp
+                    },
+                    argument,
+                );
                 self.picker_results.focus();
             },
             LoginAction::CloseHelp => {
@@ -1327,10 +1346,16 @@ impl LoginUi {
                     else {
                         return;
                     };
+                    let amount = match argument {
+                        super::keyboard::Argument::Integer(amount) => {
+                            usize::try_from(*amount).unwrap_or(1)
+                        },
+                        _ => 1,
+                    };
                     let next = if matches!(action, LoginAction::AccountNext) {
-                        (index + 1).min(count.saturating_sub(1))
+                        index.saturating_add(amount).min(count.saturating_sub(1))
                     } else {
-                        index.saturating_sub(1)
+                        index.saturating_sub(amount)
                     };
                     if let Some(card) = self.account_cards.borrow().get(next) {
                         card.focus();
@@ -1346,7 +1371,29 @@ impl LoginUi {
                 if self.busy.get() {
                     self.status.set_text("Wait for the current account operation to finish.");
                 } else {
-                    self.methods.perform(operation);
+                    if let super::keyboard::Argument::Integer(amount) = argument {
+                        let current = self.methods.selected();
+                        let amount = usize::try_from(*amount).unwrap_or(1);
+                        let target = match operation {
+                            TabSelectAction::MoveLeft => current.saturating_sub(amount),
+                            TabSelectAction::MoveRight => {
+                                current
+                                    .saturating_add(amount)
+                                    .min(self.methods.option_count().saturating_sub(1))
+                            },
+                            TabSelectAction::SelectCurrent => {
+                                self.methods.perform(operation);
+                                return;
+                            },
+                        };
+                        if target < current {
+                            self.methods.select(target + 1).perform(TabSelectAction::MoveLeft);
+                        } else if target > current {
+                            self.methods.select(target - 1).perform(TabSelectAction::MoveRight);
+                        }
+                    } else {
+                        self.methods.perform(operation);
+                    }
                 }
             },
         }

@@ -141,3 +141,19 @@ Registration is not a passing claim; acceptance belongs to a rebuilt-source run.
 | Atomic callback failure and redaction | A callback queues an insertion then raises a synthetic private error; the visible failure notice arrives, the exact draft is unchanged, and neither queued marker nor error payload is painted. |
 | Runtime recovery | A successful signature invocation after the callback error still edits the composer, proving the retained runtime remains usable. |
 | No send or configuration writes | No synthetic message is submitted; original legacy config and handwritten Lua bytes stay unchanged. |
+
+## Terminal-row navigation and live defaults
+
+`lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport`
+is registered for all terminal platforms. Its isolated handwritten Lua config and
+140-line plaintext demo message make each terminal row observable through numbered
+markers, rather than inferring distance from the number of selected messages.
+Registration alone is not a passing execution claim.
+
+| Contract | Native assertion |
+| --- | --- |
+| Live preference and explicit one | Ctrl+U moves exactly seven rendered rows; `1` Ctrl+D moves exactly one. |
+| Argument precedence | A binding argument moves three rows despite the preference; `2x` overrides it with two. A later unprefixed Ctrl+U returns to seven, proving no remembered prefix. |
+| Profile switch and automatic geometry | Switching to an automatic profile changes an unprefixed scroll to half the current conversation viewport, measured between its first clipped marker and the visible latest-message bar. |
+| Resize | A smaller native PTY viewport produces a smaller computed half-viewport movement at the next invocation. |
+| Isolation and ownership | Only synthetic offline messages and isolated HOME/XDG data are used. Handwritten Lua and original legacy fixture bytes remain unchanged. |

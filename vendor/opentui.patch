@@ -471,6 +471,19 @@ diff --git a/packages/rust/crates/opentui/src/widget/scroll.rs b/packages/rust/c
      pub fn new(app: &App) -> Self {
          let zero = Length::Cells(0.0);
          let full = Length::percent(100.0);
+@@ -923,6 +939,12 @@
+         self.clone()
+     }
+ 
++    /// The clipped viewport's computed geometry, excluding the box's border and padding.
++    /// Read after layout to measure the rows and columns available to scrolling content.
++    pub fn viewport_rect(&self) -> crate::layout::Rect {
++        self.0.viewport.rect()
++    }
++
+     /// The scroll position: columns and rows scrolled past.
+     pub fn scroll_position(&self) -> (f64, f64) {
+         self.0.scroll.get()
 diff --git a/packages/rust/crates/opentui/src/widget/select.rs b/packages/rust/crates/opentui/src/widget/select.rs
 --- a/packages/rust/crates/opentui/src/widget/select.rs
 +++ b/packages/rust/crates/opentui/src/widget/select.rs

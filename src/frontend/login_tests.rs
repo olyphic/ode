@@ -1122,3 +1122,79 @@ fn missing_remembered_preference_profile_shows_a_login_fallback_notice() {
     assert!(ui.status.text().contains("remembered preference profile"));
     assert!(app.render().text().contains("remembered preference profile"));
 }
+
+#[test]
+fn fixed_navigation_arguments_apply_to_accounts_methods_and_prelogin_palette() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            keyboard_surfaces::prepare_configuration(&crate::keyboard_config::Compiled::default())
+                .unwrap()
+                .activate()
+                .unwrap();
+        }
+    }
+    let _reset = Reset;
+    let fixture = Fixture::new(false);
+    let mut accounts = Accounts::load(&fixture.cli()).unwrap();
+    accounts.entries = (0..6)
+        .map(|index| {
+            accounts::Account {
+                name: format!("account{index}"),
+                user_id: format!("@user{index}:example.org"),
+                homeserver: "https://example.org".into(),
+            }
+        })
+        .collect();
+    accounts.selected = Some("account0".into());
+    let app = TestApp::with_options(120, 50, appearance::options());
+    let ui = LoginUi::build(&app, accounts);
+    let document = serde_json::from_value(serde_json::json!({"bind":[
+        {"context":"login.accounts","keys":["alt+j"],"action":"selection.next","argument":3},
+        {"context":"login.methods","keys":["alt+j"],"action":"selection.next","argument":3},
+        {"context":"palette.query","keys":["alt+j"],"action":"selection.next","argument":3}
+    ]}))
+    .unwrap();
+    let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+        origins: Default::default(),
+        source: "fixed-navigation.lua".into(),
+        document,
+    }])
+    .unwrap();
+    assert!(
+        compiled.rules().iter().all(|rule| rule.count.is_none()),
+        "login and editable palette contexts never capture numeric prefixes"
+    );
+    keyboard_surfaces::prepare_configuration(&compiled)
+        .unwrap()
+        .activate()
+        .unwrap();
+    ui.show_accounts(&app);
+    ui.account_cards.borrow()[0].focus();
+    app.press("alt+j");
+    assert!(ui.account_cards.borrow()[3].is_focused());
+    assert_eq!(ui.user.value(), "@user3:example.org");
+
+    ui.new_account(&app);
+    ui.show_credentials(&app);
+    ui.browser_mode.set(true);
+    ui.update_method(&app);
+    ui.methods
+        .options(["First", "Second", "Third", "Fourth", "Fifth"])
+        .select(0)
+        .focus();
+    let changes = Rc::new(Cell::new(0));
+    let output = changes.clone();
+    ui.methods.on_change(move |_, _, _| output.set(output.get() + 1));
+    app.press("alt+j");
+    assert_eq!(ui.methods.selected(), 3);
+    assert_eq!(changes.get(), 1, "a fixed amount produces one native method change");
+
+    ui.open_picker(&app, PickerMode::Commands);
+    ui.picker_results
+        .options((0..6).map(|index| format!("command {index}")))
+        .select(0);
+    ui.picker_query.focus();
+    app.press("alt+j");
+    assert_eq!(ui.picker_results.selected(), 3);
+}

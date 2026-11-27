@@ -298,5 +298,10 @@
     "target": "widget_client",
     "name": "lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport",
+    "platform": "all"
   }
 ]

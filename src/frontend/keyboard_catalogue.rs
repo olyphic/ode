@@ -273,7 +273,11 @@ pub(super) fn add_specs<A>(
     let mut rules = Vec::new();
     for spec in specs {
         let scopes = declaration_scopes(&spec);
-        catalogue.declare(&spec.action, scopes.clone(), Signature::None);
+        catalogue.declare(
+            &spec.action,
+            scopes.clone(),
+            crate::keyboard_config::navigation_signature(&spec.action).unwrap_or(Signature::None),
+        );
         for scope in &scopes {
             catalogue.declare_capability(&spec.action, scope, spec.capability.as_deref());
         }
@@ -287,7 +291,11 @@ pub(super) fn add_specs<A>(
                 key,
                 action: Some(action.clone()),
                 argument: Argument::None,
-                count: None,
+                count: crate::keyboard_config::navigation_count(
+                    &action,
+                    spec.context,
+                    &Argument::None,
+                ),
                 provider: spec.provider,
                 source: format!("Rust defaults: {action}"),
             });

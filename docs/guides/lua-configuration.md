@@ -58,7 +58,7 @@ require("profiles.c")
 require("profiles.d")
 ```
 
-`ode.set(path, value)` sets a dotted setting path. Messaging and notification paths
+`ode.set(path, value)` sets a dotted setting path. Messaging, notification and navigation paths
 supply shared profile defaults; process paths such as `network.request_timeout`
 set process policy. Settings take individual scalar leaves, for example
 `ode.set("messaging.typing_notices.send", false)`. The structured
@@ -94,13 +94,13 @@ migration output and `ode.keys` composition. Choose one root style: combining
 | `cache` | `max_size`, `max_file_size`, `max_idle`, `cleanup_interval` | No |
 | `history` | `window_events`, `cached_rooms` | No |
 | `events` | `show_state_events` | No; changing ingestion policy requires restart |
-| `messaging`, `notifications` | Shared preference defaults, overridable with `profile:set` | Supplies shared profile defaults |
+| `messaging`, `notifications`, `navigation` | Shared preference defaults, overridable with `profile:set` | Supplies shared profile defaults |
 | `ode.profile(...)` | Explicit named preference profiles with ordered keymap sets | Select one |
 | `default_profile` | Startup fallback preference-profile ID | Does not overwrite remembered selection |
 
 Use `profile:label(text)`, `profile:set(path, value)` and
 `profile:use_keymaps(...)` inside an `ode.profile` callback. Profile settings accept
-`messaging` and `notifications` paths. Unsupported process paths in a profile are
+`messaging`, `notifications` and `navigation` paths. Unsupported process paths in a profile are
 errors. Preferences merge field by field over shared defaults, then
 application/built-in defaults. In the compatible returned-root form, these are
 `profile_defaults`, `profiles` and profile `keys` fields. Explicit Lua values
@@ -144,16 +144,11 @@ and 1–1,024 cached rooms. Pending sends and real unsent drafts remain protecte
 ```lua
 -- keymaps/shared.lua
 local ode = require("ode")
-local keys = require("ode.keys")
 
 ode.keymap("shared", function(map)
   map:bind("message", "alt+y", "message.copy")
-  map:bind("message", "j", "selection.move", {
-    count = keys.count { default = 1 },
-  })
-  map:bind("message", "k", "selection.move", {
-    count = keys.count { default = -1 },
-  })
+  map:bind("message", "j", "selection.next")
+  map:bind("message", "k", "selection.previous")
 end)
 ```
 
@@ -191,20 +186,20 @@ unavailable actions consume the key and report a reason.
 
 | Builder method | Meaning |
 | --- | --- |
-| `map:bind(context, key, action, argument?)` | One named invocation, optionally with an integer/string argument or `keys.count` descriptor |
-| `map:bind(context, key, action, options)` | Options: `argument`, `count`, `when`, `capability`; argument and count are mutually exclusive |
+| `map:bind(context, key, action, argument?)` | One named invocation, optionally with an integer/string argument |
+| `map:bind(context, key, action, options)` | Options: `argument`, `count = false`, `when`, `capability` |
 | `map:unbind(context, { action?, keys? })` | Remove inherited key/action matches; at least one selector is required |
 | `map:block(context, key, options?)` | Consume a winning event without invoking an action; optional `when` conditions |
 | `ode.use_keymaps(...)` | Append shared default maps, inherited by every profile |
 | `profile:use_keymaps(...)` | Append profile maps after shared default maps |
-| `profile:set(path, value)` | Override a messaging or notification preference |
+| `profile:set(path, value)` | Override a messaging, notification or navigation preference |
 | `profile:label(text)` | Set the profile's display name |
 
 Use short positional arguments for context, key and action. For advanced behavior,
 put `argument`, `count`, `when` and `capability` in one final options table. For
-example, `{ argument = 3 }` and `{ count = keys.count { default = -1 } }` have
-explicit roles. Scalar/count shorthand remains supported for compatibility, but
-examples use the options form. An argument and a count are mutually exclusive.
+example, `{ argument = 3 }` sets a fallback movement amount, while
+`{ argument = 3, count = false }` fixes that amount and disables numeric prefixes
+for this binding. Scalar argument shorthand remains supported.
 
 Host modules and scoped builders expose read-only methods. Use
 `profile:label("Work")`, not `profile.label = "Work"`. Property assignments fail
@@ -262,24 +257,63 @@ The compatible value API remains available through `require("ode.keys")`:
 returned-root form. Declaration builders also accept a typed action value in
 place of an action ID.
 
-## Navigation counts
+## Navigation amounts and numeric prefixes
 
-A supported navigation action can opt into an optional decimal prefix using
-`keys.count { default = 1 }`. The Shared example makes `j` move one message,
-`3j` move three and `12j` move twelve. The command terminates the number, so no
-Enter or number-completion timeout is needed. One validated integer argument is
-passed to the action; the key is not replayed repeatedly. The default's sign sets
-the direction: the Shared `k` binding moves up once, `3k` moves up three, and `12k`
-moves up twelve. A default of `-5` means five steps without a prefix and three
-steps backward with `3k`; the prefix is a magnitude, not a multiplier. A zero
-default uses positive direction for an explicit prefix. Signed arguments are
-range-checked before invocation.
+`selection.next` and `selection.previous` move one item by default. They accept a
+positive integer argument from 1 through 10,000; direction belongs to the action.
+Numeric prefixes work automatically in supported navigation contexts: the Shared
+example makes `j` move one message, `3j` move three and `12j` move twelve. The
+command terminates the number, so no Enter or number-completion timeout is needed.
+The action receives one validated amount; keys are not replayed repeatedly.
+Native list movement clamps at the ends and emits at most one change event.
+
+`viewport.scroll_up` and `viewport.scroll_down` scroll by rendered rows. They
+accept the same positive integer range. With no argument, they use the active
+profile's `navigation.scroll_lines` preference. The default, `"auto"`, computes
+half the current viewport height, rounded down with a minimum of one row, at each
+invocation. In the message timeline, Ctrl+U and Ctrl+D use these actions and keep
+the selected message and viewport together. Other native scrolling actions retain
+their existing units, including fifth-view and full-page movement.
+
+```lua
+ode.set("navigation.scroll_lines", "auto") -- Shared default; omit for the same behavior.
+
+ode.profile("reading", function(profile)
+  profile:set("navigation.scroll_lines", 8)
+  profile:use_keymaps("reading")
+end)
+
+ode.keymap("reading", function(map)
+  map:bind("message", "ctrl+d", "viewport.scroll_down")
+  map:bind("message", "alt+j", "selection.next", { argument = 5 })
+  map:bind("message", "alt+k", "selection.previous", {
+    argument = 5,
+    count = false,
+  })
+end)
+```
+
+A typed prefix overrides the binding argument, which overrides the profile's
+scroll preference, which overrides the computed viewport default. Thus Alt+J moves
+five items, while `3` followed by Alt+J moves three. Ctrl+D in the Reading profile
+scrolls eight rows; `3` followed by Ctrl+D scrolls three. Alt+K without a prefix moves five
+items. If a numeric prefix is pending, this binding consumes it with an
+explanation and does not move. Ordinary selection defaults to one
+item rather than consulting the scroll preference.
 
 Counts start with 1–9, then accept further digits including zero. A standalone
 leading `0` retains its normal binding. Count/digit ambiguity and invalid argument
-ranges are errors. Counts are scoped to supported navigation contexts; digits
-remain text in composers, search, login and secret inputs. Escape, paste,
-interaction changes and successful profile switches cancel pending input.
+ranges are errors. Digits remain text in composers, search, login and secret
+inputs. Arbitrary integer arguments, including custom action arguments, do not
+implicitly enable prefixes. Escape, paste, focused-instance or session changes,
+and successful profile switches cancel pending input.
+
+The older `keys.count { default = ... }` helper and `selection.move` action remain
+supported for compatibility, but are deprecated for ordinary navigation config.
+A legacy negative default retains its direction: `-5` invokes five steps backward
+without a prefix and three backward with `3`. Legacy descriptors cannot be
+combined with `argument`; new bindings should use the directional action names
+and optional positive arguments above.
 
 ## Custom composer actions
 

@@ -220,9 +220,28 @@ return k.compose(
 )
 .Ed
 .Pp
+.Li selection.next
+and
+.Li selection.previous
+accept numeric prefixes automatically in supported navigation contexts.
+With ordinary j/k mappings, j means one item, 3j three and 12j twelve.
+.Li viewport.scroll_up
+and
+.Li viewport.scroll_down
+accept positive rendered-row distances.
+Without an argument they use the active profile's
+.Li navigation.scroll_lines
+preference (1-10000 or
+.Dq auto ) .
+Auto computes half the current viewport, rounded down, at least one row.
+A prefix overrides a binding argument, which overrides the preference.
+An explicit prefix of one always means one row; amounts are not remembered.
+Set
+.Li "count = false"
+in binding options to disable prefix substitution.
+The older
 .Fn keys.count "{ default = 1 }"
-lets a supported navigation action accept an optional numeric prefix.
-For a counted j binding, j means one, 3j means three and 12j means twelve.
+helper remains supported for compatibility.
 The command terminates the number; Enter or a timeout is not needed.
 Counts start with 1-9; zero can occur within a count.
 A standalone leading zero keeps its ordinary binding.

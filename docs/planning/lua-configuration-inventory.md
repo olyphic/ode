@@ -105,3 +105,13 @@ editor hints; CA06 isolated native/personal demo. CA01–CA06 are locally accept
 strict lint/formatting and independent review passed. Release `3eab286` and the
 backed-up personal config were published and validated together. Details and
 platform limits are in the custom-action execution record.
+
+## Automatic navigation arguments
+
+NA01–NA04 replace ordinary `keys.count` authoring with countable named navigation
+metadata, bulk native selection, rendered-row scrolling, and the profile-scoped
+`navigation.scroll_lines` preference (`"auto"` or 1..10000). Prefixes override a
+binding amount; omitted prefixes preserve dynamic defaults and explicit one means
+one row. Legacy descriptors remain readable. Locally validated on macOS arm64 with focused engine/widget/Lua checks,
+registered native scenarios, LuaLS, strict lint and independent review. The
+execution record distinguishes broad checkpoint from final focused evidence.

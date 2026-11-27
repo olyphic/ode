@@ -156,7 +156,7 @@ local keys = require("ode.keys")
 return keys.map {
   message = {
     ["alt+y"] = keys.action("message.copy"),
-    j = keys.action("selection.move", keys.count { default = 1 }),
+    j = keys.action("selection.next"),
   },
 }
 ```
@@ -529,3 +529,43 @@ and config were backed up, atomically replaced and validated. Native default
 storage roots/preferences remained equal; the new callback remains opt-in through
 its shortcuts/palette. CA01–CA06 are accepted locally; no required trial work
 remains. Broader plugin and navigation/count redesigns remain separate scopes.
+
+### Automatic navigation arguments follow-up
+
+Replace count-helper authoring in ordinary navigation with named directional
+operations. `selection.next`/`selection.previous` accept optional positive item
+counts; `viewport.scroll_up`/`viewport.scroll_down` accept optional positive
+rendered-row distances. Their metadata enables numeric prefixes in supported
+navigation contexts. Arbitrary integer and custom Lua actions remain opt-in via
+legacy descriptors; text-entry contexts never collect prefixes.
+
+Without a supplied prefix, selection moves one item. Scrolling resolves the
+binding argument, then the active profile's `navigation.scroll_lines`, then half
+the current content viewport (rounded down, at least one row). An explicit `1`
+means one row. A prefix replaces the binding amount; it neither multiplies it nor
+persists as scroll state. The preference accepts `1..10000` or `"auto"`; explicit
+profile `"auto"` resets an inherited fixed distance. `{count=false}` disables
+prefix substitution for a binding. Old signed `selection.move`, half-page action
+IDs and `keys.count` descriptors remain compatible, with the helper deprecated
+in authoring guidance.
+
+| Slice | Contract | Required evidence |
+| --- | --- | --- |
+| NA01 | Optional argument/countable metadata and safe-context automatic prefixes | Compiler/engine tests, absence versus one, override, disable, legacy direction |
+| NA02 | Native Select and custom selection surfaces preserve typed invocation arguments | Real widgets, clamped bulk movement with one callback, query digit isolation |
+| NA03 | Live rendered-row scrolling and profile preference inheritance | Widget geometry/resize, explicit one, profile switch and argument precedence |
+| NA04 | Consistent guides, editor hints, effective inspection and personal config | Generated-artifact checks, isolated native PTY, independent review, matching release |
+
+Preserve the keyboard foundation's winner/availability, discovery origin,
+instance/session cancellation and coherent generation activation contracts.
+Root serializes all Cargo and native builds. Native fixtures use isolated roots,
+synthetic accounts and passphrase vaults. Record fresh acceptance evidence before
+publishing; prior custom-action evidence does not cover this follow-up.
+
+NA01–NA04 are locally validated on macOS arm64. Focused navigation/Lua/keyboard
+checks, remaining workspace packages, three relevant native scenarios, LuaLS,
+strict Clippy, formatting and independent review passed. The execution record
+keeps the earlier broad application checkpoint distinct from final review fixes.
+Linux/Windows runtime acceptance remains separate platform work. Personal
+publication removes redundant helper-based mappings and retains the existing
+preferences/composer action with the matching release.

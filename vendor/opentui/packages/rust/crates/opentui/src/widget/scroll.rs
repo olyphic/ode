@@ -939,6 +939,12 @@ impl ScrollBox {
         self.clone()
     }
 
+    /// The clipped viewport's computed geometry, excluding the box's border and padding.
+    /// Read after layout to measure the rows and columns available to scrolling content.
+    pub fn viewport_rect(&self) -> crate::layout::Rect {
+        self.0.viewport.rect()
+    }
+
     /// The scroll position: columns and rows scrolled past.
     pub fn scroll_position(&self) -> (f64, f64) {
         self.0.scroll.get()

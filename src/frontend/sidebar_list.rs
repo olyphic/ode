@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use opentui::prelude::*;
 
-use super::super::keyboard::Interaction;
+use super::super::keyboard::{Argument, Interaction};
 use super::super::keyboard_surfaces::{
     BindingSpec,
     Selection,
@@ -126,7 +126,7 @@ impl SidebarList {
             // Enter/Space belong to the app's folder/room activation adapter.
             let target =
                 list.0.rows.borrow().get(list.selected()).map(|row| row.option.key.clone());
-            let selection = list.0.bindings.dispatch(key, Interaction {
+            let selection = list.0.bindings.dispatch_with_argument(key, Interaction {
                 path: vec!["app".into(), "chat".into(), "room_list".into()],
                 instance: cx.focus_generation().rotate_left(32) ^ u64::from(list.id()),
                 session: list.0.session,
@@ -135,8 +135,8 @@ impl SidebarList {
                 ..Default::default()
             });
             if selection.consumed() {
-                if let Selection::Action(action) = selection {
-                    list.perform(cx, action);
+                if let Selection::Action((action, argument)) = selection {
+                    list.perform_with_argument(cx, action, &argument);
                 }
                 cx.prevent_default();
                 cx.stop_propagation();
@@ -418,6 +418,19 @@ impl SidebarList {
     }
 
     pub fn perform(&self, cx: &mut Cx<'_>, action: SelectAction) -> Self {
+        self.perform_with_argument(cx, action, &Argument::None)
+    }
+
+    fn perform_with_argument(
+        &self,
+        cx: &mut Cx<'_>,
+        action: SelectAction,
+        argument: &Argument,
+    ) -> Self {
+        let amount = match argument {
+            Argument::Integer(amount) if (1..=10_000).contains(amount) => *amount as usize,
+            _ => 1,
+        };
         let count = self.option_count();
         if count == 0 {
             return self.clone();
@@ -429,8 +442,8 @@ impl SidebarList {
         let old = self.selected();
         let page = self.rect().height.max(1.0) as usize;
         let next = match action {
-            SelectAction::MoveUp => old.saturating_sub(1),
-            SelectAction::MoveDown => old.saturating_add(1),
+            SelectAction::MoveUp => old.saturating_sub(amount),
+            SelectAction::MoveDown => old.saturating_add(amount),
             SelectAction::MoveUpFast => old.saturating_sub(5),
             SelectAction::MoveDownFast => old.saturating_add(5),
             SelectAction::PageUp => old.saturating_sub(page),

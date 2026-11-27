@@ -391,13 +391,14 @@ impl ClientUi {
         if self.model.borrow().dialog != Some(Dialog::RoomPicker) {
             return false;
         }
-        let operation = self.navigation_action(
+        let selected = self.navigation_action_with_argument(
             app,
             key,
             "room_picker.controls",
             "room_picker",
             super::keyboard_ui::navigation_defaults("room_picker.controls"),
         );
+        let operation = selected.as_ref().map(|(operation, _)| *operation);
         if operation == Some("space.pin.toggle") && self.room_picker.borrow().mode == Mode::Spaces {
             self.activate_picker_prompt(app);
             return true;
@@ -409,22 +410,57 @@ impl ClientUi {
             return true;
         }
         if operation == Some("selection.next") || operation == Some("selection.previous") {
-            let count = self.room_picker.borrow().entries.len();
-            for _ in 0..count {
-                self.modal_list.perform(if operation == Some("selection.next") {
-                    SelectAction::MoveDown
-                } else {
-                    SelectAction::MoveUp
-                });
-                if !self
-                    .room_picker
-                    .borrow()
+            let picker = self.room_picker.borrow();
+            let current = self.modal_list.selected();
+            let amount = match &selected.as_ref().unwrap().1 {
+                super::super::keyboard::Argument::Integer(amount) => *amount as usize,
+                _ => 1,
+            };
+            let down = operation == Some("selection.next");
+            // Count actionable items, excluding structural group headings, then
+            // notify the native widget once at the final selected row.
+            let mut destination = current;
+            if down {
+                for (step, index) in picker
                     .entries
-                    .get(self.modal_list.selected())
-                    .is_some_and(|id| group(id))
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, id)| *index > current && !group(id))
+                    .map(|(index, _)| index)
+                    .enumerate()
                 {
-                    break;
+                    destination = index;
+                    if step + 1 >= amount {
+                        break;
+                    }
                 }
+            } else {
+                for (step, index) in picker
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(index, id)| *index < current && !group(id))
+                    .map(|(index, _)| index)
+                    .enumerate()
+                {
+                    destination = index;
+                    if step + 1 >= amount {
+                        break;
+                    }
+                }
+            }
+            drop(picker);
+            if destination != current {
+                super::super::keyboard_surfaces::perform_select_navigation(
+                    &self.modal_list,
+                    if down {
+                        SelectAction::MoveDown
+                    } else {
+                        SelectAction::MoveUp
+                    },
+                    &super::super::keyboard::Argument::Integer(destination.abs_diff(current) as i64),
+                );
             }
             return true;
         }

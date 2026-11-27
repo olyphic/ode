@@ -95,6 +95,14 @@ impl ClientUi {
                 }
             }
             match *operation {
+                "selection.next" | "selection.previous"
+                    if keyset == "dialog.query.selection" &&
+                        model.dialog == Some(Dialog::Help) &&
+                        invocation.argument != super::super::keyboard::Argument::None =>
+                {
+                    Err("Help has no selectable results; use a scrolling action for distances."
+                        .into())
+                },
                 "picker.back"
                     if picker.upgrade().is_none_or(|picker| !picker.borrow().all_rooms()) =>
                 {
@@ -153,6 +161,18 @@ impl ClientUi {
         context: &'static str,
         defaults: &[(&str, &'static str)],
     ) -> Option<&'static str> {
+        self.navigation_action_with_argument(app, key, keyset, context, defaults)
+            .map(|(operation, _)| operation)
+    }
+
+    pub(super) fn navigation_action_with_argument(
+        &self,
+        app: &App,
+        key: &KeyEvent,
+        keyset: &'static str,
+        context: &'static str,
+        defaults: &[(&str, &'static str)],
+    ) -> Option<(&'static str, super::super::keyboard::Argument)> {
         use super::super::keyboard_surfaces::Selection;
         let mut interaction = self.keyboard_interaction(app);
         // The caller has established the surface boundary before asking for keys.
@@ -169,12 +189,14 @@ impl ClientUi {
                 .clone()
         };
         bindings.set_app_instance(app.instance_id());
-        match bindings.dispatch(key, interaction) {
+        match bindings.dispatch_with_argument(key, interaction) {
             Selection::Action(operation) => Some(operation),
-            Selection::Pending | Selection::Blocked => Some("input.consume"),
+            Selection::Pending | Selection::Blocked => {
+                Some(("input.consume", super::super::keyboard::Argument::None))
+            },
             Selection::Unavailable(reason) => {
                 self.set_status(reason);
-                Some("input.consume")
+                Some(("input.consume", super::super::keyboard::Argument::None))
             },
             Selection::NoMatch => None,
         }

@@ -23,6 +23,8 @@ enum Operation {
     Last,
     HalfUp,
     HalfDown,
+    RowsUp(Option<i64>),
+    RowsDown(Option<i64>),
     Search,
     Older,
     Compose,
@@ -60,6 +62,55 @@ impl Default for State {
                 }
             })
             .expect("built-in argument handler must register");
+        for (id, direction) in [("selection.next", 1), ("selection.previous", -1)] {
+            messages
+                .set_argument_handler(id, move |argument| {
+                    let amount = match argument {
+                        super::super::keyboard::Argument::None => 1,
+                        super::super::keyboard::Argument::Integer(amount)
+                            if (1..=10_000).contains(amount) =>
+                        {
+                            *amount
+                        },
+                        _ => {
+                            return Err(
+                                "navigation expects a positive item count from 1 through 10000"
+                                    .into(),
+                            );
+                        },
+                    };
+                    Ok(MoveBy(direction * amount))
+                })
+                .expect("built-in directional argument handler must register");
+        }
+        for (id, down) in [
+            ("viewport.scroll_up", false),
+            ("viewport.scroll_down", true),
+        ] {
+            messages
+                .set_argument_handler(id, move |argument| {
+                    let amount = match argument {
+                        super::super::keyboard::Argument::None => None,
+                        super::super::keyboard::Argument::Integer(amount)
+                            if (1..=10_000).contains(amount) =>
+                        {
+                            Some(*amount)
+                        },
+                        _ => {
+                            return Err(
+                                "scrolling expects a positive row count from 1 through 10000"
+                                    .into(),
+                            );
+                        },
+                    };
+                    Ok(if down {
+                        Operation::RowsDown(amount)
+                    } else {
+                        Operation::RowsUp(amount)
+                    })
+                })
+                .expect("built-in row scrolling argument handler must register");
+        }
         let custom_actions = super::super::preference_profiles::action_runtime();
         let definitions = custom_actions
             .as_ref()
@@ -125,8 +176,8 @@ fn message_specs() -> Vec<BindingSpec<Operation>> {
         ("up", "selection.previous", Previous),
         ("gg", "selection.first", First),
         ("shift+g", "selection.last", Last),
-        ("ctrl+u", "selection.half_page_up", HalfUp),
-        ("ctrl+d", "selection.half_page_down", HalfDown),
+        ("ctrl+u", "viewport.scroll_up", RowsUp(None)),
+        ("ctrl+d", "viewport.scroll_down", RowsDown(None)),
         ("/", "conversation.search", Search),
         ("p", "conversation.older", Older),
         ("escape", "composer.focus", Compose),
@@ -171,6 +222,9 @@ fn message_specs() -> Vec<BindingSpec<Operation>> {
             .when("!text_selected"),
     );
     specs.push(BindingSpec::unbound("message", "selection.move", MoveBy(0)));
+    // Historical IDs retain their literal half-window behavior for existing maps.
+    specs.push(BindingSpec::unbound("message", "selection.half_page_up", HalfUp));
+    specs.push(BindingSpec::unbound("message", "selection.half_page_down", HalfDown));
     specs
 }
 fn shared_specs() -> Vec<BindingSpec<Action>> {
@@ -1009,6 +1063,8 @@ impl ClientUi {
                     Operation::Last => self.jump_message_edge(app, true),
                     Operation::HalfUp => self.jump_message_half_page(app, &target, false),
                     Operation::HalfDown => self.jump_message_half_page(app, &target, true),
+                    Operation::RowsUp(rows) => self.scroll_message_rows(app, &target, false, rows),
+                    Operation::RowsDown(rows) => self.scroll_message_rows(app, &target, true, rows),
                     Operation::Search => self.open_search(app),
                     Operation::Older => self.load_earlier_messages(app),
                     Operation::Compose => {
@@ -1527,6 +1583,212 @@ mod tests {
         app.type_text("z");
         assert!(ui.status.text().contains("recovery secret field"));
     }
+    #[test]
+    fn default_navigation_counts_move_items_without_configuration_and_preserve_typing() {
+        let _reset = ResetCustomActions;
+        super::super::super::preference_profiles::reset_for_test();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[10]);
+        app.type_text("3k");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[7].clone()));
+        app.type_text("3j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[10].clone()));
+        app.press("j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[11].clone()));
+        ui.composer.focus();
+        app.type_text("12j");
+        assert_eq!(ui.composer.text(), "Keep draft12j");
+        app.press("ctrl+p");
+        app.type_text("3k");
+        assert_eq!(ui.modal_input.value(), "3k");
+    }
+
+    #[test]
+    fn directional_binding_amount_is_overridden_by_typed_prefix() {
+        let _reset = ResetCustomActions;
+        super::super::super::preference_profiles::reset_for_test();
+        let document = serde_json::from_value(serde_json::json!({"bind":[
+            {"context":"message","keys":["j"],"action":"selection.next","argument":10}
+        ]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "directional-amount.lua".into(),
+            document,
+            origins: Default::default(),
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[0]);
+        app.press("j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[10].clone()));
+        app.type_text("3j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[13].clone()));
+    }
+
+    #[test]
+    fn query_navigation_honors_binding_amount_without_intercepting_digits() {
+        let _reset = ResetCustomActions;
+        super::super::super::preference_profiles::reset_for_test();
+        let document = serde_json::from_value(serde_json::json!({"bind":[
+            {"context":"dialog.query","keys":["down"],"action":"selection.next","argument":3}
+        ]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "query-amount.lua".into(),
+            document,
+            origins: Default::default(),
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        ui.execute_action(&app, Action::Palette);
+        app.render();
+        let initial = ui.modal_list.selected();
+        assert!(ui.modal_list.option_count() > initial + 3);
+        app.press("down");
+        assert_eq!(ui.modal_list.selected(), initial + 3);
+        app.type_text("12");
+        assert_eq!(ui.modal_input.value(), "12");
+        ui.execute_action(&app, Action::Help);
+        app.render();
+        ui.modal_input.focus();
+        app.press("down");
+        assert!(ui.modal_input.is_focused());
+        assert!(ui.status.text().contains("no selectable results"));
+    }
+
+    #[test]
+    fn room_picker_counts_selectable_items_and_emits_one_change() {
+        let _reset = ResetCustomActions;
+        super::super::super::preference_profiles::reset_for_test();
+        let document = serde_json::from_value(serde_json::json!({"bind":[
+            {"context":"room_picker.query","keys":["down"],"action":"selection.next","argument":2},
+            {"context":"room_picker.query","keys":["up"],"action":"selection.previous","argument":2}
+        ]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "picker-amount.lua".into(),
+            document,
+            origins: Default::default(),
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        app.press("ctrl+p");
+        ui.room_picker.borrow_mut().entries = vec![
+            "room:a".into(),
+            "group:other".into(),
+            "room:b".into(),
+            "room:c".into(),
+        ];
+        ui.modal_list.options(vec!["A", "Other rooms", "B", "C"]).select(0);
+        let changes = Rc::new(Cell::new(0));
+        let changed = changes.clone();
+        ui.modal_list.on_change(move |_, _, _| changed.set(changed.get() + 1));
+        app.press("down");
+        assert_eq!(ui.modal_list.selected(), 3, "two items skip the structural heading");
+        assert_eq!(changes.get(), 1);
+        app.press("up");
+        assert_eq!(ui.modal_list.selected(), 0);
+        assert_eq!(changes.get(), 2);
+    }
+
+    #[test]
+    fn message_scroll_defaults_use_live_terminal_rows_and_explicit_one_stays_one() {
+        let _reset = ResetCustomActions;
+        super::super::super::preference_profiles::reset_for_test();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[8]);
+        app.render();
+        let (_, initial) = ui.timeline.scroll_position();
+        let half = (f64::from(ui.timeline.viewport_rect().height) / 2.0).floor().max(1.0);
+        app.press("ctrl+d");
+        app.render();
+        let (_, after_half) = ui.timeline.scroll_position();
+        assert_eq!(after_half - initial, half);
+        app.type_text("1");
+        app.press("ctrl+d");
+        app.render();
+        assert_eq!(ui.timeline.scroll_position().1 - after_half, 1.0);
+        app.resize(140, 26);
+        app.render();
+        let resized_half = (f64::from(ui.timeline.viewport_rect().height) / 2.0).floor().max(1.0);
+        assert!(resized_half < half);
+        let before = ui.timeline.scroll_position().1;
+        app.press("ctrl+u");
+        app.render();
+        assert_eq!(before - ui.timeline.scroll_position().1, resized_half);
+        assert_eq!(ui.composer.text(), "Keep draft");
+    }
+
+    #[test]
+    fn message_scroll_pref_switch_and_binding_prefix_precedence_are_live() {
+        let _reset = ResetCustomActions;
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("config.lua");
+        std::fs::write(
+            &entry,
+            format!(
+                r#"
+            local ode=require('ode')
+            ode.set('storage.data_directory', {data:?})
+            ode.set('storage.cache_directory', {cache:?})
+            ode.set('default_profile','short')
+            ode.keymap('scroll', function(map)
+                map:bind('message','x','viewport.scroll_down',{{argument=10}})
+            end)
+            ode.use_keymaps('scroll')
+            ode.profile('short',function(p) p:set('navigation.scroll_lines',3) end)
+            ode.profile('long',function(p) p:set('navigation.scroll_lines',7) end)
+        "#,
+                data = root.path().join("data"),
+                cache = root.path().join("cache")
+            ),
+        )
+        .unwrap();
+        let cli = <crate::cli::Ode as clap::Parser>::parse_from([
+            "ode",
+            "--config",
+            entry.to_str().unwrap(),
+        ]);
+        let location = crate::config::ConfigLocation::from_cli(&cli).unwrap();
+        super::super::super::preference_profiles::initialize(&location).unwrap();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[8]);
+        app.render();
+        let before = ui.timeline.scroll_position().1;
+        app.press("ctrl+d");
+        app.render();
+        assert_eq!(ui.timeline.scroll_position().1 - before, 3.0);
+        super::super::super::preference_profiles::switch("long").unwrap();
+        let before = ui.timeline.scroll_position().1;
+        app.press("ctrl+d");
+        app.render();
+        assert_eq!(ui.timeline.scroll_position().1 - before, 7.0);
+        let before = ui.timeline.scroll_position().1;
+        app.press("x");
+        app.render();
+        assert_eq!(ui.timeline.scroll_position().1 - before, 10.0);
+        let before = ui.timeline.scroll_position().1;
+        app.type_text("3x");
+        app.render();
+        assert_eq!(ui.timeline.scroll_position().1 - before, 3.0);
+    }
+
     #[test]
     fn numeric_counts_move_real_message_widgets_in_both_directions() {
         let _reset = ResetConfiguration;

@@ -140,7 +140,17 @@ impl ClientUi {
                 .iter()
                 .find(|command| command.id == id)
                 .map(|command| command.title.clone())
-                .unwrap_or_else(|| id.replace(['.', '_'], " "))
+                .unwrap_or_else(|| {
+                    match id {
+                        "selection.next" => "Next item".into(),
+                        "selection.previous" => "Previous item".into(),
+                        "viewport.scroll_up" => "Scroll up (terminal rows)".into(),
+                        "viewport.scroll_down" => "Scroll down (terminal rows)".into(),
+                        "selection.half_page_up" => "Half-page up (legacy)".into(),
+                        "selection.half_page_down" => "Half-page down (legacy)".into(),
+                        _ => id.replace(['.', '_'], " "),
+                    }
+                })
         };
         for rule in &rules {
             let action = rule.action.as_deref().unwrap_or("input.block");

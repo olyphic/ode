@@ -114,7 +114,10 @@ impl Collector {
             let Some(effective) = crate::lua_schema::effective_path(path) else {
                 continue;
             };
-            if path.starts_with("messaging.") || path.starts_with("notifications.") {
+            if path.starts_with("messaging.") ||
+                path.starts_with("notifications.") ||
+                path.starts_with("navigation.")
+            {
                 for profile in evaluated.profiles.values_mut() {
                     replace_origin(&mut profile.origins, effective, location);
                 }
@@ -256,9 +259,11 @@ fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -
     if parts.is_empty() || parts.len() > 8 || parts.iter().any(|part| part.is_empty()) {
         return Err(failure("invalid setting path"));
     }
-    let preference = matches!(parts[0], "messaging" | "notifications");
+    let preference = matches!(parts[0], "messaging" | "notifications" | "navigation");
     if profile && !preference {
-        return Err(failure("profile settings must be messaging or notifications preferences"));
+        return Err(failure(
+            "profile settings must be messaging, notifications or navigation preferences",
+        ));
     }
     if !preference &&
         !matches!(
@@ -332,7 +337,12 @@ fn binding_action(action: Value, options: Option<Value>) -> mlua::Result<ActionV
     };
     match options {
         None | Some(Value::Nil) => {},
-        Some(Value::UserData(value)) => action.count = Some(value.borrow::<CountValue>()?.0),
+        Some(Value::UserData(value)) => {
+            action.count =
+                Some(crate::keyboard_config::CountConfig::Legacy(crate::keyboard_config::Count {
+                    default: value.borrow::<CountValue>()?.0,
+                }))
+        },
         Some(value @ (Value::Integer(_) | Value::String(_))) => {
             action.argument = Some(to_json(value)?)
         },
@@ -347,8 +357,18 @@ fn binding_action(action: Value, options: Option<Value>) -> mlua::Result<ActionV
             }
             match options.get::<Value>("count")? {
                 Value::Nil => {},
-                Value::UserData(value) => action.count = Some(value.borrow::<CountValue>()?.0),
-                _ => return Err(failure("count must be a typed count descriptor")),
+                Value::Boolean(false) => {
+                    action.count = Some(crate::keyboard_config::CountConfig::Enabled(false))
+                },
+                Value::Table(value) => {
+                    action.count = Some(decode(to_json(Value::Table(value))?, "count")?)
+                },
+                Value::UserData(value) => {
+                    action.count = Some(crate::keyboard_config::CountConfig::Legacy(
+                        crate::keyboard_config::Count { default: value.borrow::<CountValue>()?.0 },
+                    ))
+                },
+                _ => return Err(failure("count must be false or a typed count descriptor")),
             }
             if let Some(when) = optional_table(&options, "when")? {
                 action.when = decode(to_json(Value::Table(when))?, "when")?;
@@ -362,7 +382,9 @@ fn binding_action(action: Value, options: Option<Value>) -> mlua::Result<ActionV
     if action.action.is_none() {
         return Err(failure("bind requires an action; use block to consume a key"));
     }
-    if action.argument.is_some() && action.count.is_some() {
+    if action.argument.is_some() &&
+        matches!(action.count, Some(crate::keyboard_config::CountConfig::Legacy(_)))
+    {
         return Err(failure("binding cannot have both an argument and a count"));
     }
     Ok(action)
@@ -933,7 +955,55 @@ mod tests {
             Some(Value::UserData(action.create_userdata(CountValue(1)).unwrap())),
         )
         .unwrap();
-        assert_eq!(value.count, Some(1));
+        assert!(matches!(
+            value.count,
+            Some(crate::keyboard_config::CountConfig::Legacy(crate::keyboard_config::Count {
+                default: 1
+            }))
+        ));
+    }
+
+    #[test]
+    fn fixed_binding_argument_accepts_false_and_legacy_counts_stay_compatible() {
+        let lua = Lua::new();
+        for source in [
+            "return {argument=4,count=false}",
+            "return {count={default=-1}}",
+        ] {
+            let options: Table = lua.load(source).eval().unwrap();
+            let value = binding_action(
+                Value::String(lua.create_string("selection.next").unwrap()),
+                Some(Value::Table(options)),
+            )
+            .unwrap();
+            if source.contains("false") {
+                assert_eq!(value.argument, Some(json!(4)));
+                assert!(matches!(
+                    value.count,
+                    Some(crate::keyboard_config::CountConfig::Enabled(false))
+                ));
+            } else {
+                assert!(matches!(
+                    value.count,
+                    Some(crate::keyboard_config::CountConfig::Legacy(
+                        crate::keyboard_config::Count { default: -1 }
+                    ))
+                ));
+            }
+        }
+        for source in [
+            "return {count=true}",
+            "return {argument=4,count={default=1}}",
+        ] {
+            let options: Table = lua.load(source).eval().unwrap();
+            assert!(
+                binding_action(
+                    Value::String(lua.create_string("selection.next").unwrap()),
+                    Some(Value::Table(options))
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

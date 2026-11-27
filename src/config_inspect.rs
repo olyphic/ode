@@ -242,6 +242,7 @@ fn tunables_json(settings: TunableValues, cache_policy: Value) -> Value {
             "sound_hint": settings.notifications.sound_hint,
         },
         "ssl_verify": settings.ssl_verify,
+        "navigation": { "scroll_lines": settings.navigation.scroll_lines },
         "cache_policy": cache_policy,
         "security": { "provider": settings.security.provider },
         "history": {

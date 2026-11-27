@@ -76,6 +76,7 @@ fn preferences(settings: &Value) -> Value {
             "read_receipts":{"send":settings["read_receipt_send"],"display":settings["read_receipt_display"]},
         },
         "notifications":notifications,
+        "navigation":settings["navigation"],
     })
 }
 

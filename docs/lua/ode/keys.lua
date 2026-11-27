@@ -9,7 +9,8 @@ error('ode annotations are editor-only and must not be executed')
 
 ---@class OdeKeys
 local keys = {}
----@param options? {default?: integer} Negative default means backward counted movement.
+---@deprecated Navigation actions accept numeric prefixes automatically.
+---@param options? {default?: integer} Legacy signed fallback amount.
 ---@return OdeCount
 function keys.count(options) end
 ---@param name OdeActionId

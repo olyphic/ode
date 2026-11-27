@@ -314,3 +314,74 @@ validation with isolated HOME/XDG and no application files created. Effective
 personal preferences/storage paths matched before/after. The generated editor
 library remains external to the runtime configuration directory. Only acceptance
 documentation changed after this runtime-source release checkpoint.
+
+## Automatic navigation arguments (NA01–NA04)
+
+Ordinary navigation no longer needs `keys.count`. Named next/previous operations
+accept optional positive item counts; viewport up/down operations accept optional
+rendered-row distances. Prefixes attach automatically through canonical action
+metadata in safe navigation contexts, never arbitrary integer/custom actions or
+text-entry controls. Missing arguments remain absent until invocation, so explicit
+one is distinct from a computed default. Scroll precedence is prefix, binding
+amount, live profile `navigation.scroll_lines`, then floor(actual content viewport
+height / 2), at least one. Fixed distances and explicit profile `"auto"` compose
+through the same validated profile generation. No remembered scroll amount was
+introduced. Legacy signed movement/descriptors and half-page IDs remain readable.
+
+Native and custom list routes retain arguments, clamp in bulk and emit one final
+change. Review identified two migration gaps and closed them: structural room
+headings must not count as selectable items, and login account/method/palette
+adapters must not silently drop supplied fixed amounts. Help's query retains its
+ordinary focus shortcut; an explicit selection amount consumes with an explanation
+because Help has no selectable result list. The new read-only OpenTUI viewport
+accessor prevents outer padding/borders or scrollbars from changing row defaults;
+the vendor patch inventory includes the accessor. Effective binding inspection
+preserves declared `count` and adds resolved `effective_count` metadata.
+
+Fresh local evidence (macOS arm64, serialized Cargo/native builds):
+
+- Broad application checkpoint: **1,115 passed**, six intentional ignored, one
+  expected stale generated-annotation failure (`target/navigation-api-app.log`).
+  After regeneration, the focused Lua suite passed **57**, including the exact
+  packaged-artifact check (`target/navigation-api-lua.log`). The broad checkpoint
+  predates the final review-specific login/heading/viewport additions; their
+  actual-widget checks are in the final focused suites, not borrowed from that
+  earlier run.
+- Final navigation filter: **50 passed**, including login fixed amounts, prefix
+  defaults/overrides, profile distance inheritance, and literal query typing
+  (`target/navigation-api-navigation.log`). Keyboard filter initially passed 140
+  with one test setup failure (parent context instead of query context); the
+  corrected exact heading regression passed (`target/navigation-api-picker.log`).
+  The padded viewport and instance/session bulk-selection regressions passed in
+  the keyboard run.
+- Remaining workspace packages/doc tests: **121 passed**, 50 result groups
+  (`target/navigation-api-workspace-libs.log`). Ignored external/native cases are
+  intentional and are not counted as executed.
+- Native PTY: existing C/D composition/completion/count/restart and custom-action
+  scenarios passed (`target/navigation-api-native/`). The new exact registered
+  `lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport`
+  passed (`target/navigation-api-rows-native-final/`), measuring painted plaintext
+  row shifts for preference seven, explicit one, binding three, prefix two,
+  nonremembered prefixes, auto profile and resize. Its first setup assumed which
+  end of a newly sent tall message was visible; setup now waits for any marker
+  before deliberately positioning the viewport, removing that timing assumption.
+  Fixtures use synthetic demo data, isolated HOME/XDG roots and passphrase vaults;
+  no personal account, keychain or network server is used.
+- Installed LuaLS checks the canonical new bindings/preference example with zero
+  problems (`target/navigation-api-luals.log`). Generated libraries, guide,
+  modular example and manual now describe automatic arguments, computed units,
+  precedence, `count=false` and deprecated helper compatibility.
+- Independent source review closed the two adapter gaps and found no remaining
+  substantive issue in final argument propagation, geometry, lifecycle,
+  inspection, docs or native fixture design.
+
+Matrix protocol/store integration was not rerun: no protocol or store ownership
+implementation changed. Linux/Windows runtime acceptance remains platform work.
+Release publication and personal-config evidence follow below.
+
+Final keyboard rerun: **141 passed**, zero failures, including corrected heading
+setup and padded native viewport (`target/navigation-api-keyboard-final.log`).
+Workspace/all-target Clippy with `-D warnings`, pinned rustfmt, whitespace and
+vendored patch reverse-application checks passed. Personal config preview validates
+with redundant navigation map/helper import removed, preserving the composer
+trial and other preferences.
