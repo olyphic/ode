@@ -1200,3 +1200,90 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
     )?;
     restarted.quit_cleanly()
 }
+
+#[test]
+#[ignore = "prebuilt ode; deferred Lua composer actions, palette arguments and atomic callback failure"]
+fn lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = |name: &str| serde_json::to_string(&fixture.root().join(name).to_string_lossy());
+    let source = format!(
+        r#"local ode=require('ode')
+        ode.set('storage.data_directory',{})
+        ode.set('storage.cache_directory',{})
+        ode.set('storage.downloads_directory',{})
+        ode.set('storage.new_vault_provider','passphrase')
+        ode.set('logging.level','off')
+        ode.set('logging.directory',{})
+        ode.keymap('custom',function(map)
+            map:bind('composer','alt+s','user.insert_signature',{{argument=' [key]'}})
+            map:bind('composer','alt+x','user.fail_atomically')
+        end)
+        ode.use_keymaps('custom')
+        ode.action('user.insert_signature',function(ctx,text)
+            ctx.composer:insert(text)
+        end,{{title='Insert signature',context='composer',
+            argument={{type='string',default=' [palette]'}}}})
+        ode.action('user.fail_atomically',function(ctx)
+            ctx.composer:insert('DISCARDED_INSERT')
+            error('lua-runtime-private-canary')
+        end,{{title='Fail atomically',context='composer'}})
+        "#,
+        path("data")?,
+        path("cache")?,
+        path("downloads")?,
+        path("logs")?
+    );
+    fs::write(fixture.lua_config(), &source)?;
+    let original_legacy = fs::read(fixture.config())?;
+    let mut terminal = demo(&fixture, "lua-composer-actions")?;
+    terminal.register_secret("lua-runtime-private-canary");
+    terminal.focus_composer()?;
+    terminal.paste("Lua action draft")?;
+    terminal.send(b"\x1b[115;3u")?; // Configured Alt+S supplies an explicit argument.
+    wait_draft(&mut terminal, "Lua action draft [key]")?;
+    terminal.invoke_command("Insert signature")?;
+    wait_draft(&mut terminal, "Lua action draft [key] [palette]")?;
+    terminal.require(
+        conversation_row(terminal.screen(), "Lua action draft").is_none(),
+        "the custom composer insertion submitted a message",
+    )?;
+
+    let before = composer(terminal.screen()).expect("visible composer draft");
+    terminal.focus_messages()?;
+    terminal.send(b"\x1b[115;3u")?;
+    terminal.focus_composer()?;
+    terminal.require(
+        composer(terminal.screen()).as_deref() == Some(before.as_str()),
+        "a composer-only Lua binding ran while message navigation had focus",
+    )?;
+    terminal.paste(" :thumbsup:")?;
+    wait_emoji(&mut terminal, "thumbsup")?;
+    terminal.send(b"\r")?;
+    wait_draft(&mut terminal, "👍")?;
+    terminal.require(
+        conversation_row(terminal.screen(), "Lua action draft").is_none(),
+        "custom action registration stole completion or submitted the draft",
+    )?;
+
+    let before_failure = composer(terminal.screen()).expect("visible completed draft");
+    terminal.send(b"\x1b[120;3u")?; // Callback queues an insertion, then raises an error.
+    terminal.wait_text("Lua action failed")?;
+    terminal.require(
+        composer(terminal.screen()).as_deref() == Some(before_failure.as_str()) &&
+            !terminal.text().contains("DISCARDED_INSERT") &&
+            !terminal.text().contains("lua-runtime-private-canary"),
+        "a failed Lua action partially edited the draft or exposed its error payload",
+    )?;
+    terminal.send(b"\x1b[115;3u")?;
+    wait_draft(&mut terminal, "👍 [key]")?;
+    terminal.send(b"12j")?;
+    wait_draft(&mut terminal, "👍 [key]12j")?;
+    terminal.require(
+        !terminal.text().contains("Message queued") &&
+            fs::read(fixture.config())? == original_legacy &&
+            fs::read_to_string(fixture.lua_config())? == source,
+        "Lua composer actions sent a message or changed user configuration",
+    )?;
+    terminal.quit_cleanly()
+}

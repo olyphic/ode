@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-27",
+  "source_base": "7b91040",
+  "platform": "macOS arm64",
+  "scope": "CA01-CA06 bounded composer action trial",
+  "source_sha256": {
+    "src/lua_actions.rs": "9b6ec7d8381beddd0d4c877cf7767d7c2ab75fd1b6c0ce1de9e739eba46e2c40",
+    "src/lua_config.rs": "9298a15d0fbbbc65db3b43cb91f24c8ab5ddf014af434baa54b0e2e030c11ff8",
+    "src/lua_config/declarations.rs": "3c52fb640e169134bd5e391b2223267eb8489b35a479a93ac643311a33da2b49",
+    "src/keyboard_config.rs": "e5e0b99307cba5e8375690fd7e3c7639a39dcfa93043c942d99cefc3f9ef1af6",
+    "src/frontend/ui.rs": "f26d27365692f281340cd493d78881d36358792952b4b0a2b2a924d814947dc9",
+    "src/frontend/keyboard_client.rs": "bdd7094c056415a6bab5bb87e406fb8ba9f41edc0b82ed909294854f81e778d3",
+    "src/frontend/commands.rs": "99fc6cc08e71a2a26511968ea478359dab0147edb1fa5d0d5566f837ac4d9224",
+    "src/frontend/help_ui.rs": "0c6254a3637beacd1b74dc68c133a411c6c84b9f1bacaa6a7310435db26bba2b",
+    "src/frontend/preference_profiles.rs": "4f9a82c7ffb9820c9bb14d0e8b8e6a77566e6978e5754c686e8b24fa02d86388",
+    "src/lua_schema.rs": "bbf5640906a81578b73931674a8b1b5b47375589675deec44a4e91209a1b2732",
+    "src/config_inspect.rs": "460930a699d21059dcb1b6ea1cbc65a16548f8d86b8bfdaf33b0523291948abd",
+    "docs/lua/ode.lua": "2dbb4a536831a7a1f258614c08ab1ba6a075a6b3c1ff247ecf717184909b399e"
+  },
+  "workspace": {
+    "passed": 1226,
+    "groups": 51,
+    "ignored": 84,
+    "application_passed": 1105,
+    "application_ignored": 6
+  },
+  "final_lua_focused": {
+    "passed": 55,
+    "failed": 0
+  },
+  "native_cases": [
+    "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
+    "lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects"
+  ],
+  "luals": {
+    "version": "3.15.0",
+    "canonical_action_problems": 0,
+    "callback_argument_hint": "any; declared scalar types validated by ode"
+  },
+  "review": "no remaining substantive findings",
+  "deferred": [
+    "navigation/count API redesign",
+    "structured action arguments",
+    "general plugins",
+    "hot reload",
+    "multi-action invocation API"
+  ]
+}

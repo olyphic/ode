@@ -103,14 +103,16 @@ pub enum Signature {
     None,
     Integer { min: i64, max: i64 },
     RoomId,
+    Text,
 }
 impl Signature {
-    fn validate(&self, argument: &Argument) -> Result<(), String> {
+    pub fn validate(&self, argument: &Argument) -> Result<(), String> {
         match (self, argument) {
             (Self::None, Argument::None) => Ok(()),
             (Self::Integer { min, max }, Argument::Integer(n)) if (*min..=*max).contains(n) => {
                 Ok(())
             },
+            (Self::Text, Argument::Text(text)) if text.len() <= 32 * 1024 => Ok(()),
             (Self::RoomId, Argument::Text(room))
                 if matrix_sdk::ruma::RoomId::parse(room).is_ok() =>
             {
@@ -121,6 +123,7 @@ impl Signature {
                 Err(format!("expected an integer argument from {min} through {max}"))
             },
             (Self::RoomId, _) => Err("expected a Matrix room ID argument".into()),
+            (Self::Text, _) => Err("expected a string argument up to 32768 bytes".into()),
         }
     }
 }
@@ -128,6 +131,7 @@ impl Signature {
 pub struct ActionMetadata {
     pub contexts: BTreeSet<String>,
     pub signature: Signature,
+    pub default_argument: Argument,
     pub selectors: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 #[derive(Default)]
@@ -152,6 +156,7 @@ impl Catalogue {
             ActionMetadata {
                 contexts: BTreeSet::new(),
                 signature: signature.clone(),
+                default_argument: Argument::None,
                 selectors: BTreeMap::new(),
             }
         });
@@ -289,6 +294,39 @@ pub(crate) fn compile_declarations(layers: &[Layer]) -> Result<Compiled, String>
     compile_with(layers, &CATALOGUE)
 }
 
+/// Extend the same public catalogue with startup-registered Lua actions.
+pub(crate) fn compile_actions(
+    layers: &[Layer],
+    definitions: &[crate::lua_actions::Definition],
+    include_defaults: bool,
+) -> Result<Compiled, String> {
+    if definitions.is_empty() {
+        return if include_defaults {
+            compile(layers)
+        } else {
+            compile_declarations(layers)
+        };
+    }
+    let mut catalogue = crate::frontend::keyboard_catalogue::catalogue();
+    if !include_defaults {
+        catalogue.defaults.clear();
+    }
+    for definition in definitions {
+        if catalogue.actions.contains_key(&definition.id) || definition.context != "composer" {
+            return Err("invalid or duplicate custom action metadata".into());
+        }
+        definition.signature.validate(&definition.default_argument)?;
+        catalogue.declare(
+            &definition.id,
+            [definition.context.clone()],
+            definition.signature.clone(),
+        );
+        catalogue.actions.get_mut(&definition.id).unwrap().default_argument =
+            definition.default_argument.clone();
+    }
+    compile_with(layers, &catalogue)
+}
+
 pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled, String> {
     let registry = Registry::default();
     let mut registrations = Vec::new();
@@ -343,7 +381,10 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
                     )
                 } else {
                     (
-                        binding.argument.as_ref().map_or(Argument::None, ValueArgument::argument),
+                        binding.argument.as_ref().map_or_else(
+                            || metadata.default_argument.clone(),
+                            ValueArgument::argument,
+                        ),
                         None,
                     )
                 };
@@ -366,7 +407,13 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
             };
             let rules = prepare().map_err(|error| format!("{source}: {error}"))?;
             for rule in &rules {
-                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":binding.argument,"count":binding.count,"when":binding.when,"capability":binding.capability}));
+                let argument = if binding.action.starts_with("user.") && binding.argument.is_some()
+                {
+                    json!("[redacted]")
+                } else {
+                    serde_json::to_value(&binding.argument).expect("argument serialization")
+                };
+                compiled.records.push(json!({"operation":"bind","source":source,"context":rule.context,"key":rule.key,"action":rule.action,"argument":argument,"count":binding.count,"when":binding.when,"capability":binding.capability}));
             }
             compiled.rules.extend(rules);
         }

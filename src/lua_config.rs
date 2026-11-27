@@ -1,20 +1,18 @@
-//! Startup-only Lua evaluation into typed, renderer-free configuration values.
+//! Lua configuration evaluation into typed values and bounded deferred actions.
 //!
 //! Host-owned keymap values are immutable. Lua has no account/store/App handles;
 //! evaluation never creates data directories or reads account secrets.
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use mlua::{
     AnyUserData,
     FromLuaMulti,
     Function,
-    HookTriggers,
     IntoLuaMulti,
     Lua,
     LuaOptions,
@@ -24,7 +22,6 @@ use mlua::{
     Table,
     UserData,
     Value,
-    VmState,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as JsonValue, json};
@@ -41,8 +38,6 @@ const MAX_LAYERS: usize = 1024;
 const MAX_BINDINGS: usize = 2048;
 const MAX_PROFILES: usize = 64;
 const MAX_JSON_ITEMS: usize = 100_000;
-const MAX_INSTRUCTIONS: u64 = 2_000_000;
-const MAX_EVALUATION_TIME: Duration = Duration::from_secs(2);
 const MAX_LUA_MEMORY: usize = 32 * 1024 * 1024;
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 
@@ -66,6 +61,7 @@ pub(crate) struct Evaluated {
     pub profiles: BTreeMap<String, PreferenceProfile>,
     pub sources: Vec<PathBuf>,
     pub origins: BTreeMap<String, String>,
+    pub actions: Rc<crate::lua_actions::Runtime>,
 }
 
 impl Evaluated {
@@ -117,7 +113,7 @@ impl std::fmt::Display for ConfigurationError {
 }
 impl std::error::Error for ConfigurationError {}
 
-fn failure(message: impl Into<String>) -> mlua::Error {
+pub(crate) fn failure(message: impl Into<String>) -> mlua::Error {
     mlua::Error::ExternalError(Arc::new(ConfigurationError(message.into())))
 }
 
@@ -134,9 +130,21 @@ fn compile_layers(layers: &[Layer]) -> mlua::Result<keyboard_config::Compiled> {
     compile_layers_using(layers, keyboard_config::compile)
 }
 
+fn compile_layers_with_actions(
+    layers: &[Layer],
+    definitions: &[crate::lua_actions::Definition],
+) -> mlua::Result<keyboard_config::Compiled> {
+    if definitions.is_empty() {
+        return compile_layers(layers);
+    }
+    compile_layers_using(layers, |layers| {
+        keyboard_config::compile_actions(layers, definitions, true)
+    })
+}
+
 fn compile_layers_using(
     layers: &[Layer],
-    compile: fn(&[Layer]) -> Result<keyboard_config::Compiled, String>,
+    compile: impl Fn(&[Layer]) -> Result<keyboard_config::Compiled, String>,
 ) -> mlua::Result<keyboard_config::Compiled> {
     if layers.len() > MAX_LAYERS {
         return Err(failure("keymap composition budget exceeded"));
@@ -186,7 +194,7 @@ fn compile_layers_using(
     })
 }
 
-fn host_function<A, R, F>(lua: &Lua, function: F) -> mlua::Result<Function>
+pub(crate) fn host_function<A, R, F>(lua: &Lua, function: F) -> mlua::Result<Function>
 where
     A: FromLuaMulti,
     R: IntoLuaMulti,
@@ -220,7 +228,7 @@ fn optional_table(table: &Table, key: &str) -> mlua::Result<Option<Table>> {
     }
 }
 
-fn fields(table: &Table, allowed: &[&str]) -> mlua::Result<()> {
+pub(crate) fn fields(table: &Table, allowed: &[&str]) -> mlua::Result<()> {
     for pair in table.clone().pairs::<Value, Value>() {
         let (key, _) = pair?;
         let key = string(key)?;
@@ -232,7 +240,7 @@ fn fields(table: &Table, allowed: &[&str]) -> mlua::Result<()> {
     Ok(())
 }
 
-fn origin(lua: &Lua) -> String {
+pub(crate) fn origin(lua: &Lua) -> String {
     for level in 0..12 {
         if let Some(Some(location)) = lua.inspect_stack(level, |debug| {
             let source = debug.source();
@@ -602,16 +610,7 @@ fn runtime(
         LuaOptions::default(),
     )?;
     lua.set_memory_limit(MAX_LUA_MEMORY)?;
-    let instructions = Rc::new(Cell::new(0u64));
-    let started = Instant::now();
-    lua.set_hook(HookTriggers::new().every_nth_instruction(1000), move |_, _| {
-        let count = instructions.get() + 1000;
-        instructions.set(count);
-        if count > MAX_INSTRUCTIONS || started.elapsed() > MAX_EVALUATION_TIME {
-            return Err(failure("configuration execution limit exceeded"));
-        }
-        Ok(VmState::Continue)
-    })?;
+    crate::lua_actions::Budget::install(&lua)?;
     // pcall/xpcall could swallow instruction-limit errors indefinitely. Coroutines,
     // package/native loaders, OS/IO/debug libraries are never loaded.
     for name in [
@@ -641,12 +640,18 @@ fn runtime(
     cache.set("ode.keys", keys)?;
     cache.set("ode.environment", environment)?;
     let require_state = state.clone();
+    let require_phase = collector.clone();
     lua.globals().set(
         "require",
         host_function(&lua, move |lua, name: String| {
             let cached = cache.get::<Value>(name.as_str())?;
             if !matches!(cached, Value::Nil) {
                 return Ok(cached);
+            }
+            if require_phase.is_sealed() {
+                return Err(failure(
+                    "local modules must be required during configuration evaluation",
+                ));
             }
             if name.is_empty() ||
                 name.len() > 128 ||
@@ -966,6 +971,7 @@ fn profile(
     base_layers: &[Layer],
     default_origins: &BTreeMap<String, String>,
     entry: &Path,
+    definitions: &[crate::lua_actions::Definition],
 ) -> mlua::Result<PreferenceProfile> {
     fields(&table, &["label", "messaging", "notifications", "keys"])?;
     let settings = preferences(&table, "profile preferences")?.merge(defaults.clone());
@@ -975,7 +981,7 @@ fn profile(
     } else if !matches!(table.get::<Value>("keys")?, Value::Nil) {
         return Err(failure("profile keys must be a typed keymap value"));
     }
-    let keyboard = compile_layers(&keyboard_layers)?;
+    let keyboard = compile_layers_with_actions(&keyboard_layers, definitions)?;
     let mut origins = default_origins.clone();
     origins.extend(preference_origins(&table, &format!("profiles.{id}"), entry)?);
     remember_origin(&table, "label", "label", &format!("profiles.{id}"), entry, &mut origins)?;
@@ -1048,6 +1054,16 @@ fn process(root: &Table, directory: &Path) -> mlua::Result<OdeConfig> {
 }
 
 fn assemble(root: Table, path: &Path, sources: Vec<PathBuf>) -> mlua::Result<Evaluated> {
+    assemble_with_actions(root, path, sources, crate::lua_actions::Runtime::empty())
+}
+
+fn assemble_with_actions(
+    root: Table,
+    path: &Path,
+    sources: Vec<PathBuf>,
+    actions: Rc<crate::lua_actions::Runtime>,
+) -> mlua::Result<Evaluated> {
+    let definitions = actions.definitions();
     fields(&root, &[
         "default_profile",
         "storage",
@@ -1083,7 +1099,7 @@ fn assemble(root: Table, path: &Path, sources: Vec<PathBuf>) -> mlua::Result<Eva
         id: DEFAULT_PROFILE.into(),
         label: "Default".into(),
         settings: defaults.clone(),
-        keyboard: compile_layers(&base_layers)?,
+        keyboard: compile_layers_with_actions(&base_layers, &definitions)?,
         keyboard_layers: base_layers.clone(),
         origins: default_origins.clone(),
     };
@@ -1097,14 +1113,15 @@ fn assemble(root: Table, path: &Path, sources: Vec<PathBuf>) -> mlua::Result<Eva
             if profiles.len() >= MAX_PROFILES {
                 return Err(failure("too many preference profiles"));
             }
-            let parsed = profile(table, &id, &defaults, &base_layers, &default_origins, path)
-                .map_err(|error| {
-                    failure(format!(
-                        "profile {id}: {}",
-                        trusted_message(&error)
-                            .unwrap_or("invalid preferences or keymap declarations")
-                    ))
-                })?;
+            let parsed =
+                profile(table, &id, &defaults, &base_layers, &default_origins, path, &definitions)
+                    .map_err(|error| {
+                        failure(format!(
+                            "profile {id}: {}",
+                            trusted_message(&error)
+                                .unwrap_or("invalid preferences or keymap declarations")
+                        ))
+                    })?;
             profiles.insert(id, parsed);
         }
     }
@@ -1118,12 +1135,13 @@ fn assemble(root: Table, path: &Path, sources: Vec<PathBuf>) -> mlua::Result<Eva
         profiles,
         sources,
         origins,
+        actions,
     })
 }
 
 /// Errors retain only a trusted source location and a static diagnostic category.
 /// Runtime `error(...)`, syntax snippets and serde errors may contain secrets.
-fn trusted_message(error: &mlua::Error) -> Option<&str> {
+pub(crate) fn trusted_message(error: &mlua::Error) -> Option<&str> {
     match error {
         mlua::Error::ExternalError(error) => {
             error.downcast_ref::<ConfigurationError>().map(|error| error.0.as_str())
@@ -1157,7 +1175,9 @@ pub(crate) fn load(path: &Path) -> Result<Evaluated, String> {
         .map_err(|error| diagnostic(&path, error))?;
     let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
-    let mut evaluated = assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))?;
+    let actions = collector.action_runtime(&lua).map_err(|error| diagnostic(&path, error))?;
+    let mut evaluated = assemble_with_actions(root, &path, sources, actions)
+        .map_err(|error| diagnostic(&path, error))?;
     collector.apply_origins(&mut evaluated);
     Ok(evaluated)
 }
@@ -1182,7 +1202,9 @@ pub(crate) fn evaluate_source(path: &Path, source: &str) -> Result<Evaluated, St
         .map_err(|error| diagnostic(&path, error))?;
     let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
-    let mut evaluated = assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))?;
+    let actions = collector.action_runtime(&lua).map_err(|error| diagnostic(&path, error))?;
+    let mut evaluated = assemble_with_actions(root, &path, sources, actions)
+        .map_err(|error| diagnostic(&path, error))?;
     collector.apply_origins(&mut evaluated);
     Ok(evaluated)
 }

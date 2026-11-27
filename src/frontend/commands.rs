@@ -7,6 +7,7 @@ use super::model::{MessageItem, RoomItem, ViewKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    Custom { id: String, argument: super::keyboard::Argument },
     Palette,
     PreferenceProfiles,
     PreferenceProfile(String),
@@ -807,6 +808,29 @@ pub(super) fn registered_commands() -> Vec<Command> {
                 palette: definition.palette,
                 scope: definition.scope,
             })
+        })
+        .collect()
+}
+
+/// Runtime-defined operations share discovery metadata with named built-in actions.
+/// Keep these separate from the pure catalogue used while loading configuration.
+pub(super) fn custom_commands(definitions: &[crate::lua_actions::Definition]) -> Vec<Command> {
+    definitions
+        .iter()
+        .map(|definition| {
+            Command {
+                action: Action::Custom {
+                    id: definition.id.clone(),
+                    argument: definition.default_argument.clone(),
+                },
+                id: definition.id.clone(),
+                title: definition.title.clone(),
+                description: definition.description.clone(),
+                group: "Custom",
+                shortcut: None,
+                palette: true,
+                scope: Scope::Base,
+            }
         })
         .collect()
 }

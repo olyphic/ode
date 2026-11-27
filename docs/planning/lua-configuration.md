@@ -483,3 +483,43 @@ invalid entry, bundled examples, actual LuaLS 3.15.0 checks, strict Clippy and p
 formatting passed. Independent review closed the source findings. The execution
 record distinguishes the broad checkpoint from the final error-path refinement
 and documents the LuaLS value-type correlation limitation and platform bounds.
+
+
+### Custom composer action ergonomics trial
+
+A user-authorized follow-up adds one bounded invocation extension over the same
+named action registry. This does not implement the separately discussed automatic
+navigation-count API or general plugins. Required action ID and callback are
+positional; one final options table declares title, composer context and optional
+scalar argument type/default/bounds. IDs use `user.` namespacing.
+
+Acceptance scope: define an action in Lua, bind it with an argument override,
+invoke its default from the palette, and discover it in Help. Startup registers
+callbacks without running them. Only configurations with actions retain the Lua
+VM; every invocation gets a fresh, expiring composer context and reset budgets.
+Callbacks queue bounded insertions; failures apply no composer edits. Declaration
+APIs stay sealed and callbacks cannot load new local files after evaluation.
+
+All profiles and unused sets validate against custom metadata before coherent
+activation. Runtime registration uses existing binding selection, consumption,
+origin, instance/session and availability contracts. Palette/Help retain their
+originating composer while their query uses live focus; stale owners are rejected.
+No Matrix/App/store/widget handles, sending, shell/network capability, timers,
+events, hot reload or multi-action sequences are exposed. Integer/string scalar
+arguments match current binding support; structured action arguments remain a
+separate design.
+
+Required evidence: evaluator/runtime bounds and lifetime regressions, actual-widget
+key/palette/default-argument/Help/unavailable/stale-origin checks, isolated native
+PTY insertion and failure-atomicity scenarios, read-only inspection/redaction,
+generated LuaLS checks, strict lint/formatting and independent review. Back up the
+personal config/binary before installing the matching release and demo action.
+
+Custom composer trial validation passed locally on macOS arm64: 1,226 workspace
+tests (application 1,105), 55 final focused Lua tests, two native scenarios, the
+canonical LuaLS example, strict Clippy, formatting and independent review. The
+personal preview preserves preferences/storage roots while adding the action and
+removing four directory overrides that exactly match native defaults. Final
+publication uses a matching release and backups; user-facing controls are Alt+S,
+Alt+Shift+S and the composer-origin palette entry. The execution record owns
+source snapshots, evidence and the bounded capability/platform limitations.

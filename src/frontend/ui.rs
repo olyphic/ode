@@ -816,6 +816,7 @@ impl ClientUi {
         let state = Rc::downgrade(&self.foundation);
         let weak_app = app.downgrade();
         let scene = self.header.downgrade_typed();
+        let custom_composer = self.composer.downgrade();
         self.foundation
             .borrow()
             .shared
@@ -857,6 +858,38 @@ impl ClientUi {
                         )
                 {
                     return Err("The originating conversation is no longer available.".into());
+                }
+                if matches!(action, Action::Custom { .. }) {
+                    let composer = custom_composer
+                        .upgrade()
+                        .ok_or("The originating composer is no longer available.")?;
+                    if !invocation.origin.path.iter().any(|context| context == "composer") ||
+                        invocation.origin.instance as u32 != composer.id() ||
+                        !composer.is_shown() ||
+                        !composer.is_focusable() ||
+                        !dialog::is_attached(&app, &composer)
+                    {
+                        return Err(
+                            "Focus the message composer before invoking this action.".into()
+                        );
+                    }
+                    if model.borrow().view.is_none() ||
+                        model.borrow().connection_status == ConnectionStatus::SessionExpired
+                    {
+                        return Err("The originating conversation is no longer available.".into());
+                    }
+                    let pinned = state
+                        .borrow()
+                        .custom_actions
+                        .clone()
+                        .ok_or("Lua actions are not available.")?;
+                    if super::preference_profiles::action_runtime()
+                        .is_none_or(|current| !Rc::ptr_eq(&pinned, &current))
+                    {
+                        return Err(
+                            "The action configuration has changed. Reopen the client.".into()
+                        );
+                    }
                 }
                 if let Action::Room(room) = action &&
                     !model
@@ -4992,6 +5025,9 @@ impl ClientUi {
                 .collect()
         };
         drop(m);
+        if origin.context == commands::HelpContext::Composer {
+            entries.extend(self.custom_commands());
+        }
         self.navigation_effective(&origin.interaction);
         let bindings = super::keyboard_surfaces::query_winners(&origin.interaction);
         // Captured entity actions remain discoverable after their live target vanishes.
@@ -5073,6 +5109,108 @@ impl ClientUi {
         self.finish_quick_picker(app, "No matching commands");
     }
 
+    fn custom_commands(&self) -> Vec<commands::Command> {
+        self.foundation
+            .borrow()
+            .custom_actions
+            .as_ref()
+            .map(|runtime| commands::custom_commands(&runtime.definitions()))
+            .unwrap_or_default()
+    }
+
+    /// Discovery keeps its original composer identity while its query owns live focus.
+    fn custom_action_origin_availability(
+        &self,
+        app: &App,
+        origin: &help_ui::Origin,
+    ) -> Result<(), String> {
+        if origin.context != commands::HelpContext::Composer ||
+            !origin.interaction.path.iter().any(|part| part == "composer") ||
+            origin
+                .focus
+                .as_ref()
+                .and_then(WeakWidget::upgrade)
+                .is_none_or(|focus| focus.id() != self.composer.id()) ||
+            origin.interaction.instance as u32 != self.composer.id()
+        {
+            return Err("Focus the message composer before invoking this action.".into());
+        }
+        if !dialog::is_attached(app, &self.header) ||
+            !dialog::is_attached(app, &self.composer) ||
+            !self.composer.is_shown() ||
+            !self.composer.is_focusable()
+        {
+            return Err("The originating composer is no longer available.".into());
+        }
+        let current = self.keyboard_interaction(app);
+        if origin.interaction.app_instance != current.app_instance ||
+            origin.interaction.session != current.session ||
+            !origin.interaction.facts.contains(&format!(
+                "client.instance:{}",
+                self.foundation.borrow().client_session
+            )) ||
+            self.model.borrow().view.is_none() ||
+            self.model.borrow().connection_status == ConnectionStatus::SessionExpired
+        {
+            return Err("The originating conversation is no longer available.".into());
+        }
+        let pinned = self
+            .foundation
+            .borrow()
+            .custom_actions
+            .clone()
+            .ok_or("Lua actions are not available.")?;
+        if super::preference_profiles::action_runtime()
+            .is_none_or(|active| !Rc::ptr_eq(&pinned, &active))
+        {
+            return Err("The action configuration has changed. Reopen the client.".into());
+        }
+        Ok(())
+    }
+
+    fn execute_custom_action(
+        &self,
+        app: &App,
+        id: &str,
+        argument: &crate::frontend::keyboard::Argument,
+        origin: &help_ui::Origin,
+    ) {
+        if let Err(reason) = self.custom_action_origin_availability(app, origin) {
+            self.set_status(reason);
+            return;
+        }
+        let runtime = self
+            .foundation
+            .borrow()
+            .custom_actions
+            .clone()
+            .expect("availability checked action runtime");
+        let effects = match runtime.invoke(id, argument) {
+            Ok(effects) => effects,
+            Err(reason) => {
+                self.set_status(reason);
+                return;
+            },
+        };
+        // No mutation occurs until every Lua operation has returned successfully.
+        if let Err(reason) = self.custom_action_origin_availability(app, origin) {
+            self.set_status(reason);
+            return;
+        }
+        let mut text = String::new();
+        for effect in effects {
+            match effect {
+                crate::lua_actions::Effect::ComposerInsert(insert) => text.push_str(&insert),
+            }
+        }
+        if !text.is_empty() {
+            self.composer.insert(&text);
+            self.model.borrow_mut().draft.text = self.composer.text();
+            self.update_mentions(app);
+        }
+        self.set_status("Custom action completed.");
+    }
+
     fn execute_action(&self, app: &App, action: Action) {
         if let Some(local) = commands::message_action(&action) {
             if let Some(target) = self.invoking_message_target(app) {
@@ -5083,6 +5221,10 @@ impl ClientUi {
             return;
         }
         match action {
+            Action::Custom { id, argument } => {
+                let origin = self.help_origin(app);
+                self.execute_custom_action(app, &id, &argument, &origin);
+            },
             Action::PaneLeft | Action::PaneDown | Action::PaneUp | Action::PaneRight => {
                 self.focus_pane(app, &action)
             },
@@ -5331,6 +5473,8 @@ impl ClientUi {
                     }
                 } else if let Some(origin) = help_origin {
                     self.open_help_with_origin(app, origin);
+                } else if let Action::Custom { id, argument } = action {
+                    self.execute_custom_action(app, &id, &argument, &origin);
                 } else {
                     self.execute_action(app, action);
                 }

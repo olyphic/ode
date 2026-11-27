@@ -281,6 +281,69 @@ ranges are errors. Counts are scoped to supported navigation contexts; digits
 remain text in composers, search, login and secret inputs. Escape, paste,
 interaction changes and successful profile switches cancel pending input.
 
+## Custom composer actions
+
+Define a named callback during startup, then invoke it through the same keyboard,
+palette and Help registry as built-in actions:
+
+```lua
+local ode = require("ode")
+
+ode.action("user.insert_signature", function(ctx, text)
+  ctx.composer:insert(text)
+end, {
+  title = "Insert signature",
+  description = "Insert a signature at the composer cursor",
+  context = "composer",
+  argument = { type = "string", default = "\n— Robb" },
+})
+
+ode.keymap("editing", function(map)
+  map:bind("composer", "alt+s", "user.insert_signature")
+  map:bind("composer", "alt+shift+s", "user.insert_signature", {
+    argument = "\nCheers,\nRobb",
+  })
+end)
+ode.use_keymaps("editing")
+```
+
+Alt+S uses the action's default; Alt+Shift+S supplies a binding argument override.
+Open the palette from the composer and choose **Insert signature** to use the
+default without a shortcut. Help uses the configured title, including for unbound
+actions. Palette and Help keep their originating interaction while their own
+query takes focus. A changed room, scene or composer invalidates the old target.
+An unavailable winning binding consumes its event and reports the reason.
+
+`ode.action(id, callback, options)` is a declaration, so it cannot be combined with
+a returned root table. IDs start with `user.` and have named ASCII segments.
+Options require `title` and `context = "composer"`; `description` is optional.
+Omit `argument` for no argument, or declare `type = "string"` / `"integer"` with
+a required matching `default`. Integers may declare integer `min`/`max` bounds.
+All bindings and profiles validate their arguments before activation.
+
+This initial capability exposes only `ctx.composer:insert(text)` for an ordinary
+message composer. Inserts occur at its current cursor, replacing any selection.
+Successful queued inserts become one undoable edit. A callback error or limit
+failure applies no composer edit; it does not roll back private Lua variables.
+The context expires after the invocation and cannot be reused by another action.
+No send, account, secret-field, shell, network, timer or event APIs are exposed.
+
+The startup VM is retained only when actions are registered. Each invocation
+gets a fresh cooperative budget of 100,000 instructions and 100 ms, with the
+existing 32 MiB Lua memory limit. At most 64 actions, 128 insert operations and
+32 KiB of inserted text per invocation are supported; string arguments are also
+limited to 32 KiB. Errors retain trusted locations/categories and redact payloads.
+Host declarations stay sealed. Require helper modules at startup; callbacks may
+reuse cached modules but do not load new source files after evaluation. File edits
+still require a restart. This is a bounded command extension, not a general plugin
+runtime or hot reload system.
+
+`config actions` describes the built-in catalogue without loading configuration;
+`config show` additionally lists configured `custom_actions`. Inspection redacts
+custom argument defaults and explicit binding values. LuaLS provides callback
+context/method hints; per-action scalar argument validation remains authoritative
+in `config check` and invocation.
+
 ## Computation and limits
 
 ```lua
@@ -293,10 +356,11 @@ ode.set("logging.level", env.getenv("ODE_DEBUG") and "debug" or "off")
 
 Environment helpers expose `os`, `arch`, `getenv(name)` and `hostname()`.
 Ordinary table/string/math/UTF-8 operations and local functions are available.
-No account credentials, live widgets, action callbacks, native modules, OS/IO/debug
-libraries, shell execution, network access or coroutines are exposed. Dynamic code
+No account credentials, live widgets, native modules, OS/IO/debug libraries,
+shell execution, network access or coroutines are exposed. Registered composer
+actions receive only the bounded invocation context described above. Dynamic code
 loading and `pcall`/`xpcall` are unavailable; the latter cannot be used to swallow
-execution-limit errors. This is a startup configuration runtime, not a plugin API.
+execution-limit errors. Declarations run at startup; registered composer callbacks run on invocation.
 
 Evaluation is bounded: 32 MiB VM memory, two million instructions and a two-second
 execution budget; 1 MiB per source, 4 MiB total, at most 128 source files and 64

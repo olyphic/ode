@@ -41,6 +41,11 @@ pub(super) fn initialize(location: &ConfigLocation) -> Result<(), String> {
     Ok(())
 }
 
+/// Clone the startup runtime without holding the profile state borrow while Lua runs.
+pub(super) fn action_runtime() -> Option<std::rc::Rc<crate::lua_actions::Runtime>> {
+    STATE.with_borrow(|state| state.as_ref().map(|state| state.evaluated.actions.clone()))
+}
+
 pub(super) fn available() -> bool {
     STATE.with_borrow(|state| state.is_some())
 }

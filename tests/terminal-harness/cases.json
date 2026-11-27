@@ -293,5 +293,10 @@
     "target": "widget_client",
     "name": "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
     "platform": "all"
+  },
+  {
+    "target": "widget_client",
+    "name": "lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects",
+    "platform": "all"
   }
 ]

@@ -12,7 +12,10 @@ Ode evaluates one Lua entry at startup, validates every declared preference
 profile, and activates a complete configuration.
 Editing files requires restarting; selecting an already loaded profile does not
 rerun Lua.
-Action scripts, macros and hot reload are not supported.
+Bounded composer Lua actions can be registered with
+.Sy ode.action
+and invoked through bindings or the palette.
+General plugin APIs, macros and hot reload are not supported.
 .Sh DECLARATION API
 Use
 .Dq local ode = require("ode")

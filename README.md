@@ -97,8 +97,9 @@ return {
 See [config.example.lua](config.example.lua), the
 [modular C/D keymap example](docs/examples/lua-profiles/config.lua), the
 [Lua configuration guide](docs/guides/lua-configuration.md), and
-[configuration manual](docs/ode.5). Lua is evaluated at startup, not on each key or
-profile switch; hot reload and action scripts are not supported.
+[configuration manual](docs/ode.5). Configuration declarations run at startup;
+switching profiles does not reevaluate files. Registered composer action callbacks
+run on invocation. General plugins and hot reload are not supported.
 
 Inspect configuration without opening the TUI or unlocking credentials:
 

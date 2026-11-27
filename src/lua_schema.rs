@@ -330,14 +330,31 @@ pub(crate) fn validate_setting(path: &str, value: &Value, profile: bool) -> Resu
     if valid { Ok(()) } else { Err(invalid()) }
 }
 
+pub(crate) fn argument_schema(signature: &Signature) -> Value {
+    match signature {
+        Signature::None => json!({"type":"none"}),
+        Signature::Integer { min, max } => json!({"type":"integer","minimum":min,"maximum":max}),
+        Signature::RoomId => json!({"type":"string","format":"matrix-room-id"}),
+        Signature::Text => json!({"type":"string","max_bytes":32768}),
+    }
+}
+
+pub(crate) fn custom_actions(runtime: &crate::lua_actions::Runtime) -> Value {
+    use crate::frontend::keyboard::Argument;
+    runtime.definitions().into_iter().map(|definition| {
+        let default = match definition.default_argument {
+            Argument::None => Value::Null,
+            Argument::Integer(_) | Argument::Text(_) => json!("[redacted]"),
+        };
+        json!({"id":definition.id,"title":definition.title,"description":definition.description,
+            "context":definition.context,"argument":argument_schema(&definition.signature),"default_argument":default})
+    }).collect()
+}
+
 pub(crate) fn actions() -> Value {
     let catalogue = keyboard_catalogue::catalogue();
     let actions: Vec<_> = catalogue.actions.into_iter().map(|(id, metadata)| {
-        let argument = match metadata.signature {
-            Signature::None => json!({"type":"none"}),
-            Signature::Integer { min, max } => json!({"type":"integer", "minimum":min, "maximum":max}),
-            Signature::RoomId => json!({"type":"string", "format":"matrix-room-id"}),
-        };
+        let argument = argument_schema(&metadata.signature);
         json!({"id":id,"declared_contexts":metadata.contexts,"argument":argument,"capability_selectors":metadata.selectors})
     }).collect();
     json!({"version":1,"actions":actions})
@@ -430,7 +447,12 @@ pub(crate) fn lua_types(module: &str) -> Result<String, String> {
             alias(&mut output, "OdeContext", keyboard_catalogue::PUBLIC_CONTEXTS);
             alias(&mut output, "OdeCondition", keyboard_catalogue::PUBLIC_CONDITIONS);
             alias(&mut output, "OdeCapability", keyboard_catalogue::PUBLIC_CAPABILITIES);
-            alias(&mut output, "OdeActionId", keyboard_catalogue::catalogue().actions.keys());
+            alias(
+                &mut output,
+                "OdeBuiltinActionId",
+                keyboard_catalogue::catalogue().actions.keys(),
+            );
+            output.push_str("---@alias OdeActionId OdeBuiltinActionId|string\n");
             output.push_str(
                 r#"
 ---@class OdeBindingOptions
@@ -483,6 +505,26 @@ function profile:use_keymaps(...) end
 ---@param value boolean|integer|string
 function profile:set(path, value) end
 
+---@class OdeActionArgument
+---@field type 'string'|'integer'
+---@field default string|integer
+---@field min? integer
+---@field max? integer
+
+---@class OdeActionOptions
+---@field title string
+---@field context 'composer'
+---@field description? string
+---@field argument? OdeActionArgument
+
+---@class OdeComposerContext
+local composer_context = {}
+---@param text string
+function composer_context:insert(text) end
+
+---@class OdeInvocationContext
+---@field composer OdeComposerContext
+
 ---@class OdeModule
 ---@field keys OdeKeys
 local ode = {}
@@ -504,6 +546,10 @@ function ode.set(path, value) end
 ---@param name string
 ---@param define fun(map: OdeMap)
 function ode.keymap(name, define) end
+---@param id string Custom action IDs start with user.
+---@param run fun(ctx: OdeInvocationContext, argument: any) Argument type/default are validated from options.
+---@param options OdeActionOptions
+function ode.action(id, run, options) end
 ---@param name string
 ---@param define fun(profile: OdeProfile)
 function ode.profile(name, define) end
@@ -596,6 +642,36 @@ mod tests {
                 "regenerate editor library for {module}"
             );
         }
+    }
+
+    #[test]
+    fn custom_inspection_redacts_scalar_defaults_and_binding_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let source = r#"
+            local o=require('ode')
+            o.action('user.insert',function(ctx,text) ctx.composer:insert(text) end,
+                {title='Insert',context='composer',argument={type='string',default='default-private-canary'}})
+            o.keymap('test',function(m) m:bind('composer','alt+s','user.insert',{argument='binding-private-canary'}) end)
+            o.use_keymaps('test')
+        "#;
+        let evaluated =
+            crate::lua_config::evaluate_source(&root.path().join("config.lua"), source).unwrap();
+        let metadata = custom_actions(&evaluated.actions).to_string();
+        let bindings = evaluated.profiles[crate::lua_config::DEFAULT_PROFILE]
+            .keyboard
+            .inspection()
+            .to_string();
+        assert!(!metadata.contains("default-private-canary"));
+        assert!(!bindings.contains("binding-private-canary"));
+        assert!(metadata.contains("[redacted]"));
+        assert!(bindings.contains("[redacted]"));
+        let effects = evaluated
+            .actions
+            .invoke("user.insert", &crate::frontend::keyboard::Argument::None)
+            .unwrap();
+        assert_eq!(effects, vec![crate::lua_actions::Effect::ComposerInsert(
+            "default-private-canary".into()
+        )]);
     }
 
     #[test]

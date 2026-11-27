@@ -18,7 +18,7 @@ pub(super) struct State {
 }
 
 impl ClientUi {
-    fn help_origin(&self, app: &App) -> Origin {
+    pub(super) fn help_origin(&self, app: &App) -> Origin {
         use commands::HelpContext;
         let context = if self.composer.is_focused() {
             HelpContext::Composer
@@ -134,6 +134,14 @@ impl ClientUi {
                 key.to_lowercase().contains(&query) ||
                 description.to_lowercase().contains(&query)
         };
+        let custom_commands = self.custom_commands();
+        let action_label = |id: &str| {
+            custom_commands
+                .iter()
+                .find(|command| command.id == id)
+                .map(|command| command.title.clone())
+                .unwrap_or_else(|| id.replace(['.', '_'], " "))
+        };
         for rule in &rules {
             let action = rule.action.as_deref().unwrap_or("input.block");
             let reason = self.foundation_action_availability(app, action, &origin).or_else(|| {
@@ -151,7 +159,7 @@ impl ClientUi {
                 .map(|sequence| format!("{sequence:?}"))
                 .unwrap_or_else(|_| rule.key.clone());
             let winner = seen.insert(canonical);
-            let label = action.replace(['.', '_'], " ");
+            let label = action_label(action);
             let description = if let Some(reason) = &reason {
                 format!("{label} · unavailable: {reason}")
             } else {
@@ -200,8 +208,8 @@ impl ClientUi {
         let unbound: Vec<_> = registered
             .iter()
             .filter(|action| !bound.contains(action))
-            .filter(|action| matches("Unbound", action))
-            .map(|action| ("Unbound here".into(), action.replace(['.', '_'], " ")))
+            .filter(|action| matches("Unbound", &format!("{} {}", action, action_label(action))))
+            .map(|action| ("Unbound here".into(), action_label(action)))
             .collect();
         if !unbound.is_empty() {
             sections.push(("Other contexts · unbound action discovery".into(), unbound));

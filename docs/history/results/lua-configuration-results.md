@@ -234,3 +234,71 @@ No full native-inventory or Matrix-server rerun is claimed for this follow-up;
 protocol/store ownership was unchanged. Linux/Windows runtime evidence requires
 those platforms. Lua action callbacks, generic plugin execution, hot reload and
 get/reset semantics remain deliberately deferred.
+
+
+## Custom composer action ergonomics trial
+
+Implemented over source base `7b91040`. The source snapshot is in
+[`2026-11-27-lua-custom-actions.json`](../baselines/2026-11-27-lua-custom-actions.json).
+The implementation commit carries the runtime, UI, native case and generated
+editor metadata. The separately discussed navigation/count API redesign is not
+part of this trial.
+
+`ode.action(id, callback, options)` registers a `user.` named action during
+startup. One final options table supplies title, composer context and optional
+string/integer argument type/default/bounds. No callback executes during checking
+or registration. Actions participate in unused-map and complete-profile
+compilation using the same catalogue, typed arguments and coherent activation as
+built-ins. Omitted binding arguments resolve to the action default; explicit
+arguments override it. Palette invocations use the default.
+
+The UI pins the startup runtime and checks composer instance, attached scene,
+conversation/session and runtime identity before and after invoking Lua. Palette
+execution preserves its captured composer origin while query input uses live
+focus. Help/palette use configured titles, including unbound actions. Unavailable
+winning bindings consume the event. Lua receives no widget, App, account/store or
+SDK lease handles; its fresh context exposes only `composer:insert(text)`.
+
+Only configurations with actions retain their startup VM. Invocation gets fresh
+cooperative limits (100,000 instructions, 100 ms; 32 MiB Lua heap) and an expiring
+context. Up to 128 insertions totaling 32 KiB are queued, committed as one undoable
+editor insertion only on successful completion. Errors clear effects, redact Lua
+payloads and preserve the unsent draft; private Lua variables are not rolled back.
+Persistent raw host-proxy shadows are audited and restored even after errors.
+New module source cannot load after startup, although cached helpers remain
+usable. No send, shell/network, timers/events, general plugins, hot reload or
+multi-action invocation API is exposed.
+
+Inspection adds configured `custom_actions`; string/integer defaults and explicit
+user-action binding values are redacted. The static `config actions` command still
+bypasses configuration and describes built-ins. Generated LuaLS hints include
+callback/context methods and user IDs. Callback argument hints intentionally use
+`any`, since LuaLS cannot infer the scalar type from the options table; ode checks
+the declaration and invocation types authoritatively.
+
+Validation, with serialized builds and isolated synthetic native fixtures:
+
+| Check | Evidence / outcome |
+| --- | --- |
+| Full workspace | `cargo test --workspace --locked -- --test-threads=1`: **1,226 passed**, 51 result groups, zero failures, 84 intentional ignored. Application **1,105 passed**, 6 ignored. `target/lua-custom-actions-workspace.log`. |
+| Final focused Lua | `cargo test --locked --bin ode lua_ -- --test-threads=1`: **55 passed**, zero failures. Includes deferred execution/VM retention, fresh deadlines, callback/limit/stale-context recovery, sealed declaration/raw-shadow recovery, cached-only require, inactive metadata and strict integer bounds, inspection redaction, actual widgets, and generated-library consistency. `target/lua-custom-actions-focused-final.log`. |
+| Native terminal | Both exact registered cases passed: existing C/D profile/completion/count/restart case, and `lua_composer_actions_accept_arguments_preserve_context_and_commit_only_successful_effects`. The new case verifies key argument override, palette default, context isolation, completion, failed-callback atomicity/redaction, recovery, literal typing, no sends/config writes. `target/lua-custom-actions-native/`. |
+| Actual editor behavior | Widget tests verify key/palette arguments, configured Help titles, undo/redo of successful insertion, no edit after callback failure, unavailable letter consumption and stale palette rejection. Included in workspace/focused evidence. |
+| CLI / examples | Minimal, modular and new custom-action examples validate. Generated library matches CLI output. Personal preview's effective preferences/storage roots match the original after removing four duplicate native directory overrides; no app/account data is opened by inspection. |
+| LuaLS | Installed 3.15.0 checks the canonical string callback with default/override bindings: zero problems. `target/lua-custom-actions-luals.log`. |
+| Strict checks | Workspace/all-target Clippy with `-D warnings`, pinned formatting and diff checks passed. Manual-page lint reports only local uninstalled cross-reference style notes. `target/lua-custom-actions-clippy-final.log`. |
+| Independent review | No remaining substantive runtime/lifecycle, target, phase or atomicity findings. Closed numeric-bound coercion and editor callback-type false positives. |
+
+Personal publication uses an atomic, backed-up config/binary replacement after
+release validation. It preserves existing preferences and the Alt+Enter newline,
+renames the temporary composer map to `editing`, adds Alt+S/default and
+Alt+Shift+S/alternate text, and keeps a matching palette entry. Configured account
+paths and remembered selection remain application data; no account migration is
+performed.
+
+Runtime evidence is macOS arm64. Linux/Windows execution requires those platforms.
+The instruction/time hook is cooperative, not an OS sandbox or hard interruption
+of arbitrary C-library work. Full native inventory and Matrix-server reruns are
+not claimed for this bounded command trial; protocol/store implementation is
+unchanged. Structured action arguments and broader plugin capabilities remain
+separate design work.

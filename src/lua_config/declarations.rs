@@ -18,6 +18,7 @@ struct State {
     default_maps: Vec<MapReference>,
     origins: BTreeMap<String, String>,
     surfaces: Vec<(Table, String)>,
+    actions: BTreeMap<String, crate::lua_actions::Registered>,
 }
 
 struct MapReference {
@@ -68,6 +69,39 @@ impl Collector {
         readonly_surface(lua, self, methods, name, names)
     }
 
+    pub(super) fn action_runtime(
+        &self,
+        lua: &Lua,
+    ) -> mlua::Result<Rc<crate::lua_actions::Runtime>> {
+        let actions = self.0.borrow().actions.values().cloned().collect();
+        let owner = self.clone();
+        crate::lua_actions::Runtime::new(lua, actions, Rc::new(move || owner.verify_surfaces()))
+    }
+
+    fn verify_surfaces(&self) -> mlua::Result<()> {
+        let mut changed = None;
+        for (surface, location) in &self.0.borrow().surfaces {
+            if surface.pairs::<Value, Value>().next().is_some() {
+                if changed.is_none() {
+                    changed = Some(location.clone());
+                }
+                // Restore the empty proxy even on a failed callback, so a raw
+                // shadow cannot poison later invocations of a valid generation.
+                surface.clear()?;
+            }
+        }
+        if let Some(location) = changed {
+            return Err(failure(format!(
+                "{location}: configuration API properties are read-only; use declaration methods"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_sealed(&self) -> bool {
+        self.0.borrow().sealed
+    }
+
     pub(super) fn seal(&self) {
         self.0.borrow_mut().sealed = true;
     }
@@ -103,14 +137,8 @@ impl Collector {
 
     pub(super) fn finish(&self, lua: &Lua, returned: Value) -> mlua::Result<Table> {
         self.seal();
+        self.verify_surfaces()?;
         let state = self.0.borrow();
-        for (surface, location) in &state.surfaces {
-            if surface.pairs::<Value, Value>().next().is_some() {
-                return Err(failure(format!(
-                    "{location}: configuration API properties are read-only; use declaration methods"
-                )));
-            }
-        }
         match returned {
             Value::Table(table) if !state.used => return Ok(table),
             Value::Table(_) => {
@@ -135,8 +163,12 @@ impl Collector {
         // Validate unused sets too: a typo must not stay latent until a profile
         // starts using the declaration. This compiles only declared layers, so
         // each set need not be independently usable atop built-in defaults.
+        let definitions: Vec<_> =
+            state.actions.values().map(|action| action.definition.clone()).collect();
         for layer in state.maps.values() {
-            compile_layers_using(&[layer.borrow().clone()], keyboard_config::compile_declarations)?;
+            compile_layers_using(&[layer.borrow().clone()], |layers| {
+                keyboard_config::compile_actions(layers, &definitions, false)
+            })?;
         }
         let defaults = child_table(lua, &state.root, "profile_defaults")?;
         defaults.set(
@@ -486,9 +518,25 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
         default_maps: Vec::new(),
         origins: BTreeMap::new(),
         surfaces: Vec::new(),
+        actions: BTreeMap::new(),
     })));
     let module = lua.create_table()?;
     module.set("keys", collector.protect_module(lua, keys, "ode.keys")?)?;
+    let owner = collector.clone();
+    module.set(
+        "action",
+        host_function(lua, move |lua, (id, run, options): (String, Function, Table)| {
+            owner.mark_used()?;
+            let registered = crate::lua_actions::Registered::parse(lua, id, run, options)?;
+            let mut state = owner.0.borrow_mut();
+            crate::lua_actions::check_registration_count(state.actions.len())?;
+            if state.actions.contains_key(&registered.definition.id) {
+                return Err(failure("duplicate custom action ID"));
+            }
+            state.actions.insert(registered.definition.id.clone(), registered);
+            Ok(())
+        })?,
+    )?;
     let owner = collector.clone();
     module.set(
         "use_keymaps",
@@ -575,6 +623,7 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
         "keymap",
         "profile",
         "use_keymaps",
+        "action",
     ])?;
     Ok((module, collector))
 }

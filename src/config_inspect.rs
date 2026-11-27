@@ -41,6 +41,7 @@ pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> 
     effective["keyboard"] = loaded.keyboard.inspection();
     let mut inspection_profile = None;
     if let Some(evaluated) = &loaded.lua {
+        effective["custom_actions"] = crate::lua_schema::custom_actions(&evaluated.actions);
         let mut profiles = Map::new();
         for (id, profile) in &evaluated.profiles {
             let config = evaluated.apply_profile(id)?;
@@ -394,6 +395,7 @@ fn lua_origins(
         let origin = origin.unwrap_or_else(|| {
             match name.as_str() {
                 "account_storage" => "<application registry policy>".into(),
+                "custom_actions" => "<registered Lua action metadata>".into(),
                 "inspection_profile" => {
                     "<profile chosen for read-only inspection; registry not opened>".into()
                 },

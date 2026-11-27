@@ -33,6 +33,7 @@ enum Operation {
 
 pub(super) struct State {
     messages: SurfaceBindings<Operation>,
+    pub(super) custom_actions: Option<Rc<crate::lua_actions::Runtime>>,
     pub(super) app: Option<opentui::app::WeakApp>,
     pub(super) generation_subscription: Option<Rc<opentui::app::AppProxy>>,
     controls: HashMap<u32, (WeakWidget, &'static str)>,
@@ -59,7 +60,33 @@ impl Default for State {
                 }
             })
             .expect("built-in argument handler must register");
-        let shared = SurfaceBindings::new(shared_specs());
+        let custom_actions = super::super::preference_profiles::action_runtime();
+        let definitions = custom_actions
+            .as_ref()
+            .map(|runtime| runtime.definitions())
+            .unwrap_or_default();
+        let mut specs = shared_specs();
+        for definition in &definitions {
+            specs.push(BindingSpec::unbound("composer", definition.id.clone(), Action::Custom {
+                id: definition.id.clone(),
+                argument: definition.default_argument.clone(),
+            }));
+        }
+        let shared = SurfaceBindings::new(specs);
+        for definition in definitions {
+            let id = definition.id.clone();
+            shared
+                .set_argument_handler(&id, move |argument| {
+                    let argument = if *argument == super::super::keyboard::Argument::None {
+                        definition.default_argument.clone()
+                    } else {
+                        argument.clone()
+                    };
+                    definition.signature.validate(&argument)?;
+                    Ok(Action::Custom { id: definition.id.clone(), argument })
+                })
+                .expect("validated custom action argument handler must register");
+        }
         shared
             .set_argument_handler("room.select", |argument| {
                 match argument {
@@ -74,6 +101,7 @@ impl Default for State {
             .expect("built-in argument handler must register");
         Self {
             messages,
+            custom_actions,
             app: None,
             generation_subscription: None,
             controls: HashMap::new(),
@@ -708,6 +736,9 @@ impl ClientUi {
         id: &str,
         origin: &help_ui::Origin,
     ) -> Option<String> {
+        if id.starts_with("user.") {
+            return self.custom_action_origin_availability(app, origin).err();
+        }
         if id.starts_with("editor.") ||
             id.starts_with("selection.") ||
             id.starts_with("control.") ||
@@ -1045,6 +1076,101 @@ mod tests {
         app.type_text("Keep draft");
         app.render();
         (app, ui)
+    }
+
+    struct ResetCustomActions;
+    impl Drop for ResetCustomActions {
+        fn drop(&mut self) {
+            super::super::super::preference_profiles::reset_for_test();
+        }
+    }
+
+    fn load_custom_actions(root: &std::path::Path) {
+        use clap::Parser;
+        let path = root.join("config.lua");
+        std::fs::write(&path, format!(r#"
+            local ode=require('ode')
+            ode.set('storage.data_directory',{data:?})
+            ode.set('storage.cache_directory',{cache:?})
+            ode.action('user.signature', function(ctx, text)
+                ctx.composer:insert(text)
+            end, {{title='Insert test signature',context='composer',argument={{type='string',default=' DEFAULT'}}}})
+            ode.action('user.failure', function(ctx)
+                ctx.composer:insert('DISCARDED_INSERT')
+                error('private-action-canary')
+            end, {{title='Fail safely',context='composer'}})
+            ode.keymap('test',function(map)
+                map:bind('composer','alt+s','user.signature',{{argument=' OVERRIDE'}})
+                map:bind('composer','alt+x','user.failure')
+                map:bind('composer','x','user.signature')
+            end)
+            ode.use_keymaps('test')
+        "#, data=root.join("data"),cache=root.join("cache"))).unwrap();
+        let cli = crate::cli::Ode::parse_from(["ode", "--config", path.to_str().unwrap()]);
+        let location = crate::config::ConfigLocation::from_cli(&cli).unwrap();
+        super::super::super::preference_profiles::initialize(&location).unwrap();
+    }
+
+    #[test]
+    fn lua_custom_actions_use_real_composer_palette_help_and_atomic_effects() {
+        let _reset = ResetCustomActions;
+        let root = tempfile::tempdir().unwrap();
+        load_custom_actions(root.path());
+        let (app, ui) = setup();
+        app.press("alt+s");
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE");
+        assert_eq!(ui.model.borrow().draft.text, ui.composer.text());
+        app.press("ctrl+shift+p");
+        app.type_text("Insert test signature");
+        assert!(
+            ui.model
+                .borrow()
+                .palette_actions
+                .iter()
+                .any(|action| matches!(action,Action::Custom{id,..} if id=="user.signature"))
+        );
+        app.press("enter");
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE DEFAULT");
+        app.press("ctrl+z");
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE");
+        app.press("ctrl+shift+z");
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE DEFAULT");
+        assert!(ui.model.borrow().pending.is_empty());
+        app.press("alt+x");
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE DEFAULT");
+        assert!(ui.status.text().contains("Lua action failed"));
+        assert!(!ui.status.text().contains("private-action-canary"));
+        app.press("f1");
+        assert!(app.render().text().contains("Insert test signature"));
+        app.press("escape");
+        app.press("ctrl+p");
+        let before = ui.modal_input.value();
+        app.press("alt+s");
+        assert_eq!(ui.modal_input.value(), before);
+        assert_eq!(ui.composer.text(), "Keep draft OVERRIDE DEFAULT");
+    }
+
+    #[test]
+    fn lua_custom_action_unavailability_consumes_and_stale_palette_does_not_retarget() {
+        let _reset = ResetCustomActions;
+        let root = tempfile::tempdir().unwrap();
+        load_custom_actions(root.path());
+        let (app, ui) = setup();
+        ui.model.borrow_mut().connection_status = ConnectionStatus::SessionExpired;
+        app.press("x");
+        assert_eq!(
+            ui.composer.text(),
+            "Keep draft",
+            "selected unavailable custom action must prevent native text insertion"
+        );
+        assert!(ui.status.text().contains("conversation"));
+        ui.model.borrow_mut().connection_status = ConnectionStatus::Connected;
+        app.press("ctrl+shift+p");
+        app.type_text("Insert test signature");
+        ui.foundation.borrow_mut().session_epoch += 1;
+        app.press("enter");
+        assert_eq!(ui.composer.text(), "Keep draft");
+        assert!(ui.status.text().contains("originating conversation"));
     }
 
     #[test]
