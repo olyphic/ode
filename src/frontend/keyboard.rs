@@ -234,6 +234,8 @@ impl Registry {
 
 /// Validated command-count substitution. Counts are collected before the command,
 /// while OpenTUI remains the sole matcher for the command and any chord.
+/// A prefix supplies a magnitude, retaining the default argument's direction:
+/// default -5 invokes -5 without a prefix, and -3 for a prefix of 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Count {
     pub default: i64,
@@ -638,7 +640,7 @@ impl Generation {
                 if rule.argument != Argument::Integer(count.default) ||
                     count.min > count.default ||
                     count.default > count.max ||
-                    count.max < 1
+                    (count.default >= 0 && count.max < 1)
                 {
                     return Err(format!("{}: invalid count default or integer range", rule.source));
                 }
@@ -1087,13 +1089,25 @@ impl Keyboard {
                 let supplied_count = *count.borrow();
                 *result.borrow_mut() = Some(if let Some(value) = supplied_count {
                     match count_spec {
-                        Some(spec) if (spec.min..=spec.max).contains(&value) => {
-                            let mut invocation = invocation.clone();
-                            invocation.argument = Argument::Integer(value);
-                            registry.invoke(&invocation)
-                        },
-                        Some(_) => {
-                            Err("The count is outside this action's supported range.".into())
+                        Some(spec) => {
+                            let argument = if spec.default < 0 {
+                                value.checked_neg()
+                            } else {
+                                Some(value)
+                            };
+                            match argument
+                                .filter(|argument| (spec.min..=spec.max).contains(argument))
+                            {
+                                Some(argument) => {
+                                    let mut invocation = invocation.clone();
+                                    invocation.argument = Argument::Integer(argument);
+                                    registry.invoke(&invocation)
+                                },
+                                None => {
+                                    Err("The count is outside this action's supported range."
+                                        .into())
+                                },
+                            }
                         },
                         None => Err("This binding does not accept a count.".into()),
                     }
@@ -1292,8 +1306,8 @@ mod tests {
                 title: "Move".into(),
                 validate: Rc::new(|argument| {
                     match argument {
-                        Argument::Integer(value) if (0..=10000).contains(value) => Ok(()),
-                        _ => Err("expected integer from zero through 10000".into()),
+                        Argument::Integer(value) if (-10000..=10000).contains(value) => Ok(()),
+                        _ => Err("expected integer from -10000 through 10000".into()),
                     }
                 }),
                 available: Rc::new(|_| Ok(())),
@@ -1336,6 +1350,32 @@ mod tests {
         }
         assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
         assert_eq!(*calls.borrow(), vec![1, 3, 12, 0, 10]);
+    }
+
+    #[test]
+    fn numeric_counts_preserve_direction_and_validate_the_signed_argument() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (registry, _registration) = counting_registry(calls.clone());
+        let mut backward = counted_rule("k");
+        backward.argument = Argument::Integer(-5);
+        backward.count = Some(Count { default: -5, min: -10, max: -1 });
+        let generation =
+            Generation::compile(&registry, vec![counted_rule("j"), backward], vec![]).unwrap();
+        let mut keyboard = Keyboard::new(registry, generation);
+        let now = Instant::now();
+        assert_eq!(keyboard.dispatch(&key("k"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(keyboard.dispatch(&key("3"), origin(1), now), Dispatch::Pending);
+        assert_eq!(keyboard.dispatch(&key("k"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(keyboard.dispatch(&key("3"), origin(1), now), Dispatch::Pending);
+        assert_eq!(keyboard.dispatch(&key("j"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![-5, -3, 3]);
+        for stroke in ["1", "1"] {
+            assert_eq!(keyboard.dispatch(&key(stroke), origin(1), now), Dispatch::Pending);
+        }
+        assert!(matches!(keyboard.dispatch(&key("k"), origin(1), now), Dispatch::Unavailable(_)));
+        assert_eq!(*calls.borrow(), vec![-5, -3, 3], "out-of-range signed action must not execute");
+        assert_eq!(keyboard.dispatch(&key("k"), origin(1), now), Dispatch::Consumed);
+        assert_eq!(*calls.borrow(), vec![-5, -3, 3, -5], "failed count is consumed atomically");
     }
 
     #[test]

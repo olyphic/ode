@@ -112,7 +112,7 @@ record; this table describes assertions rather than claiming an unrun result.
 | Remembered selection wins over configured fallback | A fresh demo process uses D's Enter-to-send behavior despite root `default_profile=c`; a later process restart retains D. |
 | Profile replacement has no stale binding override | C's Enter-to-newline and Ctrl+Enter-to-send replace D, then D's Enter-to-send replaces C again; drafts survive the switch. |
 | Completion precedence | C's ordinary Enter remap still accepts a visible shortcode completion; Ctrl+Enter sends the exact multiline emoji body. |
-| Typed navigation count | `gg`, then `12j` clamps to the known final message through a single integer-bearing action; the Shared copy alias verifies the exact target. |
+| Typed navigation count and direction | `gg`, then `12j` clamps to the known final message through a single integer-bearing action; plain `k` selects the previous message, `j` restores the final message, and `3k` moves backward to the known first message. The Shared copy alias verifies every exact synthetic target. |
 | Text input isolation | `12j` stays literal in the composer and picker query; the latter produces the expected no-match result. |
 | Config ownership | Original legacy fixture and handwritten Lua entry remain unchanged; preference selection is checked through read-only SQLite. |
 

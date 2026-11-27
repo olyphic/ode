@@ -174,3 +174,63 @@ Strict workspace/all-target Clippy, pinned formatting and independent review
 passed. The proposed personal conversion's read-only effective settings and
 bindings matched its original exactly after excluding source locations. These
 are focused results; full-workspace/full-native and other platforms were not rerun.
+
+
+## Lua API ergonomics follow-up
+
+Implemented the independent Neovim/Rex API review findings over source base
+`1f6eda1`. The source snapshot is in
+[`2026-11-27-lua-ergonomics.json`](../baselines/2026-11-27-lua-ergonomics.json);
+this follow-up's Git commit carries the implementation and generated library.
+
+Intentional behavior changes:
+
+- Host modules and scoped builders reject property assignments instead of silently
+  mutating temporary Lua tables. Protected metatables hide method backing tables;
+  candidate validation detects persistent raw shadows. Known method writes point
+  to the correct dot/colon call form. Builders retain evaluation-phase sealing.
+- A positive count prefix retains the default's direction: default `-5` invokes
+  `-5` without a prefix and `-3` with `3k`. Signed results are range-checked before
+  invocation, including negative-only action ranges. No key replay or Lua
+  invocation callback is added (KF24).
+- Setter, label, unresolved reference and bind/unbind/block origins now identify
+  their own declaration callsites. Argument conversion errors go through the same
+  source/redaction wrapper. Precise root preference origins inherit into profiles,
+  explicit profile origins override them, and structured header origins replace
+  coarse descendants. Legacy returned-table provenance stays honest about scope.
+- One settings catalogue projects typed configuration and drives validation,
+  schema output and editor metadata. `config schema`, `config actions` and
+  `config lua-types --module ode|ode.keys|ode.environment` run without loading
+  configuration, account data or widgets. Catalogue discovery is not live action
+  availability for a focused widget.
+- Local helper modules may return scalar values, including cached `false`, and
+  resolve `module/init.lua` after `module.lua`. Canonical-root confinement, cycles,
+  source/module limits and startup-only evaluation remain enforced.
+- Advanced binding examples use one final options table. Scalar/typed shorthand
+  and migration-generated returned tables remain compatible. Guides demonstrate
+  that unbind removes inherited mappings rather than undoing the same map's bind.
+
+Validation (serialized builds, isolated fixtures, macOS arm64):
+
+| Check | Result and evidence |
+| --- | --- |
+| Full integrated workspace | `cargo test --workspace --locked -- --test-threads=1`: **1,214 passed**, 51 result groups, zero failures, 83 intentional ignored; application **1,093 passed**, 6 ignored. `target/lua-ergonomics-workspace.log`. This broad checkpoint preceded the final argument-conversion error-wrapper refinement and generated-library consistency test; valid invocation behavior was unchanged. |
+| Final focused evaluator/discovery | `cargo test --locked --bin ode lua_ -- --test-threads=1`: **45 passed**, zero failures, including final conversion callsites/redaction and shipped annotation consistency. `target/lua-ergonomics-focused-final.log`. |
+| Metadata projection | All 31 setting paths validated and changed their intended typed effective targets; no accepted-but-ignored setting mappings. Included in the broad checkpoint and final focused checks. |
+| Actual widgets / counts | Pure signed-range, source-origin and real-message-widget regressions passed in the workspace checkpoint; backwards counts retain direction, errors consume atomically, and ordinary typing/profile/chord contracts remain covered. |
+| Native terminal | Exact registered C/D scenario passed with updated `k`/`3k` clipboard-body assertions, positive counts, completion precedence, login/profile switches and remembered restart. `target/lua-ergonomics-native/`. |
+| Read-only CLI | Schema/actions/all three LuaLS outputs succeed despite an invalid entry; 31 settings, 189 actions, 71 contexts. No fixture application files created. Invalid setter, builder and binding probes retain their own line and redact payloads. Bundled minimal/modular configs pass. |
+| Real LuaLS | Installed **3.15.0**: valid declaration fixture **0 problems**, invalid fixture **3 expected diagnostics** (profile process path, unknown method, unknown context). `target/lua-ergonomics-luals/` retains reports; original isolated fixture `ode-luals-review-91xxovve`. |
+| Strict checks | Workspace/all-target Clippy with `-D warnings`, pinned nightly formatting, diff checks and manual-page lint passed after style cleanup. Manual lint only notes local cross-reference pages are not installed. |
+| Independent review | No remaining substantive findings in readonly surfaces, origins, counts, projection, defaults or module confinement. The final argument-conversion wrapper received a follow-up review. |
+
+LuaLS supplies completion, known names and type hints, but does not reliably
+correlate each dotted setting path with its supplied value type across overloads.
+Wrong value types can escape editor diagnostics; `ode config check` is authoritative.
+Generated standard-build libraries ship in `docs/lua/`; custom feature builds can
+regenerate them. Stronger dependent editor validation is not claimed.
+
+No full native-inventory or Matrix-server rerun is claimed for this follow-up;
+protocol/store ownership was unchanged. Linux/Windows runtime evidence requires
+those platforms. Lua action callbacks, generic plugin execution, hot reload and
+get/reset semantics remain deliberately deferred.

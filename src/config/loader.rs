@@ -322,6 +322,7 @@ fn load_layer(
     loaded.sources.push(path.to_owned());
     if let Some(document) = &config.keyboard {
         loaded.keyboard_layers.push(crate::keyboard_config::Layer {
+            origins: Default::default(),
             source: path.display().to_string(),
             document: document.clone(),
         });

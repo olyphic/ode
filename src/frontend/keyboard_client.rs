@@ -1279,6 +1279,7 @@ mod tests {
         .unwrap();
         let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
             source: "widget config.toml".into(),
+            origins: Default::default(),
             document,
         }])
         .unwrap();
@@ -1327,6 +1328,7 @@ mod tests {
         let document=serde_json::from_value(serde_json::json!({"bind":[{"context":"composer","keys":["enter"],"action":"editor.newline"}]})).unwrap();
         let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
             source: "valid.toml".into(),
+            origins: Default::default(),
             document,
         }])
         .unwrap();
@@ -1340,6 +1342,7 @@ mod tests {
         assert!(
             crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
                 source: "invalid.toml".into(),
+                origins: Default::default(),
                 document
             }])
             .is_err()
@@ -1364,6 +1367,7 @@ mod tests {
         .unwrap();
         let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
             source: "unavailable.toml".into(),
+            origins: Default::default(),
             document,
         }])
         .unwrap();
@@ -1397,6 +1401,38 @@ mod tests {
         app.type_text("z");
         assert!(ui.status.text().contains("recovery secret field"));
     }
+    #[test]
+    fn numeric_counts_move_real_message_widgets_in_both_directions() {
+        let _reset = ResetConfiguration;
+        let document = serde_json::from_value(serde_json::json!({"bind":[
+            {"context":"message","keys":["j"],"action":"selection.move","count":{"default":1}},
+            {"context":"message","keys":["k"],"action":"selection.move","count":{"default":-1}}
+        ]}))
+        .unwrap();
+        let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+            source: "directional-counts.lua".into(),
+            document,
+            origins: Default::default(),
+        }])
+        .unwrap();
+        super::super::super::keyboard_surfaces::prepare_configuration(&compiled)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let (app, ui) = setup();
+        let targets = ui.visible_message_targets();
+        ui.focus_message_target(&app, &targets[10]);
+        app.press("k");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[9].clone()));
+        app.type_text("3k");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[6].clone()));
+        app.type_text("3j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[9].clone()));
+        app.press("j");
+        assert_eq!(ui.focused_message_target(&app), Some(targets[10].clone()));
+        assert_eq!(ui.composer.text(), "Keep draft");
+    }
+
     #[test]
     fn profile_persistence_failure_preserves_count_and_success_cancels_it() {
         struct Reset;

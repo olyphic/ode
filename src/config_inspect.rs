@@ -19,6 +19,18 @@ use crate::config::{
 };
 
 pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> {
+    // Discovery must remain available even when the active configuration is invalid.
+    let discovery = match command {
+        ConfigCommand::Schema => Some(crate::lua_schema::schema()?),
+        ConfigCommand::Actions => Some(crate::lua_schema::actions()),
+        ConfigCommand::LuaTypes { module } => return crate::lua_schema::lua_types(module),
+        _ => None,
+    };
+    if let Some(discovery) = discovery {
+        return serde_json::to_string_pretty(&discovery)
+            .map(|value| value + "\n")
+            .map_err(|_| "Could not format configuration metadata".into());
+    }
     let location = ConfigLocation::from_cli(cli)?;
     if let ConfigCommand::Migrate { apply } = command {
         return crate::config_migration::run(&location, *apply);
@@ -55,6 +67,9 @@ pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> 
     }
     let output = match command {
         ConfigCommand::Migrate { .. } => unreachable!("handled before loading"),
+        ConfigCommand::Schema | ConfigCommand::Actions | ConfigCommand::LuaTypes { .. } => {
+            unreachable!("handled before loading")
+        },
         ConfigCommand::Path => {
             if loaded.lua.is_some() {
                 let selected = loaded.sources.first().cloned();
@@ -100,8 +115,8 @@ pub(crate) fn run(cli: &Ode, command: &ConfigCommand) -> Result<String, String> 
                 json!({ "config": effective, "sources": loaded.sources, "origins": origins });
             if loaded.lua.is_some() {
                 output["provenance"] = json!({
-                    "scalar_granularity":"evaluation entry and declaration scope; ordinary computed/copied Lua values do not retain exact assignment modules or lines",
-                    "keymap_granularity":"typed helper module/file/line retained in each normalized rule source",
+                    "scalar_granularity":"declaration setters retain file/line; legacy computed/copied table values retain evaluation entry and scope",
+                    "keymap_granularity":"declaration operations retain file/line; legacy typed helpers retain their helper call origin",
                     "selection":"read-only inspection uses configured/default profile unless an in-process selection is already active; account registry is not opened",
                 });
             }
@@ -406,6 +421,27 @@ mod tests {
     fn inspect(directory: &std::path::Path, command: ConfigCommand) -> Result<String, String> {
         let cli = Ode::try_parse_from(["ode", "-C", directory.to_str().unwrap()]).unwrap();
         run(&cli, &command)
+    }
+
+    #[test]
+    fn discovery_does_not_load_even_an_invalid_configuration_or_create_application_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.lua");
+        let source = "error('private-discovery-canary', 0)";
+        std::fs::write(&path, source).unwrap();
+        let cli = Ode::try_parse_from(["ode", "--config", path.to_str().unwrap()]).unwrap();
+        for command in [
+            ConfigCommand::Schema,
+            ConfigCommand::Actions,
+            ConfigCommand::LuaTypes { module: "ode".into() },
+            ConfigCommand::LuaTypes { module: "ode.keys".into() },
+            ConfigCommand::LuaTypes { module: "ode.environment".into() },
+        ] {
+            let output = run(&cli, &command).unwrap();
+            assert!(!output.contains("private-discovery-canary"));
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

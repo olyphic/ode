@@ -15,12 +15,20 @@ struct State {
     root: Table,
     maps: BTreeMap<String, Rc<RefCell<Layer>>>,
     profiles: BTreeMap<String, Profile>,
-    default_maps: Vec<String>,
+    default_maps: Vec<MapReference>,
+    origins: BTreeMap<String, String>,
+    surfaces: Vec<(Table, String)>,
+}
+
+struct MapReference {
+    name: String,
+    origin: String,
 }
 
 struct Profile {
     table: Table,
-    maps: Rc<RefCell<Vec<String>>>,
+    maps: Rc<RefCell<Vec<MapReference>>>,
+    origins: Rc<RefCell<BTreeMap<String, String>>>,
 }
 
 impl Collector {
@@ -33,13 +41,76 @@ impl Collector {
         Ok(())
     }
 
+    pub(super) fn protect_module(
+        &self,
+        lua: &Lua,
+        methods: Table,
+        name: &'static str,
+    ) -> mlua::Result<Table> {
+        let names: &'static [&'static str] = match name {
+            "ode.keys" => {
+                &[
+                    "action",
+                    "count",
+                    "map",
+                    "when",
+                    "capability",
+                    "block",
+                    "unbind_action",
+                    "unbind",
+                    "compose",
+                    "records",
+                ]
+            },
+            "ode.environment" => &["getenv", "hostname"],
+            _ => &[],
+        };
+        readonly_surface(lua, self, methods, name, names)
+    }
+
     pub(super) fn seal(&self) {
         self.0.borrow_mut().sealed = true;
+    }
+
+    /// Replace coarse table provenance only for host declaration calls. Returned
+    /// table configurations retain the honest scope-level provenance from assemble.
+    pub(super) fn apply_origins(&self, evaluated: &mut Evaluated) {
+        let state = self.0.borrow();
+        for (path, location) in &state.origins {
+            let Some(effective) = crate::lua_schema::effective_path(path) else {
+                continue;
+            };
+            if path.starts_with("messaging.") || path.starts_with("notifications.") {
+                for profile in evaluated.profiles.values_mut() {
+                    replace_origin(&mut profile.origins, effective, location);
+                }
+            } else {
+                replace_origin(&mut evaluated.origins, effective, location);
+            }
+        }
+        for (id, declaration) in &state.profiles {
+            if let Some(profile) = evaluated.profiles.get_mut(id) {
+                for (path, location) in declaration.origins.borrow().iter() {
+                    if path == "label" {
+                        replace_origin(&mut profile.origins, "label", location);
+                    } else if let Some(effective) = crate::lua_schema::effective_path(path) {
+                        replace_origin(&mut profile.origins, effective, location);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn finish(&self, lua: &Lua, returned: Value) -> mlua::Result<Table> {
         self.seal();
         let state = self.0.borrow();
+        for (surface, location) in &state.surfaces {
+            if surface.pairs::<Value, Value>().next().is_some() {
+                return Err(failure(format!(
+                    "{location}: configuration API properties are read-only; use declaration methods"
+                )));
+            }
+        }
         match returned {
             Value::Table(table) if !state.used => return Ok(table),
             Value::Table(_) => {
@@ -47,6 +118,19 @@ impl Collector {
             },
             Value::Nil => {},
             _ => return Err(failure("configuration must return a table or use declarations")),
+        }
+        if let Some(id) = state.root.get::<Option<String>>("default_profile")? &&
+            id != DEFAULT_PROFILE &&
+            !state.profiles.contains_key(&id)
+        {
+            let location = state
+                .origins
+                .get("default_profile")
+                .map(String::as_str)
+                .unwrap_or("Lua configuration");
+            return Err(failure(format!(
+                "{location}: default_profile refers to an unknown preference profile"
+            )));
         }
         // Validate unused sets too: a typo must not stay latent until a profile
         // starts using the declaration. This compiles only declared layers, so
@@ -70,13 +154,61 @@ impl Collector {
     }
 }
 
-fn resolve_maps(state: &State, names: &[String]) -> mlua::Result<Vec<Layer>> {
+fn replace_origin(origins: &mut BTreeMap<String, String>, key: &str, location: &str) {
+    // Structured leaves such as proxy headers were walked into individual keys
+    // by assemble. Their precise declaration supersedes every coarse child.
+    let prefix = format!("{key}.");
+    origins.retain(|existing, _| !existing.starts_with(&prefix));
+    origins.insert(key.into(), location.into());
+}
+
+/// Expose methods through an empty proxy, so ordinary property writes cannot
+/// shadow methods. The protected metatable keeps the backing table private;
+/// finish also checks raw writes made through Lua's rawset primitive.
+fn readonly_surface(
+    lua: &Lua,
+    collector: &Collector,
+    methods: Table,
+    scope: &'static str,
+    names: &'static [&'static str],
+) -> mlua::Result<Table> {
+    let proxy = lua.create_table()?;
+    let metatable = lua.create_table()?;
+    metatable.set("__index", methods)?;
+    metatable.set("__metatable", false)?;
+    metatable.set(
+        "__newindex",
+        host_function(lua, move |_, (_, key, _): (Table, Value, Value)| {
+            let known = match key {
+                Value::String(key) => {
+                    names
+                        .iter()
+                        .copied()
+                        .find(|name| key.to_str().is_ok_and(|key| key.as_ref() == *name))
+                },
+                _ => None,
+            };
+            let message = match known {
+                Some(name) if scope.starts_with("ode") => {
+                    format!("{scope} properties are read-only; use {scope}.{name}(...)")
+                },
+                Some(name) => format!("{scope} properties are read-only; use {scope}:{name}(...)"),
+                None => format!("{scope} properties are read-only; use its declaration methods"),
+            };
+            Err::<(), _>(failure(message))
+        })?,
+    )?;
+    proxy.set_metatable(Some(metatable))?;
+    collector.0.borrow_mut().surfaces.push((proxy.clone(), origin(lua)));
+    Ok(proxy)
+}
+
+fn resolve_maps(state: &State, names: &[MapReference]) -> mlua::Result<Vec<Layer>> {
     let mut layers = Vec::new();
-    for name in names {
-        let layer = state
-            .maps
-            .get(name)
-            .ok_or_else(|| failure("unknown keymap set reference"))?;
+    for reference in names {
+        let layer = state.maps.get(&reference.name).ok_or_else(|| {
+            failure(format!("{}: unknown keymap set reference", reference.origin))
+        })?;
         layers.push(layer.borrow().clone());
         if layers.len() > MAX_LAYERS || binding_count(&layers) > MAX_BINDINGS {
             return Err(failure("keymap composition budget exceeded"));
@@ -86,6 +218,8 @@ fn resolve_maps(state: &State, names: &[String]) -> mlua::Result<Vec<Layer>> {
 }
 
 fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -> mlua::Result<()> {
+    crate::lua_schema::validate_setting(path, &to_json(value.clone())?, profile)
+        .map_err(failure)?;
     let parts: Vec<_> = path.split('.').collect();
     if parts.is_empty() || parts.len() > 8 || parts.iter().any(|part| part.is_empty()) {
         return Err(failure("invalid setting path"));
@@ -219,7 +353,7 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
         "bind",
         host_function(
             lua,
-            move |_,
+            move |lua,
                   (_, context, key, action, options): (
                 Table,
                 String,
@@ -232,6 +366,8 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
                 let record = decode(action_record(&context, json!([key]), value), "bind")?;
                 let mut target = target.borrow_mut();
                 reserve_operation(&target)?;
+                let index = target.document.bind.len();
+                target.origins.insert(format!("bind[{index}]"), origin(lua));
                 target.document.bind.push(record);
                 Ok(())
             },
@@ -241,7 +377,7 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
     let target = layer.clone();
     builder.set(
         "unbind",
-        host_function(lua, move |_, (_, context, selector): (Table, String, Table)| {
+        host_function(lua, move |lua, (_, context, selector): (Table, String, Table)| {
             owner.mark_used()?;
             fields(&selector, &["action", "keys"])?;
             let mut record = to_json(Value::Table(selector))?;
@@ -252,6 +388,8 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
             let record = decode(record, "unbind")?;
             let mut target = target.borrow_mut();
             reserve_operation(&target)?;
+            let index = target.document.unbind.len();
+            target.origins.insert(format!("unbind[{index}]"), origin(lua));
             target.document.unbind.push(record);
             Ok(())
         })?,
@@ -261,7 +399,7 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
         "block",
         host_function(
             lua,
-            move |_, (_, context, key, options): (Table, String, String, Option<Table>)| {
+            move |lua, (_, context, key, options): (Table, String, String, Option<Table>)| {
                 owner.mark_used()?;
                 let mut record = json!({"context":context,"keys":[key]});
                 if let Some(options) = options {
@@ -273,42 +411,50 @@ fn map_builder(lua: &Lua, collector: &Collector, layer: Rc<RefCell<Layer>>) -> m
                 let record = decode(record, "block")?;
                 let mut target = layer.borrow_mut();
                 reserve_operation(&target)?;
+                let index = target.document.block.len();
+                target.origins.insert(format!("block[{index}]"), origin(lua));
                 target.document.block.push(record);
                 Ok(())
             },
         )?,
     )?;
-    Ok(builder)
+    readonly_surface(lua, collector, builder, "map", &["bind", "unbind", "block"])
 }
 
 fn profile_builder(
     lua: &Lua,
     collector: &Collector,
     table: Table,
-    maps: Rc<RefCell<Vec<String>>>,
+    maps: Rc<RefCell<Vec<MapReference>>>,
+    origins: Rc<RefCell<BTreeMap<String, String>>>,
 ) -> mlua::Result<Table> {
     let builder = lua.create_table()?;
     let owner = collector.clone();
     let destination = table.clone();
+    let setting_origins = origins.clone();
     builder.set(
         "set",
         host_function(lua, move |lua, (_, path, value): (Table, String, Value)| {
             owner.mark_used()?;
-            set_path(lua, &destination, &path, value, true)
+            set_path(lua, &destination, &path, value, true)?;
+            setting_origins.borrow_mut().insert(path, origin(lua));
+            Ok(())
         })?,
     )?;
     let owner = collector.clone();
     builder.set(
         "label",
-        host_function(lua, move |_, (_, label): (Table, String)| {
+        host_function(lua, move |lua, (_, label): (Table, String)| {
             owner.mark_used()?;
-            table.set("label", label)
+            table.set("label", label)?;
+            origins.borrow_mut().insert("label".into(), origin(lua));
+            Ok(())
         })?,
     )?;
     let owner = collector.clone();
     builder.set(
         "use_keymaps",
-        host_function(lua, move |_, mut names: MultiValue| {
+        host_function(lua, move |lua, mut names: MultiValue| {
             owner.mark_used()?;
             if !matches!(names.pop_front(), Some(Value::Table(_))) {
                 return Err(failure("use_keymaps must be called as a profile method"));
@@ -318,11 +464,16 @@ fn profile_builder(
             if target.len() + names.len() > MAX_LAYERS {
                 return Err(failure("keymap composition budget exceeded"));
             }
-            target.extend(names);
+            let location = origin(lua);
+            target.extend(
+                names
+                    .into_iter()
+                    .map(|name| MapReference { name, origin: location.clone() }),
+            );
             Ok(())
         })?,
     )?;
-    Ok(builder)
+    readonly_surface(lua, collector, builder, "profile", &["set", "label", "use_keymaps"])
 }
 
 pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)> {
@@ -333,20 +484,27 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
         maps: BTreeMap::new(),
         profiles: BTreeMap::new(),
         default_maps: Vec::new(),
+        origins: BTreeMap::new(),
+        surfaces: Vec::new(),
     })));
     let module = lua.create_table()?;
-    module.set("keys", keys)?;
+    module.set("keys", collector.protect_module(lua, keys, "ode.keys")?)?;
     let owner = collector.clone();
     module.set(
         "use_keymaps",
-        host_function(lua, move |_, names: MultiValue| {
+        host_function(lua, move |lua, names: MultiValue| {
             owner.mark_used()?;
             let names = names.into_iter().map(string).collect::<mlua::Result<Vec<_>>>()?;
             let mut state = owner.0.borrow_mut();
             if state.default_maps.len() + names.len() > MAX_LAYERS {
                 return Err(failure("keymap composition budget exceeded"));
             }
-            state.default_maps.extend(names);
+            let location = origin(lua);
+            state.default_maps.extend(
+                names
+                    .into_iter()
+                    .map(|name| MapReference { name, origin: location.clone() }),
+            );
             Ok(())
         })?,
     )?;
@@ -356,7 +514,9 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
         host_function(lua, move |lua, (path, value): (String, Value)| {
             owner.mark_used()?;
             let root = owner.0.borrow().root.clone();
-            set_path(lua, &root, &path, value, false)
+            set_path(lua, &root, &path, value, false)?;
+            owner.0.borrow_mut().origins.insert(path, origin(lua));
+            Ok(())
         })?,
     )?;
     let owner = collector.clone();
@@ -367,6 +527,7 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
             let layer = Rc::new(RefCell::new(Layer {
                 source: format!("{}: keymap", origin(lua)),
                 document: Document::default(),
+                origins: BTreeMap::new(),
             }));
             {
                 let mut state = owner.0.borrow_mut();
@@ -388,6 +549,7 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
             owner.mark_used()?;
             let table = lua.create_table()?;
             let maps = Rc::new(RefCell::new(Vec::new()));
+            let origins = Rc::new(RefCell::new(BTreeMap::new()));
             {
                 let mut state = owner.0.borrow_mut();
                 if name == DEFAULT_PROFILE ||
@@ -399,13 +561,21 @@ pub(super) fn install(lua: &Lua, keys: Table) -> mlua::Result<(Table, Collector)
                 if state.profiles.len() >= MAX_PROFILES - 1 {
                     return Err(failure("too many preference profiles"));
                 }
-                state
-                    .profiles
-                    .insert(name, Profile { table: table.clone(), maps: maps.clone() });
+                state.profiles.insert(name, Profile {
+                    table: table.clone(),
+                    maps: maps.clone(),
+                    origins: origins.clone(),
+                });
             }
-            define.call::<()>(profile_builder(lua, &owner, table, maps)?)
+            define.call::<()>(profile_builder(lua, &owner, table, maps, origins)?)
         })?,
     )?;
+    let module = readonly_surface(lua, &collector, module, "ode", &[
+        "set",
+        "keymap",
+        "profile",
+        "use_keymaps",
+    ])?;
     Ok((module, collector))
 }
 
@@ -424,6 +594,136 @@ mod tests {
     fn candidate(lua: &Lua, collector: &Collector, source: &str) -> mlua::Result<Table> {
         let returned = lua.load(source).set_name("@declarations-test.lua").eval::<Value>()?;
         collector.finish(lua, returned)
+    }
+
+    #[test]
+    fn readonly_api_surfaces_reject_silent_assignment_and_raw_shadowing() {
+        for source in [
+            "ode.profile('c', function(p) p.label = 'secret-canary' end)",
+            "ode.profile('c', function(p) p.unknown = 'secret-canary' end)",
+            "ode.keymap('a', function(m) m.bind = 'secret-canary' end)",
+            "ode.keymap('a', function(m) m.unknown = 'secret-canary' end)",
+            "ode.set = 'secret-canary'",
+            "ode.keys.count = 'secret-canary'",
+            "rawset(ode, 'set', 'secret-canary')",
+            "rawset(ode.keys, 'count', 'secret-canary')",
+            "ode.profile('c', function(p) rawset(p, 'label', 'secret-canary') end)",
+            "ode.keymap('a', function(m) rawset(m, 'bind', 'secret-canary') end)",
+        ] {
+            let (lua, collector) = setup();
+            let error = candidate(&lua, &collector, source).expect_err("read-only API surface");
+            let message = trusted_message(&error).unwrap();
+            assert!(message.contains("read-only"), "{message}");
+            assert!(!message.contains("secret-canary"));
+        }
+        let (lua, collector) = setup();
+        let error = candidate(&lua, &collector, "ode.profile('c', function(p) p.label = 'X' end)")
+            .unwrap_err();
+        assert!(trusted_message(&error).unwrap().contains("profile:label(...)"));
+    }
+
+    #[test]
+    fn protected_metatables_keep_backing_methods_inaccessible() {
+        let (lua, collector) = setup();
+        candidate(
+            &lua,
+            &collector,
+            r#"
+            assert(getmetatable(ode) == false)
+            assert(getmetatable(ode.keys) == false)
+            ode.profile('c', function(p)
+                assert(getmetatable(p) == false)
+                p:label('Custom')
+            end)
+            ode.keymap('a', function(m)
+                assert(getmetatable(m) == false)
+                m:bind('composer', 'alt+x', 'editor.newline')
+            end)
+        "#,
+        )
+        .unwrap();
+        let (lua, collector) = setup();
+        assert!(candidate(&lua, &collector, "setmetatable(ode, {})").is_err());
+    }
+
+    #[test]
+    fn setting_calls_validate_immediately_at_their_own_source_without_payloads() {
+        for source in [
+            "\node.set('notifications.enabeld', false)",
+            "\node.set('notifications.enabled', 'secret-canary')",
+            "\node.profile('c', function(p) p:set('network.verify_tls', false) end)",
+        ] {
+            let (lua, collector) = setup();
+            let error = candidate(&lua, &collector, source).err().unwrap();
+            let message = trusted_message(&error).unwrap();
+            assert!(message.contains("declarations-test.lua:2"), "{message}");
+            assert!(!message.contains("secret-canary"));
+        }
+    }
+
+    #[test]
+    fn unresolved_references_point_to_their_own_declarations_without_names() {
+        for source in [
+            "\node.set('default_profile', 'missing')",
+            "\node.use_keymaps('secret-canary')",
+            "ode.profile('c', function(p)\n p:use_keymaps('secret-canary')\nend)",
+        ] {
+            let (lua, collector) = setup();
+            let error = candidate(&lua, &collector, source).err().unwrap();
+            let message = trusted_message(&error).unwrap();
+            assert!(message.contains("declarations-test.lua:2"), "{message}");
+            assert!(!message.contains("secret-canary"));
+        }
+    }
+
+    #[test]
+    fn operation_origins_point_to_calls_and_precise_settings_origins_follow_inheritance() {
+        let (lua, collector) = setup();
+        let root = candidate(&lua, &collector, "ode.set('notifications.enabled', true)\node.profile('c', function(p)\n p:set('notifications.enabled', false)\n p:label('Custom')\nend)\node.keymap('a', function(m)\n m:bind('composer', 'alt+x', 'editor.newline')\n m:unbind('composer', {action='composer.send'})\n m:block('composer', 'alt+z')\nend)\node.use_keymaps('a')").unwrap();
+        let mut evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+        collector.apply_origins(&mut evaluated);
+        assert!(
+            evaluated.profiles["default"].origins["settings.notifications.enabled"]
+                .contains("declarations-test.lua:1")
+        );
+        assert!(
+            evaluated.profiles["c"].origins["settings.notifications.enabled"]
+                .contains("declarations-test.lua:3")
+        );
+        assert!(evaluated.profiles["c"].origins["label"].contains("declarations-test.lua:4"));
+        let layer = &evaluated.profiles["default"].keyboard_layers[0];
+        assert!(layer.operation_source("bind", 0).contains("declarations-test.lua:7"));
+        assert!(layer.operation_source("unbind", 0).contains("declarations-test.lua:8"));
+        assert!(layer.operation_source("block", 0).contains("declarations-test.lua:9"));
+        let (lua, collector) = setup();
+        let error = candidate(
+            &lua,
+            &collector,
+            "ode.keymap('a', function(m)\n m:bind('composer', 'alt+x', 'editor.newline', 5)\nend)",
+        )
+        .err()
+        .unwrap();
+        assert!(trusted_message(&error).unwrap().contains("declarations-test.lua:2"));
+    }
+
+    #[test]
+    fn structured_setting_origins_replace_coarse_descendant_origins() {
+        let (lua, collector) = setup();
+        let root = candidate(
+            &lua,
+            &collector,
+            "\node.set('network.proxy.headers', {['X.Example']={'one','two'}})",
+        )
+        .unwrap();
+        let mut evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+        collector.apply_origins(&mut evaluated);
+        assert!(evaluated.origins["settings.proxy.headers"].contains("declarations-test.lua:2"));
+        assert!(
+            !evaluated
+                .origins
+                .keys()
+                .any(|key| key.starts_with("settings.proxy.headers."))
+        );
     }
 
     #[test]

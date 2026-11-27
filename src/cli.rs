@@ -116,6 +116,15 @@ pub enum Command {
 
 #[derive(clap::Subcommand)]
 pub enum ConfigCommand {
+    /// List Lua setting paths, types, defaults and keyboard metadata without loading config.
+    Schema,
+    /// List named actions, contexts and argument signatures without loading config.
+    Actions,
+    /// Print generated LuaLS annotations; save to an editor library, not the config root.
+    LuaTypes {
+        #[clap(long, default_value = "ode", value_parser = ["ode", "ode.keys", "ode.environment"])]
+        module: String,
+    },
     /// Preview legacy TOML/JSON import; --apply publishes Lua and account data.
     Migrate {
         #[clap(long)]
@@ -138,6 +147,19 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn lua_discovery_commands_and_annotation_module_names_are_explicit() {
+        for command in ["schema", "actions"] {
+            assert!(Ode::try_parse_from(["ode", "config", command]).is_ok());
+        }
+        for module in ["ode", "ode.keys", "ode.environment"] {
+            assert!(
+                Ode::try_parse_from(["ode", "config", "lua-types", "--module", module]).is_ok()
+            );
+        }
+        assert!(Ode::try_parse_from(["ode", "config", "lua-types", "--module", "other"]).is_err());
+    }
 
     #[test]
     fn configuration_path_flags_are_exact_and_mutually_exclusive() {

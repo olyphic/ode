@@ -153,7 +153,7 @@ fn compile_layers_using(
                 ("block", layer.document.block.len()),
             ] {
                 for index in 0..length {
-                    let location = format!("{}: keyboard.{name}[{index}]", layer.source);
+                    let location = layer.operation_source(name, index);
                     if error.contains(&location) {
                         locations.push(location);
                     }
@@ -192,14 +192,16 @@ where
     R: IntoLuaMulti,
     F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
 {
-    lua.create_function(move |lua, arguments| {
-        function(lua, arguments).map_err(|error| {
-            failure(format!(
-                "{}: {}",
-                origin(lua),
-                trusted_message(&error).unwrap_or("invalid typed configuration value")
-            ))
-        })
+    lua.create_function(move |lua, arguments: MultiValue| {
+        A::from_lua_multi(arguments, lua)
+            .and_then(|arguments| function(lua, arguments))
+            .map_err(|error| {
+                failure(format!(
+                    "{}: {}",
+                    origin(lua),
+                    trusted_message(&error).unwrap_or("invalid typed configuration value")
+                ))
+            })
     })
 }
 
@@ -463,7 +465,7 @@ fn key_module(lua: &Lua) -> mlua::Result<Table> {
         document["block"] = blocks.into();
         let document: Document = decode(document, "keys.map")?;
         if document.bind.len() + document.block.len() > MAX_BINDINGS { return Err(failure("keymap binding budget exceeded")); }
-        lua.create_userdata(KeySet(vec![Layer { source, document }]))
+        lua.create_userdata(KeySet(vec![Layer { source, document, origins: Default::default() }]))
     })?)?;
     module.set(
         "records",
@@ -480,6 +482,7 @@ fn key_module(lua: &Lua) -> mlua::Result<Table> {
             }
             let document = decode(value, "keys.records")?;
             lua.create_userdata(KeySet(vec![Layer {
+                origins: Default::default(),
                 source: format!("{}: keys.records", origin(lua)),
                 document,
             }]))
@@ -491,6 +494,7 @@ fn key_module(lua: &Lua) -> mlua::Result<Table> {
             let document =
                 decode(json!({"unbind":[{"context":context,"action":action}]}), "unbind_action")?;
             lua.create_userdata(KeySet(vec![Layer {
+                origins: Default::default(),
                 source: format!("{}: keys.unbind_action", origin(lua)),
                 document,
             }]))
@@ -501,6 +505,7 @@ fn key_module(lua: &Lua) -> mlua::Result<Table> {
         host_function(lua, |lua, record: Table| {
             let document = decode(json!({"unbind":[to_json(Value::Table(record))?]}), "unbind")?;
             lua.create_userdata(KeySet(vec![Layer {
+                origins: Default::default(),
                 source: format!("{}: keys.unbind", origin(lua)),
                 document,
             }]))
@@ -629,7 +634,9 @@ fn runtime(
     let cache = lua.create_table()?;
     let keys = key_module(&lua)?;
     let environment = environment_module(&lua)?;
-    let (ode, collector) = declarations::install(&lua, keys.clone())?;
+    let (ode, collector) = declarations::install(&lua, keys)?;
+    let keys = ode.get::<Table>("keys")?;
+    let environment = collector.protect_module(&lua, environment, "ode.environment")?;
     cache.set("ode", ode)?;
     cache.set("ode.keys", keys)?;
     cache.set("ode.environment", environment)?;
@@ -652,7 +659,16 @@ fn runtime(
             }
             let (directory, path) = {
                 let state = require_state.borrow();
-                let path = state.directory.join(name.replace('.', "/")).with_extension("lua");
+                let base = state.directory.join(name.replace('.', "/"));
+                let file = base.with_extension("lua");
+                let path = if file
+                    .try_exists()
+                    .map_err(|_| failure("could not inspect local configuration module"))?
+                {
+                    file
+                } else {
+                    base.join("init.lua")
+                };
                 (state.directory.clone(), path)
             };
             let path = path
@@ -676,11 +692,15 @@ fn runtime(
             };
             if !matches!(
                 value,
-                Value::Table(_) | Value::UserData(_) | Value::Function(_) | Value::Boolean(true)
+                Value::Table(_) |
+                    Value::UserData(_) |
+                    Value::Function(_) |
+                    Value::Boolean(_) |
+                    Value::String(_) |
+                    Value::Integer(_) |
+                    Value::Number(_)
             ) {
-                return Err(failure(
-                    "configuration module must return a table, function, keymap value or no value",
-                ));
+                return Err(failure("unsupported local configuration module export"));
             }
             cache.set(name, value.clone())?;
             Ok(value)
@@ -689,49 +709,72 @@ fn runtime(
     Ok((lua, state, collector))
 }
 
+/// Read a known schema path after structural scope validation.
+fn setting_value(table: &Table, path: &str) -> mlua::Result<Value> {
+    let mut value = Value::Table(table.clone());
+    for part in path.split('.') {
+        value = match value {
+            Value::Nil => return Ok(Value::Nil),
+            Value::Table(table) => table.get::<Value>(part)?,
+            _ => return Err(failure("setting scope must be a table")),
+        };
+    }
+    Ok(value)
+}
+
+fn validate_scope(table: &Table, scope: &str) -> mlua::Result<()> {
+    let allowed = crate::lua_schema::fields(scope);
+    fields(table, &allowed)?;
+    for field in allowed {
+        let path = format!("{scope}.{field}");
+        if crate::lua_schema::setting(&path).is_none() &&
+            let Some(child) = optional_table(table, field)?
+        {
+            validate_scope(&child, &path)?;
+        }
+    }
+    Ok(())
+}
+
+fn insert_setting(output: &mut Map<String, JsonValue>, path: &str, value: JsonValue) {
+    let (head, tail) = path.split_once('.').unwrap_or((path, ""));
+    if tail.is_empty() {
+        output.insert(head.into(), value);
+    } else {
+        let child = output.entry(head).or_insert_with(|| json!({}));
+        insert_setting(
+            child.as_object_mut().expect("schema targets have object scopes"),
+            tail,
+            value,
+        );
+    }
+}
+
 fn preferences(table: &Table, context: &str) -> mlua::Result<Tunables> {
     let mut result = Map::new();
-    if let Some(messaging) = optional_table(table, "messaging")? {
-        fields(&messaging, &["default_markup", "typing_notices", "read_receipts"])?;
-        let value = to_json(Value::Table(messaging))?;
-        for (from, to) in [("default_markup", "default_markup")] {
-            if let Some(value) = value.get(from) {
-                result.insert(to.into(), value.clone());
-            }
-        }
-        for (field, send, display) in [
-            ("typing_notices", "typing_notice_send", "typing_notice_display"),
-            ("read_receipts", "read_receipt_send", "read_receipt_display"),
-        ] {
-            if let Some(options) = value.get(field) {
-                let options = options
-                    .as_object()
-                    .ok_or_else(|| failure(format!("{context}: expected messaging options")))?;
-                if options.keys().any(|key| key != "send" && key != "display") {
-                    return Err(failure(format!("{context}: unknown messaging option")));
-                }
-                if let Some(value) = options.get("send") {
-                    result.insert(send.into(), value.clone());
-                }
-                if let Some(value) = options.get("display") {
-                    result.insert(display.into(), value.clone());
-                }
+    for scope in ["messaging", "notifications"] {
+        if let Some(value) = optional_table(table, scope)? {
+            validate_scope(&value, scope)?;
+            if scope == "notifications" {
+                result.insert("notifications".into(), json!({}));
             }
         }
     }
-    if let Some(notifications) = optional_table(table, "notifications")? {
-        fields(&notifications, &[
-            "enabled",
-            "via",
-            "show_message",
-            "sound_hint",
-            "name_format",
-        ])?;
-        let mut value = to_json(Value::Table(notifications))?;
-        if let Some(name) = value.as_object_mut().unwrap().remove("name_format") {
-            result.insert("username_display".into(), name);
+    for setting in crate::lua_schema::settings().iter().filter(|setting| setting.profile) {
+        if let value @ (Value::Boolean(_) |
+        Value::Integer(_) |
+        Value::Number(_) |
+        Value::String(_) |
+        Value::Table(_)) = setting_value(table, setting.path)?
+        {
+            insert_setting(
+                &mut result,
+                setting.target.strip_prefix("settings.").expect("preference target"),
+                to_json(value)?,
+            );
+        } else if !matches!(setting_value(table, setting.path)?, Value::Nil) {
+            return Err(failure(format!("{context}: invalid preference value")));
         }
-        result.insert("notifications".into(), value);
     }
     decode(result.into(), context)
 }
@@ -953,83 +996,52 @@ fn profile(
 }
 
 fn process(root: &Table, directory: &Path) -> mlua::Result<OdeConfig> {
-    let mut settings = Map::new();
-    let mut dirs = Map::new();
-    if let Some(storage) = optional_table(root, "storage")? {
-        fields(&storage, &[
-            "data_directory",
-            "cache_directory",
-            "downloads_directory",
-            "new_vault_provider",
-        ])?;
-        let storage = to_json(Value::Table(storage))?;
-        for (from, to) in [
-            ("data_directory", "data"),
-            ("cache_directory", "cache"),
-            ("downloads_directory", "downloads"),
-        ] {
-            if let Some(value) = storage.get(from) {
-                let raw = value.as_str().ok_or_else(|| failure("storage path must be a string"))?;
-                let path =
-                    shellexpand::full(raw).map_err(|_| failure("unable to expand storage path"))?;
-                dirs.insert(
-                    to.into(),
-                    directory.join(path.as_ref()).to_string_lossy().into_owned().into(),
-                );
-            }
-        }
-        if let Some(provider) = storage.get("new_vault_provider") {
-            settings.insert("security".into(), json!({"provider":provider}));
+    let mut output = Map::new();
+    output.insert("settings".into(), json!({}));
+    output.insert("dirs".into(), json!({}));
+    for scope in [
+        "storage", "network", "logging", "cache", "history", "events",
+    ] {
+        if let Some(table) = optional_table(root, scope)? {
+            validate_scope(&table, scope)?;
         }
     }
-    if let Some(network) = optional_table(root, "network")? {
-        fields(&network, &[
-            "request_timeout",
-            "sync_retry_delay_ms",
-            "verify_tls",
-            "proxy",
-        ])?;
-        let network = to_json(Value::Table(network))?;
-        for (from, to) in [
-            ("request_timeout", "request_timeout"),
-            ("sync_retry_delay_ms", "sync_retry_delay_ms"),
-            ("verify_tls", "ssl_verify"),
-            ("proxy", "proxy"),
-        ] {
-            if let Some(value) = network.get(from) {
-                settings.insert(to.into(), value.clone());
-            }
+    // Empty structured declarations have replacement semantics too. Preserve
+    // them before projecting known leaves through the shared settings catalogue.
+    for (scope, target) in [
+        ("network.proxy", "settings.proxy"),
+        ("cache", "settings.cache_policy"),
+        ("history", "settings.history"),
+        ("logging", "logging"),
+    ] {
+        if let value @ Value::Table(_) = setting_value(root, scope)? {
+            insert_setting(&mut output, target, to_json(value)?);
         }
     }
-    if let Some(events) = optional_table(root, "events")? {
-        fields(&events, &["show_state_events"])?;
-        let events = to_json(Value::Table(events))?;
-        if let Some(value) = events.get("show_state_events") {
-            settings.insert("state_event_display".into(), value.clone());
+    for setting in crate::lua_schema::settings()
+        .iter()
+        .filter(|setting| !setting.profile && setting.path != "default_profile")
+    {
+        let value = setting_value(root, setting.path)?;
+        if matches!(value, Value::Nil) {
+            continue;
         }
+        let mut value = to_json(value)?;
+        if setting.target.starts_with("dirs.") || setting.path == "logging.directory" {
+            let raw = value.as_str().ok_or_else(|| failure("directory path must be a string"))?;
+            let expanded =
+                shellexpand::full(raw).map_err(|_| failure("unable to expand directory path"))?;
+            value = directory.join(expanded.as_ref()).to_string_lossy().into_owned().into();
+        }
+        insert_setting(&mut output, setting.target, value);
     }
-    for (from, to) in [("cache", "cache_policy"), ("history", "history")] {
-        if let Some(table) = optional_table(root, from)? {
-            settings.insert(to.into(), to_json(Value::Table(table))?);
-        }
-    }
-    let logging = if let Some(logging) = optional_table(root, "logging")? {
-        let mut value = to_json(Value::Table(logging))?;
-        if let Some(raw) = value.get("directory") {
-            let raw = raw.as_str().ok_or_else(|| failure("logging directory must be a string"))?;
-            let path = shellexpand::full(raw)
-                .map_err(|_| failure("unable to expand logging directory"))?;
-            value["directory"] =
-                directory.join(path.as_ref()).to_string_lossy().into_owned().into();
-        }
-        Some(decode(value, "logging")?)
-    } else {
-        None
-    };
     let mut result = OdeConfig::default();
-    result.dirs = Some(decode::<Directories>(dirs.into(), "storage")?);
-    result.settings = Some(decode(settings.into(), "process policy")?);
-    result.logging = logging;
+    result.dirs = Some(decode::<Directories>(output.remove("dirs").unwrap(), "storage")?);
+    result.settings = Some(decode(output.remove("settings").unwrap(), "process policy")?);
+    result.logging = output
+        .remove("logging")
+        .map(|value| decode(value, "logging"))
+        .transpose()?;
     result.logging_values().map_err(failure)?;
     result.global_directories().map_err(failure)?;
     Ok(result)
@@ -1145,7 +1157,9 @@ pub(crate) fn load(path: &Path) -> Result<Evaluated, String> {
         .map_err(|error| diagnostic(&path, error))?;
     let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
-    assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))
+    let mut evaluated = assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))?;
+    collector.apply_origins(&mut evaluated);
+    Ok(evaluated)
 }
 
 /// Validate generated/imported configuration before any publication or registry write.
@@ -1168,7 +1182,9 @@ pub(crate) fn evaluate_source(path: &Path, source: &str) -> Result<Evaluated, St
         .map_err(|error| diagnostic(&path, error))?;
     let root = collector.finish(&lua, root).map_err(|error| diagnostic(&path, error))?;
     let sources = state.borrow().sources.clone();
-    assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))
+    let mut evaluated = assemble(root, &path, sources).map_err(|error| diagnostic(&path, error))?;
+    collector.apply_origins(&mut evaluated);
+    Ok(evaluated)
 }
 
 pub(crate) fn builtins() -> Result<Evaluated, String> {
@@ -1290,6 +1306,131 @@ mod tests {
             "local o=require('ode'); o.set('notifications.enabled',false)",
         );
         assert!(load(&path).is_ok(), "a failed load must not leak its collector to a replacement");
+    }
+
+    #[test]
+    fn helper_modules_export_scalars_and_directory_init_runs_once() {
+        let directory = tempfile::tempdir().unwrap();
+        write(directory.path(), "flag.lua", "flag_loads=(flag_loads or 0)+1; return false");
+        write(directory.path(), "timeout/init.lua", "return 42");
+        write(directory.path(), "markup.lua", "return 'plaintext'");
+        write(directory.path(), "markup/init.lua", "return 'markdown'");
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r#"
+            local ode=require('ode')
+            assert(require('flag')==false)
+            assert(require('flag')==false and flag_loads==1)
+            ode.set('network.request_timeout',require('timeout'))
+            ode.set('messaging.default_markup',require('markup'))
+        "#,
+        );
+        let evaluated = load(&path).unwrap();
+        assert_eq!(evaluated.sources.len(), 4);
+        assert_eq!(evaluated.process.settings.as_ref().unwrap().request_timeout, Some(42));
+        assert_eq!(
+            evaluated.profiles[DEFAULT_PROFILE].settings.default_markup,
+            Some(crate::config::MarkupFormat::Plaintext)
+        );
+        write(directory.path(), "timeout/init.lua", "return require('timeout')");
+        assert!(load(&path).err().unwrap().contains("cyclic"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_modules_cannot_escape_root_through_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "init.lua", "return 42");
+        std::os::unix::fs::symlink(outside.path(), directory.path().join("escape")).unwrap();
+        let path = write(directory.path(), "config.lua", "local value=require('escape')");
+        assert!(load(&path).err().unwrap().contains("outside its root"));
+    }
+
+    #[test]
+    fn every_catalogue_setting_projects_to_its_typed_effective_target() {
+        use mlua::LuaSerdeExt;
+
+        use crate::lua_schema::Kind;
+        let defaults = builtins().unwrap();
+        let baseline = crate::config_inspect::effective_config(
+            &defaults.apply_profile(DEFAULT_PROFILE).unwrap(),
+        )
+        .unwrap();
+        for setting in crate::lua_schema::settings() {
+            let pointer = format!("/{}", setting.target.replace('.', "/"));
+            let before = baseline.pointer(&pointer).cloned().unwrap_or(JsonValue::Null);
+            let value = match setting.path {
+                "default_profile" => json!(DEFAULT_PROFILE),
+                "network.proxy.url" => json!("http://127.0.0.1:9"),
+                "network.proxy.auth" => json!("Bearer synthetic"),
+                "network.proxy.headers" => json!({"X.Example":["one","two"]}),
+                "logging.level" => json!("debug"),
+                "cache.max_size" | "cache.max_file_size" | "cache.max_idle" => json!("unlimited"),
+                "cache.cleanup_interval" => json!("disabled"),
+                _ => {
+                    match setting.kind {
+                        Kind::Boolean => json!(!before.as_bool().unwrap()),
+                        Kind::Integer { min, max } => {
+                            json!(if before.as_u64() == Some(min) && min < max {
+                                min + 1
+                            } else {
+                                min
+                            })
+                        },
+                        Kind::Choices(choices) => {
+                            json!(
+                                choices
+                                    .iter()
+                                    .find(|choice| before.as_str() != Some(**choice))
+                                    .unwrap()
+                            )
+                        },
+                        Kind::String => json!("schema-test"),
+                        Kind::Headers => unreachable!(),
+                    }
+                },
+            };
+            let lua = Lua::new();
+            let (ode, collector) = declarations::install(&lua, key_module(&lua).unwrap()).unwrap();
+            ode.get::<Function>("set")
+                .unwrap()
+                .call::<()>((setting.path, lua.to_value(&value).unwrap()))
+                .unwrap();
+            let root = collector.finish(&lua, Value::Nil).unwrap();
+            let evaluated = assemble(root, Path::new("config.lua"), vec![]).unwrap();
+            if setting.path == "default_profile" {
+                assert_eq!(evaluated.default_profile.as_deref(), Some(DEFAULT_PROFILE));
+            } else {
+                let effective = crate::config_inspect::effective_config(
+                    &evaluated.apply_profile(DEFAULT_PROFILE).unwrap(),
+                )
+                .unwrap();
+                assert_ne!(
+                    effective.pointer(&pointer),
+                    Some(&before),
+                    "{} was accepted but did not affect its target",
+                    setting.path
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_host_argument_errors_retain_the_callsite_and_redact_values() {
+        let directory = tempfile::tempdir().unwrap();
+        for source in [
+            "local o=require('ode')\no.set({}, 'private-canary')",
+            "local o=require('ode')\no.keymap('x',function(m)\n m:bind(false,'private-canary','editor.newline')\nend)",
+            "local o=require('ode')\nlocal e=require('ode.environment')\ne.getenv({secret='private-canary'})",
+        ] {
+            let path = write(directory.path(), "config.lua", source);
+            let error = load(&path).err().unwrap();
+            let line = if source.contains("o.set") { 2 } else { 3 };
+            assert!(error.contains(&format!("config.lua:{line}")), "{error}");
+            assert!(!error.contains("private-canary"), "{error}");
+        }
     }
 
     #[test]

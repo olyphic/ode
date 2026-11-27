@@ -82,3 +82,14 @@ serialized; concrete findings and checkpoint distinctions are retained below.
   83 intentional ignored cases. Application: 1,060 passed. All 59 exact native
   PTY cases passed, as did disposable Tuwunel integration; container cleanup was
   verified. Linux/Windows runtime acceptance remains separate platform work.
+
+
+## Ergonomics follow-up coverage
+
+The accepted LC01–LC12 checkpoint remains historical. The current authoring/API
+follow-up is tracked in the plan as LE01–LE06: strict host surfaces, signed counts,
+per-call provenance, authoritative schema/LuaLS discovery, canonical options and
+layer-removal guidance, and safe scalar/directory modules. LE01–LE06 are accepted locally on macOS arm64. Fresh workspace, focused, native,
+CLI and LuaLS evidence is in the appended ergonomics section of the execution
+record. LuaLS remains a completion/name-hint tool; `config check` validates values.
+Custom action runtimes, reset/get APIs and other platforms remain separate scopes.

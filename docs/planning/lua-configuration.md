@@ -450,3 +450,36 @@ review passed. Read-only semantic comparison confirmed that the personal file's
 conversion preserves settings/bindings and profile identities. Release publication
 and config replacement require the matching binary before using the new helper;
 keep backups of both installed binary and original file.
+
+
+### Lua API ergonomics review follow-up
+
+Implement the independent Neovim/Rex comparison findings without changing the
+accepted profile/activation model. Keep short required positional arguments and
+one final options table as the canonical advanced binding form. Retain compatible
+shorthand and returned-table migration output. No generic getters, resets, hot
+reload, anonymous invocation callbacks or plugin runtime are introduced here.
+
+| Slice | Contract | Validation |
+| --- | --- | --- |
+| LE01 | Read-only host API/builders reject ordinary and raw property writes; known methods provide useful call hints | Lua evaluator probes, seal/alias bypass and legacy compatibility tests |
+| LE02 | Explicit count prefixes preserve the binding default's direction and validate the signed argument | Pure registry, actual-widget and native counted backward movement; KF24 |
+| LE03 | Each setter and bind/unbind/block retains its declaration callsite through diagnostics and inspection, preserving value redaction | Nested modules, inherited/overridden origins, invalid argument and source-show tests |
+| LE04 | One typed settings catalogue drives setter validation and generated schema/editor support; actions reuse the runtime catalogue | Read-only schema/actions/types CLI, metadata coverage and generated artifact checks |
+| LE05 | Canonical advanced options and inherited-layer removal semantics are prominent in guides/examples | Documented examples validate; no add/replace modes introduced |
+| LE06 | Local modules support scalar exports and directory init files within the selected root, cached once | Scalar/false caching, file precedence, cycles and root-confinement tests |
+
+All builds remain serialized and fixtures isolated. Run focused evaluator,
+metadata and keyboard tests, relevant native PTY cases, strict lint, pinned
+formatting and an independent review before acceptance. Capture a broader
+workspace checkpoint once the integrated candidate is coherent. Preserve the
+previous personal config and binary when publishing a release for local use.
+
+LE01–LE06 are locally validated on macOS arm64: 1,214 workspace tests passed across
+51 result groups with 83 intentional ignored cases; final focused Lua checks passed
+45 tests, including the later argument-conversion diagnostic and generated-library
+checks. Native backward counted navigation, read-only CLI discovery against an
+invalid entry, bundled examples, actual LuaLS 3.15.0 checks, strict Clippy and pinned
+formatting passed. Independent review closed the source findings. The execution
+record distinguishes the broad checkpoint from the final error-path refinement
+and documents the LuaLS value-type correlation limitation and platform bounds.

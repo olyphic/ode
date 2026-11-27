@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-27",
+  "source_base": "1f6eda1",
+  "platform": "macOS arm64",
+  "scope": "LE01-LE06; KF24",
+  "source_sha256": {
+    "src/lua_config.rs": "308673bfb2d47e06ae9ae5bf56206d29cdc3da8a03a8bd27f6a521cb326c2851",
+    "src/lua_config/declarations.rs": "0b4d8e6e5b392ba3a8255be15e1a7aafdd41d021ade8678e10da39b1f5f2488e",
+    "src/lua_schema.rs": "0cd4e16516d671d7c7956558ae38cafb56720edf65267e19bb0944134f4991b7",
+    "src/keyboard_config.rs": "5985a977ba81752258f403d6f0dbb6289124f5b9e1b4d89951fd8749ea5497f3",
+    "src/frontend/keyboard.rs": "53b4ba0047d9bd3040fa7b68fb84ddb30af495cc132c6e2556bab1d436651659",
+    "src/cli.rs": "852a8f069bedd534ad000f658631288579f6885410f550e474f38405a6782788",
+    "src/config_inspect.rs": "eb533b89e506d43924b50d092793cbe837806ca52778c81c00cce177f4f7890e",
+    "docs/lua/ode.lua": "48a3d87ebc111fc9ca4e9551f6e63aabe5ae0248b8a031f49aff0151bb41fa12",
+    "docs/lua/ode/keys.lua": "4f93f8853a04a6196a891c55eec798f736a181fc29474e8c2aa93817ec71aa10",
+    "docs/lua/ode/environment.lua": "f2d69ab0840072cd98e32a0b8794cbe6373d2714bc8e57ac86830c20ce379ce9"
+  },
+  "workspace": {
+    "passed": 1214,
+    "groups": 51,
+    "ignored": 83,
+    "application_passed": 1093,
+    "application_ignored": 6,
+    "checkpoint_note": "before final argument-conversion diagnostic refinement and annotation consistency test"
+  },
+  "final_lua_focused": {
+    "passed": 45,
+    "failed": 0
+  },
+  "native": {
+    "case": "lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_and_typing",
+    "passed": true
+  },
+  "metadata": {
+    "settings": 31,
+    "actions": 189,
+    "contexts": 71
+  },
+  "luals": {
+    "version": "3.15.0",
+    "valid_problems": 0,
+    "invalid_expected_problems": 3,
+    "limitation": "path/value overload correlation is not enforced; config check is authoritative"
+  },
+  "review": "no remaining substantive source findings"
+}

@@ -106,7 +106,13 @@ Inspect configuration without opening the TUI or unlocking credentials:
 ode config path
 ode config check
 ode config show --sources
+ode config schema
+ode config actions
 ```
+
+Schema/action discovery works even when the config has an error. Generated LuaLS
+completion libraries are in [docs/lua](docs/lua/README.md); add that directory to
+`workspace.library`. Value validation remains authoritative in `config check`.
 
 Existing TOML/JSON installations use an explicit import:
 

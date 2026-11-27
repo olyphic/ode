@@ -965,3 +965,17 @@ palette and account actions remain usable across conversations in the same
 controller; a capture from an earlier controller cannot target its replacement.
 `keyboard_client::tests::rebuilt_client_scene_rejects_old_capture_and_direct_invocation`
 checks both originating and replacement registries plus actual F1 dispatch.
+
+
+**KF24 — counted backward movement preserves direction.** Review of the Lua API
+found that `count { default = -1 }` invoked backward movement without a prefix,
+while `3k` replaced that signed argument with positive three. Classify this as a
+count adapter defect. Preserve the default's sign for entered positive magnitudes
+and validate the resulting signed argument before invoking the same named action.
+No repeated key playback or arbitrary Lua transform is introduced. Counts retain
+navigation-only contexts and the existing focus/session/profile cancellation
+rules; composer, query and secret inputs continue to receive digits as text.
+Pure and actual-widget regressions passed in the full workspace checkpoint. The
+updated native C/D scenario verifies exact copied selection bodies after `k` and
+`3k`, alongside positive movement, completion and literal input. Accepted locally
+on macOS arm64; see Lua ergonomics execution evidence.

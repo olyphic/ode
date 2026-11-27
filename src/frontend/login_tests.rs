@@ -1001,6 +1001,7 @@ fn public_global_configuration_executes_at_login_and_unavailable_actions_consume
     ]}))
     .unwrap();
     let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+        origins: Default::default(),
         source: "global.toml".into(),
         document,
     }])

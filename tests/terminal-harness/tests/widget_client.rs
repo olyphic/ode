@@ -1081,7 +1081,8 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
         local k=require('ode.keys')
         ode.keymap('shared',function(map)
             map:bind('message','alt+y','message.copy')
-            map:bind('message','j','selection.move',k.count {default=1})
+            map:bind('message','j','selection.move',{count=k.count {default=1}})
+            map:bind('message','k','selection.move',{count=k.count {default=-1}})
         end)
     "#,
     )?;
@@ -1151,6 +1152,17 @@ fn lua_profiles_compose_maps_switch_before_login_and_preserve_completion_counts_
     terminal.focus_messages()?;
     copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
     terminal.send(b"gg")?;
+    terminal.send(b"12j")?;
+    copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
+    terminal.send(b"k")?;
+    copy_with_shared_alias(&mut terminal, "Profile D restored Enter send")?;
+    terminal.send(b"j")?;
+    copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
+    terminal.send(b"3k")?;
+    copy_with_shared_alias(
+        &mut terminal,
+        "Hey! This is a direct conversation. Drafts stay with each room, so you can switch back and forth without losing what you were writing.",
+    )?;
     terminal.send(b"12j")?;
     copy_with_shared_alias(&mut terminal, "Profile C multiline canary\n👍")?;
     terminal.focus_composer()?;

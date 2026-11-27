@@ -88,6 +88,14 @@ pub struct Block {
 pub struct Layer {
     pub source: String,
     pub document: Document,
+    /// Trusted per-operation Lua callsites; other formats use the layer source.
+    pub origins: BTreeMap<String, String>,
+}
+impl Layer {
+    pub fn operation_source(&self, kind: &str, index: usize) -> String {
+        let origin = self.origins.get(&format!("{kind}[{index}]")).unwrap_or(&self.source);
+        format!("{origin}: keyboard.{kind}[{index}]")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,7 +312,7 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
         }
         compiled.layers.push(layer.source.clone());
         for (index, binding) in layer.document.bind.iter().enumerate() {
-            let source = format!("{}: keyboard.bind[{index}]", layer.source);
+            let source = layer.operation_source("bind", index);
             let prepare = || -> Result<Vec<Rule>, String> {
                 catalogue.context(&binding.context)?;
                 if binding
@@ -363,7 +371,7 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
             compiled.rules.extend(rules);
         }
         for (index, removal) in layer.document.unbind.iter().enumerate() {
-            let source = format!("{}: keyboard.unbind[{index}]", layer.source);
+            let source = layer.operation_source("unbind", index);
             let prepare = || -> Result<Vec<keyboard::Removal>, String> {
                 catalogue.context(&removal.context)?;
                 if removal.action.is_none() && removal.keys.is_none() {
@@ -393,7 +401,7 @@ pub fn compile_with(layers: &[Layer], catalogue: &Catalogue) -> Result<Compiled,
             compiled.removals.extend(removals);
         }
         for (index, block) in layer.document.block.iter().enumerate() {
-            let source = format!("{}: keyboard.block[{index}]", layer.source);
+            let source = layer.operation_source("block", index);
             let prepare = || -> Result<Vec<Rule>, String> {
                 catalogue.context(&block.context)?;
                 let facts = conditions(&block.when)?;
@@ -435,6 +443,7 @@ mod tests {
     fn layer(source: &str, document: Value) -> Layer {
         Layer {
             source: source.into(),
+            origins: BTreeMap::new(),
             document: serde_json::from_value(document).unwrap(),
         }
     }
@@ -477,6 +486,48 @@ mod tests {
     }
 
     #[test]
+    fn negative_count_defaults_preserve_direction_metadata_and_integer_ranges() {
+        let mut catalogue = Catalogue::new();
+        catalogue
+            .declare("move.backward", ["message".into()], Signature::Integer { min: -10, max: -1 });
+        let compiled = compile_with(&[layer("backward.lua", json!({"bind":[{
+            "context":"message", "keys":["k"], "action":"move.backward", "count":{"default":-5}
+        }]}))], &catalogue).unwrap();
+        let rule = &compiled.rules()[0];
+        assert_eq!(rule.argument, Argument::Integer(-5));
+        assert_eq!(rule.count, Some(keyboard::Count { default: -5, min: -10, max: -1 }));
+        assert_eq!(compiled.inspection()["rules"][0]["count"]["default"], -5);
+    }
+
+    #[test]
+    fn operation_sources_preserve_each_declaration_callsite_with_format_fallback() {
+        let mut source = layer(
+            "map.lua:2",
+            json!({
+                "bind":[{"context":"message","keys":["alt+y"],"action":"message.reply"}],
+                "unbind":[{"context":"message","action":"selection.previous"}],
+                "block":[{"context":"message","keys":["alt+x"]}]
+            }),
+        );
+        for (operation, line) in [("bind", 3), ("unbind", 4), ("block", 5)] {
+            source
+                .origins
+                .insert(format!("{operation}[0]"), format!("bindings.lua:{line}"));
+        }
+        let compiled = compile_with(&[source], &simple_catalogue()).unwrap();
+        for (index, (operation, line)) in
+            [("bind", 3), ("unbind", 4), ("block", 5)].into_iter().enumerate()
+        {
+            assert_eq!(
+                compiled.inspection()["rules"][index]["source"],
+                format!("bindings.lua:{line}: keyboard.{operation}[0]")
+            );
+        }
+        let fallback = layer("legacy.toml", json!({}));
+        assert_eq!(fallback.operation_source("bind", 0), "legacy.toml: keyboard.bind[0]");
+    }
+
+    #[test]
     fn documented_toml_normalizes_all_surfaces_without_native_widgets() {
         #[derive(Deserialize)]
         struct Wrapper {
@@ -486,6 +537,7 @@ mod tests {
             toml::from_str(include_str!("../docs/examples/keyboard-model.toml")).unwrap();
         let compiled = compile(&[Layer {
             source: "keyboard example.toml".into(),
+            origins: BTreeMap::new(),
             document: document.keyboard,
         }])
         .unwrap();

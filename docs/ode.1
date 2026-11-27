@@ -1,5 +1,5 @@
 .\" ode(1) manual page, mdoc(7) source.
-.Dd November 26, 2026
+.Dd November 27, 2026
 .Dt ODE 1
 .Os
 .Sh NAME
@@ -15,6 +15,11 @@
 .Nm
 .Cm config path | check | show
 .Op Fl Fl sources
+.Nm
+.Cm config schema | actions
+.Nm
+.Cm config lua-types
+.Op Fl Fl module Ar module
 .Nm
 .Cm config migrate
 .Op Fl Fl apply
@@ -80,6 +85,21 @@ prints effective values with sensitive settings redacted;
 adds value origins.
 These commands do not authenticate, unlock credentials, or create directories.
 Configuration inspection cannot be combined with TUI action options.
+.Cm ode config schema
+lists supported settings, defaults, scopes and keyboard metadata.
+.Cm ode config actions
+lists named actions and their argument signatures.
+.Cm ode config lua-types
+prints generated LuaLS annotations;
+.Fl Fl module
+selects
+.Sy ode , ode.keys ,
+or
+.Sy ode.environment .
+These metadata commands do not load the configuration and remain usable when it
+contains errors.
+Editor hints do not replace
+.Cm config check .
 .Cm ode config migrate
 previews the legacy import without writes.
 .Cm ode config migrate --apply

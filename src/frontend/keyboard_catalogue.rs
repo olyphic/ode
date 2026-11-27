@@ -370,6 +370,7 @@ mod tests {
         assert!(!catalogue.contexts.contains("command_palette"));
         assert!(!catalogue.contexts.contains("read_by"));
         let layer = Layer {
+            origins: Default::default(),
             source: "renderer-free metadata test".into(),
             document: Document {
                 bind: vec![Binding {
@@ -395,6 +396,7 @@ mod tests {
             ("dialog.query", "editor.newline"),
         ] {
             let layer = Layer {
+                origins: Default::default(),
                 source: "unsupported control test".into(),
                 document: Document {
                     bind: vec![Binding {

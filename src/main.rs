@@ -27,6 +27,7 @@ mod config_migration;
 mod frontend;
 mod keyboard_config;
 mod lua_config;
+mod lua_schema;
 mod message;
 mod notifications;
 mod oauth;

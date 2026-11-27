@@ -39,7 +39,8 @@ these are not implicit merge layers.
 
 `ode -C DIRECTORY` uses that exact directory. `ode --config FILE.lua` uses an
 exact entry file. Modules resolve relative to the selected entry's directory,
-using dotted names and `.lua` files. Native modules and modules outside that root
+using dotted names, `module.lua` files and `module/init.lua` directory entries.
+A file takes precedence over a directory entry for the same module name. Native modules and modules outside that root
 are unavailable. Merely placing a profile file in a directory does not register it.
 
 ```lua
@@ -73,8 +74,9 @@ names are errors. Definitions can refer to named maps declared later; references
 resolve after evaluation. An undefined reference fails the complete candidate.
 
 Required modules may declare settings, maps and profiles without returning a
-value. Each module evaluates once per startup. Modules may also export reusable
-values or functions. Profile switching invokes no Lua callback. See the complete
+value. Each module evaluates once per startup, including modules returning `false`.
+Modules may also export strings, numbers, booleans, tables, typed keymap values or
+functions. Profile switching invokes no Lua callback. See the complete
 [modular example](../examples/lua-profiles/config.lua).
 
 Existing configurations that return a root table remain supported, including
@@ -146,7 +148,12 @@ local keys = require("ode.keys")
 
 ode.keymap("shared", function(map)
   map:bind("message", "alt+y", "message.copy")
-  map:bind("message", "j", "selection.move", keys.count { default = 1 })
+  map:bind("message", "j", "selection.move", {
+    count = keys.count { default = 1 },
+  })
+  map:bind("message", "k", "selection.move", {
+    count = keys.count { default = -1 },
+  })
 end)
 ```
 
@@ -193,12 +200,36 @@ unavailable actions consume the key and report a reason.
 | `profile:set(path, value)` | Override a messaging or notification preference |
 | `profile:label(text)` | Set the profile's display name |
 
+Use short positional arguments for context, key and action. For advanced behavior,
+put `argument`, `count`, `when` and `capability` in one final options table. For
+example, `{ argument = 3 }` and `{ count = keys.count { default = -1 } }` have
+explicit roles. Scalar/count shorthand remains supported for compatibility, but
+examples use the options form. An argument and a count are mutually exclusive.
+
+Host modules and scoped builders expose read-only methods. Use
+`profile:label("Work")`, not `profile.label = "Work"`. Property assignments fail
+instead of silently changing a temporary table; this also applies to methods such
+as `map.bind`, `ode.set` and host helper modules. Builders are sealed after startup.
+
 Each key string is a sequence with spaces between strokes: `"g g"`, not `"gg"`.
 Call `bind` again to declare an alias. An unbind's `keys` selector accepts a string
 or a list of sequence strings. Unbinds affect lower layers, not declarations in
 the same named set or independent child-context declarations. Blocks use normal
 binding priority rather than globally vetoing a key. A capability option is an
 eligibility filter, not a capability grant.
+
+An unbind is a declaration about inherited layers, not an imperative undo. These
+statements deliberately retain the new Alt+Enter binding:
+
+```lua
+ode.keymap("compose", function(map)
+  map:bind("composer", "alt+enter", "editor.newline")
+  map:unbind("composer", { keys = "alt+enter" })
+end)
+```
+
+The unbind removes inherited Alt+Enter matches. Moving it above the bind produces
+the same layer. Omit the bind to remove a shortcut, or use `block` to consume it.
 
 For multiple conditional rules on one key, use separate calls:
 
@@ -237,7 +268,12 @@ A supported navigation action can opt into an optional decimal prefix using
 `keys.count { default = 1 }`. The Shared example makes `j` move one message,
 `3j` move three and `12j` move twelve. The command terminates the number, so no
 Enter or number-completion timeout is needed. One validated integer argument is
-passed to the action; the key is not replayed repeatedly.
+passed to the action; the key is not replayed repeatedly. The default's sign sets
+the direction: the Shared `k` binding moves up once, `3k` moves up three, and `12k`
+moves up twelve. A default of `-5` means five steps without a prefix and three
+steps backward with `3k`; the prefix is a magnitude, not a multiplier. A zero
+default uses positive direction for an explicit prefix. Signed arguments are
+range-checked before invocation.
 
 Counts start with 1–9, then accept further digits including zero. A standalone
 leading `0` retains its normal binding. Count/digit ambiguity and invalid argument
@@ -268,6 +304,42 @@ profiles including Default. Keymaps are limited to 1,024 layers and 2,048 config
 binding/removal/block operations. Oversized or invalid candidates do not partially
 activate. Errors retain trusted source/profile/declaration information without
 echoing arbitrary runtime error payloads or credentials.
+
+## Editor support and catalogue discovery
+
+```sh
+ode config schema
+ode config actions
+ode config lua-types
+ode config lua-types --module ode.keys
+ode config lua-types --module ode.environment
+```
+
+These commands describe the supported API without loading the configuration,
+opening accounts or creating application files. They remain usable when a config
+contains an error. Schema output lists settings, types, defaults, scope and the
+same action/context/condition/capability metadata used by validation. It describes
+available operations, not availability for a particular focused live widget.
+
+Generated LuaLS library files ship in `docs/lua/`. Add that directory to LuaLS's
+`workspace.library` for completion of `require("ode")`, setting paths, scoped
+builders, actions and options. LuaLS provides completion and known-name checking,
+but does not reliably correlate a dotted setting path with its value type across
+function overloads. Use `ode config check` for authoritative value, argument and
+composition validation. For a separate library directory, generate files
+without loading them as configuration:
+
+```sh
+mkdir -p /path/to/ode-lua-library/ode
+ode config lua-types > /path/to/ode-lua-library/ode.lua
+ode config lua-types --module ode.keys > /path/to/ode-lua-library/ode/keys.lua
+ode config lua-types --module ode.environment > /path/to/ode-lua-library/ode/environment.lua
+```
+
+Generated files are editor metadata, not executable config modules. Declaration
+errors and `config show --sources` retain the actual setter/operation source line.
+Returned-table configurations keep scope-level provenance where exact assignment
+locations cannot be recovered. Diagnostics never print arbitrary values.
 
 ## Inspection and explicit legacy migration
 
