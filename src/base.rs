@@ -436,8 +436,18 @@ bitflags::bitflags! {
 }
 
 /// Information about room's the user's joined.
+/// Bounded SDK-authoritative payload for a currently visible history bridge card.
+/// It is actionable context, never an ordering or receipt position in a timeline.
+pub struct HistoryPin {
+    pub message: Message,
+    pub scope: ReceiptThread,
+    pub reactions: MessageReactions,
+}
+
 #[derive(Default)]
 pub struct RoomInfo {
+    pub history_pins: HashMap<OwnedEventId, HistoryPin>,
+    pub history_pin_owner: Option<u64>,
     /// The display name for this room.
     pub name: Option<String>,
 
@@ -746,7 +756,7 @@ impl RoomInfo {
                 self.timeline_scopes.get(event_id).cloned()
             },
             _ if self.timeline_positions.contains_key(event_id) => Some(ReceiptThread::Main),
-            _ => None,
+            _ => self.history_pins.get(event_id).map(|pin| pin.scope.clone()),
         }
     }
 
@@ -760,22 +770,42 @@ impl RoomInfo {
 
     /// Get an event for an identifier.
     pub fn get_event(&self, event_id: &EventId) -> Option<&Message> {
-        let loc = self.keys.get(event_id)?;
-
-        let key = loc.to_message_key()?;
-        let root = loc.to_thread_root();
-
-        self.get_thread(root)?.get(key)
+        self.keys
+            .get(event_id)
+            .and_then(|loc| self.get_thread(loc.to_thread_root())?.get(loc.to_message_key()?))
+            .or_else(|| self.history_pins.get(event_id).map(|pin| &pin.message))
     }
 
-    /// Get an event for an identifier as mutable.
+    /// Get an event for an identifier as mutable. Main corridor values always win.
     pub fn get_event_mut(&mut self, event_id: &EventId) -> Option<&mut Message> {
-        let loc = self.keys.get(event_id)?.clone();
+        if let Some(loc) = self.keys.get(event_id).cloned() &&
+            let Some(key) = loc.to_message_key()
+        {
+            let root = loc.to_thread_root();
+            if self.get_thread(root).is_some_and(|messages| messages.get(key).is_some()) {
+                return self.get_thread_mut(root.map(ToOwned::to_owned)).get_mut(key);
+            }
+        }
+        self.history_pins.get_mut(event_id).map(|pin| &mut pin.message)
+    }
 
-        let key = loc.to_message_key()?;
-        let root = loc.to_thread_root();
+    pub fn message_reactions(&self, event_id: &EventId) -> Option<&MessageReactions> {
+        if matches!(self.keys.get(event_id), Some(EventLocation::Message(..))) {
+            self.reactions.get(event_id)
+        } else {
+            self.history_pins
+                .get(event_id)
+                .map(|pin| &pin.reactions)
+                .or_else(|| self.reactions.get(event_id))
+        }
+    }
 
-        self.get_thread_mut(root.map(ToOwned::to_owned)).get_mut(key)
+    pub fn message_reactions_mut(&mut self, event_id: &EventId) -> Option<&mut MessageReactions> {
+        if matches!(self.keys.get(event_id), Some(EventLocation::Message(..))) {
+            Some(self.reactions.entry(event_id.to_owned()).or_default())
+        } else {
+            self.history_pins.get_mut(event_id).map(|pin| &mut pin.reactions)
+        }
     }
 
     /// Map an event identifier to its [`MessageKey`] and thread root.
@@ -801,6 +831,9 @@ impl RoomInfo {
 
     /// Get an event for an identifier.
     pub fn get_message(&self, message_id: &MessageId) -> Option<&Message> {
+        if let MessageId::Origin(event_id) = message_id {
+            return self.get_event(event_id);
+        }
         let (root, key) = self.get_message_thread_key(message_id)?;
 
         self.get_thread(root)?.get(key)
@@ -1527,7 +1560,7 @@ impl RoomInfo {
         event_id: &EventId,
         emoji: &str,
     ) -> bool {
-        if let Some(reactions) = self.reactions.get(event_id) {
+        if let Some(reactions) = self.message_reactions(event_id) {
             reactions
                 .values()
                 .any(|(annotation, user, _)| annotation == emoji && user == user_id)

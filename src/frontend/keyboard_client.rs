@@ -962,11 +962,32 @@ impl ClientUi {
             (&self.space_rail, "space_rail"),
         ] {
             let ui = self.clone();
-            super::super::keyboard_surfaces::bind_scroll_with_origin(
+            let navigation_ui = self.clone();
+            super::super::keyboard_surfaces::bind_scroll_with_navigation(
                 app,
                 scroll,
                 context,
                 move |app| ui.keyboard_interaction(app),
+                move |app, operation, rows| {
+                    if context != "timeline" {
+                        return;
+                    }
+                    let direction = match operation {
+                        ScrollAction::Up | ScrollAction::PageUp | ScrollAction::Top => {
+                            HistoryDirection::Older
+                        },
+                        ScrollAction::Down | ScrollAction::PageDown | ScrollAction::Bottom => {
+                            HistoryDirection::Newer
+                        },
+                        ScrollAction::Left | ScrollAction::Right => return,
+                    };
+                    if let Some(rows) = rows {
+                        navigation_ui.record_history_scroll_delta(rows);
+                    } else {
+                        navigation_ui.cancel_history_anchor_restore();
+                    }
+                    navigation_ui.arm_history_scroll(app, direction);
+                },
             );
         }
         let ui = self.clone();
@@ -1092,7 +1113,16 @@ impl ClientUi {
                             let next = (index as i64 + delta)
                                 .clamp(0, targets.len().saturating_sub(1) as i64)
                                 as usize;
+                            self.cancel_history_anchor_restore();
                             self.focus_message_target(app, &targets[next]);
+                            self.arm_history_scroll(
+                                app,
+                                if delta < 0 {
+                                    HistoryDirection::Older
+                                } else {
+                                    HistoryDirection::Newer
+                                },
+                            );
                         }
                     },
                 }

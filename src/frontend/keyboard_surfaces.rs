@@ -1322,6 +1322,18 @@ pub(super) fn bind_scroll_with_origin(
     context: &'static str,
     origin: impl Fn(&App) -> Interaction + 'static,
 ) -> SurfaceBindings<ScrollAction> {
+    bind_scroll_with_navigation(app, scroll, context, origin, |_, _, _| {})
+}
+
+/// Notify the owning surface after one winning vertical navigation invocation,
+/// including a clamped move that cannot generate a native scroll notification.
+pub(super) fn bind_scroll_with_navigation(
+    app: &App,
+    scroll: &ScrollBox,
+    context: &'static str,
+    origin: impl Fn(&App) -> Interaction + 'static,
+    navigation: impl Fn(&App, ScrollAction, Option<f64>) + 'static,
+) -> SurfaceBindings<ScrollAction> {
     let origin: OriginResolver = Rc::new(origin);
     let map = scroll.keymap();
     let specs = map
@@ -1346,6 +1358,7 @@ pub(super) fn bind_scroll_with_origin(
         let selection = scroll_bindings.dispatch_with_invocation(key, origin(cx));
         if selection.consumed() {
             if let Selection::Action((operation, invocation)) = selection {
+                let rows;
                 if matches!(
                     invocation.action.as_str(),
                     "viewport.scroll_up" | "viewport.scroll_down"
@@ -1367,9 +1380,32 @@ pub(super) fn bind_scroll_with_origin(
                     } else {
                         1.0
                     };
+                    rows = Some(direction * amount as f64);
                     control.scroll_by(0.0, direction * amount as f64);
                 } else {
+                    let height = f64::from(control.viewport_rect().height);
+                    rows = match operation {
+                        ScrollAction::Up => Some(-(height / 5.0).max(1.0)),
+                        ScrollAction::Down => Some((height / 5.0).max(1.0)),
+                        ScrollAction::PageUp => Some(-(height / 2.0).max(1.0)),
+                        ScrollAction::PageDown => Some((height / 2.0).max(1.0)),
+                        ScrollAction::Top |
+                        ScrollAction::Bottom |
+                        ScrollAction::Left |
+                        ScrollAction::Right => None,
+                    };
                     control.perform(operation);
+                }
+                if matches!(
+                    operation,
+                    ScrollAction::Up |
+                        ScrollAction::Down |
+                        ScrollAction::PageUp |
+                        ScrollAction::PageDown |
+                        ScrollAction::Top |
+                        ScrollAction::Bottom
+                ) {
+                    navigation(cx, operation, rows);
                 }
             }
             cx.prevent_default();

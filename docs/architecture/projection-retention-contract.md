@@ -141,3 +141,40 @@ The relation overlay keeps at most
 targeted relation/redaction chains. It does not add navigation positions or
 bring unrelated originals into the displayed window. Canonical-redacted edits
 and reactions retain their hidden classification when an overlay is rebuilt.
+
+## Continuous scrolling presentation
+
+Deliberate scrolling near a history edge admits one automatic transition at a
+time, correlated by UI request token, exact conversation, generation and raw SDK
+boundary. Layout/reflow/focus restoration alone does not paginate. Failed or
+unchanged boundaries do not trigger stationary retry loops; explicit retry remains
+available. Terminal no-op transitions settle without claiming a new observer.
+
+The UI anchors replacements to visible event identities and terminal-row offsets.
+Sparse hidden-event corridors can move the raw window past every visible anchor.
+For this case only, the UI may retain at most 128 nearby presentation messages as
+a bridge while the bounded SDK window advances. Incoming authoritative copies win
+by event identity; these pins do not create raw pagination positions or authorize
+historical read receipts. Pins leave when they are more than one viewport outside
+the visible region, and are cleared on conversation change or explicit Latest.
+The backend retains at most 128 corresponding normalized semantic targets outside
+the raw timeline index, so visible cards keep their ordinary actions. A cache-only
+reconciler follows generic SDK room updates (without an additional room observer),
+revalidates edits/redactions and drops missing or wrong-scope targets. Its weak
+store ownership and joined shutdown cannot retain an account lease while idle.
+These are an explicit small visible-history exception to `window_events`, alongside
+the existing pending-send/root/SDK-chunk exceptions; no chain of old snapshots or
+unbounded scrollback cache is retained.
+
+An automatic live handoff must verify overlap with the current historical tail.
+A burst larger than the newest retained window requires further bounded forward
+movement rather than skipping unseen messages. Explicit Jump to latest remains a
+separate user choice. Only installing the live observer restores live read/follow
+behavior; a historical cache merely reporting end-of-history does not do so.
+
+Pin refresh processes one local SDK relation closure at a time. Accepted sources
+are limited to 4,096 related events and 2 MiB per target, 8 MiB per refresh batch,
+with the existing shared rich-formatting budget. The SDK lookup API itself returns
+an owned full relation closure before these checks; transient lookup allocation
+therefore depends on that target's stored relation history. This is not a hard
+process-memory bound or an additional permanently retained history cache.

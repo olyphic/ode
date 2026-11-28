@@ -280,6 +280,7 @@ async fn drive_thread_latest(
         }
     }
     let mut needs_projection = true;
+    let mut handoff_pending = true;
     loop {
         if stop.stopped() {
             return Ok(());
@@ -290,7 +291,7 @@ async fn drive_thread_latest(
                 receiver = replacement;
                 events = snapshot.into_iter().collect();
             }
-            let visible = events
+            let visible: Vec<_> = events
                 .iter()
                 .rev()
                 .take(limit)
@@ -299,6 +300,9 @@ async fn drive_thread_latest(
                 .into_iter()
                 .rev()
                 .collect();
+            if handoff_pending && !handoff_overlaps(request, &visible) {
+                return continue_forward_handoff(client, room, store, request, stop, limit).await;
+            }
             project(
                 room,
                 store,
@@ -309,6 +313,7 @@ async fn drive_thread_latest(
                 fresh && cache.hit_timeline_start().await?,
             )
             .await;
+            handoff_pending = false;
             needs_projection = false;
         }
         let received = tokio::select! {
@@ -372,20 +377,7 @@ async fn drive_thread_latest(
 /// Hidden relations can fill an entire raw window. They still provide SDK
 /// positions for reaching older/newer history when there is no rendered message.
 fn raw_anchor(info: &RoomInfo, thread: Option<&EventId>, newer: bool) -> Option<OwnedEventId> {
-    let candidates = info.timeline_positions.iter().filter(|(id, _)| {
-        match thread {
-            Some(root) => id.as_str() != root.as_str() && matches!(info.timeline_scopes.get(*id), Some(ReceiptThread::Thread(actual)) if actual.as_str() == root.as_str()),
-            // A raw room anchor can itself be a thread event; explicit Room
-            // focus prevents that anchor from changing the conversation scope.
-            None => true,
-        }
-    });
-    if newer {
-        candidates.max_by_key(|(_, key)| key.order)
-    } else {
-        candidates.min_by_key(|(_, key)| key.order)
-    }
-    .map(|(id, _)| id.clone())
+    info.raw_history_anchor(thread, newer)
 }
 
 fn retained_anchor(info: &RoomInfo, thread: Option<&EventId>, newer: bool) -> Option<OwnedEventId> {
@@ -425,7 +417,7 @@ async fn drive(
     };
     let limit = store.lock().await.application.history_window_limit();
     match &request.action {
-        HistoryAction::Latest => {
+        HistoryAction::Latest | HistoryAction::Follow(_) => {
             if request.view.thread.is_some() {
                 return drive_thread_latest(&client, &room, &store, &request, &stop, limit).await;
             }
@@ -434,6 +426,7 @@ async fn drive(
             let mut events: eyeball_im::Vector<_> = initial.into_iter().collect();
             let mut status = cache.pagination().status();
             let mut needs_projection = true;
+            let mut handoff_pending = true;
             loop {
                 if stop.stopped() {
                     return Ok(());
@@ -444,7 +437,7 @@ async fn drive(
                         receiver = replacement;
                         events = snapshot.into_iter().collect();
                     }
-                    let visible = events
+                    let visible: Vec<_> = events
                         .iter()
                         .rev()
                         .take(limit)
@@ -453,6 +446,12 @@ async fn drive(
                         .into_iter()
                         .rev()
                         .collect();
+                    if handoff_pending && !handoff_overlaps(&request, &visible) {
+                        return continue_forward_handoff(
+                            &client, &room, &store, &request, &stop, limit,
+                        )
+                        .await;
+                    }
                     project(
                         &room,
                         &store,
@@ -463,6 +462,7 @@ async fn drive(
                         matches!(status.get(), PaginationStatus::Idle { hit_timeline_start: true }),
                     )
                     .await;
+                    handoff_pending = false;
                     needs_projection = false;
                 }
                 let received = tokio::select! {
@@ -543,59 +543,111 @@ async fn drive(
             let Some(anchor) = anchor.or_else(|| request.view.thread.clone()) else {
                 return Ok(());
             };
-            // A fresh bounded SDK view replaces the previous one only after context succeeds.
-            let count = (limit / 2).min(u16::MAX as usize) as u16;
-            let cache = focused(&client, &request, &anchor, count).await?;
-            if cache.events().await?.len() > limit.saturating_sub(MIN_MSG_LOAD as usize) {
-                cache.reset_window(count).await?;
-            }
-            if stop.stopped() {
-                return Ok(());
-            }
-            for _ in 0..if matches!(request.action, HistoryAction::Focus(_)) {
-                0
-            } else {
-                16
-            } {
-                if stop.stopped() {
-                    return Ok(());
-                }
-                let page = if matches!(request.action, HistoryAction::Newer) {
-                    cache.paginate_forwards(MIN_MSG_LOAD).await?
-                } else {
-                    cache.paginate_backwards(MIN_MSG_LOAD).await?
-                };
-                if page.hit_end_of_timeline || !page.events.is_empty() {
-                    break;
-                }
-            }
-            let (_, mut receiver) = cache.subscribe().await?;
-            loop {
-                if stop.stopped() {
-                    return Ok(());
-                }
-                let projection = cache.projection_snapshot().await?;
-                project(
-                    &room,
-                    &store,
-                    &request,
-                    projection,
-                    true,
-                    !cache.hit_timeline_end().await?,
-                    cache.hit_timeline_start().await?,
-                )
-                .await;
-                match stop.idle(receiver.recv()).await {
-                    Some(Ok(_)) => {},
-                    Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                        let (_, replacement) = cache.subscribe().await?;
-                        receiver = replacement;
-                    },
-                    _ => return Ok(()),
-                }
-            }
+            drive_focused(&client, &room, &store, &request, &stop, limit, FocusedTransition {
+                anchor,
+                newer: matches!(request.action, HistoryAction::Newer),
+                paginate: !matches!(request.action, HistoryAction::Focus(_)),
+                refresh: false,
+            })
+            .await
         },
     }
+}
+
+struct FocusedTransition {
+    anchor: OwnedEventId,
+    newer: bool,
+    paginate: bool,
+    refresh: bool,
+}
+
+async fn drive_focused(
+    client: &Client,
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    request: &HistoryRequest,
+    stop: &WorkerStop,
+    limit: usize,
+    transition: FocusedTransition,
+) -> OdeResult<()> {
+    // A fresh bounded SDK view replaces the previous one only after context succeeds.
+    let count = (limit / 2).min(u16::MAX as usize) as u16;
+    let cache = focused(client, request, &transition.anchor, count).await?;
+    if transition.refresh ||
+        cache.events().await?.len() > limit.saturating_sub(MIN_MSG_LOAD as usize)
+    {
+        cache.reset_window(count).await?;
+    }
+    if stop.stopped() {
+        return Ok(());
+    }
+    for _ in 0..if transition.paginate { 16 } else { 0 } {
+        if stop.stopped() {
+            return Ok(());
+        }
+        let page = if transition.newer {
+            cache.paginate_forwards(MIN_MSG_LOAD).await?
+        } else {
+            cache.paginate_backwards(MIN_MSG_LOAD).await?
+        };
+        if page.hit_end_of_timeline || !page.events.is_empty() {
+            break;
+        }
+    }
+    let (_, mut receiver) = cache.subscribe().await?;
+    loop {
+        if stop.stopped() {
+            return Ok(());
+        }
+        let projection = cache.projection_snapshot().await?;
+        project(
+            room,
+            store,
+            request,
+            projection,
+            true,
+            !cache.hit_timeline_end().await?,
+            cache.hit_timeline_start().await?,
+        )
+        .await;
+        match stop.idle(receiver.recv()).await {
+            Some(Ok(_)) => {},
+            Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                let (_, replacement) = cache.subscribe().await?;
+                receiver = replacement;
+            },
+            _ => return Ok(()),
+        }
+    }
+}
+
+fn handoff_overlaps(request: &HistoryRequest, events: &[TimelineEvent]) -> bool {
+    match &request.action {
+        HistoryAction::Follow(anchor) => {
+            events.iter().any(|event| event.event_id() == Some(anchor))
+        },
+        _ => true,
+    }
+}
+
+async fn continue_forward_handoff(
+    client: &Client,
+    room: &MatrixRoom,
+    store: &AsyncProgramStore,
+    request: &HistoryRequest,
+    stop: &WorkerStop,
+    limit: usize,
+) -> OdeResult<()> {
+    let HistoryAction::Follow(anchor) = &request.action else {
+        unreachable!("automatic handoff only")
+    };
+    drive_focused(client, room, store, request, stop, limit, FocusedTransition {
+        anchor: anchor.clone(),
+        newer: true,
+        paginate: true,
+        refresh: true,
+    })
+    .await
 }
 
 /// Rotate bounded cleanup batches so long-lived pins never starve later rooms.
@@ -681,6 +733,9 @@ pub(super) async fn run(
             let store = store.clone();
             tasks.spawn(async move {
                 let result = drive(client.clone(), store.clone(), request.clone(), task_stop).await;
+                if result.is_ok() {
+                    store.lock().await.application.history.settle_request(request.generation);
+                }
                 if let Err(error) = result {
                     let mut locked = store.lock().await;
                     if request_matches(&locked.application, &request) {

@@ -67,19 +67,6 @@ fn open_room(terminal: &mut Terminal, label: char, marker: &str) -> Result<()> {
     terminal.wait_text_for(WAIT, marker)
 }
 
-fn top(terminal: &mut Terminal, label: &str) -> Result<()> {
-    terminal.focus_composer()?; // PageUp belongs to the conversation, not a rescued room-list focus.
-    // Drive actual conversation page actions; Home belongs to text/list editors.
-    for _ in 0..64 {
-        if terminal.text().contains(label) {
-            return Ok(());
-        }
-        terminal.send(b"\x1b[5~")?;
-        terminal.pump(Duration::from_millis(50))?;
-    }
-    terminal.require(false, "the bounded timeline's history controls must be reachable")
-}
-
 fn visible_indices(screen: &vt100::Screen) -> Vec<usize> {
     screen
         .contents()
@@ -92,64 +79,26 @@ fn visible_indices(screen: &vt100::Screen) -> Vec<usize> {
         .collect()
 }
 
-fn scan_window(terminal: &mut Terminal) -> Result<BTreeSet<usize>> {
-    top(terminal, "Load earlier messages")?;
-    let mut found = BTreeSet::new();
-    let mut previous = Vec::new();
-    for _ in 0..80 {
-        let visible = visible_indices(terminal.screen());
+fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result<()> {
+    let before = previous_start.or_else(|| visible_indices(terminal.screen()).first().copied());
+    command(terminal, "Load earlier messages")?;
+    let until = Instant::now() + WAIT;
+    loop {
         terminal.require(
-            visible.windows(2).all(|pair| pair[0] < pair[1]),
-            "visible history must preserve authoritative order despite reverse timestamps",
+            !terminal.text().contains("Could not load history"),
+            "the real SDK history request failed",
         )?;
-        found.extend(visible.iter().copied());
-        terminal.require(
-            found.len() <= WINDOW,
-            "a projected history window exceeded its configured bound",
-        )?;
-        if !visible.is_empty() && visible == previous {
-            return Ok(found);
+        if before.is_some_and(|start| {
+            visible_indices(terminal.screen())
+                .first()
+                .is_some_and(|first| *first < start)
+        }) {
+            return Ok(());
         }
-        previous = visible;
-        terminal.send(b"\x1b[6~")?;
+        terminal.require(Instant::now() < until, "Older must paint earlier history")?;
+        terminal.send(b"\x1b[5~")?;
         terminal.pump(Duration::from_millis(50))?;
     }
-    terminal.require(false, "bounded historical scanning must reach its end")?;
-    Ok(found)
-}
-
-fn start_older(terminal: &mut Terminal, previous_start: Option<usize>) -> Result<()> {
-    // Reopening can paint a durable tail and append startup hydration. Reveal and retry
-    // if that replaces the control between pointer lookup and native dispatch.
-    for _ in 0..3 {
-        top(terminal, "Load earlier messages")?;
-        terminal.pump(Duration::from_millis(100))?;
-        if !terminal.text().contains("Load earlier messages") {
-            continue;
-        }
-        let before = previous_start.or_else(|| visible_indices(terminal.screen()).first().copied());
-        terminal.click("Load earlier messages")?;
-        terminal.focus_composer()?; // Keep focus on a stable pane while its history control is replaced.
-        let until = Instant::now() + WAIT;
-        while Instant::now() < until {
-            terminal.pump(Duration::from_millis(50))?;
-            terminal.require(
-                !terminal.text().contains("Could not load history"),
-                "the real SDK history request failed",
-            )?;
-            // Anchoring intentionally keeps the old event in view; top controls may be offscreen.
-            let replaced = before.is_some_and(|start| {
-                visible_indices(terminal.screen())
-                    .first()
-                    .is_some_and(|first| *first < start)
-            });
-            if replaced {
-                return Ok(());
-            }
-            terminal.send(b"\x1b[5~")?;
-        }
-    }
-    terminal.require(false, "Older must paint its requested historical window")
 }
 
 fn observed(
@@ -197,8 +146,7 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     let gate = Gate::closed();
     let before_held = server.snapshot();
     server.set_history_gate(Some(gate.clone()));
-    top(&mut terminal, "Load earlier messages")?;
-    terminal.click("Load earlier messages")?;
+    command(&mut terminal, "Load earlier messages")?;
     observed(&mut terminal, "an actual history HTTP request starts before navigation", || {
         server.snapshot().history_requests_started > before_held.history_requests_started
     })?;
@@ -225,31 +173,27 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
 
     open_room(&mut terminal, 'A', "Window A 0499")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
-    let mut older = BTreeSet::new();
-    for _ in 0..3 {
-        start_older(&mut terminal, older.first().copied())?;
-        older = scan_window(&mut terminal)?;
-        if older.len() > 100 && older.last().is_some_and(|last| *last < 499) {
-            break;
-        }
+    let mut first = visible_indices(terminal.screen()).first().copied();
+    for _ in 0..2 {
+        start_older(&mut terminal, first)?;
+        first = visible_indices(terminal.screen()).first().copied();
     }
     terminal.require(
-        older.len() > 100 && older.last().is_some_and(|last| *last < 499),
-        "Older must reveal a substantial bounded historical window rather than the latest tail",
+        server
+            .snapshot()
+            .history_ids_served
+            .get(A)
+            .is_some_and(|ids| ids.len() > 100),
+        "historical navigation retrieves a substantial older corridor",
     )?;
+    let previous_last = visible_indices(terminal.screen()).last().copied();
     command(&mut terminal, "Show newer messages")?;
     let until = Instant::now() + WAIT;
-    while visible_indices(terminal.screen()).last() <= older.last() {
-        terminal
-            .require(Instant::now() < until, "Newer must paint events beyond the old window")?;
+    while visible_indices(terminal.screen()).last().copied() <= previous_last {
+        terminal.require(Instant::now() < until, "Newer must advance toward the live tail")?;
         terminal.send(b"\x1b[6~")?;
         terminal.pump(Duration::from_millis(50))?;
     }
-    let newer = scan_window(&mut terminal)?;
-    terminal.require(
-        newer.last() > older.last(),
-        "Newer must advance the window toward live history",
-    )?;
     command(&mut terminal, "Jump to latest messages")?;
     terminal.wait_text_for(WAIT, "Window A 0499")?;
     account_flow::wait_draft(&mut terminal, DRAFT)?;
@@ -260,6 +204,171 @@ fn bounded_history_windows_preserve_order_drafts_and_other_room_updates() -> Res
     terminal.require(
         started.elapsed() < Duration::from_secs(60),
         "routine history coverage must remain bounded under 60 seconds",
+    )?;
+    terminal.quit_cleanly()
+}
+
+fn first_visible_marker(screen: &vt100::Screen) -> Option<(usize, usize)> {
+    screen.contents().lines().enumerate().find_map(|(row, line)| {
+        let (_, tail) = line.split_once("Window A ")?;
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        Some((digits.parse().ok()?, row))
+    })
+}
+
+fn history_wheel(terminal: &mut Terminal, older: bool) -> Result<()> {
+    let button = if older { 64 } else { 65 };
+    let strokes = format!("\x1b[<{button};90;15M").repeat(12);
+    terminal.send(strokes.as_bytes())
+}
+
+#[test]
+#[ignore = "prebuilt ode; automatic bidirectional scrolling across bounded SDK windows"]
+fn infinite_history_scroll_preserves_anchor_draft_and_live_handoff() -> Result<()> {
+    let fixture = Fixture::new()?;
+    writeln!(
+        OpenOptions::new().append(true).open(fixture.config())?,
+        "\n[settings.history]\nwindow_events = 256\ncached_rooms = 2"
+    )?;
+    let server = MatrixFixture::start(MatrixOptions {
+        rooms: BTreeMap::from([(A.into(), room('A', 499..500))]),
+        ..Default::default()
+    })?;
+    server.set_incremental_sync(true);
+    server.set_room_history(A, (0..499).rev().map(|index| event('A', index)).collect())?;
+    let mut terminal = Terminal::spawn(&fixture, "infinite-history", &["--login"], 120, 44)?;
+    terminal.set_session_timeout(Duration::from_secs(150));
+    let credentials = account_flow::Credentials::new(ALICE, "alice");
+    account_flow::prepare_sign_in(&mut terminal, &server, &credentials)?;
+    account_flow::wait_text(&mut terminal, &server, &credentials, "Window A 0499")?;
+    terminal.focus_composer()?;
+    terminal.paste(DRAFT)?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
+
+    let mut seen: BTreeSet<_> = visible_indices(terminal.screen()).into_iter().collect();
+    let gate = Gate::closed();
+    server.set_history_gate(Some(gate.clone()));
+    let requests = server.snapshot().history_requests_started;
+    let until = Instant::now() + Duration::from_secs(15);
+    while server.snapshot().history_requests_started == requests {
+        terminal.require(
+            Instant::now() < until,
+            "scrolling near the top automatically requests history",
+        )?;
+        history_wheel(&mut terminal, true)?;
+        terminal.pump(Duration::from_millis(50))?;
+        seen.extend(visible_indices(terminal.screen()));
+    }
+    let until = Instant::now() + Duration::from_secs(8);
+    while !terminal.text().contains("Loading earlier messages") {
+        terminal.require(
+            Instant::now() < until,
+            "the held request exposes its loading control at the top",
+        )?;
+        history_wheel(&mut terminal, true)?;
+        terminal.pump(Duration::from_millis(30))?;
+        seen.extend(visible_indices(terminal.screen()));
+    }
+    terminal.wait("the historical viewport has a stable painted anchor", |screen| {
+        first_visible_marker(screen).is_some()
+    })?;
+    let anchor = first_visible_marker(terminal.screen()).unwrap();
+    let completed = server.snapshot().history_requests_completed;
+    gate.release();
+    server.set_history_gate(None);
+    observed(&mut terminal, "the scroll-triggered history response completes", || {
+        server.snapshot().history_requests_completed > completed
+    })?;
+    terminal.wait(
+        "history prepend retains the same message at the same terminal row",
+        |screen| {
+            !screen.contents().contains("Loading earlier messages") &&
+                screen
+                    .contents()
+                    .lines()
+                    .nth(anchor.1)
+                    .is_some_and(|line| line.contains(&format!("Window A {:04}", anchor.0)))
+        },
+    )?;
+
+    let until = Instant::now() + Duration::from_secs(45);
+    while !visible_indices(terminal.screen()).contains(&0) {
+        let visible = visible_indices(terminal.screen());
+        terminal.require(
+            visible.windows(2).all(|pair| pair[0] < pair[1]),
+            "automatic older windows preserve server order without duplicates",
+        )?;
+        seen.extend(visible);
+        terminal.require(
+            Instant::now() < until,
+            "continuous upward scrolling reaches the oldest event",
+        )?;
+        history_wheel(&mut terminal, true)?;
+        terminal.pump(Duration::from_millis(60))?;
+    }
+    seen.extend(visible_indices(terminal.screen()));
+    terminal.require(
+        (0..500).all(|index| seen.contains(&index)),
+        &format!(
+            "upward scrolling visits every historical event without window jumps (saw {} of 500)",
+            seen.len()
+        ),
+    )?;
+    terminal.require(
+        seen.len() > WINDOW,
+        "infinite scrolling traverses more events than the retained memory window",
+    )?;
+    server.queue_room_timeline(A, (500..860).map(|index| event('A', index)).collect(), false)?;
+    terminal.pump(Duration::from_millis(100))?;
+    terminal.require(
+        visible_indices(terminal.screen()).contains(&0),
+        "a new live event does not pull historical reading to the tail",
+    )?;
+    let until = Instant::now() + Duration::from_secs(45);
+    let mut forward_seen = BTreeSet::new();
+    while !visible_indices(terminal.screen()).contains(&859) {
+        let visible = visible_indices(terminal.screen());
+        terminal.require(
+            visible.windows(2).all(|pair| pair[0] < pair[1]),
+            "automatic newer windows preserve server order without duplicates",
+        )?;
+        forward_seen.extend(visible);
+        terminal.require(
+            Instant::now() < until,
+            "continuous downward scrolling rejoins the live tail",
+        )?;
+        history_wheel(&mut terminal, false)?;
+        terminal.pump(Duration::from_millis(60))?;
+    }
+    forward_seen.extend(visible_indices(terminal.screen()));
+    terminal.require(
+        (500..860).all(|index| forward_seen.contains(&index)),
+        &format!(
+            "automatic live handoff visits every burst event (saw {}, first missing {:?})",
+            forward_seen.range(500..860).count(),
+            (500..860)
+                .filter(|index| !forward_seen.contains(index))
+                .take(16)
+                .collect::<Vec<_>>()
+        ),
+    )?;
+    // A final attempt at the actual bottom attaches the live observer. Future
+    // sync messages should follow naturally without an explicit Latest command.
+    let until = Instant::now() + Duration::from_secs(15);
+    while terminal.text().contains("Jump to latest") {
+        terminal.require(
+            Instant::now() < until,
+            "the actual live bottom is installed before following future sync",
+        )?;
+        history_wheel(&mut terminal, false)?;
+        terminal.pump(Duration::from_millis(60))?;
+    }
+    server.queue_room_timeline(A, vec![event('A', 860)], false)?;
+    terminal.wait_text_for(Duration::from_secs(15), "Window A 0860")?;
+    account_flow::wait_draft(&mut terminal, DRAFT)?;
+    terminal.require(
+        server.snapshot().message_sends.is_empty(),
+        "automatic history traversal never sends the draft",
     )?;
     terminal.quit_cleanly()
 }

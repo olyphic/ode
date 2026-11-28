@@ -195,7 +195,10 @@ async fn historical_snapshots_use_retained_window_and_pending_older_keeps_latest
         older_history_view(&store, &selection, &view).await.unwrap();
     }
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
-    assert_eq!(snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE), before);
+    let mut pending = snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE);
+    assert!(pending.history.loading);
+    pending.history = before.history.clone();
+    assert_eq!(pending, before, "pending Older changes lifecycle metadata, not installed contents");
     move_history_view(&store, &selection, &view, true).await.unwrap();
     assert_eq!(selection.lock().await.limit, PAGE_SIZE);
 }
@@ -523,4 +526,318 @@ fn prepared_source_budget_prioritizes_newest_primary_content_over_repeated_large
             .all(|(_, source)| matches!(source, super::super::formatted::Source::Rejected))
     );
     assert!(prepared.remaining < super::super::formatted::MAX_INPUT);
+}
+
+#[tokio::test]
+async fn automatic_history_edges_dedupe_pending_stale_and_failed_requests_and_allow_explicit_retry()
+{
+    let mut program = crate::tests::mock_store().await;
+    let room = crate::tests::TEST_ROOM1_ID.clone();
+    let view = ViewKey { room: room.to_string(), thread: None };
+    program
+        .application
+        .rooms
+        .get_mut(&room)
+        .unwrap()
+        .append_timeline_order(vec![
+            OwnedEventId::try_from("$edge-first").unwrap(),
+            OwnedEventId::try_from("$edge-last").unwrap(),
+        ]);
+    let boundary = snapshot(&program, Some(view.clone()), PAGE_SIZE).history.first_event;
+    let store = Arc::new(crate::store::StateStore::new(program));
+    let selection = Mutex::new(Selection { view: Some(view.clone()), limit: PAGE_SIZE });
+    let unchanged = ViewKey {
+        room: view.room.clone(),
+        thread: Some("$other-thread".into()),
+    };
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &unchanged,
+            HistoryDirection::Older,
+            boundary.as_deref(),
+            41
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        history_edge_view(&store, &selection, &view, HistoryDirection::Older, Some("$stale"), 41)
+            .await,
+        None
+    );
+    assert_eq!(store.lock().await.application.history.generation, 0);
+
+    let generation = history_edge_view(
+        &store,
+        &selection,
+        &view,
+        HistoryDirection::Older,
+        boundary.as_deref(),
+        41,
+    )
+    .await
+    .unwrap();
+    let pending = snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE);
+    assert!(pending.history.loading);
+    assert!(!pending.history.failed);
+    assert_eq!(pending.history.direction, Some(HistoryDirection::Older));
+    assert_eq!(pending.history.generation, generation);
+    assert_eq!(
+        pending.history.automatic_request,
+        Some(41),
+        "snapshot can correlate before acknowledgment delivery"
+    );
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &view,
+            HistoryDirection::Older,
+            boundary.as_deref(),
+            41
+        )
+        .await,
+        None
+    );
+    assert_eq!(store.lock().await.application.history.generation, generation);
+    store.lock().await.application.history.failed_generation = Some(generation);
+    let failed = snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE);
+    assert!(!failed.history.loading);
+    assert!(failed.history.failed);
+    assert_eq!(failed.messages, pending.messages, "failure retains the installed messages");
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &view,
+            HistoryDirection::Older,
+            boundary.as_deref(),
+            41
+        )
+        .await,
+        None
+    );
+
+    older_history_view(&store, &selection, &view).await.unwrap();
+    let retry = store.lock().await.application.history.generation;
+    assert!(retry > generation);
+    assert_eq!(
+        snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE)
+            .history
+            .automatic_request,
+        None,
+        "explicit retry cannot inherit an automatic request token"
+    );
+    assert!(store.lock().await.application.history.is_loading());
+    assert!(
+        store.lock().await.application.history.automatic_edge.is_none(),
+        "explicit retry clears the automatic boundary latch"
+    );
+    store.lock().await.application.history.settle_request(retry);
+    let settled = snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE);
+    assert!(!settled.history.loading);
+    assert_eq!(
+        settled.history.committed_generation, None,
+        "no-op settlement cannot pretend to replace the installed observer"
+    );
+    assert_eq!(settled.messages, pending.messages);
+}
+
+#[tokio::test]
+async fn automatic_history_edges_follow_raw_hidden_boundaries_and_keep_latest_handoff_explicit() {
+    let mut program = crate::tests::mock_store().await;
+    let room = crate::tests::TEST_ROOM1_ID.clone();
+    let view = ViewKey { room: room.to_string(), thread: None };
+    let info = program.application.rooms.get_mut(&room).unwrap();
+    info.reset_remote_timeline(vec![
+        OwnedEventId::try_from("$hidden-first").unwrap(),
+        OwnedEventId::try_from("$hidden-last").unwrap(),
+    ]);
+    info.history_is_historical = true;
+    info.history_has_newer = true;
+    let initial = snapshot(&program, Some(view.clone()), PAGE_SIZE);
+    assert!(initial.messages.is_empty());
+    assert_eq!(initial.history.first_event.as_deref(), Some("$hidden-first"));
+    assert_eq!(initial.history.last_event.as_deref(), Some("$hidden-last"));
+    let store = Arc::new(crate::store::StateStore::new(program));
+    let selection = Mutex::new(Selection { view: Some(view.clone()), limit: PAGE_SIZE });
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &view,
+            HistoryDirection::Latest,
+            Some("$hidden-last"),
+            41
+        )
+        .await,
+        None
+    );
+    let older = history_edge_view(
+        &store,
+        &selection,
+        &view,
+        HistoryDirection::Older,
+        Some("$hidden-first"),
+        41,
+    )
+    .await
+    .unwrap();
+    store.lock().await.application.history.committed_generation = Some(older);
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &view,
+            HistoryDirection::Older,
+            Some("$hidden-first"),
+            41
+        )
+        .await,
+        None,
+        "successful non-progressing raw boundary cannot loop"
+    );
+    {
+        let mut locked = store.lock().await;
+        locked
+            .application
+            .rooms
+            .get_mut(&room)
+            .unwrap()
+            .reset_remote_timeline(vec![
+                OwnedEventId::try_from("$hidden-earlier").unwrap(),
+                OwnedEventId::try_from("$hidden-first").unwrap(),
+            ]);
+    }
+    let next = history_edge_view(
+        &store,
+        &selection,
+        &view,
+        HistoryDirection::Older,
+        Some("$hidden-earlier"),
+        41,
+    )
+    .await
+    .unwrap();
+    assert!(
+        next > older,
+        "hidden-only progress is driven by raw positions, not rendered body changes"
+    );
+    store.lock().await.application.history.committed_generation = Some(next);
+    let newer = history_edge_view(
+        &store,
+        &selection,
+        &view,
+        HistoryDirection::Newer,
+        Some("$hidden-first"),
+        41,
+    )
+    .await
+    .unwrap();
+    store.lock().await.application.history.committed_generation = Some(newer);
+    store
+        .lock()
+        .await
+        .application
+        .rooms
+        .get_mut(&room)
+        .unwrap()
+        .history_has_newer = false;
+    assert_eq!(
+        history_edge_view(
+            &store,
+            &selection,
+            &view,
+            HistoryDirection::Newer,
+            Some("$hidden-first"),
+            41
+        )
+        .await,
+        None
+    );
+    let latest = history_edge_view(
+        &store,
+        &selection,
+        &view,
+        HistoryDirection::Latest,
+        Some("$hidden-first"),
+        41,
+    )
+    .await
+    .unwrap();
+    assert!(latest > newer);
+    assert!(
+        snapshot(&*store.lock().await, Some(view.clone()), PAGE_SIZE).history_is_historical,
+        "requesting live does not publish live mode before the observer is installed"
+    );
+    let other_view = ViewKey {
+        room: view.room.clone(),
+        thread: Some("$different-thread".into()),
+    };
+    let other = snapshot(&*store.lock().await, Some(other_view), PAGE_SIZE);
+    assert_eq!(other.history.generation, 0);
+    assert!(!other.history.loading, "a room request is not an unrelated thread request");
+    store.lock().await.application.history.failed_generation = Some(latest);
+    move_history_view(&store, &selection, &view, false).await.unwrap();
+    let locked = store.lock().await;
+    assert!(
+        matches!(locked.application.history.request.as_ref().map(|request| &request.action), Some(crate::base::HistoryAction::Follow(anchor)) if anchor.as_str() == "$hidden-first"),
+        "retry at a previously observed tail must use the safe overlap handoff, not skip to Latest"
+    );
+    assert_eq!(locked.application.history.automatic_request, None);
+    assert!(locked.application.history.failed_generation.is_none());
+    let cap = locked.application.history_window_limit();
+    drop(locked);
+    assert_eq!(selection.lock().await.limit, cap);
+}
+
+#[tokio::test]
+async fn rejected_automatic_history_edges_acknowledge_the_exact_request_token() {
+    let app = TestApp::new(50, 12);
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events = observed.clone();
+    app.on_message(move |_, event: &BackendEvent| {
+        if let BackendEvent::HistoryEdgeAcknowledged {
+            request,
+            view,
+            direction,
+            boundary,
+            generation,
+        } = event
+        {
+            events.lock().unwrap().push((
+                *request,
+                view.clone(),
+                *direction,
+                boundary.clone(),
+                *generation,
+            ));
+        }
+    });
+    let store = Arc::new(crate::store::StateStore::new(crate::tests::mock_store().await));
+    let mut backend = start(store, crate::tests::mock_settings(), app.proxy().into());
+    let view = ViewKey {
+        room: crate::tests::TEST_ROOM1_ID.to_string(),
+        thread: None,
+    };
+    backend
+        .tx
+        .send(Intent::HistoryEdge {
+            request: 41,
+            view: view.clone(),
+            direction: HistoryDirection::Older,
+            boundary: Some("$old-edge".into()),
+        })
+        .unwrap();
+    wait_for(&app, || !observed.lock().unwrap().is_empty()).await;
+    assert_eq!(*observed.lock().unwrap(), vec![(
+        41,
+        view,
+        HistoryDirection::Older,
+        Some("$old-edge".into()),
+        None
+    )]);
+    backend.shutdown().await;
 }

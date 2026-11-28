@@ -27,6 +27,7 @@ impl ClientUi {
     fn visible_read_target(&self) -> Option<ReadTarget> {
         let model = self.model.borrow();
         if !model.focused ||
+            self.history_read_blocked() ||
             model.dialog.is_some() ||
             self.search_browsing() ||
             model.snapshot.history_is_historical ||

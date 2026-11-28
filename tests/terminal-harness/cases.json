@@ -303,5 +303,10 @@
     "target": "widget_client",
     "name": "lua_navigation_scroll_rows_respect_arguments_prefixes_profiles_and_live_viewport",
     "platform": "all"
+  },
+  {
+    "target": "history_windows",
+    "name": "infinite_history_scroll_preserves_anchor_draft_and_live_handoff",
+    "platform": "all"
   }
 ]

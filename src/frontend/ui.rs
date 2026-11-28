@@ -34,6 +34,8 @@ mod details_focus_ui;
 mod emoji_completion_ui;
 #[path = "help_ui.rs"]
 mod help_ui;
+#[path = "history_scroll_ui.rs"]
+mod history_scroll_ui;
 #[path = "keyboard_client.rs"]
 mod keyboard_client;
 #[path = "keyboard_ui.rs"]
@@ -259,6 +261,10 @@ pub(super) struct ClientUi {
     message_actions: View,
     message_cards: Rc<RefCell<HashMap<message_interaction::Target, WeakWidget>>>,
     message_paging: Rc<Cell<bool>>,
+    history_scroll: Rc<RefCell<history_scroll_ui::State>>,
+    history_scroll_position: Rc<Cell<f64>>,
+    history_older: Text,
+    history_newer: Text,
     latest_bar: View,
     latest_button: Text,
     search: Input,
@@ -563,6 +569,14 @@ impl ClientUi {
             message_actions,
             message_cards: Rc::new(RefCell::new(HashMap::new())),
             message_paging: Rc::new(Cell::new(false)),
+            history_scroll: Rc::new(RefCell::new(history_scroll_ui::State::default())),
+            history_scroll_position: Rc::new(Cell::new(0.0)),
+            history_older: components::action_label(
+                app,
+                "↑ Load earlier messages",
+                ActionRole::Secondary,
+            ),
+            history_newer: components::action_label(app, "↓ Newer messages", ActionRole::Secondary),
             latest_bar,
             latest_button,
             search,
@@ -1323,11 +1337,7 @@ impl ClientUi {
             ui.emit(cx, Intent::Focus(focused));
             ui.mark_read(cx);
         });
-        let ui = self.clone();
-        self.timeline.on_scroll(move |cx, _| {
-            ui.refresh_latest_bar();
-            ui.mark_read(cx);
-        });
+        self.bind_history_scroll(app);
         let ui = self.clone();
         self.timeline.on_resize(move |_, _| ui.refresh_latest_bar());
         let ui = self.clone();
@@ -1403,6 +1413,7 @@ impl ClientUi {
             self.cancel_read_observation(app);
         }
         if self.model.borrow().view.as_ref() != Some(&view) {
+            self.reset_history_scroll(app);
             self.reset_message_details();
             self.rich_messages.borrow_mut().grants.clear();
             app.clear_selection();
@@ -1452,6 +1463,8 @@ impl ClientUi {
             m.snapshot.typing.clear();
             m.snapshot.history_is_historical = false;
             m.snapshot.history_has_newer = false;
+            m.snapshot.can_load_more = false;
+            m.snapshot.history = Default::default();
             if !self.demo {
                 m.snapshot.member_suggestions.clear();
             }
@@ -2040,7 +2053,21 @@ impl ClientUi {
             BackendEvent::EventFocused { view, event, request, result } => {
                 self.event_focused(app, view, event, request, result);
             },
-            BackendEvent::Snapshot(snapshot) => {
+            BackendEvent::HistoryPinsUpdated { view, request, messages } => {
+                self.history_pins_updated(app, view, request, messages);
+            },
+            BackendEvent::HistoryEdgeAcknowledged {
+                request,
+                view,
+                direction,
+                boundary,
+                generation,
+            } => {
+                self.acknowledge_history_edge(app, request, view, direction, boundary, generation);
+            },
+            BackendEvent::Snapshot(mut snapshot) => {
+                self.prepare_history_read_handoff(app, &snapshot);
+                self.bridge_history_snapshot(&mut snapshot);
                 if self.stage_reference_snapshot(app, &snapshot) {
                     return;
                 }
@@ -2064,6 +2091,7 @@ impl ClientUi {
                     was_historical,
                     had_newer,
                     old_content_warning,
+                    could_load_more,
                 ) = {
                     let m = self.model.borrow();
                     (
@@ -2073,6 +2101,7 @@ impl ClientUi {
                         m.snapshot.history_is_historical,
                         m.snapshot.history_has_newer,
                         m.snapshot.content_warning,
+                        m.snapshot.can_load_more,
                     )
                 };
                 {
@@ -2089,10 +2118,15 @@ impl ClientUi {
                         m.snapshot.can_load_more = snapshot.can_load_more;
                         m.snapshot.history_is_historical = snapshot.history_is_historical;
                         m.snapshot.history_has_newer = snapshot.history_has_newer;
+                        m.snapshot.history = snapshot.history;
                         m.snapshot.content_warning = snapshot.content_warning;
                         m.snapshot.read_target = snapshot.read_target;
                         m.snapshot.member_suggestions = snapshot.member_suggestions;
                     }
+                }
+                if matches {
+                    self.observe_history_snapshot();
+                    self.refresh_history_affordances(app);
                 }
                 self.refresh_composer_reply_context();
                 self.reconcile_gallery_media(app);
@@ -2114,13 +2148,17 @@ impl ClientUi {
                         self.set_status("No rooms yet. Join a room to start a conversation.");
                     }
                 } else if matches {
-                    if was_historical && !self.model.borrow().snapshot.history_is_historical {
+                    if was_historical &&
+                        !self.model.borrow().snapshot.history_is_historical &&
+                        self.history_scroll.borrow().explicit_latest
+                    {
                         self.timeline.scroll_to_bottom();
                     }
                     let history_changed = {
                         let model = self.model.borrow();
                         was_historical != model.snapshot.history_is_historical ||
-                            had_newer != model.snapshot.history_has_newer
+                            had_newer != model.snapshot.history_has_newer ||
+                            could_load_more != model.snapshot.can_load_more
                     };
                     if history_changed ||
                         old_content_warning != self.model.borrow().snapshot.content_warning ||
@@ -2160,6 +2198,9 @@ impl ClientUi {
                     self.render_verifications(app);
                 }
                 self.refresh_latest_bar();
+                if matches {
+                    self.sync_history_pins(app);
+                }
             },
             BackendEvent::ReadFinished { observation, outcome } => {
                 self.read_finished(app, observation, outcome);
@@ -2403,27 +2444,11 @@ impl ClientUi {
     }
 
     fn render_timeline(&self, app: &App) {
-        let history_anchor = if self.model.borrow().snapshot.history_is_historical &&
-            !self.rich_messages.borrow().restoring
-        {
-            let viewport = self.timeline.rect();
-            self.message_cards
-                .borrow()
-                .iter()
-                .filter_map(|(target, card)| {
-                    let card = card.upgrade()?;
-                    let rect = card.rect();
-                    (rect.screen_y < viewport.screen_y + f64::from(viewport.height) &&
-                        rect.screen_y + f64::from(rect.height) > viewport.screen_y)
-                        .then(|| (target.clone(), rect.screen_y))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-        } else {
-            None
-        };
-        if history_anchor.is_some() {
+        let history_anchors = self.history_viewport_anchors();
+        if !history_anchors.is_empty() {
             self.message_paging.set(true);
         }
+        self.history_scroll.borrow_mut().armed = None;
         let marker_target = self.focused_read_marker(app);
         self.reconcile_video_viewer(app);
         let keyboard_target = self.focused_message_target(app);
@@ -2441,7 +2466,6 @@ impl ClientUi {
         let view = m.view.clone();
         let more = m.snapshot.can_load_more;
         let historical = m.snapshot.history_is_historical;
-        let newer = m.snapshot.history_has_newer;
         let room = m
             .view
             .as_ref()
@@ -2459,21 +2483,6 @@ impl ClientUi {
             self.timeline
                 .add(&button(app, "Back to reply · b", move |cx| ui.back_to_reference(cx)));
         }
-        if historical {
-            let navigation = View::new(app).row().gap(2).padding_x(2).height(1).shrink(0.0);
-            if newer {
-                let ui = self.clone();
-                navigation.add(&button(app, "↓ Newer messages", move |cx| {
-                    let view = ui.model.borrow().view.clone();
-                    if let Some(view) = view {
-                        ui.emit(cx, Intent::LoadNewer(view));
-                    }
-                }));
-            }
-            if newer {
-                self.timeline.add(&navigation);
-            }
-        }
         if let Some(view) = view.clone().filter(|v| v.thread.is_some()) {
             let ui = self.clone();
             self.timeline.add(&button(app, "← Back to conversation", move |cx| {
@@ -2488,11 +2497,9 @@ impl ClientUi {
                 ui.emit(cx, Intent::AcceptInvite(room.id.clone()))
             }));
         }
+        self.refresh_history_affordances(app);
         if more {
-            let ui = self.clone();
-            self.timeline.add(&button(app, "↑ Load earlier messages", move |cx| {
-                ui.load_earlier_messages(cx);
-            }));
+            self.timeline.add(&self.history_older);
         }
         if self.model.borrow().snapshot.content_warning {
             self.timeline.add(
@@ -2743,6 +2750,9 @@ impl ClientUi {
             }
             self.timeline.add(&card);
         }
+        if historical {
+            self.timeline.add(&self.history_newer);
+        }
         if shown == 0 && !self.model.borrow().snapshot.content_warning {
             self.timeline.add(
                 &Text::new(
@@ -2754,9 +2764,20 @@ impl ClientUi {
             );
         }
         self.render_message_actions(app);
-        if let Some(target) = keyboard_target &&
-            !self.focus_message_target(app, &target)
-        {
+        let retained_keyboard = keyboard_target.as_ref().and_then(|target| {
+            self.message_cards
+                .borrow()
+                .get(target)
+                .and_then(WeakWidget::upgrade)
+                .map(|card| (target, card))
+        });
+        if let Some((target, card)) = retained_keyboard {
+            self.select_message_target(app, target, Some(card.clone()), false);
+            if !history_anchors.is_empty() {
+                self.message_paging.set(true);
+            }
+            card.focus();
+        } else if keyboard_target.is_some() {
             self.model.borrow_mut().selected_message = None;
             self.render_message_actions(app);
             self.composer.focus();
@@ -2769,24 +2790,13 @@ impl ClientUi {
         if let Some(target) = marker_target {
             self.restore_read_marker(app, &target);
         }
-        if let Some((target, old_y)) = history_anchor &&
-            let Some(card) =
-                self.message_cards.borrow().get(&target).and_then(WeakWidget::upgrade)
+        self.install_history_anchor_restore(app, history_anchors);
+        if !self.model.borrow().snapshot.history.loading &&
+            !self.model.borrow().snapshot.history_is_historical
         {
-            // New cards have no measured geometry until their first native layout.
-            // Restore after the scroll box has applied its new content bounds.
-            let ui = self.clone();
-            let pending = Cell::new(true);
-            card.on_resize(move |_, rect| {
-                if pending.replace(false) {
-                    let delta = rect.screen_y - old_y;
-                    if delta.abs() >= 0.5 {
-                        ui.message_paging.set(true);
-                        ui.timeline.scroll_by(0.0, delta);
-                    }
-                }
-            });
+            self.history_scroll.borrow_mut().explicit_latest = false;
         }
+        self.history_scroll.borrow_mut().preserve_render = false;
     }
 
     fn refresh_latest_bar(&self) {
@@ -2812,6 +2822,9 @@ impl ClientUi {
     }
 
     fn jump_to_latest(&self, app: &App) {
+        // An explicit destination supersedes an older automatic edge request.
+        self.reset_history_scroll(app);
+        self.history_scroll.borrow_mut().explicit_latest = true;
         let view = self.model.borrow().view.clone();
         if let Some(view) = view {
             if !self.model.borrow().snapshot.history_is_historical {
@@ -3226,6 +3239,7 @@ impl ClientUi {
     }
 
     fn focus_message_target(&self, app: &App, target: &message_interaction::Target) -> bool {
+        self.history_scroll.borrow_mut().armed = None;
         let Some((_, message)) = self.resolve_message_target(target) else {
             return false;
         };
@@ -3261,6 +3275,15 @@ impl ClientUi {
     }
 
     fn load_earlier_messages(&self, app: &App) {
+        if self.model.borrow().snapshot.history.loading ||
+            self.history_scroll.borrow().pending.is_some()
+        {
+            return;
+        }
+        self.history_scroll
+            .borrow_mut()
+            .fenced
+            .retain(|edge| edge.direction != HistoryDirection::Older);
         let view = {
             let model = self.model.borrow();
             model.view.clone().filter(|_| model.snapshot.can_load_more)
@@ -3271,6 +3294,7 @@ impl ClientUi {
     }
 
     fn jump_message_edge(&self, app: &App, bottom: bool) {
+        self.cancel_history_anchor_restore();
         let targets = self.visible_message_targets();
         if let Some(target) = if bottom {
             targets.last()
@@ -3284,6 +3308,14 @@ impl ClientUi {
             } else {
                 ScrollAction::Top
             });
+            self.arm_history_scroll(
+                app,
+                if bottom {
+                    HistoryDirection::Newer
+                } else {
+                    HistoryDirection::Older
+                },
+            );
         }
     }
 
@@ -3360,7 +3392,16 @@ impl ClientUi {
         }
         // Apply after focus's reveal request, keeping the viewport and selection moving together.
         self.message_paging.set(true);
+        self.record_history_scroll_delta(delta);
         self.timeline.scroll_to(x, y + delta);
+        self.arm_history_scroll(
+            app,
+            if down {
+                HistoryDirection::Newer
+            } else {
+                HistoryDirection::Older
+            },
+        );
     }
 
     fn resolve_message_target(
@@ -3692,6 +3733,22 @@ impl ClientUi {
         // The offline preview exercises the same UI and intent paths without a server.
         match intent {
             Intent::RefreshPreferences => {},
+            Intent::HistoryPins { view, request, events: _ } => {
+                self.receive(app, BackendEvent::HistoryPinsUpdated {
+                    view,
+                    request,
+                    messages: Vec::new(),
+                });
+            },
+            Intent::HistoryEdge { request, view, direction, boundary } => {
+                self.receive(app, BackendEvent::HistoryEdgeAcknowledged {
+                    request,
+                    view,
+                    direction,
+                    boundary,
+                    generation: None,
+                });
+            },
             Intent::LoadAvatar { uri } => {
                 let result = if self.demo && uri == super::demo::SPACE_AVATAR_URI {
                     Ok(super::demo::space_avatar())
@@ -5049,7 +5106,7 @@ impl ClientUi {
                 .or(selected_message.as_ref())
                 .is_some_and(|message| self.spoilers_revealed(message)),
             disclosure: disclosure_message.as_ref(),
-            can_load_newer: m.snapshot.history_is_historical && m.snapshot.history_has_newer,
+            can_load_newer: m.snapshot.history_is_historical,
             can_load_older: m.snapshot.can_load_more,
             session_expired: m.connection_status == ConnectionStatus::SessionExpired,
         };
@@ -5314,10 +5371,16 @@ impl ClientUi {
                 self.adjacent_unread_room(app, super::unread_rooms::Direction::Next)
             },
             Action::PageUp => {
-                self.timeline.scroll_by(0.0, -f64::from(self.timeline.rect().height));
+                self.record_history_scroll_delta(-f64::from(self.timeline.viewport_rect().height));
+                self.timeline
+                    .scroll_by(0.0, -f64::from(self.timeline.viewport_rect().height));
+                self.arm_history_scroll(app, HistoryDirection::Older);
             },
             Action::PageDown => {
-                self.timeline.scroll_by(0.0, f64::from(self.timeline.rect().height));
+                self.record_history_scroll_delta(f64::from(self.timeline.viewport_rect().height));
+                self.timeline
+                    .scroll_by(0.0, f64::from(self.timeline.viewport_rect().height));
+                self.arm_history_scroll(app, HistoryDirection::Newer);
             },
             Action::Latest => self.jump_to_latest(app),
             Action::LoadOlder => self.load_earlier_messages(app),

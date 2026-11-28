@@ -157,3 +157,16 @@ Registration alone is not a passing execution claim.
 | Profile switch and automatic geometry | Switching to an automatic profile changes an unprefixed scroll to half the current conversation viewport, measured between its first clipped marker and the visible latest-message bar. |
 | Resize | A smaller native PTY viewport produces a smaller computed half-viewport movement at the next invocation. |
 | Isolation and ownership | Only synthetic offline messages and isolated HOME/XDG data are used. Handwritten Lua and original legacy fixture bytes remain unchanged. |
+
+## Continuous bounded history
+
+`history_windows::infinite_history_scroll_preserves_anchor_draft_and_live_handoff`
+uses a real SDK connection to the isolated Matrix fixture with a 256-event history
+window. It traverses a 500-event reverse-timestamp corpus using wheel gestures,
+measures a stable painted marker across a held automatic prepend, and then
+traverses a live burst larger than the memory window before following the next
+live event. It preserves the draft and performs no sends. Production domain/SDK
+retention tests verify memory bounds; counting all messages visited over an
+infinite-scroll traversal is deliberately not treated as a resident-window count.
+The existing bounded-history scenario retains admitted-request/room-navigation
+coverage and explicit command fallbacks alongside the new automatic path.

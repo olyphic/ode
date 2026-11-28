@@ -1436,6 +1436,7 @@ impl ClientUi {
             return true;
         }
         self.cancel_read_observation(app);
+        self.reset_history_scroll(app);
         {
             let mut model = self.model.borrow_mut();
             if let Some(old) = model.view.clone() {

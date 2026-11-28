@@ -628,6 +628,29 @@ pub struct VerificationItem {
     pub can_confirm: bool,
 }
 
+/// Direction of a bounded history transition; explicit event focus is separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryDirection {
+    Older,
+    Newer,
+    Latest,
+}
+
+/// Request lifecycle and raw SDK corridor boundaries, scoped to the selected view.
+/// Errors use the ordinary notice channel rather than being duplicated here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryState {
+    pub generation: u64,
+    /// Correlates an admitted automatic request even if its snapshot beats its ack.
+    pub automatic_request: Option<u64>,
+    pub committed_generation: Option<u64>,
+    pub loading: bool,
+    pub failed: bool,
+    pub direction: Option<HistoryDirection>,
+    pub first_event: Option<String>,
+    pub last_event: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub rooms: Vec<RoomItem>,
@@ -642,6 +665,7 @@ pub struct Snapshot {
     pub can_load_more: bool,
     pub history_is_historical: bool,
     pub history_has_newer: bool,
+    pub history: HistoryState,
     pub read_target: Option<ReadTarget>,
 }
 
@@ -659,6 +683,7 @@ impl PartialEq for Snapshot {
             can_load_more,
             history_is_historical,
             history_has_newer,
+            history,
             read_target,
         } = self;
         let Self {
@@ -673,6 +698,7 @@ impl PartialEq for Snapshot {
             can_load_more: b_can_load_more,
             history_is_historical: b_history_is_historical,
             history_has_newer: b_history_has_newer,
+            history: b_history,
             read_target: b_read_target,
         } = other;
         (
@@ -686,6 +712,7 @@ impl PartialEq for Snapshot {
             can_load_more,
             history_is_historical,
             history_has_newer,
+            history,
             read_target,
         ) == (
             b_rooms,
@@ -698,6 +725,7 @@ impl PartialEq for Snapshot {
             b_can_load_more,
             b_history_is_historical,
             b_history_has_newer,
+            b_history,
             b_read_target,
         ) && messages_equal(messages, b_messages)
     }
@@ -781,6 +809,19 @@ pub enum Intent {
         event: String,
         emoji: String,
     },
+    /// Automatic edge loading is guarded against stale boundaries and duplicate requests.
+    /// A bounded set of visible history bridge cards requiring authoritative refresh.
+    HistoryPins {
+        view: ViewKey,
+        request: u64,
+        events: Vec<String>,
+    },
+    HistoryEdge {
+        request: u64,
+        view: ViewKey,
+        direction: HistoryDirection,
+        boundary: Option<String>,
+    },
     LoadMore(ViewKey),
     LoadNewer(ViewKey),
     Latest(ViewKey),
@@ -811,6 +852,18 @@ pub enum Intent {
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    HistoryPinsUpdated {
+        view: ViewKey,
+        request: u64,
+        messages: Vec<MessageItem>,
+    },
+    HistoryEdgeAcknowledged {
+        request: u64,
+        view: ViewKey,
+        direction: HistoryDirection,
+        boundary: Option<String>,
+        generation: Option<u64>,
+    },
     ReplyResolved {
         view: ViewKey,
         source: String,
@@ -1053,5 +1106,27 @@ mod metadata_equality_tests {
         let mut changed = original.clone();
         changed.metadata.media = Some(MediaMetadata { size_bytes: Some(42), ..Default::default() });
         assert!(!messages_equal(&[original], &[changed]));
+    }
+
+    #[test]
+    fn raw_history_progress_and_loading_changes_invalidate_even_empty_snapshots() {
+        let original = Snapshot::default();
+        let mut loading = original.clone();
+        loading.history = HistoryState {
+            generation: 1,
+            loading: true,
+            direction: Some(HistoryDirection::Older),
+            ..Default::default()
+        };
+        assert_ne!(original, loading);
+        let mut progressed = loading.clone();
+        progressed.history.first_event = Some("$hidden-boundary".into());
+        progressed.history.loading = false;
+        progressed.history.committed_generation = Some(1);
+        assert_ne!(loading, progressed);
+        assert!(progressed.messages.is_empty());
+        let mut failed = progressed.clone();
+        failed.history.failed = true;
+        assert_ne!(progressed, failed);
     }
 }

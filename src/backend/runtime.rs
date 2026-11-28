@@ -39,6 +39,8 @@ use crate::prelude::{
     RoomId,
 };
 
+#[path = "history_pins.rs"]
+pub(crate) mod history_pins;
 #[path = "reply_context.rs"]
 mod reply_context;
 #[path = "reply_resolution.rs"]
@@ -408,6 +410,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
             context_view.clone(),
             proxy.clone(),
         );
+        let mut history_pins = history_pins::Service::start(client.clone(), &store, proxy.clone());
         let mut pending = JoinSet::new();
         let command_slots = Arc::new(Semaphore::new(MAX_COMMAND_TASKS));
         // Preserve click order even when consecutive tag requests have different network latency.
@@ -644,12 +647,53 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::View(view) => {
+                            history_pins.clear();
                             references.select(Some(view.clone()));
                             let result = select_history_view(&store, &selection, &view).await;
                             if result.is_ok() {
                                 context_view.send_replace(Some(view));
                             }
                             Some(result)
+                        },
+                        Intent::HistoryPins { view, request, events } => {
+                            if selection.lock().await.view.as_ref() == Some(&view) {
+                                history_pins.request(view, request, events);
+                            } else if !deliver(&proxy, BackendEvent::HistoryPinsUpdated {
+                                view,
+                                request,
+                                messages: Vec::new(),
+                            })
+                            .await
+                            {
+                                return;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::HistoryEdge { request, view, direction, boundary } => {
+                            let generation = history_edge_view(
+                                &store,
+                                &selection,
+                                &view,
+                                direction,
+                                boundary.as_deref(),
+                                request,
+                            )
+                            .await;
+                            if generation.is_some() {
+                                references.select(Some(view.clone()));
+                            }
+                            if !deliver(&proxy, BackendEvent::HistoryEdgeAcknowledged {
+                                request,
+                                view,
+                                direction,
+                                boundary,
+                                generation,
+                            })
+                            .await
+                            {
+                                return;
+                            }
+                            Some(Ok(()))
                         },
                         Intent::LoadMore(view) => {
                             references.select(Some(view.clone()));
@@ -782,6 +826,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                 _ = &mut commands => {},
             }
         }
+        history_pins.shutdown().await;
         references.select(None);
         references.shutdown().await;
         pending.abort_all();
@@ -960,6 +1005,8 @@ async fn execute(
         Intent::LoadFullImage { .. } |
         Intent::LoadVideo { .. } |
         Intent::LoadVideoPoster { .. } |
+        Intent::HistoryPins { .. } |
+        Intent::HistoryEdge { .. } |
         Intent::LoadMore(_) |
         Intent::LoadNewer(_) |
         Intent::Latest(_) |
@@ -1080,6 +1127,153 @@ async fn select_history_view(
     request_history(store, view, true).await
 }
 
+/// The automatic path is deliberately stricter than explicit retry commands.
+/// A queued gesture may outlive its room or SDK corridor, and must not advance
+/// a replacement view or repeatedly start the same failed/non-progressing edge.
+async fn history_edge_view(
+    store: &AsyncProgramStore,
+    selection: &Mutex<Selection>,
+    view: &ViewKey,
+    direction: HistoryDirection,
+    boundary: Option<&str>,
+    request_token: u64,
+) -> Option<u64> {
+    let (room, thread) = history_keys(view).ok()?;
+    let mut selected = selection.lock().await;
+    if selected.view.as_ref() != Some(view) {
+        return None;
+    }
+    let limit = selected.limit;
+    let mut locked = store.lock().await;
+    let app = &mut locked.application;
+    if app
+        .history
+        .request
+        .as_ref()
+        .is_some_and(|request| request.view.room != room || request.view.thread != thread)
+    {
+        return None;
+    }
+    let info = app.rooms.get(&room)?;
+    let current = projected_history_state(app, info, view);
+    if current.loading || (current.failed && current.direction == Some(direction)) {
+        return None;
+    }
+    let visible_limit = if info.history_is_historical {
+        app.history_window_limit()
+    } else {
+        limit.min(app.history_window_limit())
+    };
+    let actual_boundary = match direction {
+        HistoryDirection::Older => current.first_event.as_deref(),
+        HistoryDirection::Newer | HistoryDirection::Latest => current.last_event.as_deref(),
+    };
+    if boundary != actual_boundary {
+        return None;
+    }
+    let eligible = match direction {
+        HistoryDirection::Older => {
+            info.get_thread(thread.as_deref())
+                .is_some_and(|messages| messages.len() > visible_limit) ||
+                !info.reached_timeline_start
+        },
+        HistoryDirection::Newer => info.history_is_historical && info.history_has_newer,
+        HistoryDirection::Latest => info.history_is_historical && !info.history_has_newer,
+    };
+    if !eligible {
+        return None;
+    }
+    let action = match direction {
+        HistoryDirection::Older => crate::base::HistoryAction::Older(None),
+        HistoryDirection::Newer => crate::base::HistoryAction::Newer,
+        HistoryDirection::Latest => crate::base::HistoryAction::Latest,
+    };
+    let boundary = boundary.map(OwnedEventId::try_from).transpose().ok()?;
+    if app.history.automatic_edge.as_ref().is_some_and(
+        |(view, previous_action, previous_boundary)| {
+            view.room == room &&
+                view.thread == thread &&
+                *previous_action == action &&
+                *previous_boundary == boundary
+        },
+    ) {
+        return None;
+    }
+    // Unlike an explicit Latest jump, the first automatic live projection keeps
+    // the full bounded overlap window rather than trimming it to PAGE_SIZE.
+    let handoff_limit = app.history_window_limit();
+    let older_anchor = (direction == HistoryDirection::Older)
+        .then(|| older_history_anchor(info, thread.as_deref(), visible_limit))
+        .flatten();
+    match direction {
+        HistoryDirection::Older => app.request_older_history(room, thread, older_anchor),
+        HistoryDirection::Newer => app.request_newer_history(room, thread),
+        HistoryDirection::Latest => {
+            let anchor = boundary.clone()?;
+            app.follow_history_tail(room, thread, anchor);
+        },
+    }
+    app.history.automatic_edge = app
+        .history
+        .request
+        .as_ref()
+        .map(|request| (request.view.clone(), action, boundary));
+    app.history.automatic_request = Some(request_token);
+    if direction == HistoryDirection::Latest {
+        selected.limit = handoff_limit;
+    }
+    Some(app.history.generation)
+}
+
+fn older_history_anchor(
+    info: &crate::base::RoomInfo,
+    thread: Option<&EventId>,
+    limit: usize,
+) -> Option<OwnedEventId> {
+    info.get_thread(thread)
+        .and_then(|messages| {
+            messages
+                .values()
+                .rev()
+                .take(limit)
+                .filter_map(|message| message.event.event_id())
+                .next_back()
+        })
+        .map(ToOwned::to_owned)
+}
+
+fn projected_history_state(
+    app: &ChatStore,
+    info: &crate::base::RoomInfo,
+    view: &ViewKey,
+) -> HistoryState {
+    let thread = view.thread.as_deref().and_then(|event| <&EventId>::try_from(event).ok());
+    let mut state = HistoryState {
+        first_event: info.raw_history_anchor(thread, false).map(|id| id.to_string()),
+        last_event: info.raw_history_anchor(thread, true).map(|id| id.to_string()),
+        ..Default::default()
+    };
+    if let Some(request) = app.history.request.as_ref().filter(|request| {
+        request.view.room.as_str() == view.room &&
+            request.view.thread.as_ref().map(|id| id.as_str()) == view.thread.as_deref()
+    }) {
+        state.generation = request.generation;
+        state.automatic_request = app.history.automatic_request;
+        state.committed_generation = app.history.committed_generation;
+        state.loading = app.history.is_loading();
+        state.failed = app.history.failed_generation == Some(request.generation);
+        state.direction = match request.action {
+            crate::base::HistoryAction::Older(_) => Some(HistoryDirection::Older),
+            crate::base::HistoryAction::Newer => Some(HistoryDirection::Newer),
+            crate::base::HistoryAction::Latest | crate::base::HistoryAction::Follow(_) => {
+                Some(HistoryDirection::Latest)
+            },
+            crate::base::HistoryAction::Focus(_) => None,
+        };
+    }
+    state
+}
+
 async fn older_history_view(
     store: &AsyncProgramStore,
     selection: &Mutex<Selection>,
@@ -1097,26 +1291,14 @@ async fn older_history_view(
         selected.limit
     };
     let mut locked = store.lock().await;
-    let anchor = locked
-        .application
-        .rooms
-        .get(&room)
-        .and_then(|info| {
-            let visible_limit = if info.history_is_historical {
-                cap
-            } else {
-                limit.min(cap)
-            };
-            info.get_thread(thread.as_deref()).and_then(|messages| {
-                messages
-                    .values()
-                    .rev()
-                    .take(visible_limit)
-                    .filter_map(|message| message.event.event_id())
-                    .next_back()
-            })
-        })
-        .map(ToOwned::to_owned);
+    let anchor = locked.application.rooms.get(&room).and_then(|info| {
+        let visible_limit = if info.history_is_historical {
+            cap
+        } else {
+            limit.min(cap)
+        };
+        older_history_anchor(info, thread.as_deref(), visible_limit)
+    });
     locked.application.request_older_history(room, thread, anchor);
     Ok(())
 }
@@ -1128,20 +1310,26 @@ async fn move_history_view(
     latest: bool,
 ) -> Result<(), String> {
     let (room, thread) = history_keys(view)?;
-    {
-        let mut selected = selection.lock().await;
-        if selected.view.as_ref() != Some(view) {
-            return Ok(());
-        }
-        if latest {
-            selected.limit = PAGE_SIZE;
-        }
+    let mut selected = selection.lock().await;
+    if selected.view.as_ref() != Some(view) {
+        return Ok(());
     }
     let mut locked = store.lock().await;
     if latest {
+        selected.limit = PAGE_SIZE;
         locked.application.return_to_latest_history(room, thread);
     } else {
-        locked.application.request_newer_history(room, thread);
+        let handoff_anchor = locked.application.rooms.get(&room).and_then(|info| {
+            (info.history_is_historical && !info.history_has_newer)
+                .then(|| info.raw_history_anchor(thread.as_deref(), true))
+                .flatten()
+        });
+        if let Some(anchor) = handoff_anchor {
+            selected.limit = locked.application.history_window_limit();
+            locked.application.follow_history_tail(room, thread, anchor);
+        } else {
+            locked.application.request_newer_history(room, thread);
+        }
     }
     Ok(())
 }
@@ -1377,6 +1565,7 @@ fn snapshot_cached(
         return snapshot;
     };
     let thread = view.thread.as_deref().and_then(|id| <&EventId>::try_from(id).ok());
+    snapshot.history = projected_history_state(app, info, &view);
     snapshot.content_warning = info.content_warning;
     snapshot.history_is_historical = info.history_is_historical;
     snapshot.history_has_newer = info.history_has_newer;
@@ -1737,7 +1926,7 @@ async fn admit_image(
     }
 }
 
-fn validate_image(
+pub(crate) fn validate_image(
     store: &ProgramStore,
     view: Option<&ViewKey>,
     target: &ImageTarget,
@@ -1755,16 +1944,19 @@ fn validate_image(
         .map(TryInto::try_into)
         .transpose()
         .map_err(|_| STALE)?;
-    let message = if thread.as_ref() == Some(&event) {
-        info.get_event(&event)
-    } else {
-        info.get_thread(thread.as_deref()).and_then(|messages| {
-            messages
-                .values()
-                .find(|message| message.event.event_id() == Some(event.as_ref()))
+    let message = info
+        .get_event(&event)
+        .filter(|_| {
+            thread.as_ref() == Some(&event) ||
+                match (thread.as_deref(), info.get_receipt_thread(&event)) {
+                    (None, Some(ReceiptThread::Main)) => true,
+                    (Some(root), Some(ReceiptThread::Thread(actual))) => {
+                        actual.as_str() == root.as_str()
+                    },
+                    _ => false,
+                }
         })
-    }
-    .ok_or(STALE)?;
+        .ok_or(STALE)?;
     if super::media::current_image(&message.event, target.item, full).as_ref() != Some(image) {
         return Err(STALE.into());
     }
@@ -2341,8 +2533,7 @@ fn own_reaction_ids(
     own: &matrix_sdk::ruma::UserId,
 ) -> Vec<OwnedEventId> {
     let mut ids: Vec<_> = info
-        .reactions
-        .get(target)
+        .message_reactions(target)
         .into_iter()
         .flat_map(|items| items.iter())
         .filter(|(id, (key, user, _))| {
@@ -2393,12 +2584,16 @@ async fn toggle_reaction(
         let content = ReactionEventContent::new(Annotation::new(id.clone(), emoji.to_owned()));
         let response = room.send(content).await.map_err(|error| error.to_string())?;
         if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
-            info.reactions.entry(id.clone()).or_default().insert(
-                response.response.event_id.clone(),
-                (emoji.into(), settings.user_id.clone(), None),
-            );
-            info.keys
-                .insert(response.response.event_id, crate::base::EventLocation::Reaction(id));
+            if let Some(items) = info.message_reactions_mut(&id) {
+                items.insert(
+                    response.response.event_id.clone(),
+                    (emoji.into(), settings.user_id.clone(), None),
+                );
+            }
+            if matches!(info.keys.get(&id), Some(crate::base::EventLocation::Message(..))) {
+                info.keys
+                    .insert(response.response.event_id, crate::base::EventLocation::Reaction(id));
+            }
         }
         Ok(true)
     } else {
@@ -2407,11 +2602,11 @@ async fn toggle_reaction(
             // Only IDs collected from this account's reaction events are ever sent to redact.
             room.redact(&own_id, None, None).await.map_err(|error| error.to_string())?;
             if let Some(info) = store.lock().await.application.rooms.get_mut(room.room_id()) {
-                if let Some(items) = info.reactions.get_mut(&id) {
+                if let Some(items) = info.message_reactions_mut(&id) {
                     items.remove(&own_id);
-                    if items.is_empty() {
-                        info.reactions.remove(&id);
-                    }
+                }
+                if info.reactions.get(&id).is_some_and(|items| items.is_empty()) {
+                    info.reactions.remove(&id);
                 }
                 if matches!(info.keys.get(&own_id), Some(crate::base::EventLocation::Reaction(target)) if target == &id)
                 {

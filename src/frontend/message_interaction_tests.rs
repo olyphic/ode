@@ -171,20 +171,12 @@ fn historical_navigation_has_keyboard_actions_and_palette_return_without_sending
     snapshot.history_is_historical = true;
     snapshot.history_has_newer = true;
     ui.receive(&app, BackendEvent::Snapshot(snapshot));
-    let (x, y) = find(&app.render(), "Newer messages");
+    assert!(app.render().text().contains("Newer messages"));
     let mut focused = false;
     for _ in 0..64 {
         app.press("tab");
         let _ = app.render();
-        focused = app.focused().is_some_and(|widget| {
-            let rect = widget.rect();
-            rect.height == 1.0 &&
-                rect.width <= 25.0 &&
-                f64::from(x) >= rect.screen_x &&
-                f64::from(x) < rect.screen_x + f64::from(rect.width) &&
-                f64::from(y) >= rect.screen_y &&
-                f64::from(y) < rect.screen_y + f64::from(rect.height)
-        });
+        focused = ui.history_newer.is_focused();
         if focused {
             break;
         }
@@ -771,7 +763,7 @@ fn keyboard_traversal_reveals_each_focused_message_after_layout() {
 }
 
 #[test]
-fn message_edges_use_gg_and_uppercase_g_without_loading_history_or_changing_drafts() {
+fn message_edges_use_gg_and_uppercase_g_without_explicit_paging_or_changing_drafts() {
     let (app, ui, mut rx) = setup();
     show(
         &ui,
@@ -1029,4 +1021,937 @@ fn unsupported_media_edit_controls_and_stale_actions_preserve_the_unsent_draft()
     assert!(ui.model.borrow().dialog.is_none());
     assert_eq!(ui.composer.text(), DRAFT);
     no_sends(&mut rx);
+}
+
+fn automatic_history_fixture(ui: &ClientUi, app: &TestApp, historical: bool) -> Snapshot {
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.view = Some(view());
+    snapshot.can_load_more = true;
+    snapshot.history_is_historical = historical;
+    snapshot.history_has_newer = historical;
+    snapshot.history.first_event = Some("$auto-0".into());
+    snapshot.history.last_event = Some("$auto-79".into());
+    snapshot.messages = (0..80)
+        .map(|index| {
+            message(&format!("$auto-{index}"), &format!("Automatic row {index}\nSecond line"))
+        })
+        .collect();
+    ui.receive(app, BackendEvent::Snapshot(snapshot.clone()));
+    app.render();
+    snapshot
+}
+
+fn automatic_history_edges(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Intent>,
+) -> Vec<(u64, HistoryDirection, Option<String>)> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|intent| {
+            match intent {
+                Intent::HistoryEdge { request, direction, boundary, .. } => {
+                    Some((request, direction, boundary))
+                },
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn automatic_history_wheel(app: &TestApp, ui: &ClientUi, down: bool) {
+    let viewport = ui.timeline.viewport_rect();
+    app.scroll((viewport.screen_x + 4.0) as u16, (viewport.screen_y + 3.0) as u16, down);
+    app.render();
+}
+
+fn automatic_history_ack(
+    ui: &ClientUi,
+    app: &App,
+    edge: &(u64, HistoryDirection, Option<String>),
+    generation: Option<u64>,
+) {
+    ui.receive(app, BackendEvent::HistoryEdgeAcknowledged {
+        request: edge.0,
+        view: view(),
+        direction: edge.1,
+        boundary: edge.2.clone(),
+        generation,
+    });
+}
+
+fn automatic_history_visible_anchor(ui: &ClientUi) -> (message_interaction::Target, f64) {
+    ui.history_viewport_anchors().into_iter().next().unwrap()
+}
+
+fn automatic_history_assert_anchor(ui: &ClientUi, anchor: &(message_interaction::Target, f64)) {
+    let card = ui
+        .message_cards
+        .borrow()
+        .get(&anchor.0)
+        .and_then(WeakWidget::upgrade)
+        .unwrap();
+    let offset = card.rect().screen_y - ui.timeline.viewport_rect().screen_y;
+    assert!((offset - anchor.1).abs() < 1.0, "visible event moved from {} to {offset}", anchor.1);
+}
+
+#[test]
+fn automatic_history_uses_deliberate_wheel_at_clamped_top_and_deduplicates_pending_requests() {
+    let (app, ui, mut rx) = setup();
+    automatic_history_fixture(&ui, &app, false);
+    assert!(automatic_history_edges(&mut rx).is_empty(), "mounting must not fetch older data");
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    app.resize(100, 40);
+    app.render();
+    ui.composer.focus();
+    app.render();
+    assert!(automatic_history_edges(&mut rx).is_empty(), "program/layout/focus must not fetch");
+    automatic_history_wheel(&app, &ui, false);
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].1, HistoryDirection::Older);
+    assert_eq!(edges[0].2.as_deref(), Some("$auto-0"));
+    for _ in 0..4 {
+        automatic_history_wheel(&app, &ui, false);
+    }
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    automatic_history_ack(&ui, &app, &edges[0], Some(1));
+    for _ in 0..4 {
+        automatic_history_wheel(&app, &ui, false);
+    }
+    assert!(automatic_history_edges(&mut rx).is_empty(), "ack alone is not completion");
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_first_prepend_preserves_rows_and_raw_boundary_rearms_after_success() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, false);
+    ui.timeline.scroll_to(0.0, 12.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    let anchor = automatic_history_visible_anchor(&ui);
+    automatic_history_ack(&ui, &app, &edges[0], Some(1));
+    snapshot.history.generation = 1;
+    snapshot.history.committed_generation = Some(1);
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    snapshot.history.first_event = Some("$before-0".into());
+    snapshot.history_is_historical = true;
+    snapshot.history_has_newer = true;
+    let mut older: Vec<_> = (0..12)
+        .map(|index| message(&format!("$before-{index}"), "Earlier\nWrapped context"))
+        .collect();
+    older.extend(snapshot.messages);
+    snapshot.messages = older;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    assert!(automatic_history_edges(&mut rx).is_empty(), "restoration must not chain requests");
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let next = automatic_history_edges(&mut rx);
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].2.as_deref(), Some("$before-0"));
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_failure_retains_view_and_fences_automatic_retry_until_explicit_retry() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    snapshot.history.generation = 1;
+    snapshot.history.failed = true;
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    let position = ui.timeline.scroll_position();
+    for _ in 0..4 {
+        automatic_history_wheel(&app, &ui, false);
+    }
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    assert_eq!(ui.timeline.scroll_position(), position);
+    let (x, y) = find(&app.render(), "Could not load earlier");
+    app.click(x, y);
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent, Intent::LoadMore(current) if current == view()))
+    );
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_loads_newer_near_bottom_but_reattaches_live_only_at_actual_bottom() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    let maximum = (f64::from(ui.timeline.content_view().rect().height) -
+        f64::from(ui.timeline.viewport_rect().height))
+    .max(0.0);
+    let half = f64::from(ui.timeline.viewport_rect().height) / 2.0;
+    ui.timeline.scroll_to(0.0, maximum - half);
+    app.render();
+    automatic_history_wheel(&app, &ui, true);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    assert_eq!(edge.1, HistoryDirection::Newer);
+    automatic_history_ack(&ui, &app, &edge, None);
+    snapshot.history_has_newer = false;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    ui.timeline.scroll_to(0.0, maximum - half);
+    app.render();
+    automatic_history_wheel(&app, &ui, true);
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    ui.timeline.scroll_to_bottom();
+    app.render();
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    automatic_history_wheel(&app, &ui, true);
+    let latest = automatic_history_edges(&mut rx);
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].1, HistoryDirection::Latest);
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_short_window_and_keyboard_row_commands_load_without_physical_movement() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.can_load_more = true;
+    snapshot.history.first_event = Some(EVENT.into());
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let first = automatic_history_edges(&mut rx);
+    assert_eq!(first.len(), 1);
+    automatic_history_ack(&ui, &app, &first[0], None);
+    // A fresh view resets the edge fence. Focus/reveal alone does not load;
+    // Ctrl+U is an explicit navigation attempt despite using Program scrolls.
+    ui.select_view(&app, ViewKey {
+        room: ROOM.into(),
+        thread: Some("$other-thread".into()),
+    });
+    ui.select_view(&app, view());
+    let mut returned = ui.model.borrow().snapshot.clone();
+    returned.messages = vec![message(EVENT, BODY)];
+    returned.can_load_more = true;
+    returned.history.first_event = Some(EVENT.into());
+    ui.receive(&app, BackendEvent::Snapshot(returned));
+    ui.focus_messages(&app);
+    app.render();
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    app.press("ctrl+u");
+    app.render();
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].1, HistoryDirection::Older);
+}
+
+#[test]
+fn automatic_history_sparse_disjoint_window_pins_only_visible_messages_then_releases_them() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    ui.timeline.scroll_to(0.0, 16.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    let anchor = automatic_history_visible_anchor(&ui);
+    snapshot.history.generation = 1;
+    snapshot.history.automatic_request = Some(edge.0);
+    snapshot.history.committed_generation = Some(1);
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    snapshot.history.first_event = Some("$sparse-0".into());
+    snapshot.history.last_event = Some("$sparse-39".into());
+    snapshot.messages = (0..40)
+        .map(|index| message(&format!("$sparse-{index}"), "Sparse earlier context\nSecond line"))
+        .collect();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    // Fast cached completion may arrive before the command acknowledgement.
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    let mut stale = snapshot.clone();
+    stale.view = Some(ViewKey { room: "!stale:example.org".into(), thread: None });
+    stale.history.failed = true;
+    ui.receive(&app, BackendEvent::Snapshot(stale));
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    {
+        let model = ui.model.borrow();
+        assert!(model.snapshot.messages.len() > 40);
+        assert!(model.snapshot.messages.len() <= 40 + 128);
+        let targets: HashSet<_> = model
+            .snapshot
+            .messages
+            .iter()
+            .filter_map(|message| message_interaction::Target::new(&view(), message))
+            .collect();
+        assert_eq!(targets.len(), model.snapshot.messages.len());
+        assert!(
+            model.snapshot.messages[..40]
+                .iter()
+                .all(|message| message.id.as_deref().unwrap().starts_with("$sparse-"))
+        );
+        assert!(anchor.0.resolve(model.view.as_ref(), &model.snapshot.messages).is_some());
+    }
+    // An authoritative update for a pinned ID always replaces its cached body.
+    snapshot
+        .messages
+        .push(message(&anchor.0.event, "Authoritative redacted replacement"));
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    assert_eq!(
+        anchor
+            .0
+            .resolve(ui.model.borrow().view.as_ref(), &ui.model.borrow().snapshot.messages)
+            .unwrap()
+            .1
+            .body,
+        "Authoritative redacted replacement"
+    );
+    // Scrolling into the new corridor drops remote presentation pins after they
+    // leave a one-viewport margin; it never retains the old 80-message snapshot.
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    app.render();
+    assert!(ui.model.borrow().snapshot.messages.len() <= 41);
+    assert_eq!(ui.composer.text(), DRAFT);
+    assert!(ui.model.borrow().snapshot.read_target.is_none());
+}
+
+#[test]
+fn automatic_history_late_noop_ack_cannot_clear_a_new_visit_to_the_same_boundary() {
+    let (app, ui, mut rx) = setup();
+    automatic_history_fixture(&ui, &app, false);
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let old = automatic_history_edges(&mut rx).remove(0);
+    ui.select_view(&app, ViewKey {
+        room: ROOM.into(),
+        thread: Some("$different".into()),
+    });
+    ui.select_view(&app, view());
+    automatic_history_fixture(&ui, &app, false);
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let current = automatic_history_edges(&mut rx).remove(0);
+    assert_ne!(old.0, current.0);
+    automatic_history_ack(&ui, &app, &old, None);
+    automatic_history_wheel(&app, &ui, false);
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    assert!(
+        ui.history_older.text().contains("Loading"),
+        "old ack must not clear current pending state"
+    );
+    automatic_history_ack(&ui, &app, &current, None);
+    assert!(!ui.history_older.text().contains("Loading"));
+}
+
+#[test]
+fn automatic_history_prepend_keeps_a_partially_clipped_keyboard_focused_tall_card_in_place() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, false);
+    snapshot.messages.insert(
+        0,
+        message(
+            "$tall-history",
+            &(0..120).map(|n| format!("Tall line {n}")).collect::<Vec<_>>().join("\n"),
+        ),
+    );
+    snapshot.history.first_event = Some("$tall-history".into());
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    let target = message_interaction::Target::new(&view(), &snapshot.messages[0]).unwrap();
+    ui.focus_message_target(&app, &target);
+    app.render();
+    app.type_text("20");
+    app.press("ctrl+d");
+    app.render();
+    assert_eq!(ui.focused_message_target(&app), Some(target.clone()));
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    automatic_history_wheel(&app, &ui, false);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    let anchor = automatic_history_visible_anchor(&ui);
+    assert_eq!(anchor.0, target);
+    assert!(anchor.1 < 0.0, "the keyboard focused card must be partially clipped");
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    snapshot.history.generation = 1;
+    snapshot.history.committed_generation = Some(1);
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    snapshot.history.first_event = Some("$prepended".into());
+    snapshot.history_is_historical = true;
+    snapshot.history_has_newer = true;
+    snapshot
+        .messages
+        .insert(0, message("$prepended", "Earlier context\nSecond line"));
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    assert_eq!(ui.focused_message_target(&app), Some(target));
+    assert_eq!(ui.composer.text(), DRAFT);
+    assert!(
+        automatic_history_edges(&mut rx).is_empty(),
+        "focus and anchor restoration must not fetch again"
+    );
+}
+
+#[test]
+fn automatic_history_safe_live_handoff_failure_has_an_inline_non_skipping_retry() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    snapshot.history_has_newer = false;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    ui.timeline.scroll_to_bottom();
+    app.render();
+    automatic_history_wheel(&app, &ui, true);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    assert_eq!(edge.1, HistoryDirection::Latest);
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    snapshot.history.generation = 1;
+    snapshot.history.automatic_request = Some(edge.0);
+    snapshot.history.direction = Some(HistoryDirection::Latest);
+    snapshot.history.loading = true;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    assert!(app.render().text().contains("Loading newer messages"));
+    snapshot.history.loading = false;
+    snapshot.history.failed = true;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    let (x, y) = find(&app.render(), "Could not load newer");
+    for _ in 0..3 {
+        automatic_history_wheel(&app, &ui, true);
+    }
+    assert!(automatic_history_edges(&mut rx).is_empty(), "a failed follow must not retry itself");
+    app.click(x, y);
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent,Intent::LoadNewer(current) if current==view()))
+    );
+    app.press("ctrl+shift+p");
+    app.type_text("Show newer messages");
+    assert!(ui.model.borrow().palette_actions.contains(&Action::LoadNewer));
+    app.press("enter");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| { matches!(intent, Intent::LoadNewer(current) if current == view()) }),
+        "safe live rejoin retry remains available through discovery too"
+    );
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_partial_overlap_preserves_corridor_order_and_pin_updates_are_authoritative() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    ui.timeline.scroll_to(0.0, 16.0);
+    app.render();
+    automatic_history_wheel(&app, &ui, false);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    snapshot.history.generation = 1;
+    snapshot.history.committed_generation = Some(1);
+    snapshot.history.automatic_request = Some(edge.0);
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    snapshot.history.first_event = Some("$partial-0".into());
+    snapshot.history.last_event = Some("$partial-39".into());
+    snapshot.messages = (0..40)
+        .map(|n| message(&format!("$partial-{n}"), "Earlier\nSecond line"))
+        .collect();
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    app.render();
+    let old_order: Vec<_> = ui
+        .model
+        .borrow()
+        .snapshot
+        .messages
+        .iter()
+        .filter_map(|message| message.id.clone())
+        .filter(|id| id.starts_with("$auto-"))
+        .collect();
+    assert!(old_order.len() > 4);
+    let common = old_order[old_order.len() / 2].clone();
+    snapshot
+        .messages
+        .push(message(&common, "Authoritative overlap\nSecond line"));
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    let next_order: Vec<_> = ui
+        .model
+        .borrow()
+        .snapshot
+        .messages
+        .iter()
+        .filter_map(|message| message.id.clone())
+        .filter(|id| id.starts_with("$auto-"))
+        .collect();
+    assert_eq!(
+        next_order, old_order,
+        "shared anchors align pin order with the authoritative corridor"
+    );
+    let updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|intent| {
+            match intent {
+                Intent::HistoryPins { request, events, .. } if !events.is_empty() => {
+                    Some((request, events))
+                },
+                _ => None,
+            }
+        })
+        .collect();
+    let (request, events) = updates.last().unwrap();
+    assert!(events.len() <= 128);
+    assert!(!events.contains(&common), "overlap is authoritative without retaining it as a pin");
+    let omitted = events.last().unwrap();
+    let refreshed: Vec<_> = events
+        .iter()
+        .filter(|id| *id != omitted)
+        .map(|id| message(id, "Locally refreshed replacement\nSecond line"))
+        .collect();
+    ui.receive(&app, BackendEvent::HistoryPinsUpdated {
+        view: view(),
+        request: *request,
+        messages: refreshed,
+    });
+    app.render();
+    let model = ui.model.borrow();
+    assert!(
+        !model
+            .snapshot
+            .messages
+            .iter()
+            .any(|message| message.id.as_ref() == Some(omitted))
+    );
+    assert!(
+        model
+            .snapshot
+            .messages
+            .iter()
+            .filter(|message| message.id.as_ref().is_some_and(|id| events.contains(id)))
+            .all(|message| message.body.starts_with("Locally refreshed"))
+    );
+    assert_eq!(
+        model
+            .snapshot
+            .messages
+            .iter()
+            .find(|message| message.id.as_ref() == Some(&common))
+            .unwrap()
+            .body,
+        "Authoritative overlap\nSecond line"
+    );
+    assert!(model.snapshot.read_target.is_none());
+    drop(model);
+    let old_request = updates[0].0;
+    ui.receive(&app, BackendEvent::HistoryPinsUpdated {
+        view: view(),
+        request: old_request,
+        messages: vec![message(&common, "Stale value must not return")],
+    });
+    assert!(
+        !ui.model
+            .borrow()
+            .snapshot
+            .messages
+            .iter()
+            .any(|message| message.body == "Stale value must not return")
+    );
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_does_not_replace_scrollback_during_native_text_selection() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = ui.model.borrow().snapshot.clone();
+    snapshot.can_load_more = true;
+    snapshot.history.first_event = Some(EVENT.into());
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    let (x, y) = find(&app.render(), BODY);
+    app.drag((x, y), (x + 15, y));
+    assert!(app.selected_text().is_some());
+    automatic_history_wheel(&app, &ui, false);
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    app.clear_selection();
+    automatic_history_wheel(&app, &ui, false);
+    assert_eq!(automatic_history_edges(&mut rx).len(), 1);
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_composer_page_keys_prefetch_and_work_at_clamped_edges() {
+    let (app, ui, mut rx) = setup();
+    automatic_history_fixture(&ui, &app, true);
+    ui.composer.focus();
+    ui.timeline
+        .scroll_to(0.0, f64::from(ui.timeline.viewport_rect().height) * 1.5);
+    app.render();
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    app.press("pageup");
+    app.render();
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].1, HistoryDirection::Older);
+    automatic_history_ack(&ui, &app, &edges[0], None);
+    ui.timeline.scroll_to_bottom();
+    app.render();
+    app.press("pagedown");
+    app.render();
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].1, HistoryDirection::Newer);
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_configured_native_timeline_keys_keep_counts_and_prefetch_clamped_vertical_moves()
+ {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            super::super::keyboard_surfaces::prepare_configuration(
+                &crate::keyboard_config::Compiled::default(),
+            )
+            .unwrap()
+            .activate()
+            .unwrap();
+        }
+    }
+    let _reset = Reset;
+    let document = serde_json::from_value(serde_json::json!({"bind":[
+        {"context":"timeline","keys":["alt+u"],"action":"viewport.scroll_up","argument":3},
+        {"context":"timeline","keys":["alt+h"],"action":"scroll.native_left"},
+        {"context":"timeline","keys":["alt+b"],"action":"scroll.bottom"}
+    ]}))
+    .unwrap();
+    let compiled = crate::keyboard_config::compile(&[crate::keyboard_config::Layer {
+        source: "native-timeline.lua".into(),
+        document,
+        origins: Default::default(),
+    }])
+    .unwrap();
+    super::super::keyboard_surfaces::prepare_configuration(&compiled)
+        .unwrap()
+        .activate()
+        .unwrap();
+    let (app, ui, mut rx) = setup();
+    let snapshot = automatic_history_fixture(&ui, &app, true);
+    let first = message_interaction::Target::new(&view(), &snapshot.messages[0]).unwrap();
+    ui.focus_message_target(&app, &first);
+    app.render();
+    ui.timeline
+        .scroll_to(0.0, f64::from(ui.timeline.viewport_rect().height) * 2.0);
+    app.render();
+    let before = ui.timeline.scroll_position().1;
+    app.type_text("2");
+    app.press("alt+u");
+    app.render();
+    assert_eq!(
+        before - ui.timeline.scroll_position().1,
+        2.0,
+        "typed count overrides configured native row amount"
+    );
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    app.press("alt+h");
+    app.render();
+    assert!(
+        automatic_history_edges(&mut rx).is_empty(),
+        "horizontal bindings never request vertical history"
+    );
+    app.press("alt+u");
+    app.render();
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    assert_eq!(edge.1, HistoryDirection::Older);
+    assert_eq!(ui.timeline.scroll_position().1, 0.0);
+    automatic_history_ack(&ui, &app, &edge, None);
+    app.press("alt+b");
+    app.render();
+    let edges = automatic_history_edges(&mut rx);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].1, HistoryDirection::Newer);
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_live_handoff_never_marks_unseen_live_tail_read_during_anchor_layout() {
+    for pointer_confirmation in [false, true] {
+        let (app, ui, mut rx) = setup();
+        let mut snapshot = automatic_history_fixture(&ui, &app, true);
+        snapshot.history_has_newer = false;
+        ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+        ui.timeline.scroll_to_bottom();
+        app.render();
+        automatic_history_wheel(&app, &ui, true);
+        let edge = automatic_history_edges(&mut rx).remove(0);
+        assert_eq!(edge.1, HistoryDirection::Latest);
+        automatic_history_ack(&ui, &app, &edge, Some(1));
+        let anchor = automatic_history_visible_anchor(&ui);
+        snapshot.history.generation = 1;
+        snapshot.history.committed_generation = Some(1);
+        snapshot.history.automatic_request = Some(edge.0);
+        snapshot.history.direction = Some(HistoryDirection::Latest);
+        snapshot.history_is_historical = false;
+        snapshot.history_has_newer = false;
+        for n in 0..20 {
+            snapshot
+                .messages
+                .push(message(&format!("$unseen-tail-{n}"), "New live tail\nNot yet drawn"));
+        }
+        let target = ReadTarget {
+            view: view(),
+            local_event: "$unseen-tail-19".into(),
+            remote_event: Some("$unseen-tail-19".into()),
+        };
+        snapshot.read_target = Some(target.clone());
+        ui.receive(&app, BackendEvent::Snapshot(snapshot));
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok()).any(
+                |intent| matches!(intent,Intent::Read(observation) if observation.target==target)
+            ),
+            "pre-layout historical bottom is not evidence of seeing the new live tail"
+        );
+        app.render();
+        app.render();
+        automatic_history_assert_anchor(&ui, &anchor);
+        assert!(ui.history_read_blocked());
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok()).any(
+                |intent| matches!(intent,Intent::Read(observation) if observation.target==target)
+            ),
+            "anchor correction and layout cannot advance the receipt"
+        );
+        // ScrollCause::Key alone is insufficient: an old native key request can be
+        // replayed when layout changes. Only a fresh owning navigation gesture clears.
+        ui.timeline.perform(ScrollAction::Bottom);
+        app.render();
+        assert!(ui.history_read_blocked());
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(
+            |intent| matches!(intent,Intent::Read(observation) if observation.target==target)
+        ));
+        if pointer_confirmation {
+            let (x, y) = find(&app.render(), "New live tail");
+            app.click(x, y);
+            app.render();
+        } else {
+            automatic_history_wheel(&app, &ui, true);
+        }
+        assert!(!ui.history_read_blocked());
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(
+                |intent| matches!(intent,Intent::Read(observation) if observation.target==target)
+            ),
+            "a fresh gesture confirms the painted actual live bottom"
+        );
+        assert_eq!(ui.composer.text(), DRAFT);
+    }
+}
+
+#[test]
+fn automatic_history_no_new_tail_handoff_resumes_live_follow_without_an_extra_gesture() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    snapshot.history_has_newer = false;
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    ui.timeline.scroll_to_bottom();
+    app.render();
+    automatic_history_wheel(&app, &ui, true);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    automatic_history_ack(&ui, &app, &edge, Some(1));
+    let seen = ReadTarget {
+        view: view(),
+        local_event: "$auto-79".into(),
+        remote_event: Some("$auto-79".into()),
+    };
+    snapshot.history.generation = 1;
+    snapshot.history.committed_generation = Some(1);
+    snapshot.history.automatic_request = Some(edge.0);
+    snapshot.history.direction = Some(HistoryDirection::Latest);
+    snapshot.history_is_historical = false;
+    snapshot.read_target = Some(seen.clone());
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    app.render();
+    assert!(
+        !ui.history_read_blocked(),
+        "a live boundary already painted at the historical bottom needs no additional confirmation"
+    );
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent,Intent::Read(observation) if observation.target==seen))
+    );
+    let next = ReadTarget {
+        view: view(),
+        local_event: "$ordinary-live".into(),
+        remote_event: Some("$ordinary-live".into()),
+    };
+    snapshot
+        .messages
+        .push(message("$ordinary-live", "Ordinary appended live event"));
+    snapshot.history.last_event = Some(next.local_event.clone());
+    snapshot.read_target = Some(next.clone());
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    app.render();
+    assert!(!ui.history_read_blocked());
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|intent| matches!(intent,Intent::Read(observation) if observation.target==next)),
+        "normal live following and receipts resume without another input"
+    );
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_loading_metadata_updates_controls_without_rebuilding_message_cards() {
+    let (app, ui, mut rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, false);
+    ui.timeline.scroll_to(0.0, 0.0);
+    app.render();
+    let target = ui.visible_message_targets()[0].clone();
+    let card = ui.message_cards.borrow()[&target].upgrade().unwrap().id();
+    automatic_history_wheel(&app, &ui, false);
+    let edge = automatic_history_edges(&mut rx).remove(0);
+    snapshot.history.generation = 1;
+    snapshot.history.automatic_request = Some(edge.0);
+    snapshot.history.loading = true;
+    snapshot.history.direction = Some(HistoryDirection::Older);
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    assert_eq!(ui.message_cards.borrow()[&target].upgrade().unwrap().id(), card);
+    assert!(ui.history_older.text().contains("Loading earlier"));
+    assert!(automatic_history_edges(&mut rx).is_empty());
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_consecutive_content_snapshots_before_layout_keep_the_measured_anchor() {
+    let (app, ui, _rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    ui.timeline.scroll_to(0.0, 80.0);
+    app.render();
+    let anchor = automatic_history_visible_anchor(&ui);
+    snapshot.messages.splice(
+        0..0,
+        (0..8).map(|n| message(&format!("$first-prepend-{n}"), "First prepend\nSecond line")),
+    );
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    // The first replacement's cards deliberately have not been laid out yet.
+    snapshot.messages.splice(
+        0..0,
+        (0..12).map(|n| message(&format!("$second-prepend-{n}"), "Second prepend\nSecond line")),
+    );
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_scroll_between_unpainted_replacements_is_not_cancelled_by_restoration() {
+    let (app, ui, _rx) = setup();
+    let mut snapshot = automatic_history_fixture(&ui, &app, true);
+    ui.timeline.scroll_to(0.0, 80.0);
+    app.render();
+    let mut anchor = automatic_history_visible_anchor(&ui);
+    let page = f64::from(ui.timeline.viewport_rect().height);
+    snapshot.messages.splice(
+        0..0,
+        (0..8).map(|n| message(&format!("$input-first-{n}"), "First prepend\nSecond line")),
+    );
+    ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+    ui.composer.focus();
+    app.press("pagedown");
+    anchor.1 -= page;
+    snapshot.messages.splice(
+        0..0,
+        (0..12).map(|n| message(&format!("$input-second-{n}"), "Second prepend\nSecond line")),
+    );
+    ui.receive(&app, BackendEvent::Snapshot(snapshot));
+    app.render();
+    app.render();
+    automatic_history_assert_anchor(&ui, &anchor);
+    assert!(ui.composer.is_focused());
+    assert_eq!(ui.composer.text(), DRAFT);
+}
+
+#[test]
+fn automatic_history_queued_correction_rebases_for_input_and_another_unpainted_prepend() {
+    for mode in [0, 1, 2] {
+        let (app, ui, _rx) = setup();
+        let mut snapshot = automatic_history_fixture(&ui, &app, true);
+        if mode != 0 {
+            // Both half-view and fifth-view native motions must be fractional.
+            while (ui.timeline.viewport_rect().height as u16).is_multiple_of(2) ||
+                (ui.timeline.viewport_rect().height as u16).is_multiple_of(5)
+            {
+                let (width, height) = app.size();
+                app.resize(width, height + 1);
+                app.render();
+            }
+        }
+        ui.timeline.scroll_to(0.0, 80.0);
+        app.render();
+        let mut anchor = automatic_history_visible_anchor(&ui);
+        let delta = match mode {
+            1 => f64::from(ui.timeline.viewport_rect().height) / 2.0,
+            2 => f64::from(ui.timeline.viewport_rect().height) / 5.0,
+            _ => f64::from(ui.timeline.viewport_rect().height),
+        };
+        snapshot.messages.splice(
+            0..0,
+            (0..8).map(|n| {
+                message(&format!("$queued-first-{n}"), "First queued prepend\nSecond line")
+            }),
+        );
+        ui.receive(&app, BackendEvent::Snapshot(snapshot.clone()));
+        snapshot.messages.splice(
+            0..0,
+            (0..12).map(|n| {
+                message(&format!("$queued-second-{n}"), "Second queued prepend\nSecond line")
+            }),
+        );
+        let ui_frame = ui.clone();
+        let fired = Rc::new(Cell::new(false));
+        let did_fire = fired.clone();
+        ui.before_history_anchor_settle_for_test(move |cx| {
+            if did_fire.replace(true) {
+                return;
+            }
+            assert_eq!(
+                ui_frame.pending_history_anchor_for_test(),
+                Some(true),
+                "first correction must already be queued before the new user input"
+            );
+            if mode != 0 {
+                ui_frame.record_history_scroll_delta(delta);
+                ui_frame.timeline.perform(if mode == 1 {
+                    ScrollAction::PageDown
+                } else {
+                    ScrollAction::Down
+                });
+                ui_frame.arm_history_scroll(cx, HistoryDirection::Newer);
+            } else {
+                ui_frame.execute_action(cx, Action::PageDown);
+            }
+            ui_frame.receive(cx, BackendEvent::Snapshot(snapshot.clone()));
+        });
+        // The real card's resize callback queues its correction during this
+        // native frame. The one-shot fixture turn runs before its settle checker.
+        app.render();
+        app.render();
+        app.render();
+        assert!(fired.get());
+        anchor.1 -= delta;
+        automatic_history_assert_anchor(&ui, &anchor);
+        assert_eq!(
+            ui.pending_history_anchor_for_test(),
+            None,
+            "restoration must settle after the rebased correction, including half-row native rounding"
+        );
+        assert_eq!(ui.composer.text(), DRAFT);
+    }
 }

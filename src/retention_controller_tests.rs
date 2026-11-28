@@ -1422,3 +1422,270 @@ async fn reopening_unchanged_durable_room_is_not_a_generic_timeline_update() {
         "materializing unchanged durable history emitted a fresh timeline change"
     );
 }
+
+#[tokio::test]
+async fn no_op_history_transition_settles_without_replacing_the_committed_observer() {
+    let fixture = Fixture::new().await;
+    fixture.sync("first", vec![event("$still-live", 1, "committed live view")], vec![], true).await;
+    fixture.wait_event(room_id!("!a:example.org"), event_id!("$still-live")).await;
+    let store = controller_store(&fixture).await;
+    // The absent-room request is a second desired room, not a same-room page.
+    // Keep both rooms in this test so independent LRU eviction cannot remove the
+    // old payload while we verify no-op observer/lifecycle settlement.
+    store.lock().await.application.settings.tunables.history.cached_rooms = 2;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store.lock().await.application.select_history_view(room_id!("!a:example.org").to_owned(), None);
+    wait_model(&store, |app| app.history.committed_generation.is_some()).await;
+    let committed = store.lock().await.application.history.committed_generation;
+    let absent = room_id!("!absent:example.org").to_owned();
+    {
+        let mut locked = store.lock().await;
+        locked.application.rooms.insert(absent.clone(), RoomInfo::default());
+        locked.application.request_older_history(absent, None, None);
+    }
+    let generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.settled_generation == Some(generation)).await;
+    let locked = store.lock().await;
+    assert!(!locked.application.history.is_loading());
+    assert_eq!(locked.application.history.committed_generation, committed);
+    assert!(locked.application.history.failed_generation.is_none());
+    assert!(locked.application.rooms[room_id!("!a:example.org")].get_event(event_id!("$still-live")).is_some());
+    drop(locked);
+    fixture.sync("after-noop", vec![event("$after-noop", 2, "committed observer still delivers")], vec![], false).await;
+    wait_model(&store, |app| app.rooms[room_id!("!a:example.org")].get_event(event_id!("$after-noop")).is_some()).await;
+    assert_eq!(store.lock().await.application.history.committed_generation, committed);
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_live_handoff_walks_a_burst_larger_than_the_window_without_skipping_events() {
+    let fixture = Fixture::new().await;
+    let room = room_id!("!a:example.org").to_owned();
+    fixture.sync("first", (0..300).map(|index| event(&format!("$burst-{index}"), index, "history before live burst")).collect(), vec![], true).await;
+    fixture.wait_event(&room, event_id!("$burst-299")).await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store.lock().await.application.select_history_view(room.clone(), None);
+    wait_model(&store, |app| app.history.committed_generation.is_some()).await;
+    store.lock().await.application.focus_history_event(room.clone(), None, event_id!("$burst-299").to_owned());
+    let focused_generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(focused_generation)).await;
+    assert!(!store.lock().await.application.rooms[&room].history_has_newer);
+    // Historical focused caches intentionally do not append unrelated live originals.
+    // Their previously observed EOF must not authorize a jump past a new large burst.
+    fixture.sync("burst", (300..900).map(|index| event(&format!("$burst-{index}"), index, "unseen live burst")).collect(), vec![], false).await;
+    fixture.wait_event(&room, event_id!("$burst-899")).await;
+    assert_eq!(store.lock().await.application.rooms[&room].raw_history_anchor(None, true).as_deref(), Some(event_id!("$burst-299")));
+    store.lock().await.application.follow_history_tail(room.clone(), None, event_id!("$burst-299").to_owned());
+    let follow_generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(follow_generation)).await;
+    {
+        let locked = store.lock().await;
+        let info = &locked.application.rooms[&room];
+        assert!(info.history_is_historical, "a non-overlapping newest window cannot be committed as live");
+        assert!(info.history_has_newer);
+        assert!(info.get_event(event_id!("$burst-299")).is_some(), "the exact old viewport tail survives fallback");
+        assert!(info.timeline_positions.len() <= 256);
+    }
+    let mut previous = 299usize;
+    let mut reached_live = false;
+    for _ in 0..16 {
+        let (last, historical, has_newer) = {
+            let locked = store.lock().await;
+            let info = &locked.application.rooms[&room];
+            assert!(info.timeline_positions.len() <= 256);
+            let first = info.raw_history_anchor(None, false).unwrap();
+            let last = info.raw_history_anchor(None, true).unwrap();
+            let index = |id: &EventId| id.as_str().strip_prefix("$burst-").unwrap().parse::<usize>().unwrap();
+            assert!(index(&first) <= previous, "each bounded window overlaps the prior tail; no unseen interval is discarded");
+            assert!(index(&last) > previous || !info.history_is_historical, "historical forward movement must progress");
+            (index(&last), info.history_is_historical, info.history_has_newer)
+        };
+        if !historical {
+            assert_eq!(last, 899);
+            reached_live = true;
+            break;
+        }
+        previous = last;
+        {
+            let mut locked = store.lock().await;
+            if has_newer {
+                locked.application.request_newer_history(room.clone(), None);
+            } else {
+                locked.application.follow_history_tail(room.clone(), None, OwnedEventId::try_from(format!("$burst-{last}")).unwrap());
+            }
+        }
+        let generation = store.lock().await.application.history.generation;
+        wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+    }
+    assert!(reached_live, "bounded sequential forward movement eventually installs the live observer");
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn visible_history_pins_refresh_edits_and_redactions_outside_the_active_corridor() {
+    use crate::backend::model::{BackendEvent, MessageItem, ViewKey};
+    use crate::backend::publish::{EventSink, PublishError, Publisher};
+
+    struct PinSink(tokio::sync::mpsc::Sender<BackendEvent>);
+    impl EventSink for PinSink {
+        fn try_send(&self, event: BackendEvent) -> Result<(), PublishError> {
+            self.0.try_send(event).map_err(|error| match error {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => PublishError::Full,
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => PublishError::Closed,
+            })
+        }
+        fn bell(&self) -> Result<(), PublishError> { Ok(()) }
+    }
+    async fn matching_pin(
+        receiver: &mut tokio::sync::mpsc::Receiver<BackendEvent>, request: u64,
+        predicate: impl Fn(&[MessageItem]) -> bool,
+    ) -> Vec<MessageItem> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(BackendEvent::HistoryPinsUpdated { request: actual, messages, .. }) = receiver.recv().await &&
+                    actual == request && predicate(&messages)
+                { return messages; }
+            }
+        }).await.expect("authoritative pin reconciliation did not arrive")
+    }
+
+    let fixture = Fixture::new().await;
+    let room = room_id!("!a:example.org").to_owned();
+    fixture.sync("pins-initial", (0..600).map(|index| {
+        let mut message = event(&format!("$pin-{index}"), index, if index == 0 { "original pinned body" } else { "history" });
+        if index == 1 { message["content"] = json!({"msgtype":"m.image","body":"pin.png","url":"mxc://example.org/pin-image","info":{"mimetype":"image/png","size":20,"w":2,"h":2}}); }
+        message
+    }).collect(), vec![], true).await;
+    fixture.wait_event(&room, event_id!("$pin-599")).await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store.lock().await.application.select_history_view(room.clone(), None);
+    wait_model(&store, |app| app.history.committed_generation.is_some()).await;
+    store.lock().await.application.focus_history_event(room.clone(), None, event_id!("$pin-400").to_owned());
+    let generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+    assert!(store.lock().await.application.rooms[&room].get_event(event_id!("$pin-0")).is_none());
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+    let mut pins = crate::backend::runtime::history_pins::Service::start(fixture.client.clone(), &store, Publisher::new(PinSink(sender)));
+    let view = ViewKey { room: room.to_string(), thread: None };
+    pins.request(view.clone(), 1, vec!["$pin-0".into(), "$pin-1".into()]);
+    let initial = matching_pin(&mut receiver, 1, |messages| messages.first().is_some_and(|message| message.body == "original pinned body")).await;
+    {
+        let locked = store.lock().await;
+        let info = &locked.application.rooms[&room];
+        assert!(info.get_event(event_id!("$pin-0")).is_some(), "visible pins support ordinary event actions");
+        assert!(!info.timeline_positions.contains_key(event_id!("$pin-0")), "pins never become timeline or receipt ordering positions");
+        let image = initial.iter().find(|item| item.id.as_deref() == Some("$pin-1")).and_then(|item| item.image.as_ref()).unwrap();
+        crate::backend::runtime::validate_image(&locked, Some(&view), &crate::backend::model::ImageTarget::new(room.to_string(), "$pin-1"), image, false).unwrap();
+    }
+
+    // A failed cross-view focus can clear semantic pins and restore the same
+    // desired generation before the observer sees an intermediate revision.
+    // Ownership changes must still trigger a cache-only semantic refresh.
+    {
+        let mut locked = store.lock().await;
+        let previous = locked.application.history.request.clone();
+        let failed = locked.application.focus_history_event(room.clone(), Some(event_id!("$unavailable-thread").to_owned()), event_id!("$pin-400").to_owned());
+        assert!(locked.application.rooms[&room].history_pins.is_empty());
+        locked.application.restore_failed_focus(failed, previous);
+    }
+    wait_model(&store, |app| app.rooms[&room].history_pins.contains_key(event_id!("$pin-0"))).await;
+
+    let mut edit = event("$pin-edit", 700, "* updated pin");
+    edit["content"]["m.new_content"] = json!({"msgtype":"m.text","body":"edited PRIVATE_PIN_SPOILER", "format":"org.matrix.custom.html", "formatted_body":"edited <span data-mx-spoiler>PRIVATE_PIN_SPOILER</span>"});
+    edit["content"]["m.relates_to"] = json!({"rel_type":"m.replace","event_id":"$pin-0"});
+    fixture.sync("pins-edit", vec![edit], vec![], false).await;
+    let edited = matching_pin(&mut receiver, 1, |messages| messages.first().is_some_and(|message| message.metadata.edited && message.body.contains("edited"))).await;
+    assert!(edited[0].rich_body.is_some(), "edited HTML must use the ordinary formatted projection");
+    assert!(!edited[0].body.contains("PRIVATE_PIN_SPOILER"), "concealed text must not become plain bridge content");
+    assert!(!store.lock().await.application.rooms[&room].timeline_positions.contains_key(event_id!("$pin-0")), "pin refresh is not a second timeline writer");
+    let own = store.lock().await.application.settings.user_id.clone();
+    fixture.sync("pins-react", vec![json!({"type":"m.reaction","event_id":"$pin-own-reaction","sender":own,"origin_server_ts":700,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$pin-0","key":"👍"}}})], vec![], false).await;
+    matching_pin(&mut receiver, 1, |messages| messages.first().is_some_and(|message| message.reaction_details.iter().any(|reaction| reaction.own))).await;
+    assert!(store.lock().await.application.rooms[&room].user_reactions_contains(&own, event_id!("$pin-0"), "👍"));
+    fixture.sync("pins-unreact", vec![json!({"type":"m.room.redaction","event_id":"$pin-own-unreact","sender":own,"origin_server_ts":701,"redacts":"$pin-own-reaction","content":{}})], vec![], false).await;
+    matching_pin(&mut receiver, 1, |messages| messages.first().is_some_and(|message| message.reaction_details.is_empty())).await;
+    assert!(!store.lock().await.application.rooms[&room].user_reactions_contains(&own, event_id!("$pin-0"), "👍"));
+
+    fixture.sync("pins-redact", vec![json!({"type":"m.room.redaction","event_id":"$pin-redaction","sender":"@remote:example.org","origin_server_ts":701,"redacts":"$pin-0","content":{}})], vec![], false).await;
+    let redacted = matching_pin(&mut receiver, 1, |messages| messages.first().is_some_and(|message| !message.metadata.edited && !message.body.contains("original pinned body") && !message.body.contains("edited"))).await;
+    assert!(!format!("{redacted:?}").contains("PRIVATE_PIN_SPOILER"));
+    fixture.server.abort();
+    pins.request(view.clone(), 2, vec!["$pin-0".into()]);
+    matching_pin(&mut receiver, 2, |messages| messages.first().is_some_and(|message| !message.body.contains("original pinned body") && !message.body.contains("edited"))).await;
+    pins.request(view.clone(), 3, Vec::new());
+    assert!(pins.is_idle_for_test(), "an empty visible set must stop room refresh work");
+    wait_model(&store, |app| app.rooms[&room].history_pins.is_empty()).await;
+    pins.request(view.clone(), 4, vec!["$pin-missing".into()]);
+    matching_pin(&mut receiver, 4, |messages| messages.is_empty()).await;
+    pins.request(view.clone(), 5, vec!["invalid".into(), "x".repeat(1025)]);
+    assert!(pins.is_idle_for_test(), "a fully filtered set is also an idle selection");
+    assert!(store.lock().await.application.rooms[&room].history_pins.is_empty(), "expired/missing pins release semantic payloads too");
+    pins.shutdown().await;
+    stop.stop();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn visible_thread_history_pin_keeps_its_scope_after_canonical_redaction() {
+    use crate::backend::model::{BackendEvent, ViewKey};
+    use crate::backend::publish::{EventSink, PublishError, Publisher};
+    struct PinSink(tokio::sync::mpsc::Sender<BackendEvent>);
+    impl EventSink for PinSink {
+        fn try_send(&self, event: BackendEvent) -> Result<(), PublishError> {
+            self.0.try_send(event).map_err(|error| match error {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => PublishError::Full,
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => PublishError::Closed,
+            })
+        }
+        fn bell(&self) -> Result<(), PublishError> { Ok(()) }
+    }
+    let fixture = Fixture::with_threading(true).await;
+    let room = room_id!("!a:example.org").to_owned();
+    let root = event_id!("$pin-thread-root").to_owned();
+    let mut events = vec![event(root.as_str(), 0, "root")];
+    events.extend((0..400).map(|index| {
+        let mut message = event(&format!("$pin-thread-{index}"), index + 1, "thread pin body");
+        message["content"]["m.relates_to"] = json!({"rel_type":"m.thread","event_id":root,"is_falling_back":true});
+        message
+    }));
+    fixture.sync("thread-pins", events, vec![], true).await;
+    fixture.wait_event(&room, event_id!("$pin-thread-399")).await;
+    let store = controller_store(&fixture).await;
+    let (stop, task) = start_controller(&fixture, &store).await;
+    store.lock().await.application.focus_history_event(room.clone(), Some(root.clone()), event_id!("$pin-thread-399").to_owned());
+    let generation = store.lock().await.application.history.generation;
+    wait_model(&store, |app| app.history.committed_generation == Some(generation)).await;
+    assert!(!store.lock().await.application.rooms[&room].timeline_positions.contains_key(event_id!("$pin-thread-0")));
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+    let mut pins = crate::backend::runtime::history_pins::Service::start(fixture.client.clone(), &store, Publisher::new(PinSink(sender)));
+    pins.request(ViewKey { room: room.to_string(), thread: Some(root.to_string()) }, 8, vec!["$pin-thread-0".into()]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(BackendEvent::HistoryPinsUpdated { request: 8, messages, .. }) = receiver.recv().await &&
+                messages.first().is_some_and(|message| message.body == "thread pin body")
+            { break; }
+        }
+    }).await.unwrap();
+    fixture.sync("redacted-thread-pin", vec![json!({"type":"m.room.redaction","event_id":"$pin-thread-redact","sender":"@remote:example.org","origin_server_ts":1000,"redacts":"$pin-thread-0","content":{}})], vec![], false).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(BackendEvent::HistoryPinsUpdated { request: 8, messages, .. }) = receiver.recv().await &&
+                messages.first().is_some_and(|message| message.id.as_deref() == Some("$pin-thread-0") && !message.body.contains("thread pin body"))
+            { break; }
+        }
+    }).await.expect("known canonical-redacted thread pin must remain a scoped tombstone");
+    let locked = store.lock().await;
+    let info = &locked.application.rooms[&room];
+    assert_eq!(info.get_receipt_thread(event_id!("$pin-thread-0")), Some(ReceiptThread::Thread(root)));
+    assert!(!info.timeline_positions.contains_key(event_id!("$pin-thread-0")));
+    assert!(info.history_pins.len() <= 128);
+    drop(locked);
+    pins.shutdown().await;
+    assert!(store.lock().await.application.rooms[&room].history_pins.is_empty());
+    stop.stop();
+    task.await.unwrap();
+}

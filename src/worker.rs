@@ -613,6 +613,8 @@ pub(crate) fn reply_context_projection(
     events: Vec<TimelineEvent>,
     settings: &ApplicationSettings,
 ) -> RoomInfo {
+    let scopes = raw_thread_scopes(&events);
+    let hidden = raw_hidden_relations(&events);
     let order = events
         .iter()
         .filter_map(|event| event.event_id().map(ToOwned::to_owned))
@@ -628,6 +630,8 @@ pub(crate) fn reply_context_projection(
         .collect();
     let mut info = RoomInfo::default();
     info.reset_remote_timeline(order);
+    info.timeline_scopes = scopes;
+    info.hidden_relations = hidden;
     let mut settings = settings.clone();
     settings.tunables.state_event_display = true;
     insert_decoded_msgs_and_receipts(messages, &mut info, &mut BTreeMap::new(), &settings);

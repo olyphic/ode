@@ -95,6 +95,7 @@ pub fn snapshot() -> Snapshot {
             },
         ],
         verifications: vec![],
+        history: Default::default(),
         can_load_more: false,
         history_is_historical: false,
         history_has_newer: false,

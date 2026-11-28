@@ -472,15 +472,19 @@ are preserved.
 ## Loaded conversation history
 
 Ode keeps a bounded in-memory conversation window and recently visited rooms.
-Use **Load earlier messages** at the top of the timeline to move backward;
-historical views offer **Newer** and **Latest** controls, also available through
-`Ctrl+Shift+P`. Loading history keeps the visible anchor and draft in place. A failed
-request leaves the displayed conversation available to retry.
+Scrolling toward either end automatically loads earlier or newer history.
+Loading preserves the message you are reading and your unsent draft. Returning
+to the bottom reconnects to live messages; **Jump to latest** remains available
+for jumping straight there. Explicit loading and retry controls at the timeline
+edges, and the commands in `Ctrl+Shift+P`, remain available. A failed request
+keeps the displayed conversation in place and waits for an explicit retry.
 
 Optional process-wide Lua policy controls these counts:
 
 ```lua
-return { history = { window_events = 2000, cached_rooms = 8 } }
+local ode = require("ode")
+ode.set("history.window_events", 2000)
+ode.set("history.cached_rooms", 8)
 ```
 
 `window_events` accepts 256–65,535 events; `cached_rooms` accepts 1–1,024 and

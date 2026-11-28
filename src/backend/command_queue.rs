@@ -186,6 +186,18 @@ impl IntentReceiver {
 pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
     let error = reason.to_owned();
     match intent {
+        Intent::HistoryPins { view, request, .. } => {
+            BackendEvent::HistoryPinsUpdated { view, request, messages: Vec::new() }
+        },
+        Intent::HistoryEdge { view, direction, boundary, request } => {
+            BackendEvent::HistoryEdgeAcknowledged {
+                view,
+                direction,
+                boundary,
+                request,
+                generation: None,
+            }
+        },
         Intent::ResolveReply { view, source, target, request } => {
             BackendEvent::ReplyResolved {
                 view,
@@ -260,6 +272,40 @@ pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_history_pins_release_unvalidated_presentation_payloads() {
+        let origin = view(1);
+        let event = rejection(
+            Intent::HistoryPins {
+                view: origin.clone(),
+                request: 23,
+                events: vec!["$pin".into()],
+            },
+            BUSY,
+        );
+        assert!(matches!(event, BackendEvent::HistoryPinsUpdated {
+            view, request: 23, messages,
+        } if view == origin && messages.is_empty()));
+    }
+
+    #[test]
+    fn rejected_history_edge_releases_its_exact_pending_scroll() {
+        let origin = view(1);
+        let event = rejection(
+            Intent::HistoryEdge {
+                view: origin.clone(),
+                direction: super::super::model::HistoryDirection::Older,
+                boundary: Some("$edge".into()),
+                request: 17,
+            },
+            BUSY,
+        );
+        assert!(matches!(event, BackendEvent::HistoryEdgeAcknowledged {
+            view, direction: super::super::model::HistoryDirection::Older,
+            boundary: Some(boundary), request: 17, generation: None,
+        } if view == origin && boundary == "$edge"));
+    }
 
     #[test]
     fn rejected_reference_requests_complete_the_exact_pending_operation() {

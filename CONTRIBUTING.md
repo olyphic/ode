@@ -11,6 +11,10 @@ The [Lua configuration and application-data plan](docs/planning/lua-configuratio
 records the accepted configuration/account-registry cutover. Runtime configuration
 is Lua; TOML/JSON remains available for explicit migration and inspection.
 
+The [continuous history scrolling plan](docs/planning/infinite-scroll.md) owns
+automatic bidirectional loading, viewport anchoring and bounded visible-history
+retention. Preserve the timeline and projection-retention contracts for this work.
+
 The [message presentation plan](docs/planning/message-presentation.md) owns the
 current queue: S0–S6 is locally validated; S7 richer media is next. The
 [disclosure design](docs/planning/progressive-disclosure.md) separates delivered core
