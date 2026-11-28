@@ -1,6 +1,6 @@
 ---
 kind: plan
-status: in-progress
+status: accepted
 ---
 
 # Seamless bounded timeline scrolling
@@ -59,3 +59,19 @@ continuity from raw overlap alone.
 All Cargo/native builds are serialized. Fixtures use isolated HOME/XDG roots,
 synthetic credentials and passphrase stores. Do not touch personal accounts or
 credential stores. Record actual source/evidence/platform bounds on acceptance.
+
+## Acceptance
+
+IS01–IS05 are locally accepted on macOS arm64. Runtime source `a9b35c5` is pushed,
+release-built and installed with unchanged personal config and backed-up prior
+binary/config. Fresh evidence: 1,269 workspace tests, 46 focused history checks,
+six exact native scenarios against the release, disposable Tuwunel integration,
+strict lint/formatting and independent review. The implementation retains up to
+128 SDK-authoritative visible targets for sparse corridors, with bounded semantic
+and presentation copies; it revalidates edits/redactions and releases offscreen
+pins. Raw timeline bounds and durable-cache ownership remain unchanged.
+
+See the [execution record](../history/results/infinite-scroll-results.md) for
+review corrections, exact tests/artifact, preserved preferences, and platform /
+transient SDK relation-query / offline bounds. No required local feature work
+remains; broader platform and SDK API improvements remain separate work.

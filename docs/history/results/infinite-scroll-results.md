@@ -1,6 +1,6 @@
 ---
 kind: execution-record
-status: in-progress
+status: accepted
 ---
 
 # Continuous bounded timeline scrolling
@@ -96,3 +96,31 @@ strip. The control now lives at the lower edge, so the assertion follows the
 actual persistent native widget identity rather than a moving row. It still
 verifies keyboard focus/Enter, explicit newer command, palette Latest and draft
 preservation. Final exact and broad results are recorded below.
+
+## Final acceptance and publication
+
+Accepted locally on macOS arm64 from runtime source **`a9b35c5`**.
+
+| Check | Fresh result |
+| --- | --- |
+| Full workspace | **1,269 passed**, zero failures, 51 result groups; 86 intentional ignored cases. Application **1,148 passed**, 6 ignored. `target/infinite-scroll-workspace-final.log` |
+| Focused history | **46 passed**, zero failures, one opt-in baseline ignored; includes late empty-set idle cleanup and safe palette retry. `target/infinite-scroll-history-accepted.log` |
+| Release native PTY | All six exact registered history/reconnect/context cases passed against `target/release/ode`. `target/infinite-scroll-native-release/` |
+| Matrix integration | Disposable Tuwunel real-account sync/messages/media/Spaces/encrypted-store-restart passed; container removal verified. `target/infinite-scroll-tuwunel/` |
+| Strict checks | Workspace/all-target Clippy with `-D warnings`, pinned rustfmt and diff checks passed. `target/infinite-scroll-clippy-final.log` |
+| Independent review | Concrete findings listed above corrected, with focused/widget/SDK/native regressions. No remaining concrete source issue. |
+
+The release built in **4m 07s** and is **58,262,624 bytes** (55.6 MiB), SHA-256
+`b20d1fda049609995d159bc04abd7487dd83764b81124e94bd4851d8df59ff8b`.
+Installed version is `ode 0.14.0-alpha.1 (a9b35c5)`. The old binary and exact personal
+config were backed up under
+`~/.local/state/ode-agent-backups/infinite-scroll-20261128T030632Z/` before atomic
+binary replacement. Installed CLI validation passed; personal config bytes and
+all effective non-keyboard preferences remained unchanged. The current modular
+and custom-action examples validate under isolated HOME/XDG without creating files.
+Running user sessions were not restarted.
+
+IS01–IS05 have no remaining required local feature work. Linux/Windows execution,
+hard transient SDK relation-query memory bounds and the existing context-only
+offline limitations remain explicitly scoped above. The exact source/artifact
+manifest is [recorded here](../baselines/2026-11-28-infinite-scroll.json).

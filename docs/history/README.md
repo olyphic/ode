@@ -9,6 +9,12 @@ These records describe their stated dates and source revisions. They retain
 failed runs and superseded plans; use [Planning](../planning/README.md) for active
 work and [Guides](../guides/README.md) for current user behavior.
 
+## Continuous history scrolling
+
+[Implementation and release evidence](results/infinite-scroll-results.md) records
+bidirectional prefetch, stable anchors, bounded visible overlap, safe live handoff,
+review corrections, native acceptance and source/artifact limits.
+
 ## Message presentation
 
 Read [message implementation results](results/message-context-results.md) for the

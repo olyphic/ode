@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "scope": "Seamless bounded timeline scrolling IS01-IS05",
+  "accepted_at_utc": "2026-11-28T03:07:46.701622+00:00",
+  "plan_revision": "d83d558",
+  "source_revision": "a9b35c54ef95ad97a077fe4f3414b76c613085f0",
+  "host": {
+    "os": "macOS",
+    "architecture": "arm64",
+    "rustfmt": "nightly-2026-11-20"
+  },
+  "release": {
+    "source_revision": "a9b35c54ef95ad97a077fe4f3414b76c613085f0",
+    "version": "ode 0.14.0-alpha.1 (a9b35c5)",
+    "bytes": 58262624,
+    "sha256": "b20d1fda049609995d159bc04abd7487dd83764b81124e94bd4851d8df59ff8b",
+    "backup": "~/.local/state/ode-agent-backups/infinite-scroll-20261128T030632Z",
+    "config_unchanged": true,
+    "effective_preferences_preserved": true,
+    "examples_checked": 2,
+    "integration_container_removed": true,
+    "installed_at_utc": "2026-11-28T03:06:33.352562+00:00"
+  },
+  "checks": {
+    "workspace": {
+      "passed": 1269,
+      "failed": 0,
+      "ignored": 86,
+      "groups": 51
+    },
+    "application": {
+      "passed": 1148,
+      "failed": 0,
+      "ignored": 6
+    },
+    "focused_history": {
+      "passed": 46,
+      "failed": 0,
+      "ignored": 1,
+      "log": "target/infinite-scroll-history-accepted.log"
+    },
+    "native_release": [
+      {
+        "target": "history_windows",
+        "name": "bounded_history_windows_preserve_order_drafts_and_other_room_updates",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 4950,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/history_windows--bounded_history_windows_preserve_order_drafts_and_other_room_updates"
+      },
+      {
+        "target": "history_windows",
+        "name": "infinite_history_scroll_preserves_anchor_draft_and_live_handoff",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 25359,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/history_windows--infinite_history_scroll_preserves_anchor_draft_and_live_handoff"
+      },
+      {
+        "target": "message_context",
+        "name": "received_reply_inspection_follow_back_and_resize_preserve_current_draft",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 5417,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/message_context--received_reply_inspection_follow_back_and_resize_preserve_current_draft"
+      },
+      {
+        "target": "message_context",
+        "name": "unavailable_reply_original_preserves_view_and_current_draft_without_navigation",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 3783,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/message_context--unavailable_reply_original_preserves_view_and_current_draft_without_navigation"
+      },
+      {
+        "target": "message_context",
+        "name": "unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 5451,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/message_context--unloaded_reply_original_is_fetched_only_on_explicit_inspection_then_followed"
+      },
+      {
+        "target": "timeline",
+        "name": "timeline_reconnects_and_paginates_overlapping_limited_history",
+        "passed": true,
+        "failure": null,
+        "process": {
+          "exit_code": 0,
+          "stop": null,
+          "elapsed_ms": 4379,
+          "owned_descendants_cleaned": 0
+        },
+        "artifact_directory": "captures/timeline--timeline_reconnects_and_paginates_overlapping_limited_history"
+      }
+    ],
+    "tuwunel": {
+      "target": "real_server",
+      "name": "real_accounts_sync_messages_media_spaces_and_encrypted_store_restart",
+      "passed": true,
+      "failure": null,
+      "process": {
+        "exit_code": 0,
+        "stop": null,
+        "elapsed_ms": 6126,
+        "owned_descendants_cleaned": 0
+      },
+      "artifact_directory": "captures/real_server--real_accounts_sync_messages_media_spaces_and_encrypted_store_restart"
+    },
+    "strict_clippy": "passed",
+    "pinned_format": "passed",
+    "independent_review": "findings corrected; no remaining concrete source issue"
+  },
+  "limits": [
+    "Runtime/native evidence is macOS arm64; Linux/Windows execution remains platform work.",
+    "History window/room and128-target semantic/presentation overlap bounds constrain retained state, not a fixed process-RSS ceiling.",
+    "SDK local relation lookup materializes one full relation closure before service acceptance budgets; transient allocation depends on relation cardinality.",
+    "Context-only history outside locally contiguous durable chunks may still require the server."
+  ]
+}
