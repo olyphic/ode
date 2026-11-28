@@ -13,6 +13,7 @@ These are the authoritative queues for new work:
 | [Keyboard configuration](keyboard-configuration.md) | TOML/JSON v1 accepted locally on macOS | Delivered prerequisite; new configuration work belongs to the Lua plan |
 | [Keyboard foundation](keyboard-foundation.md) | F0–F5 accepted locally on macOS | TOML/JSON configuration follows in its separate implementation plan; scripting, macros and reload remain separate scopes |
 | [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Remaining Back/history and feature proposals; keymap foundation and generated Help now owned by the foundation plan |
+| [Seamless bounded timeline scrolling](infinite-scroll.md) | Implementation in progress | Bidirectional prefetch, stable anchors, bounded memory and native acceptance |
 | [Message presentation](message-presentation.md#remaining-work) | S0–S6 accepted locally | Scope S7 audio/voice, static locations and non-image gallery interactions |
 | [Maintenance and platform validation](maintenance.md) | Open items have separate scopes | Confirm current runner availability and execute the unverified platform checks |
 
