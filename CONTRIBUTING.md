@@ -102,10 +102,15 @@ The direct OpenTUI publisher adapter is `src/frontend/publisher.rs`, and native
 picture construction remains in `src/frontend/media.rs`. Keep native UI types
 out of backend production code; see [the library boundary record](docs/architecture/backend-library-boundaries.md).
 
-CI also reproduces both vendored Matrix SDK trees from checksum-pinned published
-archives. See [the patch inventory and rebase workflow](vendor/README.md#reproducing-and-reviewing-the-patches)
-for local verification and the separate behavior regressions required when changing
-SDK patches.
+Maintain Matrix SDK/SQLite and OpenTUI through the
+[vendored dependency workflow](docs/guides/vendored-dependencies.md).
+`cargo vendor-tool status` shows the pins and patch stacks;
+`cargo vendor-tool verify --fetch` reproduces all maintained source trees from
+pinned upstream inputs, using the same command as CI. Follow that guide to edit
+patches or prepare upgrades, and use the separate behavior regressions required
+for runtime acceptance. Native versions, platform checksums and the expected
+header are recorded in `vendor/opentui-native.json`. Serialize native setup and
+application builds in a shared checkout/target directory.
 
 Build ode once, then run the same bounded Rust driver used by the
 `Terminal smoke tests` workflow:

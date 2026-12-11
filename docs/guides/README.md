@@ -34,6 +34,9 @@ contracts, use [Architecture](../architecture/README.md).
 
 ## Contributor workflows
 
+- [Vendored dependency maintenance](vendored-dependencies.md): verify pins, edit
+  local patches, prepare Matrix/OpenTUI upgrades, and validate Rust/native compatibility.
+
 - [Keyboard migration guidance for agents](keyboard-migration.md): investigating
   and correcting inconsistencies during the planned foundation migration. This
   is contributor guidance, not documentation of shipped keymap configuration.

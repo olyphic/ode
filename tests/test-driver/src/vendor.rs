@@ -129,6 +129,12 @@ pub fn apply_patch(root: &Path, patch: &Path, check: bool) -> Result<()> {
 /// Build commands only from fixed Git builtins and separate path arguments. Do not
 /// use this helper for external subcommands, hooks, filters, or downloaded scripts.
 pub fn git_command(root: &Path, config: &Path) -> Command {
+    // Git ignores relative ceiling paths. Candidate directories commonly use
+    // `target/...`; without an absolute ceiling, apply discovers the enclosing
+    // Ode repository and can silently skip patches outside its current prefix.
+    let directory = root
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()));
     let mut command = Command::new("git");
     command.env_clear();
     for key in ["PATH", "SystemRoot", "WINDIR"] {
@@ -142,8 +148,8 @@ pub fn git_command(root: &Path, config: &Path) -> Command {
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_CEILING_DIRECTORIES", root)
-        .current_dir(root)
+        .env("GIT_CEILING_DIRECTORIES", directory.parent().unwrap_or(&directory))
+        .current_dir(&directory)
         .args([
             "--no-pager",
             "--no-replace-objects",

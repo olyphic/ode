@@ -1,0 +1,263 @@
+diff --git a/packages/rust/crates/opentui/src/widget/input.rs b/packages/rust/crates/opentui/src/widget/input.rs
+--- a/packages/rust/crates/opentui/src/widget/input.rs
++++ b/packages/rust/crates/opentui/src/widget/input.rs
+@@ -5,7 +5,7 @@
+ use crate::input::Keymap;
+ use crate::native::SelectionColors;
+ use crate::style::Color;
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ 
+ /// A single-line text field with Core's editing keys, undo, mouse selection, and paste.
+ ///
+@@ -34,7 +34,23 @@
+     }
+ }
+ 
++/// A typed handle that does not keep a Input or its callbacks alive.
++#[derive(Clone)]
++pub struct WeakInput(Weak<EditorCore>);
++
++impl WeakInput {
++    /// Upgrade while another owner keeps the widget alive.
++    pub fn upgrade(&self) -> Option<Input> {
++        self.0.upgrade().map(Input)
++    }
++}
++
+ impl Input {
++    /// Capture this widget in callbacks without creating a strong reference cycle.
++    pub fn downgrade_typed(&self) -> WeakInput {
++        WeakInput(Rc::downgrade(&self.0))
++    }
++
+     /// # Panics
+     ///
+     /// Panics if native code cannot create the edit buffer, which happens only once the app's native limits are
+diff --git a/packages/rust/crates/opentui/src/widget/mod.rs b/packages/rust/crates/opentui/src/widget/mod.rs
+--- a/packages/rust/crates/opentui/src/widget/mod.rs
++++ b/packages/rust/crates/opentui/src/widget/mod.rs
+@@ -47,7 +47,7 @@
+ pub use extmarks::{Extmark, ExtmarkId, ExtmarkOptions};
+ pub use frame_buffer::FrameBuffer;
+ pub use image::ImageView;
+-pub use input::Input;
++pub use input::{Input, WeakInput};
+ pub use line_numbers::{LineColor, LineNumbers, LineSign};
+ pub use markdown::{
+     CodeBlock, InlineContext, InlineSpan, Markdown, MarkdownColors, MarkdownExtension, MarkdownTableOptions,
+@@ -57,17 +57,18 @@
+ pub(crate) use scroll::ScrollInner;
+ pub use scroll::{
+     LinearScroll, MacOsScroll, ScrollAcceleration, ScrollAction, ScrollBox, ScrollCause, ScrollEdge, ScrollEvent,
++    WeakScrollBox,
+ };
+-pub use select::{Select, SelectAction, SelectOption};
++pub use select::{Select, SelectAction, SelectOption, WeakSelect};
+ pub use slider::{Slider, SliderAction};
+ pub use table::{Column, ColumnWidth, Table, TableAction};
+ pub use tabs::{TabSelect, TabSelectAction};
+ pub use terminal::{TerminalData, TerminalScreen, TerminalView};
+-pub use text::Text;
++pub use text::{Text, WeakText};
+ pub use text_table::{ColumnFitter, ColumnWidthMode, TextTable};
+ pub use textarea::Textarea;
+ pub use video::{VideoEvent, VideoView};
+-pub use view::View;
++pub use view::{View, WeakView};
+ 
+ // Native types that widget methods take or return, so the widget layer needs no `native` imports.
+ pub use crate::native::{
+@@ -363,6 +364,11 @@
+         self.node.as_ref().is_some_and(|node| node.kind() == NodeKind::Editor)
+     }
+ 
++    /// The owning Rust application's identity, if that application is still alive.
++    pub fn app_instance_id(&self) -> Option<u64> {
++        self.app().map(|app| app.instance_id())
++    }
++
+     pub(crate) fn app(&self) -> Option<App> {
+         self.app.upgrade().map(App::from_inner)
+     }
+diff --git a/packages/rust/crates/opentui/src/widget/scroll.rs b/packages/rust/crates/opentui/src/widget/scroll.rs
+--- a/packages/rust/crates/opentui/src/widget/scroll.rs
++++ b/packages/rust/crates/opentui/src/widget/scroll.rs
+@@ -689,7 +689,23 @@
+     }
+ }
+ 
++/// A typed handle that does not keep a ScrollBox or its callbacks alive.
++#[derive(Clone)]
++pub struct WeakScrollBox(Weak<ScrollInner>);
++
++impl WeakScrollBox {
++    /// Upgrade while another owner keeps the widget alive.
++    pub fn upgrade(&self) -> Option<ScrollBox> {
++        self.0.upgrade().map(ScrollBox)
++    }
++}
++
+ impl ScrollBox {
++    /// Capture this widget in callbacks without creating a strong reference cycle.
++    pub fn downgrade_typed(&self) -> WeakScrollBox {
++        WeakScrollBox(Rc::downgrade(&self.0))
++    }
++
+     pub fn new(app: &App) -> Self {
+         let zero = Length::Cells(0.0);
+         let full = Length::percent(100.0);
+@@ -923,6 +939,12 @@
+         self.clone()
+     }
+ 
++    /// The clipped viewport's computed geometry, excluding the box's border and padding.
++    /// Read after layout to measure the rows and columns available to scrolling content.
++    pub fn viewport_rect(&self) -> crate::layout::Rect {
++        self.0.viewport.rect()
++    }
++
+     /// The scroll position: columns and rows scrolled past.
+     pub fn scroll_position(&self) -> (f64, f64) {
+         self.0.scroll.get()
+diff --git a/packages/rust/crates/opentui/src/widget/select.rs b/packages/rust/crates/opentui/src/widget/select.rs
+--- a/packages/rust/crates/opentui/src/widget/select.rs
++++ b/packages/rust/crates/opentui/src/widget/select.rs
+@@ -4,7 +4,7 @@
+ use crate::native::{Hooks, NodeKind};
+ use crate::style::{Color, Style};
+ use std::cell::{Cell, RefCell};
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ 
+ /// One choice in a [`Select`].
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+@@ -285,7 +285,23 @@
+ 
+ handle!(Select, SelectInner);
+ 
++/// A typed handle that does not keep a Select or its callbacks alive.
++#[derive(Clone)]
++pub struct WeakSelect(Weak<SelectInner>);
++
++impl WeakSelect {
++    /// Upgrade while another owner keeps the widget alive.
++    pub fn upgrade(&self) -> Option<Select> {
++        self.0.upgrade().map(Select)
++    }
++}
++
+ impl Select {
++    /// Capture this widget in callbacks without creating a strong reference cycle.
++    pub fn downgrade_typed(&self) -> WeakSelect {
++        WeakSelect(Rc::downgrade(&self.0))
++    }
++
+     pub fn new(app: &App) -> Self {
+         let theme = app.theme();
+         let select = Self(build(app, NodeKind::Box, |element| SelectInner {
+diff --git a/packages/rust/crates/opentui/src/widget/text.rs b/packages/rust/crates/opentui/src/widget/text.rs
+--- a/packages/rust/crates/opentui/src/widget/text.rs
++++ b/packages/rust/crates/opentui/src/widget/text.rs
+@@ -4,7 +4,7 @@
+ use crate::style::{Alignment, Attributes, Color};
+ use std::cell::Cell;
+ use std::hash::{DefaultHasher, Hash, Hasher};
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ 
+ pub(crate) struct TextInner {
+     element: Element,
+@@ -61,9 +61,25 @@
+ #[derive(Clone)]
+ pub struct Text(Rc<TextInner>);
+ 
++/// A typed text handle which does not keep the widget or its callbacks alive.
++#[derive(Clone)]
++pub struct WeakText(Weak<TextInner>);
++
++impl WeakText {
++    /// Upgrade while another owner keeps the text widget alive.
++    pub fn upgrade(&self) -> Option<Text> {
++        self.0.upgrade().map(Text)
++    }
++}
++
+ handle!(Text, TextInner);
+ 
+ impl Text {
++    /// Capture this widget in its own callbacks without a strong reference cycle.
++    pub fn downgrade_typed(&self) -> WeakText {
++        WeakText(Rc::downgrade(&self.0))
++    }
++
+     pub fn new(app: &App, content: impl Into<Content>) -> Self {
+         let theme = app.theme();
+         let text = Self(build(app, NodeKind::Text, |element| TextInner {
+diff --git a/packages/rust/crates/opentui/src/widget/view.rs b/packages/rust/crates/opentui/src/widget/view.rs
+--- a/packages/rust/crates/opentui/src/widget/view.rs
++++ b/packages/rust/crates/opentui/src/widget/view.rs
+@@ -3,7 +3,7 @@
+ use crate::native::NodeKind;
+ use crate::style::{Alignment, BorderStyle, Color, Sides};
+ use std::cell::Cell;
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ 
+ pub(crate) struct ViewInner {
+     element: Element,
+@@ -36,11 +36,27 @@
+ #[derive(Clone)]
+ pub struct View(Rc<ViewInner>);
+ 
++/// A typed view handle which does not keep the view or its callbacks alive.
++#[derive(Clone)]
++pub struct WeakView(Weak<ViewInner>);
++
++impl WeakView {
++    /// Upgrade while another owner keeps the view alive.
++    pub fn upgrade(&self) -> Option<View> {
++        self.0.upgrade().map(View)
++    }
++}
++
+ handle!(View, ViewInner);
+ 
+ impl Container for View {}
+ 
+ impl View {
++    /// Capture this view in its own callbacks without a strong reference cycle.
++    pub fn downgrade_typed(&self) -> WeakView {
++        WeakView(Rc::downgrade(&self.0))
++    }
++
+     pub fn new(app: &App) -> Self {
+         Self(build(app, NodeKind::Box, |element| ViewInner { element, border_color_set: Cell::new(false) }))
+     }
+diff --git a/packages/rust/crates/opentui/tests/widgets.rs b/packages/rust/crates/opentui/tests/widgets.rs
+--- a/packages/rust/crates/opentui/tests/widgets.rs
++++ b/packages/rust/crates/opentui/tests/widgets.rs
+@@ -3118,3 +3118,23 @@
+     assert_eq!(capture.cell(5, 2).unwrap().bg, Color::BLUE);
+     assert_ne!(capture.cell(5, 1).unwrap().bg, Color::BLUE);
+ }
++
++#[test]
++fn focus_generation_tracks_transitions_before_deferred_notifications() {
++    let app = TestApp::new(20, 4);
++    let first = Input::new(&app);
++    let second = Input::new(&app);
++    app.root().add(&first).add(&second);
++    first.focus();
++    let before = app.focus_generation();
++    first.focus();
++    assert_eq!(app.focus_generation(), before, "refocusing the same control is not a transition");
++    second.focus();
++    first.focus();
++    assert_eq!(app.focus_generation(), before + 2);
++    assert!(first.is_focused());
++    app.blur();
++    assert_eq!(app.focus_generation(), before + 3);
++    app.blur();
++    assert_eq!(app.focus_generation(), before + 3);
++}

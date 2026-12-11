@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": "0.9.2",
+  "header_fnv1a64": "99dd2d0018a6caa3",
+  "archives": {
+    "darwin-arm64": "2f8cc1ddd48f17f1878523574881c160a51e779f95bc29fbc81ec05ba8ceb72d",
+    "darwin-x64": "7dd0a02cc4f5ae06052dd89766431f5dffba33cd23b9076b54b8bcd29a770254",
+    "linux-arm64-musl": "b09374b593029276c3cf902bdbfcf99522b96f6bbd6993e21dfd7887ef9ab10b",
+    "linux-arm64": "01d5cb1bd095584de23a29b2759761f34f06948b644959145e017076f96cbc1b",
+    "linux-x64-musl": "007a9dac96ecba2587623634e39bda4c0402ed803c781ee2c5c18b26e78dcf9b",
+    "linux-x64": "d4b39a430722f94d9f31e92b23d498c514d27c4e18a2d48d97bbbdd319fd8dd7",
+    "windows-arm64": "9bcadc331b1fc6dda07ad46f8cd94dd98a517dcba0ea39b93046c41bd09c5ba9",
+    "windows-x64": "7ba03ec89a61831ae3464f64c1544e59c25b389fd1741e5197ac2258a1f192c0"
+  }
+}

@@ -16,26 +16,13 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - uses: dtolnay/rust-toolchain@1.96
-    - name: Download pinned published SDK archives
-      shell: bash
-      run: |
-        mkdir -p target/sdk-archives
-        for crate in matrix-sdk matrix-sdk-sqlite; do
-          curl --fail --silent --show-error --location --max-time 60 --max-filesize 16777216 \
-            "https://static.crates.io/crates/${crate}/${crate}-0.19.1.crate" \
-            --output "target/sdk-archives/${crate}-0.19.1.crate"
-        done
-    - name: Verify checksums and reproduce complete vendor trees
-      run: cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- --archives target/sdk-archives
-    - name: Checkout pinned OpenTUI reference
-      uses: actions/checkout@v4
-      with:
-        repository: anomalyco/opentui
-        ref: 3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80
-        path: target/opentui-reference
-        persist-credentials: false
-    - name: Verify sparse OpenTUI Rust bindings
-      run: cargo run -p ode-test-driver --locked --bin verify-opentui-patch -- --source target/opentui-reference
+    - name: Reproduce all vendored sources from pinned inputs
+      run: cargo vendor-tool verify --fetch
+    - name: Exercise full-source upgrade round trips in a disposable checkout
+      run: >-
+        cargo test -p ode-test-driver --locked --lib
+        vendor_tool::tests::pinned_sources_prepare_replay_refresh_import_roundtrip
+        -- --ignored --exact
 
   test:
     strategy:

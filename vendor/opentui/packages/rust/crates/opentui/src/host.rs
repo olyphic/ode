@@ -188,11 +188,43 @@ impl OutputStats {
     }
 }
 
+/// Apple Terminal reports mode 1004 focus changes but does not answer its DECRQM
+/// query. Keep this fallback owned by the local host, including exceptional exits.
+#[derive(Default)]
+struct FocusFallback {
+    available: bool,
+    requested: Cell<bool>,
+}
+
+impl FocusFallback {
+    fn new(program: Option<&str>, multiplexed: bool) -> Self {
+        Self { available: program == Some("Apple_Terminal") && !multiplexed, requested: Cell::new(false) }
+    }
+
+    fn enable(&self, write: impl FnOnce(&[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        if self.available && !self.requested.replace(true) {
+            // Own even a partial failed write so restoration can still reset it.
+            write(b"\x1b[?1004h")?;
+        }
+        Ok(())
+    }
+
+    fn restore(&self, write: impl FnOnce(&[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        if self.requested.get() {
+            write(b"\x1b[?1004l")?;
+            self.requested.set(false);
+        }
+        Ok(())
+    }
+}
+
 /// State the panic hook needs to restore the terminal before the panic message prints.
 struct Restore {
     session: Session,
     terminal: RefCell<Terminal>,
     done: Cell<bool>,
+    focus_fallback: FocusFallback,
+    focus_timeout: Duration,
 }
 
 impl Restore {
@@ -216,8 +248,18 @@ impl Restore {
         self.finish();
     }
 
+    fn enable_focus_fallback(&self) -> std::io::Result<()> {
+        self.focus_fallback.enable(|bytes| term::write_control(bytes, self.focus_timeout))
+    }
+
+    fn restore_focus_fallback(&self) -> std::io::Result<()> {
+        self.focus_fallback.restore(|bytes| term::write_control(bytes, self.focus_timeout))
+    }
+
     fn finish(&self) {
         self.done.set(true);
+        #[expect(clippy::let_underscore_must_use, reason = "best-effort restoration must also leave raw mode")]
+        let _ = self.restore_focus_fallback();
         if let Ok(mut terminal) = self.terminal.try_borrow_mut() {
             #[expect(clippy::let_underscore_must_use, reason = "teardown goes on whatever the restore returns")]
             let _ = terminal.leave_raw();
@@ -381,8 +423,14 @@ impl Host {
         fit_renderer(&session, size, &options)?;
         let terminal = Terminal::open()?;
         let signals = Signals::install()?;
-        let restore =
-            Rc::new(Restore { session: session.clone(), terminal: RefCell::new(terminal), done: Cell::new(false) });
+        let program = cfg!(target_os = "macos").then(|| std::env::var("TERM_PROGRAM").ok()).flatten();
+        let restore = Rc::new(Restore {
+            session: session.clone(),
+            terminal: RefCell::new(terminal),
+            done: Cell::new(false),
+            focus_fallback: FocusFallback::new(program.as_deref(), options.terminal.host_multiplexer),
+            focus_timeout: options.close_timeout.min(Duration::from_secs(1)),
+        });
         install_panic_hook();
         ACTIVE.with(|active| *active.borrow_mut() = Some(Rc::downgrade(&restore)));
         Self::assemble(session, Connection::Local { restore, signals }, size, options)
@@ -456,6 +504,9 @@ impl Host {
         let now = Instant::now();
         host.capability_until = now.checked_add(options.capability_window);
         host.drive_until(TerminalState::Active)?;
+        if let Connection::Local { restore, .. } = &host.connection {
+            restore.enable_focus_fallback()?;
+        }
         if let Some(split) = &host.split {
             split.setup_done(Instant::now());
         }
@@ -908,6 +959,7 @@ impl Host {
         }
         self.session.suspend()?;
         self.drive_until(TerminalState::Suspended)?;
+        restore.restore_focus_fallback()?;
         #[expect(
             clippy::let_underscore_must_use,
             reason = "as Core, restore errors don't stop the hand-over: conhost can apply a saved mode and still fail"
@@ -923,6 +975,7 @@ impl Host {
         }
         self.session.resume()?;
         self.drive_until(TerminalState::Active)?;
+        restore.enable_focus_fallback()?;
         if let Some(split) = &self.split {
             split.resumed()?;
         }
@@ -1311,5 +1364,81 @@ mod tests {
         }
         drop(capture.stop());
         assert!(captured, "stderr written after a worker panic escaped the capture");
+    }
+}
+
+#[cfg(test)]
+mod focus_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn apple_terminal_unknown_query_requests_reports_and_native_parser_delivers_focus() {
+        let fallback = FocusFallback::new(Some("Apple_Terminal"), false);
+        let mut writes = Vec::new();
+        fallback
+            .enable(|bytes| {
+                writes.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, b"\x1b[?1004h");
+        // No DECRQM response is supplied: actual native input parsing must still
+        // deliver blur and restore, including a focus sequence split across reads.
+        let mut parser = Parser::standalone().unwrap();
+        let mut inputs = Vec::new();
+        let now = Instant::now();
+        parser.feed(b"\x1b[", now, &mut inputs).unwrap();
+        parser.feed(b"O\x1b[I", now, &mut inputs).unwrap();
+        assert_eq!(inputs, [Input::Event(Event::Focus(false)), Input::Event(Event::Focus(true))]);
+        fallback
+            .restore(|bytes| {
+                writes.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, b"\x1b[?1004h\x1b[?1004l");
+    }
+
+    #[test]
+    fn fallback_releases_and_reacquires_ownership_without_duplicate_requests() {
+        let fallback = FocusFallback::new(Some("Apple_Terminal"), false);
+        let mut writes = Vec::new();
+        for enabled in [true, true, false, false, true, false] {
+            let write = |bytes: &[u8]| {
+                writes.extend_from_slice(bytes);
+                Ok(())
+            };
+            if enabled {
+                fallback.enable(write).unwrap();
+            } else {
+                fallback.restore(write).unwrap();
+            }
+        }
+        assert_eq!(writes, b"\x1b[?1004h\x1b[?1004l\x1b[?1004h\x1b[?1004l");
+    }
+
+    #[test]
+    fn failed_focus_enable_remains_owned_for_cleanup_and_failed_reset_can_retry() {
+        let fallback = FocusFallback::new(Some("Apple_Terminal"), false);
+        assert!(fallback.enable(|_| Err(std::io::ErrorKind::BrokenPipe.into())).is_err());
+        assert!(fallback.requested.get());
+        assert!(fallback.restore(|_| Err(std::io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(fallback.requested.get());
+        fallback
+            .restore(|bytes| {
+                assert_eq!(bytes, b"\x1b[?1004l");
+                Ok(())
+            })
+            .unwrap();
+        assert!(!fallback.requested.get());
+    }
+
+    #[test]
+    fn unknown_or_multiplexed_terminals_keep_native_capability_ownership() {
+        for (program, multiplexed) in [(None, false), (Some("xterm"), false), (Some("Apple_Terminal"), true)] {
+            let fallback = FocusFallback::new(program, multiplexed);
+            fallback.enable(|_| panic!("unverified fallback must not send a mode request")).unwrap();
+            fallback.restore(|_| panic!("unowned fallback must not reset a mode")).unwrap();
+        }
     }
 }

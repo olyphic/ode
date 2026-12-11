@@ -4,6 +4,15 @@ This standalone Rust tool installs the native OpenTUI release used by this
 checkout. Building the tool requires no existing OpenTUI library and does not
 build the application, Matrix SDK, or OpenTUI bindings.
 
+[`vendor/opentui-native.json`](../../vendor/opentui-native.json) is the canonical
+native release inventory: version, per-platform archive SHA-256 digests and
+expected header FNV-1a64. The build script derives the installer's constants from
+that inventory; consistency tests compare it with the Rust binding version and
+generated header fingerprint. Follow the [vendored dependency operator guide](../../docs/guides/vendored-dependencies.md)
+when upgrading OpenTUI, including its separate Git-pinned Rust snapshot and
+Rust/native compatibility checks. Serialize installation and native/application
+builds when sharing a checkout and target directory.
+
 ```sh
 cargo run -p ode-opentui-setup --locked --
 cargo run -p ode-opentui-setup --locked -- --target x86_64-unknown-linux-musl
@@ -25,8 +34,8 @@ marker, or an ordinary header plus native static
 library. Damaged markers can therefore be repaired without permitting a valid
 release archive to replace unrelated photos or a source checkout.
 
-The version (`0.9.2`), all eight release SHA-256 digests, and the Rust bindings'
-header FNV-1a64 (`99dd2d0018a6caa3`) are unchanged. Downloads use HTTPS, at most
+The inventory pins version `0.9.2`, all eight release SHA-256 digests, and the
+Rust bindings' header FNV-1a64 `99dd2d0018a6caa3`. Downloads use HTTPS, at most
 five redirects, a 15-second connection deadline, a 120-second total request/body
 deadline, and a 256 MiB input bound. Local archives are copied into a private
 snapshot and SHA-256 verified before parsing, so replacing the source path after
@@ -85,4 +94,6 @@ Validation in the isolated bootstrap worktree includes a real pinned
 validated reuse, rejection of a forced invalid archive without changing that
 install, and a fresh tool-only build with `OPENTUI_LIB_DIR` unset and no default
 native directory. The repository's existing native installation is untouched.
-All 19 unit tests and strict tool Clippy passed on the native macOS host.
+All 19 original unit tests and strict tool Clippy passed on the native macOS
+host. The vendor-workflow follow-up adds a native-inventory/Rust-binding
+consistency test; it does not change the installed release or its checksums.

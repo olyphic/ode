@@ -22,6 +22,12 @@ use windows as os;
 pub use os::{Signals, Terminal, Waker, read, size, stop_process};
 pub(crate) use os::{WakePipe, restore_stderr, wait, wait_wakes, wait_writable};
 
+/// A short host-owned mode request, bounded independently from native output.
+/// Call only after native setup/suspension output has drained; no frame may interleave.
+pub(crate) fn write_control(bytes: &[u8], timeout: Duration) -> io::Result<()> {
+    os::write_all(bytes, Instant::now().checked_add(timeout.min(Duration::from_secs(1))))
+}
+
 /// A process signal the host reacts to. Windows reports console control events and window size changes as these;
 /// it has no job control, so it never reports [`Signal::Suspend`] or [`Signal::Continue`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

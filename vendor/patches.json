@@ -1,11 +1,10 @@
 {
-  "schema": 1,
+  "schema": 2,
   "crates": [
     {
       "name": "matrix-sdk",
       "version": "0.19.1",
       "sha256": "2afc652a144822f6fbe24084e08bc59cb483fd0b504396d492131dec0749396e",
-      "patch": "matrix-sdk.patch",
       "patched_files": [
         "Cargo.toml",
         "Cargo.toml.orig",
@@ -46,13 +45,73 @@
         "ode-send-queue-drain",
         "ode-skip-failed-uploads",
         "ode-upload-progress"
+      ],
+      "patches": [
+        {
+          "id": "features",
+          "path": "patches/matrix-sdk/01-features.patch",
+          "description": "Declare Ode opt-in SDK features",
+          "rationale": "Keep application-specific behavior opt-in and leave upstream defaults unchanged.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream provides equivalent APIs and all remaining Ode feature consumers are migrated.",
+          "tests": [
+            "cargo test --workspace --locked"
+          ]
+        },
+        {
+          "id": "refresh-ownership",
+          "path": "patches/matrix-sdk/02-refresh-ownership.patch",
+          "description": "Own refresh and sync retirement",
+          "rationale": "Session credentials must remain owned through admitted refresh operations and retirement.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream exposes equivalent refresh ownership, retirement sealing and cancellable sync APIs.",
+          "tests": [
+            "cargo test --locked --bin ode refresh_ownership_tests",
+            "cargo test --locked --bin ode worker::teardown_tests"
+          ]
+        },
+        {
+          "id": "send-queue",
+          "path": "patches/matrix-sdk/03-send-queue.patch",
+          "description": "Preserve upload progress, failure policy and queue drain",
+          "rationale": "Attachment failures should retain explicit retry while later independent work can proceed; retirement drains admitted operations.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream provides equivalent upload classification/progress and admitted-operation drain semantics.",
+          "tests": [
+            "cargo test --locked -p ode-terminal-harness --test upload_queue -- --ignored --test-threads=1",
+            "cargo test --locked --bin ode worker::teardown_tests"
+          ]
+        },
+        {
+          "id": "memory-retention",
+          "path": "patches/matrix-sdk/04-memory-retention.patch",
+          "description": "Bound cache retention and preserve focused history",
+          "rationale": "Release and compact cached rooms while maintaining live focused edits, redactions and correct pagination.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream provides equivalent cache release, focused pagination and relation/redaction behavior.",
+          "tests": [
+            "cargo test --locked --bin ode retention_sdk_tests",
+            "cargo run -p ode-test-driver --locked -- tuwunel"
+          ]
+        }
       ]
     },
     {
       "name": "matrix-sdk-sqlite",
       "version": "0.19.1",
       "sha256": "8d4271e06d52a17bc6ec39b5a2985b65dcced737969fac3678967783656edb34",
-      "patch": "matrix-sdk-sqlite.patch",
       "patched_files": [
         "Cargo.toml",
         "Cargo.toml.orig",
@@ -71,6 +130,37 @@
       },
       "features": [
         "ode-encrypted-store"
+      ],
+      "patches": [
+        {
+          "id": "features",
+          "path": "patches/matrix-sdk-sqlite/01-features.patch",
+          "description": "Declare encrypted store feature",
+          "rationale": "Keep encrypted initialization and identity guards opt-in.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream encrypted initialization and identity guarantees replace this feature.",
+          "tests": [
+            "cargo test --workspace --locked"
+          ]
+        },
+        {
+          "id": "encrypted-store",
+          "path": "patches/matrix-sdk-sqlite/02-encrypted-store.patch",
+          "description": "Guard identity and encrypt cached state",
+          "rationale": "Refuse wrong-account/key or plaintext stores and persist event/media/state cache data encrypted.",
+          "upstream": {
+            "status": "local",
+            "reference": "Not submitted upstream."
+          },
+          "remove_when": "Upstream provides equivalent identity guards, encrypted cache initialization and recovery guarantees.",
+          "tests": [
+            "cargo test --locked -p ode-matrix-store",
+            "cargo test --locked -p ode-terminal-harness --test accounts_storage -- --ignored --test-threads=1"
+          ]
+        }
       ]
     }
   ]

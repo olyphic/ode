@@ -59,6 +59,21 @@ fn preserved(destination: &Path) {
 }
 
 #[test]
+fn native_inventory_matches_rust_bindings() {
+    let bindings = include_str!("../../../vendor/opentui/packages/rust/Cargo.toml");
+    assert!(bindings.lines().any(|line| line == format!("version = {VERSION:?}")));
+    let workspace = include_str!("../../../Cargo.toml");
+    assert!(workspace.lines().any(|line| {
+        line.starts_with("opentui = {") && line.contains(&format!("version = \"={VERSION}\""))
+    }));
+    let generated =
+        include_str!("../../../vendor/opentui/packages/rust/crates/opentui-sys/src/generated.rs");
+    assert!(generated.lines().any(|line| {
+        line == format!("pub const OPENTUI_HEADER_FNV1A64: u64 = 0x{HEADER_FNV1A64:016x};")
+    }));
+}
+
+#[test]
 fn detects_supported_hosts_musl_and_all_ten_aliases() {
     assert_eq!(host("Darwin", "arm64", false).unwrap(), "darwin-arm64");
     assert_eq!(host("Windows", "AMD64", false).unwrap(), "windows-x64");

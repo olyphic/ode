@@ -1,4 +1,9 @@
-# Matrix SDK patch
+# Vendored sources and patch coverage
+
+Use the [vendored dependency operator guide](../docs/guides/vendored-dependencies.md)
+for commands to inspect, verify, edit and upgrade Matrix or OpenTUI.
+
+## Matrix SDK behavior
 
 `matrix-sdk/` is the published `matrix-sdk` 0.19.1 crate, from
 https://github.com/matrix-org/matrix-rust-sdk/tree/matrix-sdk-0.19.1/crates/matrix-sdk.
@@ -112,60 +117,39 @@ These Rust regressions cover real refresh responses, cancellation, encrypted
 persistence, profile-lock retention/release, and send-queue quiescence. Terminal
 coverage includes upload policy/progress/retry/cancel and account lifecycle.
 
-`matrix-sdk.patch` alongside this directory records code and manifest changes relative to the
-published crate, for review and rebasing.
-
 ## Reproducing and reviewing the patches
 
-[`patches.json`](patches.json) pins the exact published `.crate` archive SHA-256,
-modified-file inventory, opt-in feature names, and explained packaging exclusions
-for both vendored crates. [`matrix-sdk-sqlite.patch`](matrix-sdk-sqlite.patch)
-records the SQLite backend changes as well. The Rust verifier applies each patch
-to its pinned published archive in a temporary directory, then compares the
-complete maintained tree byte for byte, including unchanged files and manifests.
-Missing files, unrecorded modifications, stale patches, checksum mismatches, and
-missing feature declarations fail the check. It rejects archive links, duplicate
-entries, and unsafe paths; extraction, subprocess duration, and file sizes are
-bounded. It never executes or builds downloaded crate contents.
-
-Use existing Cargo archive downloads when available:
-
 ```sh
-cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- \
-  --archives "$HOME/.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f"
+cargo vendor-tool status
+cargo vendor-tool verify --fetch
 ```
 
-The registry directory name can differ for custom registries or Cargo homes.
-Alternatively download the two published archives into a disposable directory;
-the verifier does not access the network:
+[`patches.json`](patches.json) records the exact published Matrix/SQLite archive
+checksums, modified-file inventories, feature names, explained packaging
+exclusions, and ordered per-purpose patches in [`patches/`](patches/).
+[`opentui-pin.json`](opentui-pin.json) records the Git revision, sparse retained
+source/fixture selection, explained omissions and ordered OpenTUI patch stack.
+Each patch records rationale, upstream tracking, removal conditions and tests.
 
-```sh
-mkdir -p target/sdk-patch-archives
-curl --fail --location --max-time 60 --max-filesize 16777216 \
-  https://static.crates.io/crates/matrix-sdk/matrix-sdk-0.19.1.crate \
-  --output target/sdk-patch-archives/matrix-sdk-0.19.1.crate
-curl --fail --location --max-time 60 --max-filesize 16777216 \
-  https://static.crates.io/crates/matrix-sdk-sqlite/matrix-sdk-sqlite-0.19.1.crate \
-  --output target/sdk-patch-archives/matrix-sdk-sqlite-0.19.1.crate
-cargo run -p ode-test-driver --locked --bin verify-sdk-patches -- \
-  --archives "$PWD/target/sdk-patch-archives"
-```
+The verifiers apply these stacks to pristine input in temporary directories and
+compare the complete maintained trees byte for byte, including unchanged files
+and manifests. Missing files, unrecorded changes, stale patches, checksum
+mismatches and missing feature declarations fail. Bounds apply to archive
+inspection, subprocesses, paths and files. Source verification never builds or
+executes downloaded code. The unified command acquires inputs only when requested;
+the underlying verifiers continue to accept offline archive/checkouts.
 
-The reviewed exclusions are packaging differences only: locally copied upstream
-licenses, the omitted SDK crate lockfile, and Ode's SQLite patch notes. Source,
-migrations, upstream documentation, and manifests are compared. The workspace
-lockfile controls the application's dependencies. The SQLite crate's original
-lockfile is retained and compared, since its standalone guard tests use it.
+Exclusions cover packaging differences only: copied upstream licenses, the SDK
+crate lockfile omitted in favor of the workspace lockfile, and Ode's SQLite patch
+notes. The SQLite standalone lockfile is retained and compared. Upstream source,
+migrations, documentation and manifests remain covered.
 
-For an SDK update, obtain and checksum the intended published archives, review
-upstream changes, port each remaining local behavior, and regenerate the two
-unified patches against pristine extracted sources (`a/` to `b/` paths, or
-`/dev/null` for new files). Update the versions, hashes, and exact changed-file
-lists in the inventory as one reviewed change. Never refresh an inventory merely
-to silence a failing verification: first account for every tree difference.
-Keep any new exclusions limited to explained packaging files. Then run the
-verifier and the behavioral regressions above and below. No SDK upgrade is part
-of the current timeline hardening work.
+Follow the [operator guide](../docs/guides/vendored-dependencies.md) to prepare a
+candidate, review/port each local behavior, refresh patches, import, and validate.
+Never update an inventory only to silence a failing check. Preserve patch
+rationale and account for every tree difference before regeneration.
+
+## Behavior regression coverage
 
 | Opt-in behavior | Production regression coverage |
 | --- | --- |
@@ -184,7 +168,7 @@ branches against upstream when changing a patch.
 Verifier fixture regressions run without network access:
 
 ```sh
-cargo test -p ode-test-driver --locked --bin verify-sdk-patches
+cargo test -p ode-test-driver --locked --lib vendor_
 ```
 
 `matrix-sdk-sqlite/` is the published 0.19.1 SQLite backend, with a small
@@ -199,7 +183,7 @@ Both vendored components retain their upstream licenses and copyright notices.
 license is retained. The native OpenTUI library remains the same pinned 0.9.2
 artifact; the Rust patches change no native ABI and require no native rebuild.
 
-`opentui.patch` adds typed `WeakView`, `WeakText`, `WeakInput`, `WeakSelect` and
+The [OpenTUI patch stack](patches/opentui/) adds typed `WeakView`, `WeakText`, `WeakInput`, `WeakSelect` and
 `WeakScrollBox` handles so widget callbacks can update their owners without
 creating reference cycles. `WeakApp` likewise lets discovery and inline hints
 query live application state without retaining an application or its callbacks.
@@ -228,19 +212,23 @@ API: the pinned native palette-control validator accepts BEL only. No arbitrary
 application input enters that query builder. Response parsing continues to accept
 both terminators, and the native artifact/ABI is unchanged.
 
-Verify against a clean checkout at the pinned commit:
+Verify with fetched pinned input or an existing upstream checkout:
 
 ```sh
-cargo run -p ode-test-driver --locked --bin verify-opentui-patch -- \
-  --source /path/to/pinned/opentui
-cargo test -p ode-test-driver --locked --bin verify-opentui-patch
+cargo vendor-tool verify opentui --fetch
+cargo vendor-tool verify opentui --source /path/to/pinned/opentui
+cargo test -p ode-test-driver --locked --lib vendor_
 ```
 
 The verifier reads committed Git objects, applies the patch in a disposable
 directory, and compares the complete maintained tree. It does not run upstream
 code or trust dirty checkout contents. CI runs this alongside the Matrix patch
-checks. When changing the bindings, update the patch and exact inventory together
-and rerun the widget collectability regressions in the application tests.
+checks. When changing the bindings, update the patch stack and exact inventory
+together and rerun the widget collectability regressions in the application tests.
+[`opentui-native.json`](opentui-native.json) owns the native release version,
+platform archive checksums and header fingerprint. The [bootstrap guide](../tools/opentui-setup/README.md)
+and [operator guide](../docs/guides/vendored-dependencies.md#opentui-rustnative-compatibility)
+cover native installation and compatible Rust/native upgrades.
 
 Palette queries reset the application cursor override (OSC 112) before OSC 12. The native
 renderer sets the editor cursor via OSC 12; without resetting it, a later refresh would

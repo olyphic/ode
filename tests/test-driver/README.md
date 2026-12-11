@@ -1,5 +1,17 @@
 # Rust integration test driver
 
+Vendored source maintenance also uses this lightweight package, without building
+Ode or requiring the OpenTUI native library:
+
+```sh
+cargo vendor-tool status
+cargo vendor-tool verify --fetch
+```
+
+See the [operator guide](../../docs/guides/vendored-dependencies.md) for candidate
+preparation, patch refresh/import and runtime acceptance. CI uses the same
+verification command; source pins come from `vendor/` manifests.
+
 The driver also owns disposable real-server/native-store lifecycles and release
 archive verification:
 

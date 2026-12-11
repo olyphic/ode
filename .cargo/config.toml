@@ -1,3 +1,6 @@
 [env]
 OPENTUI_LIB_DIR = { value = ".opentui/native", relative = true }
 OPENTUI_LIB_HINT = "run cargo run -p ode-opentui-setup --locked -- to install the pinned OpenTUI native library"
+
+[alias]
+vendor-tool = "run --locked -p ode-test-driver --bin vendor-tool --"

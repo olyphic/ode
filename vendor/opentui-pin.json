@@ -1,7 +1,89 @@
 {
-  "schema": 1,
-  "repository": "https://github.com/anomalyco/opentui",
-  "revision": "3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80",
+  "omitted_files": {
+    "packages/rust/crates/opentui/tests/fixtures/markdown/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/crates/opentui/tests/fixtures/split/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/run.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/check-targets.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/core-bench.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/post-reference.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/scripts/pty-smoke.py": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
+    "packages/rust/test.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures."
+  },
+  "patched_files": [
+    "packages/rust/crates/opentui/src/app/mod.rs",
+    "packages/rust/crates/opentui/src/app/palette.rs",
+    "packages/rust/crates/opentui/src/host.rs",
+    "packages/rust/crates/opentui/src/native/session.rs",
+    "packages/rust/crates/opentui/src/term/mod.rs",
+    "packages/rust/crates/opentui/src/widget/input.rs",
+    "packages/rust/crates/opentui/src/widget/mod.rs",
+    "packages/rust/crates/opentui/src/widget/scroll.rs",
+    "packages/rust/crates/opentui/src/widget/select.rs",
+    "packages/rust/crates/opentui/src/widget/text.rs",
+    "packages/rust/crates/opentui/src/widget/view.rs",
+    "packages/rust/crates/opentui/tests/widgets.rs"
+  ],
+  "patches": [
+    {
+      "description": "Expose typed weak widgets and viewport geometry",
+      "id": "widget-lifetime",
+      "path": "patches/opentui/01-widget-lifetime.patch",
+      "rationale": "Callbacks must not retain their widget owners; scrolling needs actual clipped geometry.",
+      "remove_when": "Upstream exposes equivalent typed weak handles and viewport geometry.",
+      "tests": [
+        "cargo test --locked --bin ode collectability"
+      ],
+      "upstream": {
+        "reference": "Not submitted upstream.",
+        "status": "local"
+      }
+    },
+    {
+      "description": "Expose application identity, focus generation and local delivery",
+      "id": "app-lifetime",
+      "path": "patches/opentui/02-app-lifetime.patch",
+      "rationale": "Reject stale chords and invocations and deliver coherent binding activation notifications.",
+      "remove_when": "Upstream exposes equivalent weak application handles, focus identities and local deferred delivery.",
+      "tests": [
+        "cargo test --locked --bin ode keyboard"
+      ],
+      "upstream": {
+        "reference": "Not submitted upstream.",
+        "status": "local"
+      }
+    },
+    {
+      "description": "Preserve image geometry and terminal palette queries",
+      "id": "terminal-state",
+      "path": "patches/opentui/03-terminal-state.patch",
+      "rationale": "Image sizing needs accepted resolution and Rex palette queries need ST termination and cursor reset.",
+      "remove_when": "Upstream provides equivalent accepted image resolution and reliable palette query semantics.",
+      "tests": [
+        "cargo test --locked --bin ode palette",
+        "cargo test --manifest-path vendor/opentui/packages/rust/Cargo.toml -p opentui term::"
+      ],
+      "upstream": {
+        "reference": "Not submitted upstream.",
+        "status": "local"
+      }
+    },
+    {
+      "description": "Own Apple Terminal focus reporting when DECRQM is unanswered",
+      "id": "focus-reporting",
+      "path": "patches/opentui/04-focus-reporting.patch",
+      "rationale": "Apple Terminal emits native focus reports after explicit mode 1004 enablement but does not answer its mode query. A local Host-owned fallback requests reporting and resets it on release, shutdown, panic and failed setup without inventing capability replies or changing unrelated terminals.",
+      "remove_when": "Upstream native terminal detection enables and restores focus reporting for Apple Terminal without requiring a DECRQM response.",
+      "tests": [
+        "cargo test --manifest-path vendor/opentui/packages/rust/Cargo.toml -p opentui --lib focus_fallback_tests",
+        "cargo test --locked --bin ode read_admission",
+        "Native macOS Apple Terminal minimize/restore: selected-room notification is delivered while blurred, admitted read receipts resume only after focus returns."
+      ],
+      "upstream": {
+        "reference": "Not submitted upstream; observed on Apple Terminal in native macOS VM.",
+        "status": "local"
+      }
+    }
+  ],
   "paths": [
     "LICENSE",
     "packages/rust",
@@ -14,28 +96,7 @@
     "packages/core/src/renderables/input-max-length.conformance.json",
     "packages/core/src/tests/fixtures/video"
   ],
-  "patch": "opentui.patch",
-  "patched_files": [
-    "packages/rust/crates/opentui/src/app/mod.rs",
-    "packages/rust/crates/opentui/src/app/palette.rs",
-    "packages/rust/crates/opentui/src/native/session.rs",
-    "packages/rust/crates/opentui/src/term/mod.rs",
-    "packages/rust/crates/opentui/src/widget/input.rs",
-    "packages/rust/crates/opentui/src/widget/mod.rs",
-    "packages/rust/crates/opentui/src/widget/scroll.rs",
-    "packages/rust/crates/opentui/src/widget/select.rs",
-    "packages/rust/crates/opentui/src/widget/text.rs",
-    "packages/rust/crates/opentui/src/widget/view.rs",
-    "packages/rust/crates/opentui/tests/widgets.rs"
-  ],
-  "omitted_files": {
-    "packages/rust/crates/opentui/tests/fixtures/markdown/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/crates/opentui/tests/fixtures/split/render.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/run.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/scripts/check-targets.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/scripts/core-bench.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/scripts/post-reference.ts": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/scripts/pty-smoke.py": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures.",
-    "packages/rust/test.sh": "Upstream-only generator or orchestration script; Ode uses its Rust harness and retains generated conformance fixtures."
-  }
+  "repository": "https://github.com/anomalyco/opentui",
+  "revision": "3a7a56cbfac57de0fa302d2379ea09ed3ae5fe80",
+  "schema": 2
 }
