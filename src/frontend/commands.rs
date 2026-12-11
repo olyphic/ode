@@ -47,6 +47,7 @@ pub enum Action {
     Search,
     Members,
     Join,
+    DirectMessage,
     Upload,
     Verify,
     Recovery,
@@ -432,6 +433,13 @@ const DEFINITIONS: &[Definition] = &[
         "room.details",
         "Show members",
         "Room details and members",
+        "Conversation",
+    ),
+    Definition::new(
+        Action::DirectMessage,
+        "conversation.direct_message",
+        "New direct message…",
+        "Open an existing direct message or invite a Matrix user to a private conversation",
         "Conversation",
     ),
     Definition::new(

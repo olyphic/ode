@@ -277,6 +277,7 @@ struct LoginUi {
     connected: Rc<RefCell<Option<Connection>>>,
     result: Rc<RefCell<Option<Connection>>>,
     return_to: Option<String>,
+    notification_attempt: Rc<Cell<Option<u64>>>,
     back: Rc<Cell<bool>>,
     active: Option<Connection>,
     removed_active: Rc<Cell<bool>>,
@@ -527,6 +528,7 @@ impl LoginUi {
             connected: Rc::new(RefCell::new(None)),
             result: Rc::new(RefCell::new(None)),
             return_to,
+            notification_attempt: Rc::new(Cell::new(None)),
             back: Rc::new(Cell::new(false)),
             active,
             removed_active: Rc::new(Cell::new(false)),
@@ -1982,6 +1984,15 @@ impl LoginUi {
                 return;
             },
         };
+        if let Some(request) = super::notification_activation::pending() &&
+            self.accounts
+                .borrow()
+                .notification_profile(&request.target.account)
+                .as_deref() ==
+                Ok(profile.as_str())
+        {
+            self.notification_attempt.set(Some(request.generation));
+        }
         self.profile.set_value(&profile);
         if self.return_to.as_ref() == Some(&profile) {
             self.back.set(true);
@@ -2339,6 +2350,12 @@ impl LoginUi {
     }
 
     fn cancel(&self, app: &App) {
+        if let Some(generation) = self.notification_attempt.take() &&
+            let Some(request) = super::notification_activation::pending()
+                .filter(|request| request.generation == generation)
+        {
+            super::notification_activation::discard(&request);
+        }
         self.unlock.clear();
         self.attempt.set(self.attempt.get().wrapping_add(1));
         self.task.borrow_mut().take();
@@ -2402,6 +2419,49 @@ pub async fn authenticate(
         ui.status.fg(app.theme().error).set_text(message);
     }
     let _persistence_status = super::observe_persistence(supervisor, app.proxy());
+    let activation_ui = ui.clone();
+    app.set_interval(std::time::Duration::from_millis(80), move |app| {
+        let Some(request) = super::notification_activation::pending() else {
+            return;
+        };
+        super::notification_activation::request_foreground(&request);
+        if activation_ui.notification_attempt.get() == Some(request.generation) {
+            return;
+        }
+        // Security prompts and in-flight authentication retain the latest target.
+        if activation_ui.busy.get() ||
+            activation_ui.step.get() != Step::Accounts ||
+            activation_ui.picker_mode.get().is_some() ||
+            activation_ui.help_origin.borrow().is_some()
+        {
+            return;
+        }
+        let profile = activation_ui
+            .accounts
+            .borrow()
+            .notification_profile(&request.target.account);
+        match profile {
+            Ok(profile) => {
+                let saved = activation_ui
+                    .accounts
+                    .borrow()
+                    .settings(&profile)
+                    .is_ok_and(|settings| settings.has_saved_session());
+                if !saved {
+                    super::notification_activation::discard(&request);
+                    activation_ui.status.set_text("The notification account is signed out.");
+                    return;
+                }
+                activation_ui.notification_attempt.set(Some(request.generation));
+                activation_ui.fill(&profile);
+                activation_ui.submit(app, true);
+            },
+            Err(error) => {
+                super::notification_activation::discard(&request);
+                activation_ui.status.set_text(error);
+            },
+        }
+    });
     let result = ui.result.clone();
     if let Some(profile) = sign_in_again {
         ui.prepare_sign_in_again(&app, profile);

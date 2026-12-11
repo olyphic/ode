@@ -118,6 +118,42 @@ pub fn load(cli: &Ode) -> Result<Accounts, String> {
 }
 
 impl Accounts {
+    pub(super) fn for_notifications(location: &ConfigLocation) -> Result<Self, String> {
+        Self::at(location.clone(), None)
+    }
+    pub(crate) fn notification_identity(
+        &self,
+        settings: &ApplicationSettings,
+    ) -> Result<crate::desktop_notifications::AccountIdentity, String> {
+        let account = self
+            .reserved
+            .get(&settings.profile_name)
+            .filter(|account| {
+                !account.removed &&
+                    account.user_id == settings.user_id.as_str() &&
+                    account.data_root == settings.dirs.data
+            })
+            .ok_or("The notification account is no longer available.")?;
+        Ok(crate::desktop_notifications::AccountIdentity {
+            registry: self.registry_path.clone(),
+            account_id: account.id.clone(),
+        })
+    }
+
+    pub(crate) fn notification_profile(
+        &self,
+        identity: &crate::desktop_notifications::AccountIdentity,
+    ) -> Result<String, String> {
+        if identity.registry != self.registry_path {
+            return Err("This notification belongs to another account registry.".into());
+        }
+        self.reserved
+            .values()
+            .find(|account| !account.removed && account.id == identity.account_id)
+            .map(|account| account.storage_name.clone())
+            .ok_or_else(|| "The notification account is no longer available.".into())
+    }
+
     pub fn load(cli: &Ode) -> Result<Self, String> {
         Self::at(ConfigLocation::from_cli(cli)?, cli.profile.as_deref())
     }
@@ -351,6 +387,12 @@ impl Accounts {
             &expected.user_id,
             &expected.homeserver,
         )?;
+        crate::desktop_notifications::service().invalidate_account(
+            &crate::desktop_notifications::AccountIdentity {
+                registry: self.registry_path.clone(),
+                account_id: expected.id.clone(),
+            },
+        );
         let drafts = self.drafts.clone();
         drafts.borrow_mut().remove(profile);
         *self = Self::at(self.location.clone(), None)?;
@@ -506,6 +548,32 @@ mod tests {
         fn original(&self) -> Vec<u8> {
             fs::read(self.root.path().join("config/config.lua")).unwrap()
         }
+    }
+
+    #[test]
+    fn notification_identity_uses_registry_id_and_rejects_removed_or_different_registry() {
+        let fixture = Fixture::new();
+        let mut accounts = fixture.accounts();
+        accounts.save("work", "@alice:example.org", "").unwrap();
+        let settings = accounts.settings("work").unwrap();
+        let identity = accounts.notification_identity(&settings).unwrap();
+        assert_eq!(accounts.notification_profile(&identity).unwrap(), "work");
+        let mut wrong_registry = identity.clone();
+        wrong_registry.registry = fixture.root.path().join("other/application.sqlite3");
+        assert!(accounts.notification_profile(&wrong_registry).is_err());
+        let mut wrong_settings = settings.clone();
+        wrong_settings.user_id = "@other:example.org".try_into().unwrap();
+        assert!(accounts.notification_identity(&wrong_settings).is_err());
+        let mut registry = AccountRegistry::open(&fixture.registry()).unwrap();
+        registry.rename("work", "Renamed account").unwrap();
+        let accounts = fixture.accounts();
+        assert_eq!(accounts.notification_identity(&settings).unwrap(), identity);
+        assert_eq!(accounts.notification_profile(&identity).unwrap(), "work");
+        drop(registry);
+        let mut accounts = fixture.accounts();
+        accounts.remove("work").unwrap();
+        assert!(accounts.notification_profile(&identity).is_err());
+        assert!(accounts.notification_identity(&settings).is_err());
     }
 
     #[test]

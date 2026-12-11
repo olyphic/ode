@@ -565,6 +565,7 @@ impl ClientUi {
                 Dialog::Gallery => "gallery",
                 Dialog::Recovery => "recovery",
                 Dialog::Join => "join_room",
+                Dialog::DirectMessage => "direct_message",
                 Dialog::Upload => "upload",
                 Dialog::Verification => "verification",
                 Dialog::Logout => "logout",

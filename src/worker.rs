@@ -136,16 +136,22 @@ fn publish_connection(status: &watch::Sender<SyncConnectionState>, state: SyncCo
 /// Cooperative worker cancellation. Idle waits and the SDK's explicit sync transport seam may
 /// stop promptly; state/crypto processing and issued writes retain their credential owner.
 #[derive(Clone)]
-struct WorkerStop(watch::Sender<bool>);
+struct WorkerStop(
+    watch::Sender<bool>,
+    Arc<std::sync::Mutex<Option<crate::desktop_notifications::Producer>>>,
+);
 
 impl Default for WorkerStop {
     fn default() -> Self {
-        Self(watch::channel(false).0)
+        Self(watch::channel(false).0, Default::default())
     }
 }
 
 impl WorkerStop {
     fn stop(&self) {
+        if let Some(producer) = self.1.lock().expect("notification producer").as_ref() {
+            producer.retire();
+        }
         self.0.send_replace(true);
     }
 
@@ -3196,6 +3202,7 @@ impl ClientWorker {
         );
 
         self.store = Some(store.clone());
+        store.lock().await.application.notification_producer = self.stop.1.clone();
 
         // Subscribe before sync begins, so initial and early delayed-decryption updates are queued.
         let cache_updates = self.client.event_cache().subscribe_to_room_generic_updates();
@@ -3310,6 +3317,9 @@ impl ClientWorker {
             handle.abort();
         }
         self.signed_out = true;
+        if let Some(producer) = self.stop.1.lock().expect("notification producer").as_ref() {
+            crate::desktop_notifications::service().invalidate_account(producer.account());
+        }
         self.receipt_sender.close(CloseReason::LoggedOut);
         self.stop.stop();
         publish_connection(&self.connection_status, SyncConnectionState::Disconnected);

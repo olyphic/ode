@@ -24,6 +24,8 @@ mod cli;
 mod config;
 mod config_inspect;
 mod config_migration;
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod desktop_notifications;
 mod frontend;
 mod keyboard_config;
 mod lua_actions;
@@ -40,6 +42,7 @@ mod secrets;
 use ode_matrix_store as secure_store;
 mod session_persistence;
 mod store;
+mod terminal_activation;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

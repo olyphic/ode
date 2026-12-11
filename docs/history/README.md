@@ -9,6 +9,27 @@ These records describe their stated dates and source revisions. They retain
 failed runs and superseded plans; use [Planning](../planning/README.md) for active
 work and [Guides](../guides/README.md) for current user behavior.
 
+## Notification activation
+
+[Live activation implementation](results/notification-activation-implementation.md)
+tracks shared routing, platform ownership, verified native results and remaining
+foreground acceptance gates.
+
+[macOS delivery and DM tests](results/notification-delivery-macos-dm-tests.md)
+record the native delivery fix, Apple Terminal focus correction, and encrypted
+Mac/Ubuntu DM creation and notification acceptance.
+
+[Windows native probes](results/notification-activation-windows-probes.md) record
+live-process body/button/history callbacks, cleanup and Windows Terminal handle
+limits from the initial probes. The [Windows foreground follow-up](results/notification-activation-windows-foreground.md)
+records the corrected post-return handoff and real production banner/history
+navigation, foreground and draft-preservation acceptance. Independent multi-owner
+routing remains a separate gate.
+
+[Ubuntu native probes](results/notification-activation-linux-probes.md) record
+synthetic GNOME banner/history clicks and action tokens before integration; later
+production navigation and restoration are recorded in the implementation record.
+
 ## Continuous history scrolling
 
 [Implementation and release evidence](results/infinite-scroll-results.md) records
@@ -41,6 +62,12 @@ latest S6 closure, then follow exact proofs in
   registry/local/native binding inventory at `d14c7c9`, unbound controls and
   discovery/precedence findings. The [active plan](../planning/keyboard-navigation.md)
   compares VS Code and Neovim conventions and orders implementation slices.
+
+## Dependency maintenance
+
+[Vendored dependency workflow acceptance](results/vendored-dependencies-results.md)
+records patch-stack reproduction, isolated upgrade round trips, native pin
+consistency, review corrections and platform limits.
 
 ## Backend hardening
 

@@ -262,6 +262,9 @@ pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
             BackendEvent::FullImageLoaded { target, image, result: Err(error) }
         },
         Intent::LoadAvatar { uri } => BackendEvent::AvatarLoaded { uri, result: Err(error) },
+        Intent::StartDirectMessage { request, .. } => {
+            BackendEvent::DirectMessageOpened { request, result: Err(error) }
+        },
         Intent::CheckRecovery => BackendEvent::RecoveryStatus(RecoveryStatus::Unavailable(error)),
         Intent::Recover(_) => BackendEvent::RecoveryFinished(Err(error)),
         Intent::Logout => BackendEvent::LogoutFailed,

@@ -351,3 +351,116 @@ fn mixed_gallery_notification_counts_kinds_without_captions_names_or_extension_p
     })).unwrap();
     assert_eq!(event_notification_body(&empty, "Sender").unwrap(), "Sender sent an empty gallery.");
 }
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn an_admitted_read_during_native_delivery_withdraws_the_late_notification() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::future::BoxFuture;
+
+    use crate::desktop_notifications::{
+        AccountIdentity,
+        NativeAdapter,
+        NotificationId,
+        NotificationPresentation,
+        ResponseSink,
+        Service,
+        ThreadScope,
+    };
+    struct Deferred {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        closed: Arc<AtomicUsize>,
+    }
+    impl NativeAdapter for Deferred {
+        fn show(
+            &self,
+            _: NotificationId,
+            _: NotificationPresentation,
+            _: ResponseSink,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(())
+            })
+        }
+        fn close(&self, _: NotificationId) -> BoxFuture<'static, Result<(), String>> {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+        fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let fixture = Fixture::new().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let closed = Arc::new(AtomicUsize::new(0));
+    let service = Service::with_adapter(Arc::new(Deferred {
+        entered: entered.clone(),
+        release: release.clone(),
+        closed: closed.clone(),
+    }));
+    let slot = fixture.store.lock().await.application.notification_producer.clone();
+    *slot.lock().unwrap() = Some(service.producer(AccountIdentity {
+        registry: "/test/late-read.sqlite3".into(),
+        account_id: "late-read".into(),
+    }));
+    let store = fixture.store.clone();
+    let sending = tokio::spawn(async move {
+        send_notification_desktop(
+            &Notifications::default(),
+            "Sender",
+            "Already read",
+            room().to_owned(),
+            Some("$notification".try_into().unwrap()),
+            ThreadScope::Main,
+            &store,
+        )
+        .await;
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    {
+        let mut locked = fixture.store.lock().await;
+        let info = locked.application.get_room_info(room().to_owned());
+        info.append_timeline_order(vec![
+            "$notification".try_into().unwrap(),
+            "$read".try_into().unwrap(),
+        ]);
+        info.timeline_scopes
+            .insert("$notification".try_into().unwrap(), crate::prelude::ReceiptThread::Main);
+        info.timeline_scopes
+            .insert("$read".try_into().unwrap(), crate::prelude::ReceiptThread::Main);
+        // This is the state committed by admitted read progress while delivery waits.
+        info.set_receipt(
+            crate::prelude::ReceiptThread::Main,
+            user().to_owned(),
+            "$read".try_into().unwrap(),
+        );
+    }
+    release.notify_one();
+    sending.await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while closed.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !fixture
+            .store
+            .lock()
+            .await
+            .application
+            .open_notifications
+            .contains_key(room())
+    );
+    service.shutdown().await;
+}

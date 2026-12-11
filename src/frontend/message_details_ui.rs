@@ -52,6 +52,7 @@ pub(super) struct State {
     next_request: u64,
     pub(super) history: VecDeque<ReturnPoint>,
     pending_focus: Option<PendingFocus>,
+    notification_focus: Option<u64>,
     navigating: bool,
     panel_nodes: Vec<WeakWidget>,
     modal_nodes: Vec<WeakWidget>,
@@ -73,6 +74,35 @@ fn availability_label(state: ReplyAvailability) -> &'static str {
 }
 
 impl ClientUi {
+    pub(super) fn cancel_notification_focus(&self) {
+        let mut state = self.message_details.borrow_mut();
+        state.pending_focus = None;
+        state.notification_focus = None;
+        state.next_request = state.next_request.wrapping_add(1);
+    }
+
+    pub(super) fn start_notification_focus(&self, app: &App, view: ViewKey, event: String) {
+        self.start_reference_focus(app, view, event, None, None);
+        let request = self
+            .message_details
+            .borrow()
+            .pending_focus
+            .as_ref()
+            .map(|pending| pending.request);
+        self.message_details.borrow_mut().notification_focus = request;
+        if request.is_some() {
+            self.set_status("Loading notification message…");
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn notification_focus_request(&self) -> Option<u64> {
+        self.message_details
+            .borrow()
+            .pending_focus
+            .as_ref()
+            .map(|pending| pending.request)
+    }
     pub(super) fn selected_message_target(&self) -> Option<message_interaction::Target> {
         let model = self.model.borrow();
         message_interaction::Target::new(
@@ -1335,6 +1365,7 @@ impl ClientUi {
         origin: Option<ReturnPoint>,
         returning: Option<ReturnPoint>,
     ) {
+        self.message_details.borrow_mut().notification_focus = None;
         if self.model.borrow().dialog == Some(Dialog::MessageDetails) {
             self.close_message_inspector(app);
         }
@@ -1398,7 +1429,13 @@ impl ClientUi {
             if let Some(point) = failed.returning {
                 self.message_details.borrow_mut().history.push_back(point);
             }
-            self.set_status(error);
+            if self.message_details.borrow_mut().notification_focus.take() == Some(request) {
+                self.set_status(
+                    "Opened the conversation; the notification message could not be loaded.",
+                );
+            } else {
+                self.set_status(error);
+            }
             return;
         }
         let snapshot = {

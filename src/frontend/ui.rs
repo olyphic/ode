@@ -30,6 +30,8 @@ mod video_ui;
 use video_ui::VideoUi;
 #[path = "details_focus_ui.rs"]
 mod details_focus_ui;
+#[path = "direct_message_ui.rs"]
+mod direct_message_ui;
 #[path = "emoji_completion_ui.rs"]
 mod emoji_completion_ui;
 #[path = "help_ui.rs"]
@@ -86,6 +88,7 @@ impl Draft {
 #[derive(Clone, Copy)]
 pub(super) enum Navigation {
     Accounts,
+    Notification,
     SignIn,
     LoggedOut,
 }
@@ -102,6 +105,7 @@ enum Dialog {
     RoomPicker,
     MessageFind,
     Join,
+    DirectMessage,
     Upload,
     Help,
     Verification,
@@ -138,6 +142,7 @@ impl Dialog {
         let max_width = self.max_width();
         let (content_rows, sections) = match self {
             Self::Join | Self::Upload => (1, 3),
+            Self::DirectMessage => (7, 4),
             Self::Logout => (4, 3),
             Self::Recovery |
             Self::Verification |
@@ -194,6 +199,7 @@ struct Model {
     recovery_prompted: bool,
     recovery_feedback: Option<String>,
     dialog_epoch: u64,
+    direct_message: direct_message_ui::State,
     recovery_owner: Option<u64>,
     logout_busy: bool,
     logout_feedback: Option<String>,
@@ -320,6 +326,47 @@ fn button(app: &App, label: &str, action: impl Fn(&mut Cx<'_>) + 'static) -> Tex
 }
 
 impl ClientUi {
+    pub(super) fn notification_navigation_allowed(&self) -> bool {
+        let model = self.model.borrow();
+        model.dialog.is_none() && !model.logout_busy && model.pending.is_empty()
+    }
+
+    pub(super) fn notification_notice(&self, message: String) {
+        self.set_status(message);
+    }
+
+    pub(super) fn open_notification(
+        &self,
+        app: &App,
+        request: &crate::desktop_notifications::ActivationRequest,
+    ) {
+        use crate::desktop_notifications::ThreadScope;
+        let room = request.target.room.to_string();
+        let thread = match &request.target.thread {
+            ThreadScope::Root(root) => Some(root.to_string()),
+            _ => None,
+        };
+        // Ordinary selection saves the outgoing draft and cancels stale focus requests.
+        self.cancel_notification_focus();
+        let main = ViewKey { room: room.clone(), thread: None };
+        let same_view = self.model.borrow().view.as_ref() == Some(&main);
+        self.select_view(app, main.clone());
+        if same_view {
+            // Selecting an already selected room normally does nothing. A new
+            // notification still supersedes older asynchronous reference work.
+            self.emit(app, Intent::View(main));
+        }
+        self.model.borrow_mut().selected_message = None;
+        if let Some(event) = &request.target.event {
+            if matches!(request.target.thread, ThreadScope::Unresolved) {
+                self.set_status(
+                    "Opened the conversation; the notification message scope is unavailable.",
+                );
+            } else {
+                self.start_notification_focus(app, ViewKey { room, thread }, event.to_string());
+            }
+        }
+    }
     pub fn build(app: &App, user: &str, tx: Option<IntentSender>, demo: bool) -> Self {
         let theme = app.theme();
         let room_filter = Input::new(app).placeholder("Search rooms…").height(1);
@@ -519,6 +566,7 @@ impl ClientUi {
                 recovery_prompted: false,
                 recovery_feedback: None,
                 dialog_epoch: 0,
+                direct_message: direct_message_ui::State::default(),
                 recovery_owner: None,
                 logout_busy: false,
                 logout_feedback: None,
@@ -713,6 +761,10 @@ impl ClientUi {
             .add(&ui.room_filter)
             .add(&ui.scope_empty)
             .add(&ui.rooms);
+        ui.sidebar.add(&ui.chrome_button(app, "+ New direct message", {
+            let ui = ui.clone();
+            move |cx| ui.execute_action(cx, Action::DirectMessage)
+        }));
         ui.sidebar.add(&ui.chrome_button(app, "+ Join a room", {
             let ui = ui.clone();
             move |cx| ui.execute_action(cx, Action::Join)
@@ -2207,6 +2259,9 @@ impl ClientUi {
             },
             BackendEvent::Notice(notice) => {
                 self.set_status(notice);
+            },
+            BackendEvent::DirectMessageOpened { request, result } => {
+                self.direct_message_opened(app, request, result);
             },
             BackendEvent::Joined(room) => {
                 self.close_dialog(app);
@@ -3917,6 +3972,12 @@ impl ClientUi {
                 self.receive(app, BackendEvent::RecoveryFinished(Err("Demo".into())))
             },
             Intent::Logout => self.receive(app, BackendEvent::LogoutFailed),
+            Intent::StartDirectMessage { request, .. } => {
+                self.receive(app, BackendEvent::DirectMessageOpened {
+                    request,
+                    result: Err("Connect a Matrix account to open a direct message.".into()),
+                });
+            },
             Intent::Join(_) |
             Intent::AcceptInvite(_) |
             Intent::Upload { .. } |
@@ -4298,6 +4359,7 @@ impl ClientUi {
                 match (kind, *role, canonical.as_str()) {
                     (_, _, "Close · Esc") => "Esc",
                     (Some(Dialog::Join), ActionRole::Primary, _) => "Join",
+                    (Some(Dialog::DirectMessage), ActionRole::Primary, _) => "Open",
                     (Some(Dialog::Upload), ActionRole::Primary, _) => "Attach",
                     (Some(Dialog::Recovery), _, "Skip for now") => "Skip",
                     _ => canonical,
@@ -4535,6 +4597,9 @@ impl ClientUi {
             let mut m = self.model.borrow_mut();
             m.dialog = Some(dialog);
             m.dialog_epoch += 1;
+            if dialog == Dialog::DirectMessage {
+                m.direct_message = direct_message_ui::State::default();
+            }
             if dialog == Dialog::Recovery {
                 m.recovery_prompted = true;
             }
@@ -4569,6 +4634,7 @@ impl ClientUi {
                 Dialog::RoomPicker |
                 Dialog::Reaction |
                 Dialog::Join |
+                Dialog::DirectMessage |
                 Dialog::Upload |
                 Dialog::Help
         ));
@@ -4598,6 +4664,7 @@ impl ClientUi {
         self.modal_body.visible(matches!(
             dialog,
             Dialog::MessageFind |
+                Dialog::DirectMessage |
                 Dialog::Help |
                 Dialog::Verification |
                 Dialog::Recovery |
@@ -4641,6 +4708,7 @@ impl ClientUi {
             Dialog::RoomPicker => "Rooms and Spaces",
             Dialog::MessageFind => "Find · Loaded messages",
             Dialog::Join => "Join a room",
+            Dialog::DirectMessage => "New direct message",
             Dialog::Upload => "Attach a file",
             Dialog::Help => "Keyboard shortcuts",
             Dialog::Verification => "Verify devices",
@@ -4690,6 +4758,10 @@ impl ClientUi {
                 self.modal_list.options(choices).select(0);
             },
             Dialog::Upload => self.open_attachment(app),
+            Dialog::DirectMessage => {
+                self.modal_input.placeholder("@alice:example.org");
+                self.render_direct_message(app);
+            },
             Dialog::Join => {
                 self.modal_input.placeholder("#room:server.org or !room:server.org");
                 self.modal_buttons.add(&self.dialog_primary(app, "Join room", {
@@ -4787,6 +4859,7 @@ impl ClientUi {
             let mut m = self.model.borrow_mut();
             m.dialog = None;
             m.dialog_epoch += 1;
+            m.direct_message = direct_message_ui::State::default();
             m.image_request = None;
             m.gallery_choices.clear();
             m.reaction_target = None;
@@ -5494,6 +5567,7 @@ impl ClientUi {
                 self.focus_details(app);
             },
             Action::Join => self.open_dialog(app, Dialog::Join),
+            Action::DirectMessage => self.open_dialog(app, Dialog::DirectMessage),
             Action::Upload => {
                 if let Some(problem) = self.attachment_target_problem() {
                     self.set_status(problem);
@@ -5603,6 +5677,7 @@ impl ClientUi {
                     self.close_dialog(app);
                 }
             },
+            Some(Dialog::DirectMessage) => self.submit_direct_message(app),
             Some(Dialog::Upload) => self.submit_attachment(app),
             _ => {},
         }
@@ -6157,6 +6232,13 @@ mod dialog_tests;
 #[cfg(test)]
 #[path = "command_ui_tests.rs"]
 mod command_ui_tests;
+#[cfg(test)]
+#[path = "direct_message_ui_tests.rs"]
+mod direct_message_ui_tests;
+
+#[cfg(test)]
+#[path = "notification_activation_ui_tests.rs"]
+mod notification_activation_ui_tests;
 
 #[cfg(test)]
 #[path = "composer_layout_tests.rs"]

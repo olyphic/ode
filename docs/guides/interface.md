@@ -78,6 +78,15 @@ The picker shows saved accounts as clickable cards; choose **Add account** to
 connect a new account. A saved account without an active session opens its
 password step directly.
 
+To start a conversation, choose **+ New direct message** in the sidebar or
+**New direct message…** in the command palette. Enter the full Matrix user ID,
+such as `@alice:example.org`, and choose **Open conversation**. Ode opens an
+existing direct message when one is known; otherwise it creates an encrypted
+private conversation and invites that user. The recipient accepts the invitation
+through their room list. Errors stay in the dialog for retry, and switching
+conversations preserves your unsent draft. Closing the dialog leaves any submitted
+server request to finish but prevents its completion from navigating you away.
+
 To log out, press `Ctrl+Shift+P`, choose **Log out**, and confirm. This signs out the
 current account and returns to the account picker. It preserves the account
 profile, saved device information, and local encryption store; other accounts'

@@ -825,6 +825,10 @@ pub enum Intent {
     LoadMore(ViewKey),
     LoadNewer(ViewKey),
     Latest(ViewKey),
+    StartDirectMessage {
+        user: String,
+        request: u64,
+    },
     Join(String),
     AcceptInvite(String),
     Upload {
@@ -852,6 +856,10 @@ pub enum Intent {
 
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
+    DirectMessageOpened {
+        request: u64,
+        result: Result<String, String>,
+    },
     HistoryPinsUpdated {
         view: ViewKey,
         request: u64,

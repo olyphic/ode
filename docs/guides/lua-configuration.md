@@ -116,6 +116,11 @@ local read tracking. Notifications accept `enabled`, `via`, `show_message`,
 `bell`, or `desktop`/`desktop|bell` when built with desktop support. Personal room
 and user name overrides are application data, not Lua declarations.
 
+On Windows, the first enabled desktop notification registers Ode as a sender and
+creates a per-user Start Menu shortcut. This requires no administrator access.
+Ode preserves unrelated registrations and shortcuts; a conflicting registration
+prevents desktop delivery and is reported in the log.
+
 Proxy configuration is optional. Omit it to honor system proxy settings; use
 `ode.set("network.proxy.url", "")` to disable proxying. An explicit proxy can
 contain `url`, `auth` and `headers` leaves. For example:

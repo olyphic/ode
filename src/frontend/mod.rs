@@ -20,6 +20,7 @@ pub(crate) mod media;
 mod mentions;
 mod message_interaction;
 mod message_presentation;
+mod notification_activation;
 mod preference_profiles;
 mod publisher;
 mod reactions;
@@ -103,6 +104,7 @@ pub async fn launch(
     initial_room: Option<(MatrixId, Vec<OwnedServerName>)>,
 ) -> std::result::Result<(), String> {
     let supervisor = crate::session_persistence::SessionSupervisor::default();
+    let _activation = notification_activation::Coordinator::start();
     let result = launch_inner(cli, initial_room, &supervisor).await;
     // The terminal has been restored. Keep the runtime alive while a cancelled startup finishes
     // an issued refresh or a failed credential write is retried, and make actual failures visible.
@@ -110,6 +112,7 @@ pub async fn launch(
         eprintln!("{message}");
     })
     .await;
+    crate::desktop_notifications::service().shutdown().await;
     result
 }
 
@@ -185,6 +188,17 @@ async fn launch_inner(
             return Ok(());
         };
         let profile = connection.settings.profile_name.clone();
+        let notification_account =
+            accounts::load(&cli)?.notification_identity(&connection.settings)?;
+        {
+            let slot = connection.store.lock().await.application.notification_producer.clone();
+            let mut producer = slot.lock().expect("notification producer");
+            if producer.is_none() {
+                *producer = Some(
+                    crate::desktop_notifications::service().producer(notification_account.clone()),
+                );
+            }
+        }
         let outcome = chat(
             connection.settings.clone(),
             connection.store.clone(),
@@ -192,12 +206,29 @@ async fn launch_inner(
             drafts.remove(&profile),
             recovery_prompted.insert(profile.clone()),
             supervisor,
+            notification_activation::ChatBinding {
+                location: crate::config::ConfigLocation::from_cli(&cli)?,
+                account: notification_account,
+            },
         )
         .await
         .map_err(|error| error.to_string())?;
         // Keep the current connection while the picker is open so Back returns immediately.
         // Selecting another account replaces it and releases its worker and stores.
         match outcome.navigation {
+            Some(ui::Navigation::Notification) => {
+                drafts.insert(profile.clone(), outcome.drafts);
+                if let Some(request) = notification_activation::pending() {
+                    match accounts::load(&cli)?.notification_profile(&request.target.account) {
+                        Ok(target) => {
+                            cli.profile = Some(target);
+                            cli.login = false;
+                            continue;
+                        },
+                        Err(_) => notification_activation::discard(&request),
+                    }
+                }
+            },
             Some(ui::Navigation::Accounts) => {
                 drafts.insert(profile.clone(), outcome.drafts);
             },
@@ -249,6 +280,7 @@ async fn chat(
     drafts: Option<ui::SavedDrafts>,
     prompt_recovery: bool,
     supervisor: &crate::session_persistence::SessionSupervisor,
+    notification: notification_activation::ChatBinding,
 ) -> opentui::Result<ChatOutcome> {
     preference_profiles::account(Some(&settings.profile_name));
     let app = appearance::new_app()?;
@@ -272,6 +304,7 @@ async fn chat(
     }
     // Resolve links without retaining the shared store lock during a server request.
     let client = store.lock().await.application.worker.client.clone();
+    notification_activation::bind_chat(&app, ui.clone(), notification, client.clone());
     let initial = match initial_room {
         Some((id, _via)) => Some(id),
         None if !restored_view => {

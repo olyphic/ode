@@ -1536,10 +1536,14 @@ impl RoomInfo {
                 let Some(event) = notification.event_id() else {
                     return true;
                 };
-                self.get_receipt_thread(event) != Some(ReceiptThread::Main) ||
+                let keep = self.get_receipt_thread(event) != Some(ReceiptThread::Main) ||
                     self.timeline_positions
                         .get(event)
-                        .is_none_or(|position| position.order > local_order)
+                        .is_none_or(|position| position.order > local_order);
+                if !keep {
+                    notification.dismiss();
+                }
+                keep
             });
             if handles.is_empty() {
                 open_notifications.remove(&room_id);
@@ -1716,6 +1720,10 @@ pub struct ChatStore {
 
     /// Notifications that should be dismissed when the user opens the room.
     pub open_notifications: HashMap<OwnedRoomId, Vec<NotificationHandle>>,
+
+    /// Shared with worker cancellation; contains no account credentials or SDK client.
+    pub(crate) notification_producer:
+        std::sync::Arc<std::sync::Mutex<Option<crate::desktop_notifications::Producer>>>,
 }
 
 impl ChatStore {
@@ -1738,6 +1746,7 @@ impl ChatStore {
             draw_error: None,
             focused: true,
             open_notifications: Default::default(),
+            notification_producer: Default::default(),
         };
 
         Ok(store)

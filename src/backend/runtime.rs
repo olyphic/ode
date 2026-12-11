@@ -139,6 +139,7 @@ fn requires_active_session(intent: &Intent) -> bool {
             Intent::ToggleReaction { .. } |
             Intent::RetryQueued { .. } |
             Intent::Join(_) |
+            Intent::StartDirectMessage { .. } |
             Intent::AcceptInvite(_) |
             Intent::Favorite { .. } |
             Intent::Verify { .. } |
@@ -400,6 +401,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
     let command_task = tokio::spawn(async move {
         let client = store.lock().await.application.worker.client.clone();
         let recovery = super::recovery_backend::Service::start(client.clone(), proxy.clone());
+        let mut direct_messages =
+            super::direct_messages::Service::start(client.clone(), proxy.clone());
         let media = super::media::Service::start(client.clone(), proxy.clone());
         let mut video = super::video::Service::start(client.clone(), proxy.clone());
         let mut references = reply_resolution::Service::start(
@@ -516,6 +519,21 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                         continue;
                     }
                     let immediate = match intent {
+                        Intent::StartDirectMessage { user, request } => {
+                            if !direct_messages.request(user.clone(), request) &&
+                                !deliver(
+                                    &proxy,
+                                    super::command_queue::rejection(
+                                        Intent::StartDirectMessage { user, request },
+                                        super::command_queue::BUSY,
+                                    ),
+                                )
+                                .await
+                            {
+                                return;
+                            }
+                            Some(Ok(()))
+                        },
                         intent @ (Intent::ResolveReply { .. } | Intent::FocusEvent { .. }) => {
                             if !references.request(&intent) {
                                 deliver(
@@ -826,6 +844,7 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                 _ = &mut commands => {},
             }
         }
+        direct_messages.shutdown().await;
         history_pins.shutdown().await;
         references.select(None);
         references.shutdown().await;
@@ -877,6 +896,7 @@ async fn execute(
     proxy: Publisher,
 ) {
     let result = match intent {
+        Intent::StartDirectMessage { .. } => unreachable!("handled by direct message service"),
         Intent::ResolveReply { .. } | Intent::FocusEvent { .. } => {
             unreachable!("handled by reference service")
         },

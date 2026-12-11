@@ -1,0 +1,11 @@
+[package]
+name = "ode-linux-notification-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This disposable probe is intentionally outside Ode's production workspace.
+[workspace]
+
+[dependencies]
+notify-rust = "=4.18.2"

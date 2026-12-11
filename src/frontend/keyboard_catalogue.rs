@@ -55,6 +55,8 @@ pub(crate) const PUBLIC_CONTEXTS: &[&str] = &[
     "dialog.body",
     "join_room",
     "join_room.query",
+    "direct_message",
+    "direct_message.query",
     "upload",
     "upload.query",
     "verification",
@@ -192,6 +194,7 @@ pub(crate) fn interaction_paths(context: &str) -> Vec<Vec<String>> {
             "help" |
             "message_actions" |
             "join_room" |
+            "direct_message" |
             "upload" |
             "verification" |
             "recovery" |

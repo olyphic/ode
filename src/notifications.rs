@@ -28,39 +28,51 @@ use matrix_sdk::ruma::serde::Raw;
 use crate::config::Notifications;
 use crate::prelude::*;
 
+#[cfg(any(not(feature = "desktop"), test))]
 const ODE_XDG_NAME: &str = match option_env!("ODE_XDG_NAME") {
     None => "ode",
     Some(ode) => ode,
 };
 
-/// Handle for an open notification that should be closed when the user views it.
+/// Local read index. Dropping an account store does not dismiss application-owned records.
 pub struct NotificationHandle {
     event_id: Option<OwnedEventId>,
-    #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
-    desktop: Option<notify_rust::NotificationHandle>,
+    desktop: Option<crate::desktop_notifications::DismissalHandle>,
 }
 
 impl NotificationHandle {
     pub(crate) fn event_id(&self) -> Option<&EventId> {
         self.event_id.as_deref()
     }
-
+    pub(crate) fn dismiss(&self) {
+        if let Some(handle) = &self.desktop {
+            handle.dismiss();
+        }
+    }
+    #[cfg(feature = "desktop")]
+    fn is_active(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|handle| handle.is_active())
+    }
     #[cfg(test)]
     pub(crate) fn synthetic(event_id: Option<OwnedEventId>) -> Self {
-        Self {
-            event_id,
-            #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
-            desktop: None,
-        }
+        Self { event_id, desktop: None }
     }
 }
 
-impl Drop for NotificationHandle {
-    fn drop(&mut self) {
-        #[cfg(all(feature = "desktop", unix, not(target_os = "macos")))]
-        if let Some(handle) = self.desktop.take() {
-            handle.close();
-        }
+fn notification_thread(
+    event: &Raw<AnySyncTimelineEvent>,
+) -> crate::desktop_notifications::ThreadScope {
+    use crate::desktop_notifications::ThreadScope;
+    match event.deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            SyncMessageLikeEvent::Original(event),
+        ))) => {
+            match event.content.relates_to {
+                Some(Relation::Thread(thread)) => ThreadScope::Root(thread.event_id),
+                _ => ThreadScope::Main,
+            }
+        },
+        _ => ThreadScope::Unresolved,
     }
 }
 
@@ -141,6 +153,7 @@ pub async fn register_notifications(
                                     &body,
                                     room_id,
                                     event_id,
+                                    notification_thread(&e),
                                     &store,
                                 )
                                 .await;
@@ -166,15 +179,16 @@ async fn send_notification(
     body: &str,
     room_id: OwnedRoomId,
     event_id: Option<OwnedEventId>,
+    thread: crate::desktop_notifications::ThreadScope,
     store: &AsyncProgramStore,
 ) {
     #[cfg(feature = "desktop")]
     if settings.via.desktop {
-        send_notification_desktop(settings, summary, body, room_id, event_id, store).await;
+        send_notification_desktop(settings, summary, body, room_id, event_id, thread, store).await;
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = (summary, body, room_id, event_id, ODE_XDG_NAME);
+        let _ = (summary, body, room_id, event_id, thread, ODE_XDG_NAME);
     }
 
     if settings.via.bell {
@@ -188,63 +202,90 @@ async fn send_notification_bell(store: &AsyncProgramStore) {
 }
 
 #[cfg(feature = "desktop")]
-#[cfg_attr(target_os = "macos", allow(unused_variables))]
 async fn send_notification_desktop(
     settings: &Notifications,
     summary: &str,
     body: &str,
     room_id: OwnedRoomId,
-    _event_id: Option<OwnedEventId>,
-    _store: &AsyncProgramStore,
+    event_id: Option<OwnedEventId>,
+    thread: crate::desktop_notifications::ThreadScope,
+    store: &AsyncProgramStore,
 ) {
-    let desktop_notification = desktop_notification(settings, summary, body);
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let res = desktop_notification.show_async().await;
-    #[cfg(any(not(unix), target_os = "macos"))]
-    let res = desktop_notification.show();
-
-    match res {
-        Err(err) => tracing::error!("Failed to send notification: {err}"),
+    use crate::desktop_notifications::{NotificationPresentation, NotificationTarget};
+    let slot = store.lock().await.application.notification_producer.clone();
+    let producer = slot.lock().expect("notification producer").clone();
+    let Some(producer) = producer else {
+        return;
+    };
+    let target = NotificationTarget {
+        account: producer.account().clone(),
+        room: room_id.clone(),
+        event: event_id.clone(),
+        thread,
+    };
+    let presentation = NotificationPresentation {
+        summary: summary.to_owned(),
+        body: settings.show_message.then(|| body.to_owned()),
+        sound_hint: settings.sound_hint.clone(),
+        expires_at: SystemTime::now() + std::time::Duration::from_secs(24 * 60 * 60),
+    };
+    match producer.show(target, presentation).await {
         Ok(handle) => {
-            #[cfg(all(unix, not(target_os = "macos")))]
-            _store
-                .lock()
-                .await
-                .application
-                .open_notifications
-                .entry(room_id)
-                .or_default()
-                .push(NotificationHandle { event_id: _event_id, desktop: Some(handle) });
+            tracing::debug!(notification_id = %handle.id(), "Desktop notification delivery completed");
+            let mut locked = store.lock().await;
+            // Authorization/native delivery can outlive a real admitted read. Recheck
+            // under the same store lock used by read admission before indexing it.
+            let already_read =
+                event_id.as_deref().is_some_and(|event| {
+                    locked.application.rooms.get(&room_id).is_some_and(|info| {
+                    info.get_receipt_thread(event) == Some(crate::prelude::ReceiptThread::Main) &&
+                        !info.receipt_would_change(&crate::prelude::ReceiptThread::Main,
+                            &locked.application.settings.user_id, event)
+                })
+                });
+            if already_read {
+                handle.dismiss();
+                return;
+            }
+            let notifications = &mut locked.application.open_notifications;
+            notifications.retain(|_, handles| {
+                handles.retain(NotificationHandle::is_active);
+                !handles.is_empty()
+            });
+            // The shared service is authoritative and bounded; prune account-local references too.
+            let count: usize = notifications.values().map(Vec::len).sum();
+            if count < 128 {
+                notifications
+                    .entry(room_id)
+                    .or_default()
+                    .push(NotificationHandle { event_id, desktop: Some(handle) });
+            } else {
+                handle.dismiss();
+            }
         },
+        Err(error) => tracing::warn!("Desktop notification was not delivered: {error}"),
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 fn desktop_notification(
     settings: &Notifications,
     summary: &str,
     body: &str,
 ) -> notify_rust::Notification {
-    let mut desktop_notification = notify_rust::Notification::new();
-    desktop_notification
+    let mut notification = notify_rust::Notification::new();
+    notification
         .summary(summary)
         .appname(ODE_XDG_NAME)
         .icon(ODE_XDG_NAME)
         .action("default", "default");
-
-    if let Some(sound_hint) = &settings.sound_hint {
-        desktop_notification.sound_name(sound_hint);
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    desktop_notification.urgency(notify_rust::Urgency::Normal);
-
     if settings.show_message {
-        desktop_notification.body(body);
+        notification.body(body);
     }
-
-    desktop_notification
+    if let Some(sound) = &settings.sound_hint {
+        notification.sound_name(sound);
+    }
+    notification
 }
 
 async fn global_or_room_mode(

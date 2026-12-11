@@ -1,6 +1,7 @@
 //! Process-wide live preference values; no account identities or native UI state.
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
 use std::sync::{OnceLock, RwLock};
 
 use crate::config::{TunableValues, Tunables};
@@ -8,11 +9,37 @@ use crate::config::{TunableValues, Tunables};
 thread_local! {
     static CACHE: RefCell<Option<(String, PathBuf, crate::lua_config::Evaluated)>> = const { RefCell::new(None) };
     static SELECTED: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+    // Each Rust test owns its UI/configuration on its own thread. A fixture on
+    // another test thread must not activate or clear this test's preferences.
+    #[cfg(test)]
+    static TEST_LIVE: RefCell<Option<Tunables>> = const { RefCell::new(None) };
 }
 
+#[cfg(not(test))]
 fn live() -> &'static RwLock<Option<Tunables>> {
     static LIVE: OnceLock<RwLock<Option<Tunables>>> = OnceLock::new();
     LIVE.get_or_init(|| RwLock::new(None))
+}
+
+fn with_live<T>(read: impl FnOnce(Option<&Tunables>) -> T) -> T {
+    #[cfg(test)]
+    {
+        TEST_LIVE.with_borrow(|settings| read(settings.as_ref()))
+    }
+    #[cfg(not(test))]
+    {
+        let settings = live().read().expect("profile preferences lock");
+        read(settings.as_ref())
+    }
+}
+
+fn replace_live(settings: Option<Tunables>) {
+    #[cfg(test)]
+    TEST_LIVE.with_borrow_mut(|current| *current = settings);
+    #[cfg(not(test))]
+    {
+        *live().write().expect("profile preferences lock") = settings;
+    }
 }
 
 pub(crate) fn cached_location(identity: &str) -> Option<(PathBuf, crate::lua_config::Evaluated)> {
@@ -44,42 +71,40 @@ pub(crate) fn remember_evaluation(
 }
 
 pub(crate) fn activate(path: &Path, id: &str, settings: &Tunables) {
-    *live().write().expect("profile preferences lock") = Some(settings.clone());
+    replace_live(Some(settings.clone()));
     SELECTED.with_borrow_mut(|selected| *selected = Some((path.to_owned(), id.to_owned())));
 }
 
 pub(crate) fn apply(values: &mut TunableValues) {
-    let lock = live().read().expect("profile preferences lock");
-    let Some(settings) = lock.as_ref() else {
-        return;
-    };
-    // Apply the complete selected profile, including built-in values for omissions.
-    // Process policy and account-owned data continue to come from the account.
-    let profile = settings.clone().values();
-    values.default_markup = profile.default_markup;
-    values.typing_notice_send = profile.typing_notice_send;
-    values.typing_notice_display = profile.typing_notice_display;
-    values.read_receipt_send = profile.read_receipt_send;
-    values.read_receipt_display = profile.read_receipt_display;
-    values.username_display = profile.username_display;
-    values.notifications = profile.notifications;
-    values.navigation = profile.navigation;
+    with_live(|settings| {
+        let Some(settings) = settings else { return };
+        // Apply the complete selected profile, including built-in values for omissions.
+        // Process policy and account-owned data continue to come from the account.
+        let profile = settings.clone().values();
+        values.default_markup = profile.default_markup;
+        values.typing_notice_send = profile.typing_notice_send;
+        values.typing_notice_display = profile.typing_notice_display;
+        values.read_receipt_send = profile.read_receipt_send;
+        values.read_receipt_display = profile.read_receipt_display;
+        values.username_display = profile.username_display;
+        values.notifications = profile.notifications;
+        values.navigation = profile.navigation;
+    });
 }
 
 /// Live profile scroll distance; absence means compute half of the current viewport.
 pub(crate) fn navigation_scroll_lines() -> Option<i64> {
-    live()
-        .read()
-        .expect("profile preferences lock")
-        .as_ref()
-        .and_then(|settings| settings.navigation.as_ref())
-        .and_then(|settings| settings.scroll_lines)
-        .and_then(|value| value.lines())
+    with_live(|settings| {
+        settings
+            .and_then(|settings| settings.navigation.as_ref())
+            .and_then(|settings| settings.scroll_lines)
+            .and_then(|value| value.lines())
+    })
 }
 
 #[cfg(test)]
 pub(crate) fn clear() {
-    *live().write().unwrap() = None;
+    replace_live(None);
     CACHE.with_borrow_mut(|value| *value = None);
     SELECTED.with_borrow_mut(|value| *value = None);
 }
@@ -87,6 +112,28 @@ pub(crate) fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_test_thread_cannot_replace_or_clear_live_preferences() {
+        let short: Tunables =
+            serde_json::from_value(serde_json::json!({"navigation":{"scroll_lines":3}})).unwrap();
+        activate(Path::new("parent-test.lua"), "short", &short);
+        std::thread::spawn(|| {
+            assert_eq!(navigation_scroll_lines(), None);
+            let long: Tunables =
+                serde_json::from_value(serde_json::json!({"navigation":{"scroll_lines":7}}))
+                    .unwrap();
+            activate(Path::new("other-test.lua"), "long", &long);
+            assert_eq!(navigation_scroll_lines(), Some(7));
+            clear();
+            assert_eq!(navigation_scroll_lines(), None);
+        })
+        .join()
+        .unwrap();
+        // This was None with the process-wide test LIVE after the other fixture's clear().
+        assert_eq!(navigation_scroll_lines(), Some(3));
+        clear();
+    }
 
     #[test]
     fn live_profile_replaces_preferences_without_changing_process_policy() {
