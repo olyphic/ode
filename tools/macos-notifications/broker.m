@@ -26,6 +26,8 @@ enum { FrameLimit = 16384, ClientLimit = 16, PerClientLimit = 128, RecordLimit =
 @property(nonatomic) NSUInteger offset;
 @property(nonatomic, copy) NSString *instance;
 @property(nonatomic, strong) NSMutableSet<NSString *> *records;
+@property(nonatomic, strong) NSMutableSet<NSString *> *permissions;
+@property(nonatomic) BOOL permissionRPC;
 @end
 @implementation Client
 @end
@@ -40,6 +42,15 @@ enum { FrameLimit = 16384, ClientLimit = 16, PerClientLimit = 128, RecordLimit =
 @implementation Record
 @end
 
+@interface Permission : NSObject
+@property(nonatomic, weak) Client *client;
+@property(nonatomic, copy) NSString *token;
+@property(nonatomic, copy) NSString *key;
+@property(nonatomic) NSTimeInterval deadline;
+@end
+@implementation Permission
+@end
+
 @interface Broker : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @property(nonatomic) int listener;
 @property(nonatomic) int lock;
@@ -50,10 +61,14 @@ enum { FrameLimit = 16384, ClientLimit = 16, PerClientLimit = 128, RecordLimit =
 @property(nonatomic, strong) UNUserNotificationCenter *center;
 @property(nonatomic, strong) NSTimer *expiry;
 @property(nonatomic, strong) NSMutableArray<Record *> *authorizationWaiters;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, Permission *> *permissions;
 @property(nonatomic) BOOL authorizing;
 @property(nonatomic) NSUInteger authorizationGeneration;
+@property(nonatomic) NSTimeInterval authorizationDeadline;
+@property(nonatomic) NSUInteger authorizationRequests;
 @property(nonatomic) NSUInteger idleGeneration;
 @property(nonatomic) BOOL protocolTest;
+@property(nonatomic, copy) NSString *protocolPermissionCode;
 @end
 
 static BOOL Token(id value) {
@@ -85,6 +100,8 @@ static BOOL Token(id value) {
     if (client.fd < 0) return;
     [self.clients removeObjectForKey:@(client.fd)];
     for (NSString *key in [client.records copy]) [self retire:self.records[key] notify:NO];
+    for (NSString *key in [client.permissions copy]) [self.permissions removeObjectForKey:key];
+    [client.permissions removeAllObjects];
     if (client.reader) { dispatch_source_cancel(client.reader); client.reader = nil; }
     if (client.writer) { dispatch_source_cancel(client.writer); client.writer = nil; }
     close(client.fd);
@@ -152,6 +169,7 @@ static BOOL Token(id value) {
 
 - (void)submit:(Record *)record {
     if (self.records[record.nativeID] != record || !record.client || record.expiry <= NSDate.date.timeIntervalSince1970) return;
+    if (self.protocolTest) { [self send:@{@"version":@2, @"op":@"delivered", @"id":record.token} to:record.client priority:NO]; return; }
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = record.presentation[@"summary"];
     content.body = record.presentation[@"body"] ?: @"";
@@ -174,38 +192,86 @@ static BOOL Token(id value) {
     }];
 }
 
+- (BOOL)ensureCenter {
+    if (self.center || self.protocolTest) return YES;
+    @try { self.center = UNUserNotificationCenter.currentNotificationCenter; self.center.delegate = self; }
+    @catch (NSException *exception) { (void)exception; return NO; }
+    UNNotificationAction *open = [UNNotificationAction actionWithIdentifier:@"open-message" title:@"Open message" options:UNNotificationActionOptionNone];
+    UNNotificationCategory *category = [UNNotificationCategory categoryWithIdentifier:@"ode-message" actions:@[open] intentIdentifiers:@[] options:UNNotificationCategoryOptionCustomDismissAction];
+    [self.center setNotificationCategories:[NSSet setWithObject:category]];
+    return YES;
+}
+
+- (void)answerPermission:(Permission *)permission code:(NSString *)code {
+    if (!permission || self.permissions[permission.key] != permission) return;
+    Client *client = permission.client;
+    [self.permissions removeObjectForKey:permission.key];
+    [client.permissions removeObject:permission.key];
+    [self send:@{@"version":@2, @"op":@"permission", @"request":permission.token, @"code":code} to:client priority:NO];
+}
+
+- (void)finishAuthorization:(BOOL)granted code:(NSString *)code generation:(NSUInteger)generation {
+    if (!self.authorizing || self.authorizationGeneration != generation) return;
+    self.authorizing = NO;
+    self.authorizationGeneration++;
+    if (self.protocolTest) self.protocolPermissionCode = granted ? @"granted" : ([code isEqualToString:@"denied"] ? @"denied" : nil);
+    NSArray<Record *> *waiting = [self.authorizationWaiters copy];
+    [self.authorizationWaiters removeAllObjects];
+    for (Record *pending in waiting) {
+        if (granted) [self submit:pending];
+        else [self fail:pending code:code];
+    }
+    for (Permission *permission in [self.permissions.allValues copy]) [self answerPermission:permission code:granted ? @"granted" : code];
+}
+
+- (void)beginAuthorization {
+    if (self.authorizing) return;
+    self.authorizing = YES;
+    NSUInteger generation = ++self.authorizationGeneration;
+    self.authorizationDeadline = NSDate.date.timeIntervalSince1970 + 90;
+    self.authorizationRequests++;
+    __weak Broker *weakSelf = self;
+    if (!self.protocolTest) {
+        [self.center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf finishAuthorization:granted && !error code:error ? @"authorization_failed" : @"denied" generation:generation]; });
+        }];
+    }
+}
+
 - (void)authorize:(Record *)record {
     __weak Broker *weakSelf = self;
+    NSUInteger observedGeneration = self.authorizationGeneration;
     [self.center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
         dispatch_async(dispatch_get_main_queue(), ^{
             Broker *broker = weakSelf;
             if (broker.records[record.nativeID] != record) return;
+            // A settings reply begun before another owner's prompt settled must
+            // not initiate a duplicate authorization request from stale state.
+            if (broker.authorizationGeneration != observedGeneration) { [broker authorize:record]; return; }
             if (settings.authorizationStatus == UNAuthorizationStatusAuthorized || settings.authorizationStatus == UNAuthorizationStatusProvisional) { [broker submit:record]; return; }
             if (settings.authorizationStatus != UNAuthorizationStatusNotDetermined) { [broker fail:record code:@"denied"]; return; }
-            [broker.authorizationWaiters addObject:record];
-            if (broker.authorizing) return;
-            broker.authorizing = YES;
-            NSUInteger generation = ++broker.authorizationGeneration;
-            [broker.center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (broker.authorizationGeneration != generation) return;
-                    broker.authorizing = NO;
-                    NSArray<Record *> *waiting = [broker.authorizationWaiters copy];
-                    [broker.authorizationWaiters removeAllObjects];
-                    for (Record *pending in waiting) {
-                        if (granted && !error) [broker submit:pending];
-                        else [broker fail:pending code:error ? @"authorization_failed" : @"denied"];
-                    }
-                });
-            }];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                if (!broker.authorizing || broker.authorizationGeneration != generation) return;
-                broker.authorizing = NO;
-                broker.authorizationGeneration++;
-                NSArray<Record *> *waiting = [broker.authorizationWaiters copy];
-                [broker.authorizationWaiters removeAllObjects];
-                for (Record *pending in waiting) [broker fail:pending code:@"authorization_timeout"];
-            });
+            if (![broker.authorizationWaiters containsObject:record]) [broker.authorizationWaiters addObject:record];
+            [broker beginAuthorization];
+        });
+    }];
+}
+
+- (void)checkPermission:(Permission *)permission {
+    if (self.protocolTest) {
+        if (self.protocolPermissionCode) [self answerPermission:permission code:self.protocolPermissionCode];
+        else [self beginAuthorization];
+        return;
+    }
+    __weak Broker *weakSelf = self;
+    NSUInteger observedGeneration = self.authorizationGeneration;
+    [self.center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            Broker *broker = weakSelf;
+            if (broker.permissions[permission.key] != permission) return;
+            if (broker.authorizationGeneration != observedGeneration) { [broker checkPermission:permission]; return; }
+            if (settings.authorizationStatus == UNAuthorizationStatusAuthorized || settings.authorizationStatus == UNAuthorizationStatusProvisional) [broker answerPermission:permission code:@"granted"];
+            else if (settings.authorizationStatus != UNAuthorizationStatusNotDetermined) [broker answerPermission:permission code:@"denied"];
+            else [broker beginAuthorization];
         });
     }];
 }
@@ -217,10 +283,53 @@ static BOOL Token(id value) {
         if (![op isEqualToString:@"hello"] || !Token(message[@"instance"])) { [self disconnect:client]; return; }
         for (Client *other in self.clients.allValues) if ([other.instance isEqual:message[@"instance"]]) { [self disconnect:client]; return; }
         client.instance = message[@"instance"];
-        [self send:@{@"version":@2, @"op":@"ready"} to:client priority:NO];
+        client.permissionRPC = [message[@"permission_rpc"] isEqual:@YES];
+        [self send:client.permissionRPC ? @{@"version":@2, @"op":@"ready", @"permission_rpc":@YES} : @{@"version":@2, @"op":@"ready"} to:client priority:NO];
         return;
     }
     if ([op isEqualToString:@"disconnect"]) { [self disconnect:client]; return; }
+    if ([op isEqualToString:@"permission"] || [op isEqualToString:@"permission_cancel"]) {
+        NSString *request = message[@"request"];
+        if (!client.permissionRPC || !Token(request) || [message count] != 3) { [self disconnect:client]; return; }
+        NSString *key = [NSString stringWithFormat:@"%@.%@", client.instance, request];
+        if ([op isEqualToString:@"permission_cancel"]) {
+            [self.permissions removeObjectForKey:key];
+            [client.permissions removeObject:key];
+            return;
+        }
+        if (self.permissions[key]) return;
+        if (client.permissions.count >= 16) {
+            [self send:@{@"version":@2, @"op":@"permission", @"request":request, @"code":@"capacity"} to:client priority:NO];
+            return;
+        }
+        Permission *permission = [Permission new];
+        permission.client = client; permission.token = request; permission.key = key; permission.deadline = NSDate.date.timeIntervalSince1970 + 95;
+        self.permissions[key] = permission;
+        [client.permissions addObject:key];
+        if (![self ensureCenter]) { [self answerPermission:permission code:@"initialization_failed"]; return; }
+        [self checkPermission:permission];
+        return;
+    }
+    if (self.protocolTest && [op isEqualToString:@"test-permission-state"]) {
+        [self send:@{@"version":@2, @"op":@"test-permission-state", @"code":[NSString stringWithFormat:@"%lu", (unsigned long)self.authorizationRequests]} to:client priority:NO];
+        return;
+    }
+    if (self.protocolTest && [op isEqualToString:@"test-permission-status"]) {
+        NSString *code = message[@"code"];
+        if (![@[@"granted", @"denied", @"not_determined"] containsObject:code] || self.authorizing) { [self disconnect:client]; return; }
+        self.protocolPermissionCode = [code isEqualToString:@"not_determined"] ? nil : code;
+        return;
+    }
+    if (self.protocolTest && [op isEqualToString:@"test-record-count"]) {
+        [self send:@{@"version":@2, @"op":@"test-record-count", @"code":[NSString stringWithFormat:@"%lu", (unsigned long)self.records.count]} to:client priority:NO];
+        return;
+    }
+    if (self.protocolTest && [op isEqualToString:@"test-permission-result"]) {
+        NSString *code = message[@"code"];
+        if (![@[@"granted", @"denied", @"authorization_failed"] containsObject:code]) { [self disconnect:client]; return; }
+        [self finishAuthorization:[code isEqualToString:@"granted"] code:code generation:self.authorizationGeneration];
+        return;
+    }
     NSString *token = message[@"id"];
     if (!Token(token)) { [self disconnect:client]; return; }
     NSString *nativeID = [NSString stringWithFormat:@"%@.%@", client.instance, token];
@@ -245,18 +354,17 @@ static BOOL Token(id value) {
         [self send:@{@"version":@2, @"op":@"failed", @"id":token, @"code":@"capacity_or_expiry"} to:client priority:NO];
         return;
     }
-    if (!self.center && !self.protocolTest) {
-        @try { self.center = UNUserNotificationCenter.currentNotificationCenter; self.center.delegate = self; }
-        @catch (NSException *exception) { (void)exception; [self send:@{@"version":@2, @"op":@"failed", @"id":token, @"code":@"initialization_failed"} to:client priority:NO]; return; }
-        UNNotificationAction *open = [UNNotificationAction actionWithIdentifier:@"open-message" title:@"Open message" options:UNNotificationActionOptionNone];
-        UNNotificationCategory *category = [UNNotificationCategory categoryWithIdentifier:@"ode-message" actions:@[open] intentIdentifiers:@[] options:UNNotificationCategoryOptionCustomDismissAction];
-        [self.center setNotificationCategories:[NSSet setWithObject:category]];
-    }
+    if (![self ensureCenter]) { [self send:@{@"version":@2, @"op":@"failed", @"id":token, @"code":@"initialization_failed"} to:client priority:NO]; return; }
     Record *record = [Record new];
     record.client = client; record.token = token; record.nativeID = nativeID; record.presentation = message; record.expiry = expiry;
     self.records[nativeID] = record;
     [client.records addObject:nativeID];
-    if (self.protocolTest) [self send:@{@"version":@2, @"op":@"delivered", @"id":token} to:client priority:NO];
+    if (self.protocolTest && [message[@"test_wait_permission"] isEqual:@YES]) {
+        if ([self.protocolPermissionCode isEqualToString:@"granted"]) [self submit:record];
+        else if ([self.protocolPermissionCode isEqualToString:@"denied"]) [self fail:record code:@"denied"];
+        else { [self.authorizationWaiters addObject:record]; [self beginAuthorization]; }
+    }
+    else if (self.protocolTest) [self submit:record];
     else [self authorize:record];
 }
 
@@ -295,7 +403,7 @@ static BOOL Token(id value) {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         Client *client = [Client new];
-        client.fd = fd; client.broker = self; client.input = [NSMutableData data]; client.output = [NSMutableArray array]; client.priority = [NSMutableArray array]; client.records = [NSMutableSet set];
+        client.fd = fd; client.broker = self; client.input = [NSMutableData data]; client.output = [NSMutableArray array]; client.priority = [NSMutableArray array]; client.records = [NSMutableSet set]; client.permissions = [NSMutableSet set];
         self.clients[@(fd)] = client;
         self.idleGeneration++;
         __weak Broker *weakSelf = self;
@@ -324,6 +432,8 @@ static BOOL Token(id value) {
         (void)timer;
         Broker *broker = weakSelf;
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (broker.authorizing && broker.authorizationDeadline <= now) [broker finishAuthorization:NO code:@"authorization_timeout" generation:broker.authorizationGeneration];
+        for (Permission *permission in [broker.permissions.allValues copy]) if (permission.deadline <= now) [broker answerPermission:permission code:@"authorization_timeout"];
         for (Record *record in [broker.records.allValues copy]) if (record.expiry <= now) [broker retire:record notify:YES];
     }];
     [self idle];
@@ -392,7 +502,7 @@ int OdeRunBroker(const char *socketPath, BOOL protocolTest) {
     __attribute__((objc_precise_lifetime)) Broker *broker = [Broker new];
     broker.listener = listener; broker.lock = lock; broker.socketPath = path;
     broker.protocolTest = protocolTest;
-    broker.clients = [NSMutableDictionary dictionary]; broker.records = [NSMutableDictionary dictionary]; broker.authorizationWaiters = [NSMutableArray array];
+    broker.clients = [NSMutableDictionary dictionary]; broker.records = [NSMutableDictionary dictionary]; broker.authorizationWaiters = [NSMutableArray array]; broker.permissions = [NSMutableDictionary dictionary];
     app.delegate = broker;
     [app run];
     return 0;

@@ -1,0 +1,118 @@
+diff --git a/packages/rust/crates/opentui/src/app/mod.rs b/packages/rust/crates/opentui/src/app/mod.rs
+--- a/packages/rust/crates/opentui/src/app/mod.rs
++++ b/packages/rust/crates/opentui/src/app/mod.rs
+@@ -85,6 +85,11 @@
+     /// default, asks for none). [`App::palette`] returns them, and native code uses them to pick palette colors on
+     /// terminals without true color.
+     pub palette_size: u16,
++    /// Skip synchronous startup color queries without changing `palette_size`. Call
++    /// [`App::refresh_palette`] after the event loop starts to read replies through its
++    /// persistent input parser. Off by default; useful when startup console reads may
++    /// end in the middle of a terminal reply.
++    pub defer_startup_color_queries: bool,
+     /// The most frames per second. Input is handled as it arrives; only painting is capped. Zero counts as one.
+     pub max_fps: u32,
+     /// Ctrl+C ends the app unless a handler consumes it.
+@@ -119,6 +124,7 @@
+             theme: Theme::dark(),
+             light_theme: Some(Theme::light()),
+             palette_size: 0,
++            defer_startup_color_queries: false,
+             max_fps: 60,
+             exit_on_ctrl_c: true,
+             suspend_on_ctrl_z: cfg!(unix),
+@@ -410,7 +416,18 @@
+ 
+ /// Whether `options` need the terminal's colors: to pick a light theme, or for the palette.
+ fn wants_colors(options: &AppOptions) -> bool {
+-    options.palette_size > 0 || options.light_theme.is_some()
++    !options.defer_startup_color_queries && (options.palette_size > 0 || options.light_theme.is_some())
++}
++
++/// Keep the deferral boundary before opening raw input, not just before writing queries.
++fn startup_colors<P: QueryPort>(
++    options: &AppOptions,
++    open: impl FnOnce() -> Option<P>,
++) -> (Option<ThemeMode>, Option<TerminalPalette>) {
++    if !wants_colors(options) {
++        return (None, None);
++    }
++    open().map_or((None, None), |mut port| ask_terminal(options, &mut port))
+ }
+ 
+ /// Asks the terminal for the palette `options` wants, or else only for its colors. One round trip answers both
+@@ -473,9 +490,8 @@
+     /// mode for up to a quarter second, and input typed meanwhile is lost. [`AppOptions::with_theme`] with no palette
+     /// skips that.
+     pub fn new(mut options: AppOptions) -> Result<Self> {
+-        let port = if wants_colors(&options) { crate::term::LocalPort::open().ok().flatten() } else { None };
+-        // Dropping the port restores the terminal.
+-        let (mode, palette) = port.map_or((None, None), |mut port| ask_terminal(&options, &mut port));
++        // Dropping the port restores the terminal. Deferral must not open or consume input.
++        let (mode, palette) = startup_colors(&options, || crate::term::LocalPort::open().ok().flatten());
+         apply_theme_mode(&mut options, mode);
+         let session = Host::new_session(&options.host)?;
+         Ok(Self::with_session(session, options, Clock::Real(Instant::now()), None)?.detected(mode, palette))
+@@ -1899,3 +1915,62 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod startup_color_tests {
++    use super::*;
++    struct NoIo;
++    impl QueryPort for NoIo {
++        fn write_all(&mut self, _: &[u8], _: Option<Instant>) -> std::io::Result<()> {
++            panic!("deferred startup wrote a query")
++        }
++        fn wait_input(&mut self, _: Duration) -> std::io::Result<bool> {
++            panic!("deferred startup waited for input")
++        }
++        fn read(&mut self, _: &mut [u8]) -> std::io::Result<Option<usize>> {
++            panic!("deferred startup consumed input")
++        }
++    }
++    #[test]
++    fn deferred_startup_opens_no_query_port_and_preserves_async_palette_size() {
++        let options = AppOptions { palette_size: 16, defer_startup_color_queries: true, ..Default::default() };
++        let result = startup_colors::<NoIo>(&options, || panic!("deferred startup opened raw terminal input"));
++        assert_eq!(result, (None, None));
++        assert_eq!(options.palette_size, 16);
++        assert!(!wants_colors(&options));
++        let default = AppOptions { palette_size: 16, ..Default::default() };
++        assert!(!default.defer_startup_color_queries);
++        assert!(wants_colors(&default), "existing callers retain synchronous color probing");
++    }
++    #[test]
++    fn synchronous_startup_still_opens_and_reads_requested_palette() {
++        struct Replies {
++            reads: std::rc::Rc<std::cell::Cell<usize>>,
++        }
++        impl QueryPort for Replies {
++            fn write_all(&mut self, _: &[u8], _: Option<Instant>) -> std::io::Result<()> {
++                Ok(())
++            }
++            fn wait_input(&mut self, _: Duration) -> std::io::Result<bool> {
++                Ok(true)
++            }
++            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<Option<usize>> {
++                self.reads.set(self.reads.get() + 1);
++                let reply=b"\x1b]4;0;rgb:1111/2222/3333\x1b\\\x1b]10;rgb:eeee/eeee/eeee\x1b\\\x1b]11;rgb:0000/0000/0000\x1b\\\x1b]12;rgb:aaaa/bbbb/cccc\x1b\\";
++                bytes[..reply.len()].copy_from_slice(reply);
++                Ok(Some(reply.len()))
++            }
++        }
++        let opened = std::cell::Cell::new(false);
++        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
++        let options = AppOptions { palette_size: 1, ..Default::default() };
++        let (mode, palette) = startup_colors(&options, || {
++            opened.set(true);
++            Some(Replies { reads: reads.clone() })
++        });
++        assert!(opened.get());
++        assert_eq!(reads.get(), 1);
++        assert_eq!(mode, Some(ThemeMode::Dark));
++        assert_eq!(palette.unwrap().colors, vec![Some(crate::style::Color::hex(0x112233))]);
++    }
++}

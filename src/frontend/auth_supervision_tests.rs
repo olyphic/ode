@@ -20,6 +20,7 @@ enum Mode {
     FailSync,
     HoldLogin,
     DifferentDevice,
+    HoldKeysQuery,
 }
 
 struct Server {
@@ -29,6 +30,7 @@ struct Server {
     release: Arc<Semaphore>,
     refreshes: Arc<AtomicUsize>,
     logouts: Arc<AtomicUsize>,
+    device_keys: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
 }
 
 impl Drop for Server {
@@ -45,6 +47,8 @@ impl Server {
         let release = Arc::new(Semaphore::new(0));
         let refreshes = Arc::new(AtomicUsize::new(0));
         let logouts = Arc::new(AtomicUsize::new(0));
+        let device_keys = Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
+        let published_keys = device_keys.clone();
         let (notify, gate, rotated, revoked) =
             (started.clone(), release.clone(), refreshes.clone(), logouts.clone());
         let task = tokio::spawn(async move {
@@ -55,6 +59,7 @@ impl Server {
                         let Ok((mut socket, _)) = accepted else { break };
                         let (notify, gate, rotated, revoked) =
                             (notify.clone(), gate.clone(), rotated.clone(), revoked.clone());
+                        let device_keys = device_keys.clone();
                         jobs.spawn(async move {
                             let request = tokio::time::timeout(Duration::from_secs(10), async {
                                 let mut bytes = Vec::new();
@@ -116,9 +121,25 @@ impl Server {
                             } else if first.contains("/versions ") {
                                 ("200 OK", json!({"versions":["v1.11"]}))
                             } else if first.contains("/keys/upload ") {
+                                let payload: serde_json::Value = serde_json::from_str(
+                                    request.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("{}")
+                                ).unwrap();
+                                if let Some(identity) = payload.get("device_keys") {
+                                    *device_keys.lock().unwrap() = Some(identity.clone());
+                                }
                                 ("200 OK", json!({"one_time_key_counts":{"signed_curve25519":50}}))
                             } else if first.contains("/keys/query ") {
-                                ("200 OK", json!({"device_keys":{},"failures":{}}))
+                                if mode == Mode::HoldKeysQuery {
+                                    notify.add_permits(1);
+                                    let _permit = gate.acquire().await.unwrap();
+                                }
+                                let identity = device_keys.lock().unwrap().clone();
+                                let keys = identity.map(|identity| {
+                                    let user = identity["user_id"].as_str().unwrap().to_owned();
+                                    let device = identity["device_id"].as_str().unwrap().to_owned();
+                                    json!({(user):{(device):identity}})
+                                }).unwrap_or_else(|| json!({}));
+                                ("200 OK", json!({"device_keys":keys,"failures":{}}))
                             } else if first.starts_with("GET ") && (first.contains("/account_data/") || first.contains("/room_keys/version")) {
                                 ("404 Not Found", json!({"errcode":"M_NOT_FOUND","error":"no synthetic state"}))
                             } else { ("200 OK", json!({})) };
@@ -131,7 +152,15 @@ impl Server {
                 }
             }
         });
-        Self { url, task, started, release, refreshes, logouts }
+        Self {
+            url,
+            task,
+            started,
+            release,
+            refreshes,
+            logouts,
+            device_keys: published_keys,
+        }
     }
 
     async fn wait_started(&self) {
@@ -388,6 +417,97 @@ async fn a_fresh_different_device_cannot_replace_an_existing_profiles_credential
     let client = crate::worker::try_create_client(&settings).await.unwrap();
     client.restore_session(old).await.unwrap();
     client.encryption().wait_for_e2ee_initialization_tasks().await;
+}
+
+#[tokio::test]
+async fn cancelled_device_reconciliation_keeps_bound_credentials_for_restore_retry() {
+    let server = Server::new(Mode::HoldKeysQuery).await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut settings = server.settings(directory.path(), false);
+    settings.unlocked = Some(
+        secrets::unlock(
+            settings.secret_context().unwrap(),
+            UnlockInput::Passphrase(Zeroizing::new(PASSPHRASE.into())),
+        )
+        .unwrap(),
+    );
+    let mut observer = settings.clone();
+    observer.unlocked = None;
+    let app = opentui::testing::TestApp::new(60, 20);
+    let connected = Arc::new(AtomicBool::new(false));
+    let seen = connected.clone();
+    app.on_message(move |_, message: &AuthMessage| {
+        if matches!(message.event, AuthEvent::Connected(_)) {
+            seen.store(true, Ordering::SeqCst);
+        }
+    });
+    let supervisor = SessionSupervisor::default();
+    let task = start(
+        AuthRequest {
+            attempt: 7,
+            settings,
+            method: AuthMethod::Password(Zeroizing::new("synthetic-password".into())),
+        },
+        app.proxy(),
+        supervisor.clone(),
+    )
+    .unwrap();
+    server.wait_started().await; // Password login.
+    server.wait_started().await; // Persistent-client key query held in flight.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !observer.session_json.is_file() || observer.read_saved_device().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("binding the persistent store must save credentials before key reconciliation");
+    assert!(observer.sqlite_dir.exists());
+    drop(task);
+    server.release.add_permits(100);
+    drain(&supervisor).await;
+    app.advance(Duration::ZERO);
+    assert!(!connected.load(Ordering::SeqCst));
+    assert_eq!(server.logouts.load(Ordering::SeqCst), 0);
+    observer.unlocked = Some(
+        secrets::unlock(
+            observer.secret_context().unwrap(),
+            UnlockInput::Passphrase(Zeroizing::new(PASSPHRASE.into())),
+        )
+        .unwrap(),
+    );
+    let session = observer.read_session(&observer.session_json).unwrap();
+    assert_eq!(session.device_id().as_str(), "SUPERVISION");
+    assert_eq!(observer.read_saved_device().unwrap().device_id(), session.device_id());
+    let client = crate::worker::try_create_client(&observer).await.unwrap();
+    client.restore_session(session).await.unwrap();
+    client.encryption().wait_for_e2ee_initialization_tasks().await;
+    let identity = client
+        .encryption()
+        .get_own_device()
+        .await
+        .unwrap()
+        .unwrap()
+        .as_device_keys()
+        .clone();
+    drop(client);
+    let task = start(
+        AuthRequest {
+            attempt: 8,
+            settings: observer,
+            method: AuthMethod::Restore,
+        },
+        app.proxy(),
+        supervisor.clone(),
+    )
+    .unwrap();
+    drain(&supervisor).await;
+    app.advance(Duration::ZERO);
+    assert!(connected.load(Ordering::SeqCst), "retry must restore the already-bound device");
+    assert_eq!(identity.device_id.as_str(), "SUPERVISION");
+    let published = server.device_keys.lock().unwrap().clone().unwrap();
+    assert_eq!(published["keys"], serde_json::to_value(&identity).unwrap()["keys"]);
+    assert_eq!(published["device_id"], "SUPERVISION");
+    drop(task);
 }
 
 #[test]

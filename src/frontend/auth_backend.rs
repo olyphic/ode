@@ -17,6 +17,9 @@ use crate::secrets::{self, SecretContext, UnlockInput};
 use crate::session_persistence::SessionSupervisor;
 use crate::worker::{ClientWorker, WorkerGuard};
 
+#[path = "auth_device_keys.rs"]
+mod device_keys;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnlockPromptKind {
     CreatePassphrase,
@@ -372,7 +375,14 @@ async fn connect_with_client(
             "Could not open the authenticated account with its existing encryption store."
                 .to_owned()
         })?;
+        // Once a persistent crypto store is bound, retain its matching authenticated device
+        // metadata even if reconciliation fails or sign-in is cancelled during its network I/O.
         save_session(&client, settings)?;
+        // Logout removes the server's device keys while this profile deliberately retains its
+        // crypto store and device ID. The SDK's persisted account can still be marked shared.
+        // Reconcile that existing signed identity before any account worker can start syncing.
+        device_keys::ensure_published(&client, &proxy.cancellation).await?;
+        proxy.cancellation.check()?;
         progress(proxy, "Loading rooms and encrypted messages…").await?;
         let (store, worker) = ClientWorker::spawn_authenticated(client.clone(), settings.clone())
             .await
@@ -679,6 +689,9 @@ mod tests {
         task: JoinHandle<()>,
         logins: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         requests: Arc<std::sync::Mutex<Vec<String>>>,
+        device_keys: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+        room_event: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+        key_query_failure: Arc<std::sync::atomic::AtomicBool>,
     }
     impl Drop for MatrixServer {
         fn drop(&mut self) {
@@ -705,6 +718,12 @@ mod tests {
         let captured = logins.clone();
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = requests.clone();
+        let device_keys = Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
+        let keys = device_keys.clone();
+        let room_event = Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
+        let event = room_event.clone();
+        let key_query_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let query_failure = key_query_failure.clone();
         let task = tokio::spawn(async move {
             'connections: while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = Vec::new();
@@ -738,6 +757,7 @@ mod tests {
                 let first = String::from_utf8_lossy(&request[..header_end]);
                 recorded.lock().unwrap().push(first.lines().next().unwrap().to_owned());
                 let mut status = "200 OK";
+                let mut dynamic_body = None;
                 let body = if first.starts_with("POST /_matrix/client/v3/login ") {
                     captured.lock().unwrap().push(
                         serde_json::from_slice(&request[header_end..header_end + length]).unwrap(),
@@ -760,11 +780,33 @@ mod tests {
                 } else if first.contains("/versions ") {
                     r#"{"versions":["v1.11"]}"#
                 } else if first.starts_with("GET /_matrix/client/v3/sync?") {
+                    if let Some(event) = event.lock().unwrap().as_ref() {
+                        dynamic_body = Some(serde_json::json!({"next_batch":"auth-fixture","rooms":{"join":{"!recovery:example.com":{"state":{"events":[{"type":"m.room.encryption","state_key":"","sender":"@user:example.com","event_id":"$encryption","origin_server_ts":1,"content":{"algorithm":"m.megolm.v1.aes-sha2"}},{"type":"m.room.member","state_key":"@user:example.com","sender":"@user:example.com","event_id":"$member","origin_server_ts":1,"content":{"membership":"join"}}]},"timeline":{"events":[event],"limited":false,"prev_batch":"before"}}}},"account_data":{"events":[]},"to_device":{"events":[]},"device_lists":{"changed":[],"left":[]},"device_one_time_keys_count":{"signed_curve25519":50}}).to_string());
+                    }
                     r#"{"next_batch":"auth-fixture","rooms":{"join":{}},"account_data":{"events":[]},"to_device":{"events":[]},"device_lists":{"changed":[],"left":[]},"device_one_time_keys_count":{"signed_curve25519":50}}"#
+                } else if first.contains("/event/") {
+                    dynamic_body = event.lock().unwrap().as_ref().map(ToString::to_string);
+                    r#"{}"#
                 } else if first.contains("/keys/upload ") {
+                    let upload: serde_json::Value =
+                        serde_json::from_slice(&request[header_end..header_end + length]).unwrap();
+                    if let Some(identity) = upload.get("device_keys") {
+                        *keys.lock().unwrap() = Some(identity.clone());
+                    }
                     r#"{"one_time_key_counts":{"signed_curve25519":50}}"#
                 } else if first.contains("/keys/query ") {
+                    if query_failure.load(std::sync::atomic::Ordering::Relaxed) {
+                        dynamic_body = Some(
+                            serde_json::json!({"device_keys":{},"failures":{"example.com":{}}})
+                                .to_string(),
+                        );
+                    } else if let Some(identity) = keys.lock().unwrap().as_ref() {
+                        dynamic_body = Some(serde_json::json!({"device_keys":{"@user:example.com":{"TESTDEVICE":identity}},"failures":{}}).to_string());
+                    }
                     r#"{"device_keys":{},"failures":{}}"#
+                } else if first.contains("/logout ") {
+                    *keys.lock().unwrap() = None;
+                    r#"{}"#
                 } else if first.contains("/filter ") {
                     r#"{"filter_id":"0"}"#
                 } else if first.starts_with("GET ") &&
@@ -775,6 +817,7 @@ mod tests {
                 } else {
                     r#"{}"#
                 };
+                let body = dynamic_body.as_deref().unwrap_or(body);
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -783,7 +826,15 @@ mod tests {
                 let _ = stream.write_all(reply.as_bytes()).await;
             }
         });
-        MatrixServer { url, task, logins, requests }
+        MatrixServer {
+            url,
+            task,
+            logins,
+            requests,
+            device_keys,
+            room_event,
+            key_query_failure,
+        }
     }
 
     async fn test_client(server: &MatrixServer) -> Client {
@@ -1253,5 +1304,246 @@ mod tests {
         assert!(server.requests.lock().unwrap().is_empty());
         assert!(!settings.sqlite_dir.exists());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+    async fn recovery_client(settings: &ApplicationSettings) -> Client {
+        let client = crate::worker::try_create_client(settings).await.unwrap();
+        client
+            .restore_session(fixture_session(settings.user_id.clone()))
+            .await
+            .unwrap();
+        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        client
+    }
+
+    #[tokio::test]
+    async fn logout_recovery_republishes_retained_identity_and_decrypts_new_history() {
+        use matrix_sdk::ruma::{device_id, room_id, user_id};
+        use serde_json::json;
+        let server = matrix_server().await;
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = restore_settings(&server, directory.path());
+        unlock_fixture(&mut settings, &server);
+        prepare_directories(&settings).unwrap();
+        let source =
+            matrix_sdk_crypto::OlmMachine::new(user_id!("@peer:example.com"), device_id!("PEER"))
+                .await;
+        let room_id = room_id!("!recovery:example.com");
+        source
+            .share_room_key(
+                room_id,
+                std::iter::empty(),
+                matrix_sdk_crypto::EncryptionSettings::default(),
+            )
+            .await
+            .unwrap();
+        let encrypt = |body: &str, event_id: &str| {
+            let body = body.to_owned();
+            let event_id = event_id.to_owned();
+            let source = &source;
+            async move {
+                let plaintext = matrix_sdk::ruma::serde::Raw::from_json(
+                    serde_json::value::to_raw_value(&json!({"msgtype":"m.text","body":body}))
+                        .unwrap(),
+                );
+                let encrypted = source
+                    .encrypt_room_event_raw(room_id, "m.room.message", &plaintext)
+                    .await
+                    .unwrap();
+                json!({"type":"m.room.encrypted","event_id":event_id,"sender":"@peer:example.com","origin_server_ts":1,"content":encrypted.content})
+            }
+        };
+        *server.room_event.lock().unwrap() = Some(encrypt("before logout", "$before").await);
+        let keys = source.store().export_room_keys(|_| true).await.unwrap();
+        let path = directory.path().join("synthetic-inbound-keys.txt");
+        std::fs::write(
+            &path,
+            matrix_sdk_crypto::encrypt_room_key_export(&keys, "fixture", 1).unwrap(),
+        )
+        .unwrap();
+        let client = recovery_client(&settings).await;
+        device_keys::ensure_published(&client, &Cancellation::default())
+            .await
+            .unwrap();
+        let identity = client
+            .encryption()
+            .get_own_device()
+            .await
+            .unwrap()
+            .unwrap()
+            .as_device_keys()
+            .clone();
+        client.encryption().import_room_keys(path, "fixture").await.unwrap();
+        client
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        let event = client
+            .get_room(room_id)
+            .unwrap()
+            .event(matrix_sdk::ruma::event_id!("$before"), None)
+            .await
+            .unwrap();
+        assert!(event.encryption_info().is_some(), "initial imported history must decrypt");
+        drop(event);
+        client.logout().await.unwrap();
+        assert!(
+            server.device_keys.lock().unwrap().is_none(),
+            "server logout must delete published device keys"
+        );
+        drop(client);
+        let client = recovery_client(&settings).await;
+        let retained = client
+            .encryption()
+            .get_own_device()
+            .await
+            .unwrap()
+            .unwrap()
+            .as_device_keys()
+            .clone();
+        assert!(
+            device_keys::matches_identity(&identity, &retained),
+            "persistent identity must survive logout"
+        );
+        // The retained account considers itself already shared: normal SDK sync does not
+        // republish its device identity after server-side deletion.
+        client
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        assert!(
+            server.device_keys.lock().unwrap().is_none(),
+            "regression fixture must reproduce the SDK shared-account gap"
+        );
+        device_keys::ensure_published(&client, &Cancellation::default())
+            .await
+            .unwrap();
+        let uploaded: matrix_sdk_crypto::types::DeviceKeys =
+            serde_json::from_value(server.device_keys.lock().unwrap().clone().unwrap()).unwrap();
+        assert!(
+            device_keys::matches_identity(&identity, &uploaded),
+            "recovery must publish exact retained keys and self-signature"
+        );
+        *server.room_event.lock().unwrap() = Some(encrypt("after recovery", "$after").await);
+        let received = client
+            .get_room(room_id)
+            .unwrap()
+            .event(matrix_sdk::ruma::event_id!("$after"), None)
+            .await
+            .unwrap();
+        assert!(
+            received.encryption_info().is_some(),
+            "a newly encrypted event must decrypt using retained inbound history"
+        );
+        assert!(received.raw().json().get().contains("after recovery"));
+    }
+
+    #[tokio::test]
+    async fn recovery_refuses_conflicting_remote_identity_without_upload() {
+        let server = matrix_server().await;
+        let client = test_client(&server).await;
+        client
+            .restore_session(fixture_session(crate::tests::mock_settings().user_id))
+            .await
+            .unwrap();
+        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        device_keys::ensure_published(&client, &Cancellation::default())
+            .await
+            .unwrap();
+        let mut identity = server.device_keys.lock().unwrap().clone().unwrap();
+        identity["keys"]["curve25519:TESTDEVICE"] = identity["keys"]["ed25519:TESTDEVICE"].clone();
+        *server.device_keys.lock().unwrap() = Some(identity.clone());
+        let uploads_before = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.contains("/keys/upload "))
+            .count();
+        let error = device_keys::ensure_published(&client, &Cancellation::default())
+            .await
+            .unwrap_err();
+        assert!(error.contains("different encryption keys"));
+        assert_eq!(*server.device_keys.lock().unwrap(), Some(identity));
+        assert_eq!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.contains("/keys/upload "))
+                .count(),
+            uploads_before
+        );
+    }
+    #[tokio::test]
+    async fn recovered_identity_allows_extra_signatures_but_requires_its_self_signature() {
+        let server = matrix_server().await;
+        let client = test_client(&server).await;
+        client
+            .restore_session(fixture_session(crate::tests::mock_settings().user_id))
+            .await
+            .unwrap();
+        let own = client
+            .encryption()
+            .get_own_device()
+            .await
+            .unwrap()
+            .unwrap()
+            .as_device_keys()
+            .clone();
+        let mut remote = own.clone();
+        let key = matrix_sdk::ruma::DeviceKeyId::from_parts(
+            matrix_sdk::ruma::DeviceKeyAlgorithm::Ed25519,
+            &own.device_id,
+        );
+        let signature = own.signatures.get_signature(&own.user_id, &key).unwrap();
+        remote.signatures.add_signature(
+            matrix_sdk::ruma::user_id!("@extra:example.com").to_owned(),
+            key,
+            signature,
+        );
+        assert!(
+            device_keys::matches_identity(&own, &remote),
+            "additional signatures must not force identity replacement"
+        );
+        remote.signatures.clear();
+        assert!(
+            !device_keys::matches_identity(&own, &remote),
+            "server identity without original self-signature must fail closed"
+        );
+    }
+    #[tokio::test]
+    async fn failed_remote_query_does_not_republish_a_possibly_existing_device() {
+        let server = matrix_server().await;
+        let client = test_client(&server).await;
+        client
+            .restore_session(fixture_session(crate::tests::mock_settings().user_id))
+            .await
+            .unwrap();
+        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        server.key_query_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+        let before = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.contains("/keys/upload "))
+            .count();
+        assert!(
+            device_keys::ensure_published(&client, &Cancellation::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.contains("/keys/upload "))
+                .count(),
+            before,
+            "failed query must not become absence evidence authorizing an upload"
+        );
     }
 }

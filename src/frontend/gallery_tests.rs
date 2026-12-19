@@ -26,6 +26,9 @@ fn item(index: usize, name: &str) -> GalleryItem {
         label: format!("[Image: {name}]"),
         image: Some(descriptor(name)),
         full_image: Some(descriptor(name)),
+        audio: None,
+        video: None,
+        export: None,
     }
 }
 fn target(index: usize) -> ImageTarget {

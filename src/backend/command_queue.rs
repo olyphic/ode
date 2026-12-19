@@ -26,6 +26,7 @@ enum Sender {
         focus: watch::Sender<Option<bool>>,
         read: mpsc::Sender<ReadObservation>,
         typing: watch::Sender<Option<ViewKey>>,
+        audio_stop: watch::Sender<u64>,
     },
     #[cfg(test)]
     Observer(mpsc::UnboundedSender<Intent>),
@@ -43,7 +44,8 @@ pub(crate) struct IntentReceiver {
     focus: watch::Receiver<Option<bool>>,
     read: mpsc::Receiver<ReadObservation>,
     typing: watch::Receiver<Option<ViewKey>>,
-    open: [bool; 5],
+    audio_stop: watch::Receiver<u64>,
+    open: [bool; 6],
     prefer_read: bool,
 }
 
@@ -53,15 +55,20 @@ pub(crate) fn channel() -> (IntentSender, IntentReceiver) {
     let (focus, focus_rx) = watch::channel(None);
     let (read, read_rx) = mpsc::channel(CAPACITY);
     let (typing, typing_rx) = watch::channel(None);
-    (IntentSender(Sender::Bounded { commands, view, focus, read, typing }), IntentReceiver {
-        commands: receiver,
-        view: view_rx,
-        focus: focus_rx,
-        read: read_rx,
-        typing: typing_rx,
-        open: [true; 5],
-        prefer_read: true,
-    })
+    let (audio_stop, audio_stop_rx) = watch::channel(0);
+    (
+        IntentSender(Sender::Bounded { commands, view, focus, read, typing, audio_stop }),
+        IntentReceiver {
+            commands: receiver,
+            view: view_rx,
+            focus: focus_rx,
+            read: read_rx,
+            typing: typing_rx,
+            audio_stop: audio_stop_rx,
+            open: [true; 6],
+            prefer_read: true,
+        },
+    )
 }
 
 impl IntentSender {
@@ -72,8 +79,25 @@ impl IntentSender {
                 tx.send(intent)
                     .map_err(|error| Rejected { intent: error.0, reason: CLOSED })
             },
-            Sender::Bounded { commands, view, focus, read, typing } => {
+            Sender::Bounded { commands, view, focus, read, typing, audio_stop } => {
                 match intent {
+                    Intent::StopAudio { owner } => {
+                        if audio_stop.receiver_count() == 0 {
+                            return Err(Rejected {
+                                intent: Intent::StopAudio { owner },
+                                reason: CLOSED,
+                            });
+                        }
+                        audio_stop.send_if_modified(|frontier| {
+                            if owner > *frontier {
+                                *frontier = owner;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        Ok(())
+                    },
                     Intent::View(value) => {
                         view.send(Some(value)).map_err(|error| {
                             Rejected {
@@ -141,6 +165,10 @@ impl IntentReceiver {
             }
             tokio::select! {
                 biased;
+                value=self.audio_stop.changed(),if self.open[5]=>match value {
+                    Ok(())=>return Some(Intent::StopAudio{owner:*self.audio_stop.borrow_and_update()}),
+                    Err(_)=>self.open[5]=false,
+                },
                 value = self.view.changed(), if self.open[0] => match value {
                     Ok(()) => return self.view.borrow_and_update().clone().map(Intent::View),
                     Err(_) => self.open[0] = false,
@@ -246,14 +274,24 @@ pub(crate) fn rejection(intent: Intent, reason: &str) -> BackendEvent {
                 result: Err(error),
             }
         },
-        Intent::OpenVideoExternally { room, event, owner, .. } => {
-            BackendEvent::VideoExternalOpened { room, event, owner, result: Err(error) }
+        Intent::OpenVideoExternally { target, owner, .. } => {
+            BackendEvent::VideoExternalOpened { target, owner, result: Err(error) }
         },
-        Intent::LoadVideo { room, event, video } => {
-            BackendEvent::VideoLoaded { room, event, video, result: Err(error) }
+        Intent::PlayAudio { target, audio, .. } | Intent::ControlAudio { target, audio, .. } => {
+            BackendEvent::Audio {
+                target,
+                audio,
+                update: super::audio::AudioUpdate::Failed(error),
+            }
         },
-        Intent::LoadVideoPoster { room, event, video, .. } => {
-            BackendEvent::VideoPosterLoaded { room, event, video, result: Err(error) }
+        Intent::ExportAttachment { target, attachment, open } => {
+            BackendEvent::AttachmentExported { target, attachment, open, result: Err(error) }
+        },
+        Intent::LoadVideo { target, video } => {
+            BackendEvent::VideoLoaded { target, video, result: Err(error) }
+        },
+        Intent::LoadVideoPoster { target, video, .. } => {
+            BackendEvent::VideoPosterLoaded { target, video, result: Err(error) }
         },
         Intent::LoadImage { target, image } => {
             BackendEvent::ImageLoaded { target, image, result: Err(error) }
@@ -390,6 +428,26 @@ mod tests {
         }
         tx.send(Intent::Join("after draining".into())).unwrap();
         assert!(matches!(rx.recv().await, Some(Intent::Join(value)) if value == "after draining"));
+    }
+
+    #[tokio::test]
+    async fn audio_stop_preempts_a_full_mailbox_and_keeps_the_newest_owner() {
+        let (tx, mut rx) = channel();
+        for _ in 0..CAPACITY {
+            tx.send(Intent::Join("queued".into())).unwrap();
+        }
+        tx.send(Intent::View(view(1))).unwrap();
+        tx.send(Intent::StopAudio { owner: 7 }).unwrap();
+        tx.send(Intent::StopAudio { owner: 12 }).unwrap();
+        tx.send(Intent::StopAudio { owner: 4 }).unwrap();
+        assert!(matches!(rx.recv().await, Some(Intent::StopAudio { owner: 12 })));
+        assert!(matches!(rx.recv().await, Some(Intent::View(_))));
+        assert!(matches!(rx.recv().await, Some(Intent::Join(_))));
+        // A late close from an older viewer must not move the cancellation frontier back.
+        tx.send(Intent::StopAudio { owner: 8 }).unwrap();
+        assert!(matches!(rx.recv().await, Some(Intent::Join(_))));
+        tx.send(Intent::StopAudio { owner: 13 }).unwrap();
+        assert!(matches!(rx.recv().await, Some(Intent::StopAudio { owner: 13 })));
     }
 
     #[tokio::test]

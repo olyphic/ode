@@ -16,10 +16,16 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::process::Command;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{NativeAdapter, NotificationId, NotificationPresentation, ResponseSink};
+use super::{
+    NativeAdapter,
+    NotificationId,
+    NotificationPermission,
+    NotificationPresentation,
+    ResponseSink,
+};
 #[path = "macos_bundle.rs"]
 mod bundle;
 
@@ -42,7 +48,27 @@ struct Connection {
     writer: Mutex<OwnedWriteHalf>,
     records: SyncMutex<HashMap<NotificationId, Entry>>,
     reader: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
+    permissions:
+        SyncMutex<HashMap<NotificationId, oneshot::Sender<Result<NotificationPermission, String>>>>,
+    permission_supported: bool,
+    permission_cancels: mpsc::Sender<NotificationId>,
+    canceller: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
+}
+
+struct PermissionGuard {
+    connection: Arc<Connection>,
+    request: NotificationId,
+}
+
+impl Drop for PermissionGuard {
+    fn drop(&mut self) {
+        if self.connection.permissions.lock().unwrap().remove(&self.request).is_some() {
+            // One finite cancellation worker and queue, never a detached task
+            // per cancelled chat. Native waiters also have their own deadline.
+            let _ = self.connection.permission_cancels.try_send(self.request.clone());
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -52,6 +78,8 @@ struct Response {
     op: String,
     id: Option<String>,
     code: Option<String>,
+    request: Option<String>,
+    permission_rpc: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -261,24 +289,30 @@ async fn connect(path: &Path) -> Result<Arc<Connection>, String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| "Could not create notification owner identity.")?;
     let instance: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    let hello =
-        serde_json::to_vec(&serde_json::json!({"version":2,"op":"hello","instance":instance}))
-            .map_err(|_| "Could not encode notification owner identity.")?;
-    tokio::time::timeout(IO_TIMEOUT, async {
+    let hello = serde_json::to_vec(
+        &serde_json::json!({"version":2,"op":"hello","instance":instance,"permission_rpc":true}),
+    )
+    .map_err(|_| "Could not encode notification owner identity.")?;
+    let permission_supported = tokio::time::timeout(IO_TIMEOUT, async {
         write_frame(&mut stream, &hello).await?;
         let ready = read_frame(&mut stream).await?;
         if ready.op != "ready" {
             return Err("Notification broker rejected owner handshake.".to_owned());
         }
-        Ok(())
+        Ok(ready.permission_rpc == Some(true))
     })
     .await
     .map_err(|_| "Notification broker handshake timed out.")??;
     let (mut read, write) = stream.into_split();
+    let (permission_cancels, mut cancelled) = mpsc::channel::<NotificationId>(16);
     let connection = Arc::new(Connection {
         writer: Mutex::new(write),
         records: SyncMutex::new(HashMap::new()),
         reader: SyncMutex::new(None),
+        permissions: SyncMutex::new(HashMap::new()),
+        permission_supported,
+        permission_cancels,
+        canceller: SyncMutex::new(None),
         closed: AtomicBool::new(false),
     });
     let weak = Arc::downgrade(&connection);
@@ -298,6 +332,23 @@ async fn connect(path: &Path) -> Result<Arc<Connection>, String> {
         }
     });
     *connection.reader.lock().unwrap() = Some(reader);
+    let weak = Arc::downgrade(&connection);
+    let canceller = tokio::spawn(async move {
+        while let Some(request) = cancelled.recv().await {
+            let Some(connection) = weak.upgrade() else {
+                return;
+            };
+            let Ok(frame) = serde_json::to_vec(
+                &serde_json::json!({"version":2,"op":"permission_cancel","request":request.as_str()}),
+            ) else {
+                continue;
+            };
+            if connection.write(&frame).await.is_err() {
+                return;
+            }
+        }
+    });
+    *connection.canceller.lock().unwrap() = Some(canceller);
     Ok(connection)
 }
 
@@ -311,9 +362,35 @@ impl Connection {
             }
             entry.sink.failed(&id);
         }
+        for (_, pending) in std::mem::take(&mut *self.permissions.lock().unwrap()) {
+            let _ = pending.send(Err(
+                "macOS notification broker disconnected during permission request.".into(),
+            ));
+        }
     }
 
     fn response(&self, response: Response) {
+        if response.op == "permission" {
+            let Some(request) = response.request.as_deref().and_then(NotificationId::parse) else {
+                self.fail();
+                return;
+            };
+            if let Some(pending) = self.permissions.lock().unwrap().remove(&request) {
+                let result = match response.code.as_deref() {
+                    Some("granted") => Ok(NotificationPermission::Granted),
+                    Some("denied") => Ok(NotificationPermission::Denied),
+                    Some("authorization_timeout") => {
+                        Err("macOS notification permission request timed out.".into())
+                    },
+                    Some("capacity") => {
+                        Err("macOS notification permission request queue is full.".into())
+                    },
+                    _ => Err("macOS could not determine notification permission.".into()),
+                };
+                let _ = pending.send(result);
+            }
+            return;
+        }
         let Some(id) = response.id.as_deref().and_then(NotificationId::parse) else {
             self.fail();
             return;
@@ -382,6 +459,9 @@ impl Drop for Connection {
         if let Some(reader) = self.reader.get_mut().unwrap().take() {
             reader.abort();
         }
+        if let Some(canceller) = self.canceller.get_mut().unwrap().take() {
+            canceller.abort();
+        }
         self.fail();
     }
 }
@@ -402,6 +482,44 @@ impl Adapter {
 }
 
 impl NativeAdapter for Adapter {
+    fn request_permission(&self) -> BoxFuture<'static, Result<NotificationPermission, String>> {
+        let state = self.connection.clone();
+        Box::pin(async move {
+            let adapter = Adapter { connection: state };
+            let connection = adapter.connection().await?;
+            if !connection.permission_supported {
+                return Err("The live macOS notification broker predates permission requests; restart Ode instances after upgrading.".into());
+            }
+            let mut random = [0u8; 16];
+            getrandom::fill(&mut random)
+                .map_err(|_| "Could not allocate a permission request identity.")?;
+            let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+            let request =
+                NotificationId::parse(&token).ok_or("Invalid permission request identity.")?;
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut pending = connection.permissions.lock().unwrap();
+                if pending.len() >= 16 {
+                    return Err("macOS notification permission request queue is full.".into());
+                }
+                pending.insert(request.clone(), tx);
+            }
+            let _guard = PermissionGuard {
+                connection: connection.clone(),
+                request: request.clone(),
+            };
+            let frame = serde_json::to_vec(
+                &serde_json::json!({"version":2,"op":"permission","request":request.as_str()}),
+            )
+            .map_err(|_| "Could not encode permission request.")?;
+            connection.write(&frame).await?;
+            tokio::time::timeout(SHOW_TIMEOUT, rx)
+                .await
+                .map_err(|_| "macOS notification permission request timed out.")?
+                .map_err(|_| "macOS notification permission request was interrupted.")?
+        })
+    }
+
     fn show(
         &self,
         id: NotificationId,
@@ -469,6 +587,9 @@ impl NativeAdapter for Adapter {
                 if let Some(reader) = connection.reader.lock().unwrap().take() {
                     reader.abort();
                 }
+                if let Some(canceller) = connection.canceller.lock().unwrap().take() {
+                    canceller.abort();
+                }
                 connection.fail();
             }
             Ok(())
@@ -507,6 +628,10 @@ mod tests {
     }
 
     async fn hello(socket: &Path, instance: &str) -> UnixStream {
+        hello_capability(socket, instance, false).await
+    }
+
+    async fn hello_capability(socket: &Path, instance: &str, permission: bool) -> UnixStream {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut stream = loop {
             if let Ok(stream) = UnixStream::connect(socket).await {
@@ -516,15 +641,203 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         verify_peer(&stream).unwrap();
-        write_frame(
-            &mut stream,
-            &serde_json::to_vec(&serde_json::json!({"version":2,"op":"hello","instance":instance}))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(read_frame(&mut stream).await.unwrap().op, "ready");
+        let mut frame = serde_json::json!({"version":2,"op":"hello","instance":instance});
+        if permission {
+            frame["permission_rpc"] = true.into();
+        }
+        write_frame(&mut stream, &serde_json::to_vec(&frame).unwrap())
+            .await
+            .unwrap();
+        let response = read_frame(&mut stream).await.unwrap();
+        assert_eq!(response.op, "ready");
+        assert_eq!(response.permission_rpc, permission.then_some(true));
         stream
+    }
+
+    async fn send_json(stream: &mut UnixStream, value: serde_json::Value) {
+        write_frame(stream, &serde_json::to_vec(&value).unwrap()).await.unwrap();
+    }
+
+    async fn permission(stream: &mut UnixStream, request: &str) {
+        send_json(stream, serde_json::json!({"version":2,"op":"permission","request":request}))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn native_permission_rpc_coalesces_owners_and_show_without_dummy_notification() {
+        let temporary = tempfile::tempdir().unwrap();
+        let runtime = temporary.path().join("runtime");
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+        let socket = runtime.join("s");
+        let executable = bundle::test_install(&temporary.path().join("cache")).unwrap();
+        let mut child = Command::new(executable)
+            .arg("--broker-protocol-test")
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut first = hello_capability(&socket, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true).await;
+        let mut second = hello_capability(&socket, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true).await;
+        let request = "0123456789abcdef0123456789abcdef";
+        permission(&mut first, request).await;
+        permission(&mut second, request).await;
+        send_json(&mut first, serde_json::json!({"version":2,"op":"test-record-count"})).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("0"));
+        // A Show joins the same in-flight authorization, then explicit Close
+        // must remain usable before the permission prompt has been answered.
+        send_json(&mut first, serde_json::json!({"version":2,"op":"show","id":request,"summary":"Synthetic","expires_at":std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+3600,"test_wait_permission":true})).await;
+        send_json(&mut first, serde_json::json!({"version":2,"op":"test-permission-state"})).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("1"));
+        send_json(&mut first, serde_json::json!({"version":2,"op":"close","id":request})).await;
+        send_json(&mut first, serde_json::json!({"version":2,"op":"test-record-count"})).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("0"));
+        send_json(
+            &mut second,
+            serde_json::json!({"version":2,"op":"test-permission-result","code":"granted"}),
+        )
+        .await;
+        for stream in [&mut first, &mut second] {
+            let response = read_frame(stream).await.unwrap();
+            assert_eq!(response.op, "permission");
+            assert_eq!(response.request.as_deref(), Some(request));
+            assert_eq!(response.code.as_deref(), Some("granted"));
+        }
+        permission(&mut first, request).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("granted"));
+        send_json(&mut first, serde_json::json!({"version":2,"op":"test-permission-state"})).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("1"));
+        send_json(
+            &mut first,
+            serde_json::json!({"version":2,"op":"test-permission-status","code":"denied"}),
+        )
+        .await;
+        permission(&mut first, request).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("denied"));
+        send_json(&mut first, serde_json::json!({"version":2,"op":"test-permission-state"})).await;
+        assert_eq!(read_frame(&mut first).await.unwrap().code.as_deref(), Some("1"));
+        // A cancelled owner request cannot consume another owner's response.
+        send_json(
+            &mut first,
+            serde_json::json!({"version":2,"op":"test-permission-status","code":"not_determined"}),
+        )
+        .await;
+        permission(&mut first, request).await;
+        send_json(
+            &mut first,
+            serde_json::json!({"version":2,"op":"permission_cancel","request":request}),
+        )
+        .await;
+        permission(&mut second, request).await;
+        send_json(&mut second, serde_json::json!({"version":2,"op":"test-permission-result","code":"authorization_failed"})).await;
+        assert_eq!(
+            read_frame(&mut second).await.unwrap().code.as_deref(),
+            Some("authorization_failed")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), read_frame(&mut first))
+                .await
+                .is_err()
+        );
+        permission(&mut first, request).await;
+        drop(first);
+        permission(&mut second, request).await;
+        send_json(
+            &mut second,
+            serde_json::json!({"version":2,"op":"test-permission-result","code":"denied"}),
+        )
+        .await;
+        assert_eq!(read_frame(&mut second).await.unwrap().code.as_deref(), Some("denied"));
+        drop(second);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[tokio::test]
+    async fn permission_response_and_cancellation_remove_only_correlated_rpc() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let (_, writer) = stream.into_split();
+        let (permission_cancels, mut cancelled) = mpsc::channel(16);
+        let connection = Arc::new(Connection {
+            writer: Mutex::new(writer),
+            records: SyncMutex::new(HashMap::new()),
+            reader: SyncMutex::new(None),
+            permissions: SyncMutex::new(HashMap::new()),
+            permission_supported: true,
+            permission_cancels,
+            canceller: SyncMutex::new(None),
+            closed: AtomicBool::new(false),
+        });
+        let request = NotificationId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        for code in ["granted", "denied", "authorization_failed"] {
+            let (tx, rx) = oneshot::channel();
+            connection.permissions.lock().unwrap().insert(request.clone(), tx);
+            connection.response(Response {
+                version: 2,
+                op: "permission".into(),
+                id: None,
+                code: Some(code.into()),
+                request: Some(request.as_str().into()),
+                permission_rpc: None,
+            });
+            let result = rx.await.unwrap();
+            match code {
+                "granted" => assert!(matches!(result, Ok(NotificationPermission::Granted))),
+                "denied" => assert!(matches!(result, Ok(NotificationPermission::Denied))),
+                _ => assert!(result.is_err()),
+            }
+            assert!(connection.permissions.lock().unwrap().is_empty());
+        }
+        let (tx, rx) = oneshot::channel();
+        connection.permissions.lock().unwrap().insert(request.clone(), tx);
+        drop(PermissionGuard {
+            connection: connection.clone(),
+            request: request.clone(),
+        });
+        assert!(rx.await.is_err());
+        assert!(connection.permissions.lock().unwrap().is_empty());
+        assert_eq!(cancelled.recv().await, Some(request.clone()));
+        let (tx, rx) = oneshot::channel();
+        connection.permissions.lock().unwrap().insert(request, tx);
+        connection.fail();
+        assert!(rx.await.unwrap().is_err());
+        assert!(connection.permissions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_broker_without_permission_capability_keeps_connection_usable() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let (_, writer) = stream.into_split();
+        let (permission_cancels, _cancelled) = mpsc::channel(16);
+        let connection = Arc::new(Connection {
+            writer: Mutex::new(writer),
+            records: SyncMutex::new(HashMap::new()),
+            reader: SyncMutex::new(None),
+            permissions: SyncMutex::new(HashMap::new()),
+            permission_supported: false,
+            permission_cancels,
+            canceller: SyncMutex::new(None),
+            closed: AtomicBool::new(false),
+        });
+        let adapter = Adapter {
+            connection: Arc::new(Mutex::new(Some(connection.clone()))),
+        };
+        let result = adapter.request_permission().await;
+        assert!(result.unwrap_err().contains("predates permission requests"));
+        assert!(!connection.closed.load(Ordering::Acquire));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer.read_u8())
+                .await
+                .is_err()
+        );
+        assert!(connection.permissions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

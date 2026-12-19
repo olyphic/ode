@@ -89,7 +89,28 @@ pub(crate) fn apply(values: &mut TunableValues) {
         values.username_display = profile.username_display;
         values.notifications = profile.notifications;
         values.navigation = profile.navigation;
+        values.appearance = profile.appearance;
     });
+}
+
+/// Current notification preferences without retaining account settings or its vault.
+pub(crate) fn notifications(base: &crate::config::Notifications) -> crate::config::Notifications {
+    with_live(|settings| {
+        settings.map_or_else(
+            || base.clone(),
+            |settings| settings.notifications.clone().unwrap_or_default().values(),
+        )
+    })
+}
+
+/// Live accent override; omission and explicit terminal reset use the theme default.
+pub(crate) fn accent() -> Option<crate::config::AccentColor> {
+    with_live(|settings| {
+        settings
+            .and_then(|settings| settings.appearance.as_ref())
+            .and_then(|settings| settings.accent)
+            .filter(|accent| *accent != crate::config::AccentColor::Terminal)
+    })
 }
 
 /// Live profile scroll distance; absence means compute half of the current viewport.
@@ -112,6 +133,25 @@ pub(crate) fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_accent_switches_and_terminal_restores_default() {
+        let custom: Tunables =
+            serde_json::from_value(serde_json::json!({"appearance":{"accent":"#123456"}})).unwrap();
+        activate(Path::new("accent.lua"), "custom", &custom);
+        assert_eq!(accent(), Some(crate::config::AccentColor::Rgb(18, 52, 86)));
+        let mut values = TunableValues::default();
+        apply(&mut values);
+        assert_eq!(values.appearance.accent, crate::config::AccentColor::Rgb(18, 52, 86));
+        let reset: Tunables =
+            serde_json::from_value(serde_json::json!({"appearance":{"accent":"terminal"}}))
+                .unwrap();
+        activate(Path::new("accent.lua"), "reset", &reset);
+        assert_eq!(accent(), None);
+        activate(Path::new("accent.lua"), "omitted", &Tunables::default());
+        assert_eq!(accent(), None);
+        clear();
+    }
 
     #[test]
     fn another_test_thread_cannot_replace_or_clear_live_preferences() {

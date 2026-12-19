@@ -5,6 +5,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod audio;
+pub mod helper;
+
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
 use sha2::{Digest, Sha256};

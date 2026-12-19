@@ -18,6 +18,11 @@ use crate::cli::{Command, Ode};
 use crate::config::LoggingValues;
 
 mod account_registry;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build_audio.rs"]
+mod audio_build_contract;
+mod audio_helper;
 mod backend;
 mod base;
 mod cli;
@@ -43,6 +48,7 @@ use ode_matrix_store as secure_store;
 mod session_persistence;
 mod store;
 mod terminal_activation;
+mod terminal_notifications;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -106,6 +112,16 @@ fn main() {
     let mut ode = Ode::parse();
     if let Err(error) = ode.validate_modes() {
         error.exit();
+    }
+    if let Some(path) = &ode.export_audio_source {
+        match audio_helper::export_relink_source(path) {
+            Ok(()) => println!("Exported matching audio source to {}", path.display()),
+            Err(error) => {
+                eprintln!("Could not export matching audio source: {error}");
+                process::exit(2);
+            },
+        }
+        return;
     }
     if let Some(shell) = ode.completions {
         clap_complete::generate(shell, &mut Ode::command(), "ode", &mut std::io::stdout());

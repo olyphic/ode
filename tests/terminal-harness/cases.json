@@ -308,5 +308,15 @@
     "target": "history_windows",
     "name": "infinite_history_scroll_preserves_anchor_draft_and_live_handoff",
     "platform": "all"
+  },
+  {
+    "target": "s7_media",
+    "name": "received_locations_copy_canonical_values_and_reject_invalid_edits",
+    "platform": "all"
+  },
+  {
+    "target": "s7_media",
+    "name": "received_gallery_sixth_audio_keyboard_actions_keep_parent_and_draft",
+    "platform": "all"
   }
 ]

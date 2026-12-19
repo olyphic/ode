@@ -116,7 +116,8 @@ impl Collector {
             };
             if path.starts_with("messaging.") ||
                 path.starts_with("notifications.") ||
-                path.starts_with("navigation.")
+                path.starts_with("navigation.") ||
+                path.starts_with("appearance.")
             {
                 for profile in evaluated.profiles.values_mut() {
                     replace_origin(&mut profile.origins, effective, location);
@@ -253,16 +254,20 @@ fn resolve_maps(state: &State, names: &[MapReference]) -> mlua::Result<Vec<Layer
 }
 
 fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -> mlua::Result<()> {
-    crate::lua_schema::validate_setting(path, &to_json(value.clone())?, profile)
-        .map_err(failure)?;
+    let mut json = to_json(value.clone())?;
+    if path == "notifications.channels" && json.as_object().is_some_and(|v| v.is_empty()) {
+        json = json!([]);
+    }
+    crate::lua_schema::validate_setting(path, &json, profile).map_err(failure)?;
     let parts: Vec<_> = path.split('.').collect();
     if parts.is_empty() || parts.len() > 8 || parts.iter().any(|part| part.is_empty()) {
         return Err(failure("invalid setting path"));
     }
-    let preference = matches!(parts[0], "messaging" | "notifications" | "navigation");
+    let preference =
+        matches!(parts[0], "messaging" | "notifications" | "navigation" | "appearance");
     if profile && !preference {
         return Err(failure(
-            "profile settings must be messaging, notifications or navigation preferences",
+            "profile settings must be messaging, notifications, navigation or appearance preferences",
         ));
     }
     if !preference &&
@@ -276,7 +281,15 @@ fn set_path(lua: &Lua, table: &Table, path: &str, value: Value, profile: bool) -
     // Header names are opaque keys (including periods), and header values may
     // be arrays. This one structured leaf is copied through bounded JSON so a
     // caller cannot later mutate the collected configuration through an alias.
-    let value = if path == "network.proxy.headers" {
+    let value = if path == "notifications.channels" {
+        let copy = lua.to_value(&json)?;
+        if let Value::Table(table) = &copy {
+            let marker = lua.create_table()?;
+            marker.set("__ode_sequence", true)?;
+            table.set_metatable(Some(marker))?;
+        }
+        copy
+    } else if path == "network.proxy.headers" {
         if !matches!(value, Value::Table(_)) {
             return Err(failure("proxy headers must be a table"));
         }

@@ -45,10 +45,6 @@ fn is_profile_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '.' || c == '-'
 }
 
-fn default_true() -> bool {
-    true
-}
-
 pub(crate) fn validate_profile_name(name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -98,7 +94,6 @@ macro_rules! deserialize_str_with_visitor {
     };
 }
 
-deserialize_str_with_visitor!(NotifyVia, NotifyViaVisitor);
 deserialize_str_with_visitor!(ProxyUrl, ProxyUrlVisitor);
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -310,60 +305,59 @@ pub enum UserDisplayStyle {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NotifyVia {
-    /// Deliver notifications via terminal bell.
-    pub bell: bool,
-    /// Deliver notifications via desktop mechanism.
-    #[cfg(feature = "desktop")]
+pub struct NotificationChannels {
     pub desktop: bool,
+    pub terminal: bool,
+    pub bell: bool,
 }
-pub struct NotifyViaVisitor;
 
-impl Default for NotifyVia {
+impl NotificationChannels {
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            ("desktop", self.desktop),
+            ("terminal", self.terminal),
+            ("bell", self.bell),
+        ]
+        .into_iter()
+        .filter_map(|(name, enabled)| enabled.then_some(name))
+        .collect()
+    }
+}
+
+impl Default for NotificationChannels {
     fn default() -> Self {
         Self {
+            desktop: cfg!(feature = "desktop"),
+            terminal: false,
             bell: cfg!(not(feature = "desktop")),
-            #[cfg(feature = "desktop")]
-            desktop: true,
         }
     }
 }
 
-impl Visitor<'_> for NotifyViaVisitor {
-    type Value = NotifyVia;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a valid notify destination (e.g. \"bell\" or \"desktop\")")
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: SerdeError,
-    {
-        let mut via = NotifyVia {
-            bell: false,
-            #[cfg(feature = "desktop")]
-            desktop: false,
-        };
-
-        for value in value.split('|') {
-            match value.to_ascii_lowercase().as_str() {
-                "bell" => {
-                    via.bell = true;
-                },
-                #[cfg(feature = "desktop")]
+impl<'de> Deserialize<'de> for NotificationChannels {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let names = Vec::<String>::deserialize(deserializer)?;
+        let mut channels = Self { desktop: false, terminal: false, bell: false };
+        for name in names {
+            let selected = match name.as_str() {
+                "desktop" if cfg!(feature = "desktop") => &mut channels.desktop,
                 "desktop" => {
-                    via.desktop = true;
+                    return Err(D::Error::custom("desktop notification support was compiled out"));
                 },
-                #[cfg(not(feature = "desktop"))]
-                "desktop" => {
-                    return Err(E::custom("desktop notification support was compiled out"));
+                "terminal" => &mut channels.terminal,
+                "bell" => &mut channels.bell,
+                _ => {
+                    return Err(D::Error::custom(
+                        "expected desktop, terminal or bell notification channel",
+                    ));
                 },
-                _ => return Err(E::custom("could not parse into a notify destination")),
             };
+            if *selected {
+                return Err(D::Error::custom("duplicate notification channel"));
+            }
+            *selected = true;
         }
-
-        Ok(via)
+        Ok(channels)
     }
 }
 
@@ -441,15 +435,11 @@ pub struct ProxyValues {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "NotificationSettings")]
 pub struct Notifications {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
-    pub via: NotifyVia,
-    #[serde(default = "default_true")]
+    pub channels: NotificationChannels,
     pub show_message: bool,
-    #[serde(default)]
     pub sound_hint: Option<String>,
 }
 
@@ -457,7 +447,7 @@ impl Default for Notifications {
     fn default() -> Self {
         Self {
             enabled: false,
-            via: NotifyVia::default(),
+            channels: NotificationChannels::default(),
             show_message: true,
             sound_hint: None,
         }
@@ -465,28 +455,64 @@ impl Default for Notifications {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "NotificationSettingsInput")]
 pub struct NotificationSettings {
     pub enabled: Option<bool>,
-    pub via: Option<NotifyVia>,
+    pub channels: Option<NotificationChannels>,
     pub show_message: Option<bool>,
     pub sound_hint: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationSettingsInput {
+    enabled: Option<bool>,
+    channels: Option<NotificationChannels>,
+    show_message: Option<bool>,
+    sound_hint: Option<String>,
+    #[serde(default, deserialize_with = "removed_notification_via")]
+    via: (),
+}
+
+fn removed_notification_via<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(D::Error::custom(
+        "notifications.via was removed; use notifications.channels with a list such as [\"terminal\"]",
+    ))
+}
+
+impl From<NotificationSettingsInput> for NotificationSettings {
+    fn from(input: NotificationSettingsInput) -> Self {
+        let NotificationSettingsInput {
+            enabled,
+            channels,
+            show_message,
+            sound_hint,
+            via: (),
+        } = input;
+        Self { enabled, channels, show_message, sound_hint }
+    }
+}
+
+impl From<NotificationSettings> for Notifications {
+    fn from(settings: NotificationSettings) -> Self {
+        settings.values()
+    }
 }
 
 impl NotificationSettings {
     fn merge(self, other: Self) -> Self {
         Self {
             enabled: self.enabled.or(other.enabled),
-            via: self.via.or(other.via),
+            channels: self.channels.or(other.channels),
             show_message: self.show_message.or(other.show_message),
             sound_hint: self.sound_hint.or(other.sound_hint),
         }
     }
 
-    fn values(self) -> Notifications {
+    pub(crate) fn values(self) -> Notifications {
         Notifications {
             enabled: self.enabled.unwrap_or(false),
-            via: self.via.unwrap_or_default(),
+            channels: self.channels.unwrap_or_default(),
             show_message: self.show_message.unwrap_or(true),
             sound_hint: self.sound_hint,
         }
@@ -574,6 +600,91 @@ pub struct NavigationValues {
     pub scroll_lines: NavigationScrollLines,
 }
 
+/// Renderer-independent accent override; ANSI colors retain terminal palette intent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AccentColor {
+    #[default]
+    Terminal,
+    Ansi(u8),
+    Rgb(u8, u8, u8),
+}
+
+const ANSI_ACCENT_NAMES: [&str; 16] = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "bright-black",
+    "bright-red",
+    "bright-green",
+    "bright-yellow",
+    "bright-blue",
+    "bright-magenta",
+    "bright-cyan",
+    "bright-white",
+];
+
+impl Serialize for AccentColor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Terminal => serializer.serialize_str("terminal"),
+            Self::Ansi(index) => {
+                serializer.serialize_str(
+                    ANSI_ACCENT_NAMES
+                        .get(usize::from(*index))
+                        .ok_or_else(|| serde::ser::Error::custom("invalid ANSI accent index"))?,
+                )
+            },
+            Self::Rgb(red, green, blue) => {
+                serializer.serialize_str(&format!("#{red:02x}{green:02x}{blue:02x}"))
+            },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AccentColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text == "terminal" {
+            return Ok(Self::Terminal);
+        }
+        if let Some(index) = ANSI_ACCENT_NAMES.iter().position(|name| *name == text) {
+            return Ok(Self::Ansi(index as u8));
+        }
+        if text.len() == 7 &&
+            text.starts_with('#') &&
+            text.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        {
+            let component =
+                |start| u8::from_str_radix(&text[start..start + 2], 16).expect("validated hex");
+            return Ok(Self::Rgb(component(1), component(3), component(5)));
+        }
+        Err(D::Error::custom("expected terminal, a standard ANSI color name, or #RRGGBB"))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppearanceSettings {
+    pub accent: Option<AccentColor>,
+}
+impl AppearanceSettings {
+    fn merge(self, other: Self) -> Self {
+        Self { accent: self.accent.or(other.accent) }
+    }
+    fn values(self) -> AppearanceValues {
+        AppearanceValues { accent: self.accent.unwrap_or_default() }
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct AppearanceValues {
+    pub accent: AccentColor,
+}
+
 /// Effective account settings after applying per-profile overrides.
 #[derive(Clone)]
 pub struct TunableValues {
@@ -592,6 +703,7 @@ pub struct TunableValues {
     pub default_room: Option<String>,
     pub notifications: Notifications,
     pub navigation: NavigationValues,
+    pub appearance: AppearanceValues,
     pub ssl_verify: bool,
     pub cache_policy: MediaRetentionPolicy,
     pub history: HistoryPolicy,
@@ -623,6 +735,7 @@ pub struct Tunables {
     pub default_room: Option<String>,
     pub notifications: Option<NotificationSettings>,
     pub navigation: Option<NavigationSettings>,
+    pub appearance: Option<AppearanceSettings>,
     pub ssl_verify: Option<bool>,
     pub cache_policy: Option<CachePolicy>,
     pub history: Option<HistorySettings>,
@@ -648,6 +761,7 @@ impl Tunables {
             default_room: self.default_room.or(other.default_room),
             notifications: merge_options!(self.notifications, other.notifications),
             navigation: merge_options!(self.navigation, other.navigation),
+            appearance: merge_options!(self.appearance, other.appearance),
             ssl_verify: self.ssl_verify.or(other.ssl_verify),
             cache_policy: merge_options!(self.cache_policy, other.cache_policy),
             history: merge_options!(self.history, other.history),
@@ -672,6 +786,7 @@ impl Tunables {
             default_room: self.default_room,
             notifications: self.notifications.unwrap_or_default().values(),
             navigation: self.navigation.unwrap_or_default().values(),
+            appearance: self.appearance.unwrap_or_default().values(),
             ssl_verify: self.ssl_verify.unwrap_or(true),
             cache_policy: self.cache_policy.unwrap_or_default().values(),
             history: self.history.unwrap_or_default().values(),
@@ -1076,6 +1191,45 @@ mod tests {
     use crate::cli::Ode;
 
     #[test]
+    fn accent_values_are_strict_and_profile_reset_beats_inheritance() {
+        for (index, name) in ANSI_ACCENT_NAMES.iter().enumerate() {
+            assert_eq!(
+                serde_json::from_value::<AccentColor>(serde_json::json!(name)).unwrap(),
+                AccentColor::Ansi(index as u8)
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<AccentColor>(r##""#Ab12Ef""##).unwrap(),
+            AccentColor::Rgb(171, 18, 239)
+        );
+        for value in [
+            serde_json::json!("#abc"),
+            serde_json::json!("#12345g"),
+            serde_json::json!("RED"),
+            serde_json::json!("rgb(1,2,3)"),
+            serde_json::json!(7),
+            serde_json::json!(false),
+        ] {
+            assert!(serde_json::from_value::<AccentColor>(value).is_err());
+        }
+        let base: Tunables =
+            serde_json::from_value(serde_json::json!({"appearance":{"accent":"cyan"}})).unwrap();
+        assert_eq!(
+            Tunables::default().merge(base.clone()).values().appearance.accent,
+            AccentColor::Ansi(6)
+        );
+        let reset: Tunables =
+            serde_json::from_value(serde_json::json!({"appearance":{"accent":"terminal"}}))
+                .unwrap();
+        assert_eq!(reset.merge(base).values().appearance.accent, AccentColor::Terminal);
+        assert_eq!(Tunables::default().values().appearance.accent, AccentColor::Terminal);
+        assert!(
+            serde_json::from_value::<Tunables>(serde_json::json!({"appearance":{"theme":"old"}}))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn navigation_scroll_distance_has_strict_portable_values_and_inheritance() {
         for value in [
             serde_json::json!(1),
@@ -1304,7 +1458,7 @@ mod tests {
             r#"
             [settings.notifications]
             enabled = true
-            via = "bell"
+            channels = ["bell"]
             sound_hint = "message"
             [profiles.work.settings.notifications]
             show_message = false
@@ -1318,7 +1472,7 @@ mod tests {
             .merge(config.settings.unwrap())
             .values();
         assert!(values.notifications.enabled);
-        assert!(values.notifications.via.bell);
+        assert!(values.notifications.channels.bell);
         assert!(!values.notifications.show_message);
         assert_eq!(values.notifications.sound_hint.as_deref(), Some("message"));
         assert!(Tunables::default().values().notifications.show_message);
@@ -1436,18 +1590,40 @@ mod tests {
 
     #[test]
     fn notification_destinations_and_explicit_message_visibility() {
-        let bell: NotifyVia = serde_json::from_str(r#""bell""#).unwrap();
+        let bell: NotificationChannels = serde_json::from_str(r#"["bell"]"#).unwrap();
         assert!(bell.bell);
-        assert!(serde_json::from_str::<NotifyVia>(r#""unknown""#).is_err());
-        let notifications: Notifications =
-            serde_json::from_str(r#"{"enabled":true,"via":"bell"}"#).unwrap();
-        assert!(notifications.enabled);
-        assert!(notifications.show_message);
-        #[cfg(feature = "desktop")]
-        {
-            let both: NotifyVia = serde_json::from_str(r#""desktop|bell""#).unwrap();
-            assert!(both.bell && both.desktop);
+        for invalid in [
+            r#""bell""#,
+            r#"["unknown"]"#,
+            r#"["bell","bell"]"#,
+            r#"[true]"#,
+        ] {
+            assert!(serde_json::from_str::<NotificationChannels>(invalid).is_err());
         }
+        let all: NotificationChannels = serde_json::from_str(r#"["terminal","bell"]"#).unwrap();
+        assert_eq!(all.names(), vec!["terminal", "bell"]);
+        let empty: NotificationChannels = serde_json::from_str("[]").unwrap();
+        assert!(empty.names().is_empty());
+        for value in [
+            r#"{"via":"bell"}"#,
+            r#"{"channels":["terminal"],"via":"bell"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<NotificationSettings>(value)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("notifications.via was removed")
+            );
+            assert!(
+                serde_json::from_str::<Notifications>(value)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("notifications.via was removed")
+            );
+        }
+        let notifications: Notifications =
+            serde_json::from_str(r#"{"enabled":true,"channels":["bell"]}"#).unwrap();
+        assert!(notifications.enabled && notifications.show_message);
     }
 
     #[test]

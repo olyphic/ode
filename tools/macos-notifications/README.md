@@ -22,9 +22,10 @@ execution. A changed installation is rejected. No compiler, signer, shell or
 downloader runs during delivery.
 
 The agent registers its own materialized bundle with Launch Services before
-using the notification center. Its first enabled delivery may request macOS
-notification authorization. Startup and configuration inspection do not launch
-the agent or request permission. If authorization is denied, allow **Ode** in
+using the notification center. After sign-in, an enabled desktop-notification
+profile can request permission without displaying a dummy notification. The same
+authorization path is used by first delivery. Startup before authentication and
+configuration inspection do not request permission. If authorization is denied, allow **Ode** in
 **System Settings → Notifications**.
 
 One native broker serves a user GUI session. A private mode-0700 runtime directory,
@@ -43,6 +44,22 @@ Permission requests have a 90-second deadline; each Show acknowledgement is
 bounded at 105 seconds. A delivery acknowledgement means submission succeeded,
 not that a banner appeared.
 
+Hello advertises the optional `permission_rpc` capability. An owner sends
+`permission` with an opaque request token; replies report granted, denied, or a
+bounded error without account information or notification records. Permission
+and Show waiters share one broker-wide authorization operation. Settings already
+granted or denied are returned without another native permission request.
+Each owner has at most 16 pending permission calls, with finite native deadlines.
+Cancelling the Rust future removes its correlation immediately and uses one
+bounded cancellation worker to retire the native waiter. If that queue is full,
+the native deadline and disconnect cleanup still bound its lifetime. Notification Close and
+owner shutdown remain available while a permission prompt is pending.
+
+A new client connected to an older live broker that lacks this capability keeps
+ordinary notifications working and reports that all Ode instances must be
+restarted after upgrading; it does not send an unknown permission operation or
+replace another owner's running broker.
+
 The native delegate remains alive after Show completes. Body/default and Open
 message clicks route only to the live connection owning that notification, which
 hands off to Ode's application navigation service. Explicit Close, expiry and owner
@@ -57,8 +74,11 @@ relaunch is outside this live-instance contract.
 installation/tamper handling, and native socket routing for two owners sharing
 the same notification token. `--broker-protocol-test` uses the same broker framing,
 ownership, expiry and shutdown code with synthetic delivery/activation events;
-it does not initialize the notification center, request permission or explicitly
+it does not initialize the notification center, request OS permission or explicitly
 register the bundle. Tests use disposable directories and broker processes.
+Synthetic protocol-only authorization controls verify unknown/granted/denied
+states, owner routing, shared prompt coalescing, cancellation and error handling.
+They never reset macOS permission settings.
 
 Native delivery, permission prompts, notification settings and displayed banners
 must be tested separately in a disposable macOS desktop session. The first

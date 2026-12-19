@@ -271,8 +271,8 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
         let cell = frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32 + 1).unwrap();
         assert_eq!(
             (cell.bg.r, cell.bg.g, cell.bg.b),
-            (background.r, background.g, background.b),
-            "a late terminal palette reply updates the already-open modal"
+            (app.theme().surface.r, app.theme().surface.g, app.theme().surface.b),
+            "a late terminal palette reply updates the already-open raised modal"
         );
         assert_eq!(
             overlay_color(&app).intent(),
@@ -307,8 +307,8 @@ fn ordinary_modal_surfaces_follow_terminal_light_and_dark_after_picker_remounts(
             let cell = frame.cell(rect.screen_x as u32 + 1, rect.screen_y as u32 + 1).unwrap();
             assert_eq!(
                 (cell.bg.r, cell.bg.g, cell.bg.b),
-                (background.r, background.g, background.b),
-                "{kind:?} must use the terminal background snapshot even after quick picker remount"
+                (app.theme().surface.r, app.theme().surface.g, app.theme().surface.b),
+                "{kind:?} must use the derived terminal surface even after quick picker remount"
             );
             assert_eq!(cell.bg.a, 255, "modal must cover the darkened backdrop");
             ui.close_dialog(&app);

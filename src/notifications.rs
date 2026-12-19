@@ -141,6 +141,7 @@ pub async fn register_notifications(
 
                                 let event_id =
                                     e.get_field::<OwnedEventId>("event_id").ok().flatten();
+                                let base_notifications = configured.notifications.clone();
                                 let mut preferences = configured;
                                 crate::profile_settings::apply(&mut preferences);
                                 let notifications = preferences.notifications;
@@ -149,11 +150,14 @@ pub async fn register_notifications(
                                 }
                                 send_notification(
                                     &notifications,
+                                    &base_notifications,
                                     &summary,
                                     &body,
-                                    room_id,
-                                    event_id,
-                                    notification_thread(&e),
+                                    NotificationEvent {
+                                        room: room_id,
+                                        event: event_id,
+                                        thread: notification_thread(&e),
+                                    },
                                     &store,
                                 )
                                 .await;
@@ -173,26 +177,62 @@ pub async fn register_notifications(
         .await;
 }
 
+struct NotificationEvent {
+    room: OwnedRoomId,
+    event: Option<OwnedEventId>,
+    thread: crate::desktop_notifications::ThreadScope,
+}
+
 async fn send_notification(
     settings: &Notifications,
+    base: &Notifications,
     summary: &str,
     body: &str,
-    room_id: OwnedRoomId,
-    event_id: Option<OwnedEventId>,
-    thread: crate::desktop_notifications::ThreadScope,
+    event: NotificationEvent,
     store: &AsyncProgramStore,
 ) {
+    let NotificationEvent { room: room_id, event: event_id, thread } = event;
+    if !settings.enabled {
+        return;
+    }
+    // Filter once, before either rich channel can copy or queue the presentation.
+    let body = settings.show_message.then_some(body);
+    if settings.channels.terminal {
+        let (publisher, slot) = {
+            let locked = store.lock().await;
+            (
+                locked.application.notification_publisher.clone(),
+                locked.application.notification_producer.clone(),
+            )
+        };
+        let permit = slot
+            .lock()
+            .expect("notification producer")
+            .as_ref()
+            .map(crate::desktop_notifications::Producer::publication_permit);
+        if let (Some(publisher), Some(permit)) = (publisher, permit) {
+            let intent = crate::terminal_notifications::TerminalNotification::new(
+                summary,
+                body,
+                base.clone(),
+                permit,
+            );
+            if let Err(error) = publisher.terminal(intent) {
+                tracing::debug!(?error, "Terminal notification admission failed");
+            }
+        }
+    }
+    // Schedule terminal effects before awaiting any native delivery or permission response.
+    if settings.channels.bell {
+        send_notification_bell(store).await;
+    }
     #[cfg(feature = "desktop")]
-    if settings.via.desktop {
+    if settings.channels.desktop {
         send_notification_desktop(settings, summary, body, room_id, event_id, thread, store).await;
     }
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = (summary, body, room_id, event_id, thread, ODE_XDG_NAME);
-    }
-
-    if settings.via.bell {
-        send_notification_bell(store).await;
+        let _ = (room_id, event_id, thread, ODE_XDG_NAME);
     }
 }
 
@@ -205,7 +245,7 @@ async fn send_notification_bell(store: &AsyncProgramStore) {
 async fn send_notification_desktop(
     settings: &Notifications,
     summary: &str,
-    body: &str,
+    body: Option<&str>,
     room_id: OwnedRoomId,
     event_id: Option<OwnedEventId>,
     thread: crate::desktop_notifications::ThreadScope,
@@ -225,7 +265,7 @@ async fn send_notification_desktop(
     };
     let presentation = NotificationPresentation {
         summary: summary.to_owned(),
-        body: settings.show_message.then(|| body.to_owned()),
+        body: body.map(str::to_owned),
         sound_hint: settings.sound_hint.clone(),
         expires_at: SystemTime::now() + std::time::Duration::from_secs(24 * 60 * 60),
     };

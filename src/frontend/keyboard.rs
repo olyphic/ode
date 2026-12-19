@@ -75,10 +75,12 @@ pub const CONTEXTS: &[&str] = &[
     "details.body",
     "image_viewer",
     "video_viewer",
+    "audio_viewer",
     "media_gallery",
     "image",
     "gallery",
     "video",
+    "audio",
     "help",
     "help.query",
     "help.body",
@@ -113,6 +115,9 @@ pub const CONTEXTS: &[&str] = &[
     "video.query",
     "video.results",
     "video.body",
+    "audio.query",
+    "audio.results",
+    "audio.body",
     "gallery.query",
     "gallery.results",
     "gallery.body",
@@ -522,6 +527,7 @@ fn context_is_ancestor(parent: &str, child: &str) -> bool {
                 "logout" |
                 "image" |
                 "video" |
+                "audio" |
                 "gallery"
         )
     {

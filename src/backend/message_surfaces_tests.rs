@@ -226,6 +226,81 @@ async fn retained_media_descriptors_reject_changed_ordinals_redactions_and_other
     assert!(validate_image(&program, Some(&view), &target, &current, true).is_err());
 }
 
+#[tokio::test]
+async fn audio_and_exports_revalidate_view_ordinal_caption_and_redaction() {
+    let mut program = mock_store().await;
+    let settings = program.application.settings.clone();
+    let id: OwnedEventId = "$audio-admission".try_into().unwrap();
+    program
+        .application
+        .get_room_info(TEST_ROOM1_ID.clone())
+        .insert_message(event(id.as_str(), gallery("mxc://example.com/image")), &settings);
+    let view = ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None };
+    let target = super::super::audio::Target {
+        view: view.clone(),
+        event: id.to_string(),
+        item: Some(2),
+        owner: 91,
+    };
+    let message = program
+        .application
+        .rooms
+        .get(TEST_ROOM1_ID.as_str())
+        .unwrap()
+        .get_event(&id)
+        .unwrap();
+    let audio = super::super::audio::current(&message.event, target.item).unwrap();
+    let export = super::super::attachments::current(&message.event, target.item).unwrap();
+    assert!(validate_audio(&program, Some(&view), &target, &audio).is_ok());
+    assert!(validate_export(&program, Some(&view), &target, &export).is_ok());
+    assert!(validate_audio(&program, None, &target, &audio).is_err());
+    let other = ViewKey { room: "!other:example.com".into(), thread: None };
+    assert!(validate_export(&program, Some(&other), &target, &export).is_err());
+    let wrong_item = super::super::audio::Target { item: Some(1), ..target.clone() };
+    assert!(validate_audio(&program, Some(&view), &wrong_item, &audio).is_err());
+    assert!(validate_export(&program, Some(&view), &wrong_item, &export).is_err());
+    let thread = ViewKey { thread: Some(id.to_string()), ..view.clone() };
+    let thread_target = super::super::audio::Target { view: thread.clone(), ..target.clone() };
+    assert!(validate_audio(&program, Some(&thread), &thread_target, &audio).is_ok());
+    assert!(validate_audio(&program, Some(&thread), &target, &audio).is_err());
+    let mut changed = gallery("mxc://example.com/image");
+    changed["itemtypes"][2]["format"] = json!("org.matrix.custom.html");
+    changed["itemtypes"][2]["formatted_body"] = json!("<span data-mx-spoiler>three.ogg</span>");
+    program.application.get_room_info(TEST_ROOM1_ID.clone()).insert_message(
+        event(
+            "$audio-caption-edit",
+            json!({
+                "msgtype":"m.text", "body":"* Updated", "m.new_content":changed,
+                "m.relates_to":{"rel_type":"m.replace","event_id":id}
+            }),
+        ),
+        &settings,
+    );
+    assert!(validate_audio(&program, Some(&view), &target, &audio).is_err());
+    assert!(validate_export(&program, Some(&view), &target, &export).is_err());
+    let current = super::super::audio::current(
+        &program
+            .application
+            .rooms
+            .get(TEST_ROOM1_ID.as_str())
+            .unwrap()
+            .get_event(&id)
+            .unwrap()
+            .event,
+        target.item,
+    )
+    .unwrap();
+    assert!(validate_audio(&program, Some(&view), &target, &current).is_ok());
+    program.application.get_room_info(TEST_ROOM1_ID.clone()).redact(
+        serde_json::from_value(json!({
+            "type":"m.room.redaction", "event_id":"$audio-redaction", "sender":TEST_USER1.as_str(),
+            "origin_server_ts":102, "redacts":id, "content":{}
+        }))
+        .unwrap(),
+    );
+    assert!(validate_audio(&program, Some(&view), &target, &current).is_err());
+}
+
 /// Tiny real SDK sync endpoint. No personal profile, keychain or host notification access.
 struct CacheFixture {
     client: Client,

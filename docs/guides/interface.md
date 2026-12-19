@@ -255,7 +255,7 @@ Message inspection shows accepted edited status, available media facts and a com
 attachment list, including items beyond the four inline previews. Technical event/message types
 stay under **More details**. Tab reaches and scrolls every item; **View image N** uses that item's
 current source. Returning from its viewer restores the inspector and control when still valid.
-Non-image playback and new per-item download actions remain future work. Thread summaries say
+Audio, video and file entries have actions for their individual attachment. Thread summaries say
 **loaded replies**: retained remote children, not a complete server total; pending sends are excluded.
 
 Members includes **Copy room ID**. Click it, or focus it with `Tab` and press
@@ -556,6 +556,39 @@ SQLite compaction is best-effort, so the limit is a media-content budget rather
 than a hard limit on the database's physical size. Cleanup does not remove
 account credentials, encryption keys, or message history.
 
+Audio and voice messages have an inline **Play / Pause** control, a waveform when
+the sender supplied one, and elapsed/total time. Playback starts only when you
+choose **Play**. The waveform's accent color shows actual playback progress;
+messages without waveform metadata show a plain progress track.
+Choose **Expand** for seek, restart, mute, Save and Open externally. Expanding and
+collapsing an inline player preserve its playback position. In the expanded
+player, **Space** plays or pauses, **Left / Right** seek ten seconds, **Home** or
+**0** return to the start, and **M** toggles mute. **Escape** collapses the panel.
+Changing conversations or accounts stops playback. Only one audio/video attachment
+plays at a time. Playing another audio message pauses the previous one and remembers
+its last reported position for the current account session. Choose **Resume** on
+that message to continue it. Finishing a clip does not resume another clip automatically;
+playing a completed clip starts it again from the beginning. Positions are kept
+in memory, and changed or unavailable attachments lose their remembered position.
+The expanded player's **Stop** resets that clip to the beginning; Pause keeps its
+position. Save writes a normal copy to Downloads without opening it.
+
+Received static locations show their validated coordinates and uncertainty when
+available. **Copy coordinates** and **Copy geo URI** copy canonical values;
+**Open in OpenStreetMap** opens the map only when selected. Invalid locations and
+unsupported coordinate systems show an explanation without coordinate actions.
+
+For mixed galleries, open the message inspector to reach every attachment beyond
+the inline preview. Tab follows the item headings and each item's available
+Play/Expand, Save and Open controls. Unsupported items keep a truthful fallback.
+Save and Open use the selected item's bytes; Save does not launch another app.
+
+Audio playback supports received files and voice notes; microphone recording and
+voice-message sending are a separate follow-up. Internal audio requires macOS
+14.2 or later. Installed builds retain their matching helper source and notices;
+`ode --export-audio-source matching-audio-source.tar.gz` exports that archive
+without opening an account and refuses to overwrite an existing path.
+
 Video messages show their Matrix thumbnail when available. Without one, the two
 most recent clips with a known size up to 32 MiB can generate a silent first-frame
 preview on room entry. Inline previews never autoplay. Choose **Play video** to
@@ -617,6 +650,46 @@ gesture, commonly Command-click or Control-click, or the message's Open link
 action. Addresses longer than the renderer's 512-byte hyperlink limit remain
 complete plain text and can still be opened through the message action.
 
+## Notification delivery channels
+
+Enable notifications and select delivery in Lua:
+
+```lua
+ode.set("notifications.enabled", true)
+ode.set("notifications.channels", { "terminal" })
+```
+
+Channels are `desktop`, `terminal`, and `bell`. A list replaces the inherited
+selection; `{}` selects none. The default remains desktop (bell in a build without
+desktop support), and notifications remain disabled until enabled. To request more
+than one delivery, use a list such as `{ "terminal", "bell" }`. Desktop plus terminal
+can produce two banners. The alpha `notifications.via` string setting has been removed.
+
+Terminal delivery sends a bounded OSC 777 title/body notification through the terminal
+running Ode. Rex can receive it across its host connection; the receiving terminal
+controls presentation, OS permission and any pane activation. Ode cannot grant that
+permission. Unsupported terminals may ignore it; there is no automatic fallback.
+Preview suppression applies to both rich channels. Terminal alerts are best effort,
+are not recalled when read, and do not identify a conversation back to Ode when
+clicked. Desktop notifications retain their existing conversation navigation.
+
+## macOS notification permission
+
+When desktop notifications are enabled, Ode checks macOS permission after sign-in,
+once the chat opens. If permission has not been decided, macOS asks before the first
+message arrives. No notification is sent as part of this check. Disabled
+notifications and terminal-only, bell-only, or empty channel selections do not prompt; sign-in screens and the offline
+demo do not request permission.
+
+An existing permission decision does not trigger an OS prompt. If permission is denied, Ode shows a
+notice; choose **Open notification settings** in Commands to enable Ode in macOS
+System Settings. Ode does not repeatedly request denied permission. The check runs
+in the background and does not block chat, logout or notification cleanup.
+
+If another Ode instance is still using an older notification helper during an
+upgrade, existing notifications continue to work, but the new startup check needs
+the updated helper. Close all Ode instances, wait a few seconds, then restart Ode.
+
 ## Follow the terminal and system appearance
 
 The default **Auto** appearance uses the terminal's default foreground,
@@ -626,13 +699,28 @@ therefore supplies the application's colors as well. This also works with
 custom terminal palettes and remote terminal sessions. The sidebar shares the
 main background in Auto, Light, and Dark appearances.
 
-In Auto, accent highlights use the terminal's reported cursor color when it is
-different from its foreground and background. This matches the accent in themes
-such as Rex's Newsprint Fog, rather than always choosing the theme's cyan slot.
-If the terminal does not report a distinct cursor color, highlights fall back to
-ANSI cyan. The title, favorite indicator, focused borders, message selection and
-rail icons share that accent. Terminals have no universal separate accent-color
-query; the cursor color is used as the theme signal, not an operating-system tint.
+In Auto, accent highlights use the terminal's ANSI cyan slot. Success, warning and
+error colors likewise use the terminal's green, yellow and red slots. Opaque
+secondary surfaces and borders derive from the reported terminal background;
+the main canvas and sidebar keep the terminal's default background. The cursor
+color remains the editor cursor and does not choose the accent. This follows the
+terminal-palette approach used by OpenCode's system theme, rather than trying to
+infer the desktop's accent color.
+
+Set `appearance.accent` in Lua defaults or a preference profile to override the
+accent with a standard ANSI color name or `#RRGGBB`, for example:
+
+```lua
+return {
+  profile_defaults = { appearance = { accent = "#bd93f9" } },
+}
+```
+
+Use `"terminal"` to clear an inherited override. The override applies to Auto,
+Light and Dark appearances, including focused borders and primary actions.
+Switching preference profiles updates it immediately. ANSI names retain their
+palette identity; RGB values keep the exact configured color. The terminal's
+foreground and background are independent of the accent override.
 
 OpenTUI queries the terminal's colors and handles theme-change notifications
 when the terminal supports them. Changes to the terminal's default and palette

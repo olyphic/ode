@@ -19,6 +19,7 @@ pub(crate) enum Kind {
     String,
     Choices(&'static [&'static str]),
     Headers,
+    Channels,
 }
 
 pub(crate) struct Setting {
@@ -31,13 +32,15 @@ pub(crate) struct Setting {
 }
 
 const U64: Kind = Kind::Integer { min: 0, max: u64::MAX };
-#[cfg(feature = "desktop")]
-const NOTIFY_VIA: &[&str] = &["bell", "desktop", "desktop|bell"];
-#[cfg(not(feature = "desktop"))]
-const NOTIFY_VIA: &[&str] = &["bell"];
-
 pub(crate) fn settings() -> &'static [Setting] {
     static SETTINGS: &[Setting] = &[
+        Setting {
+            path: "appearance.accent",
+            target: "settings.appearance.accent",
+            profile: true,
+            kind: Kind::String,
+            expected: "terminal, a standard ANSI color name, or #RRGGBB",
+        },
         Setting {
             path: "navigation.scroll_lines",
             target: "settings.navigation.scroll_lines",
@@ -235,11 +238,11 @@ pub(crate) fn settings() -> &'static [Setting] {
             expected: "a boolean",
         },
         Setting {
-            path: "notifications.via",
-            target: "settings.notifications.via",
+            path: "notifications.channels",
+            target: "settings.notifications.channels",
             profile: true,
-            kind: Kind::Choices(NOTIFY_VIA),
-            expected: "a supported notification destination string",
+            kind: Kind::Channels,
+            expected: "a dense list of unique supported notification channels",
         },
         Setting {
             path: "notifications.show_message",
@@ -296,6 +299,9 @@ fn nested(path: &str, value: Value) -> Value {
 
 /// Errors only contain trusted schema names, never caller-controlled values.
 pub(crate) fn validate_setting(path: &str, value: &Value, profile: bool) -> Result<(), String> {
+    if path == "notifications.via" {
+        return Err("notifications.via was removed; use ode.set(\"notifications.channels\", { \"terminal\" })".into());
+    }
     let setting = setting(path).ok_or_else(|| {
         "unknown setting path; use `ode config schema` to list valid paths".to_owned()
     })?;
@@ -313,6 +319,7 @@ pub(crate) fn validate_setting(path: &str, value: &Value, profile: bool) -> Resu
         },
         Kind::String | Kind::Choices(_) => value.is_string(),
         Kind::Headers => value.is_object(),
+        Kind::Channels => value.is_array(),
     };
     let invalid = || format!("{}: expected {}", setting.path, setting.expected);
     if !valid_type {
@@ -397,6 +404,7 @@ pub(crate) fn schema() -> Result<Value, String> {
                 "default":default,"expected":setting.expected,
             });
             match setting.kind {
+                Kind::Channels => { value["type"] = json!("array"); value["uniqueItems"] = json!(true); value["items"] = json!({"enum": if cfg!(feature="desktop") { vec!["desktop", "terminal", "bell"] } else { vec!["terminal", "bell"] }}); },
                 Kind::Boolean => value["type"] = json!("boolean"),
                 Kind::IntegerOrAuto { min, max } => {
                     value["type"] = json!(["integer", "string"]);
@@ -441,6 +449,13 @@ fn alias(output: &mut String, name: &str, values: impl IntoIterator<Item = impl 
 
 fn lua_kind(kind: Kind) -> String {
     match kind {
+        Kind::Channels => {
+            if cfg!(feature = "desktop") {
+                "(\"desktop\"|\"terminal\"|\"bell\")[]".into()
+            } else {
+                "(\"terminal\"|\"bell\")[]".into()
+            }
+        },
         Kind::Boolean => "boolean".into(),
         Kind::IntegerOrAuto { .. } => "integer|\"auto\"".into(),
         Kind::Integer { .. } => "integer".into(),

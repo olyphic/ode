@@ -9,7 +9,20 @@ These records describe their stated dates and source revisions. They retain
 failed runs and superseded plans; use [Planning](../planning/README.md) for active
 work and [Guides](../guides/README.md) for current user behavior.
 
+## Terminal appearance
+
+[Terminal palette and accent results](results/terminal-theme-results.md) record
+terminal-derived surfaces, live accent overrides, configuration validation and
+native Windows/Ubuntu evidence with exact artifact identities.
+
 ## Notification activation
+
+[Delivery channels](results/notification-channels.md) records the canonical list API,
+bounded renderer transport, local/remote Rex protocol evidence and remaining
+native presentation gates.
+
+[macOS startup permission](results/notification-permission-startup.md) records
+post-sign-in authorization, eligibility, cancellation and native broker checks.
 
 [Live activation implementation](results/notification-activation-implementation.md)
 tracks shared routing, platform ownership, verified native results and remaining
@@ -37,6 +50,16 @@ bidirectional prefetch, stable anchors, bounded visible overlap, safe live hando
 review corrections, native acceptance and source/artifact limits.
 
 ## Message presentation
+
+[S7 audio feasibility checkpoint](results/message-presentation-s7-a0.md) records
+the initial isolated-helper and packaging checkpoint, before Matrix/UI integration.
+[Live audio and resume results](results/message-presentation-s7-audio-live.md)
+record the subsequent encrypted-message and speaker-output tests on macOS,
+Windows and Ubuntu, retained failed recorder attempts, and remaining S7 gates.
+
+[S7 location/gallery/release acceptance](results/message-presentation-s7-closure.md)
+records all three ARM64 VMs, lifecycle and encryption-recovery fixes, local release
+packaging, the corrected Mac overload-handling defect and remaining strict A6 gates.
 
 Read [message implementation results](results/message-context-results.md) for the
 latest S6 closure, then follow exact proofs in

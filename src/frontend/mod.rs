@@ -2,6 +2,7 @@
 mod accounts;
 mod appearance;
 mod attachment;
+mod audio_viewer;
 mod auth_backend;
 mod commands;
 mod components;
@@ -21,6 +22,7 @@ mod mentions;
 mod message_interaction;
 mod message_presentation;
 mod notification_activation;
+mod notification_permission;
 mod preference_profiles;
 mod publisher;
 mod reactions;
@@ -346,8 +348,16 @@ async fn chat(
             Err(error) => ui.receive(&app, model::BackendEvent::Notice(error)),
         }
     }
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    let permission_task = {
+        let mut preferences = settings.tunables.clone();
+        crate::profile_settings::apply(&mut preferences);
+        notification_permission::after_sign_in(&app, preferences.notifications)
+    };
     let cleanup = app.clone();
     let result = app.run();
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    drop(permission_task);
     ui.release_videos(&cleanup);
     backend.shutdown().await;
     result?;

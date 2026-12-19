@@ -157,7 +157,7 @@ fn appearance_changes_recolor_existing_buttons_and_preserve_the_draft() {
     app.event(Event::ThemeMode(ThemeMode::Dark));
     assert_eq!(app.theme(), Theme::light());
     palette_command(&app, "Appearance: Auto");
-    assert_eq!(app.theme(), Theme::terminal());
+    assert_eq!(app.theme(), appearance::theme(Appearance::Auto));
     assert_eq!(ui.composer.text(), "A draft across appearance changes");
 }
 
@@ -697,18 +697,25 @@ fn closing_pending_logout_cannot_switch_accounts_before_the_result() {
 }
 
 #[test]
-fn terminal_cursor_accent_refreshes_existing_chrome_panels_and_message_focus() {
+fn terminal_palette_accent_refreshes_existing_chrome_panels_and_message_focus() {
     use opentui::input::{Event, OscColor};
 
-    fn report(app: &TestApp, cursor: Color) {
+    fn report(app: &TestApp, accent: Color) {
         app.event(Event::Focus(false));
         app.event(Event::Focus(true));
         for index in 0..16 {
-            app.event(Event::Color(OscColor::Palette(index, Color::indexed(index))));
+            app.event(Event::Color(OscColor::Palette(
+                index,
+                if index == 6 {
+                    accent
+                } else {
+                    Color::indexed(index)
+                },
+            )));
         }
         app.event(Event::Color(OscColor::Foreground(Color::hex(0x333331))));
         app.event(Event::Color(OscColor::Background(Color::hex(0xf2f2f0))));
-        app.event(Event::Color(OscColor::Cursor(cursor)));
+        app.event(Event::Color(OscColor::Cursor(Color::hex(0xffcc00))));
     }
 
     fn chrome(app: &TestApp, ui: &ClientUi, accent: Color) {
@@ -723,27 +730,29 @@ fn terminal_cursor_accent_refreshes_existing_chrome_panels_and_message_focus() {
     app.type_text("A draft through terminal theme changes");
     let red = Color::hex(0xb3402e);
     report(&app, red);
-    chrome(&app, &ui, red);
+    chrome(&app, &ui, Color::CYAN);
+    assert_eq!(appearance::color_snapshot(&app, app.theme().accent), red);
     assert!(ui.composer.is_focused());
     let frame = app.render();
     let rect = ui.composer_frame.rect();
-    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, red);
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, Color::CYAN);
     app.press("ctrl+k");
     let original = ui.invoking_message_target(&app).unwrap();
     let blue = Color::hex(0x6182ab);
     report(&app, blue);
-    chrome(&app, &ui, blue);
+    chrome(&app, &ui, Color::CYAN);
+    assert_eq!(appearance::color_snapshot(&app, app.theme().accent), blue);
     assert_eq!(ui.invoking_message_target(&app).as_ref(), Some(&original));
     let frame = app.render();
     let rect = app.focused().unwrap().rect();
-    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, blue);
+    assert_eq!(frame.cell(rect.screen_x as u32, rect.screen_y as u32 + 1).unwrap().fg, Color::CYAN);
     // Explicit application appearances must also recolor existing focused widgets, and returning
     // to Auto must recover the terminal accent instead of an editor's explicit cursor color.
     for mode in [Appearance::Light, Appearance::Dark, Appearance::Auto] {
         ui.execute_action(&app, Action::Appearance(mode));
         ui.composer.focus();
         let expected = if mode == Appearance::Auto {
-            blue
+            Color::CYAN
         } else {
             appearance::theme(mode).accent
         };

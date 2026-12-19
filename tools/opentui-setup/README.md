@@ -97,3 +97,16 @@ native directory. The repository's existing native installation is untouched.
 All 19 original unit tests and strict tool Clippy passed on the native macOS
 host. The vendor-workflow follow-up adds a native-inventory/Rust-binding
 consistency test; it does not change the installed release or its checksums.
+
+## Isolated audio decoder preparation
+
+`--audio-native` uses this same setup entry point to build and verify a separate
+minimal FFmpeg prefix for `ode-audio`; it never replaces the OpenTUI video library.
+See [audio native preparation](../audio-native/README.md) for target commands,
+source provenance, toolchain requirements, verification and pending native gates.
+
+`--audio-helper` additionally builds the standalone locked release player, signs
+it on macOS and prepares its verified binary plus matching rebuild/relink inputs.
+`--audio-helper --verify` checks all prepared bytes/provenance and the current
+source snapshot offline. See the audio guide for the artifact schema and macOS
+14.2 helper floor; this does not raise Ode's own minimum version.

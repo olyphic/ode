@@ -1076,7 +1076,7 @@ fn login_palette_help_keeps_the_originating_secret_context_without_secret_values
 fn login_profile_switcher_selects_default_and_named_profiles_without_changing_credentials() {
     let fixture = Fixture::new(false);
     let lua = format!(
-        "return {{ default_profile='c', storage={{data_directory={:?},cache_directory={:?}}}, profiles={{c={{label='C'}},d={{label='Work'}}}} }}",
+        "return {{ default_profile='c', storage={{data_directory={:?},cache_directory={:?}}}, profiles={{c={{label='C'}},d={{label='Work',appearance={{accent='#bd93f9'}}}}}} }}",
         fixture.base.join("data").to_str().unwrap(),
         fixture.base.join("cache").to_str().unwrap(),
     );
@@ -1094,6 +1094,8 @@ fn login_profile_switcher_selects_default_and_named_profiles_without_changing_cr
     app.press("enter");
     assert_eq!(ui.picker_mode.get(), None);
     assert_eq!(super::super::preference_profiles::active_label(), "Work");
+    assert_eq!(app.theme().accent, Color::rgb(189, 147, 249));
+    assert_eq!(app.theme().focus, Color::rgb(189, 147, 249));
     assert!(ui.preference_label.text().contains("Work"));
     assert!(ui.password.is_focused());
     assert_eq!(ui.password.with(|field| field.secret.text.clone()), "synthetic-retained-password");
@@ -1102,6 +1104,7 @@ fn login_profile_switcher_selects_default_and_named_profiles_without_changing_cr
     app.type_text("Default");
     app.press("enter");
     assert_eq!(super::super::preference_profiles::active_label(), "Default");
+    assert_eq!(app.theme().accent, Color::CYAN);
     assert!(ui.password.is_focused());
 }
 

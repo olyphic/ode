@@ -29,7 +29,10 @@ pub(super) enum Page {
 struct MediaReturn {
     target: message_interaction::Target,
     index: usize,
-    image: media::ImageAttachment,
+    image: Option<media::ImageAttachment>,
+    audio: Option<crate::backend::audio::AudioAttachment>,
+    video: Option<crate::backend::video::VideoAttachment>,
+    item: Option<usize>,
 }
 
 #[derive(Default)]
@@ -43,6 +46,7 @@ pub(super) struct State {
     pub(super) shown: bool,
     narrow: bool,
     expanded: bool,
+    gallery_page: usize,
     technical: bool,
     return_focus: Option<WeakWidget>,
     return_message: Option<message_interaction::Target>,
@@ -170,6 +174,7 @@ impl ClientUi {
             state.target = Some(target.clone());
             state.message_scroll = (0.0, 0.0);
             state.expanded = false;
+            state.gallery_page = 0;
             state.technical = false;
             state.resolved = None;
             state.resolving = None;
@@ -376,16 +381,97 @@ impl ClientUi {
                         .shrink(0.0),
                 );
             }
-            if let Some(metadata) = &message.metadata.media {
+            let media_exposed = message.rich_body.as_ref().is_none_or(|rich| !rich.has_spoilers()) ||
+                self.spoilers_revealed(&message);
+            if let Some(metadata) = &message.metadata.media &&
+                media_exposed
+            {
                 self.add_media_metadata(app, body, metadata);
             }
-            if !message.gallery.is_empty() {
+            let location_body = View::new(app).shrink(0.0);
+            self.render_location_details(app, &location_body, &message);
+            body.add(&location_body);
+            if let Some(audio) = &message.audio {
+                let row = View::new(app).shrink(0.0);
+                if let Some((play, expand)) = self.render_inline_audio(
+                    app,
+                    &row,
+                    &crate::backend::audio::Target {
+                        view: target.view.clone(),
+                        event: target.event.clone(),
+                        item: None,
+                        owner: 0,
+                    },
+                    audio,
+                ) {
+                    for (operation, control) in [("play", play), ("expand", expand)] {
+                        self.bind_details_control(&control);
+                        self.message_details
+                            .borrow_mut()
+                            .controls
+                            .push((format!("audio:main:{operation}"), control.downgrade()));
+                    }
+                }
+                body.add(&row);
+            }
+            let export_target = crate::backend::audio::Target {
+                view: target.view.clone(),
+                event: target.event.clone(),
+                item: None,
+                owner: 0,
+            };
+            if let Some(attachment) = self.current_export(&export_target) {
+                for (label, open) in [("Save attachment", false), ("Open externally", true)] {
+                    if open && !crate::backend::attachments::can_offer_open(&attachment) {
+                        continue;
+                    }
+                    let ui = self.clone();
+                    let target = export_target.clone();
+                    let attachment = attachment.clone();
+                    body.add(&self.inspector_control(app, label, move |cx| {
+                        ui.export_attachment(cx, target.clone(), attachment.clone(), open)
+                    }));
+                }
+            }
+            if !message.gallery.is_empty() && media_exposed {
                 body.add(
                     &Text::new(app, format!("Attachments ({})", message.gallery.len()))
                         .bold()
                         .shrink(0.0),
                 );
-                for item in &message.gallery {
+                let page = self
+                    .message_details
+                    .borrow()
+                    .gallery_page
+                    .min(message.gallery.len().saturating_sub(1) / 32);
+                if message.gallery.len() > 32 {
+                    body.add(
+                        &Text::new(
+                            app,
+                            format!("Page {} of {}", page + 1, message.gallery.len().div_ceil(32)),
+                        )
+                        .fg(app.theme().muted)
+                        .shrink(0.0),
+                    );
+                    for (label, next, enabled) in [
+                        ("Previous attachments", page.saturating_sub(1), page > 0),
+                        ("Next attachments", page + 1, (page + 1) * 32 < message.gallery.len()),
+                    ] {
+                        if enabled {
+                            let ui = self.clone();
+                            let expected = target.clone();
+                            body.add(&self.inspector_control(app, label, move |cx| {
+                                if ui.message_details.borrow().target.as_ref() == Some(&expected) &&
+                                    ui.resolve_message_target(&expected).is_some()
+                                {
+                                    ui.message_details.borrow_mut().gallery_page = next;
+                                    ui.render_message_inspector(cx);
+                                }
+                            }));
+                        }
+                    }
+                }
+                for item in message.gallery.iter().skip(page * 32).take(32) {
                     let number = item.index + 1;
                     let kind = item
                         .metadata
@@ -406,6 +492,76 @@ impl ClientUi {
                     body.add(&Text::new(app, &item.label).wrap(WrapMode::Word).shrink(0.0));
                     if let Some(metadata) = &item.metadata {
                         self.add_media_metadata(app, body, metadata);
+                    }
+                    let probe = crate::backend::audio::Target {
+                        view: target.view.clone(),
+                        event: target.event.clone(),
+                        item: Some(item.index),
+                        owner: 0,
+                    };
+                    if let Some(audio) = &item.audio {
+                        let row = View::new(app).shrink(0.0);
+                        if let Some((play, expand)) =
+                            self.render_inline_audio(app, &row, &probe, audio)
+                        {
+                            for (operation, control) in [("play", play), ("expand", expand)] {
+                                self.bind_details_control(&control);
+                                self.message_details.borrow_mut().controls.push((
+                                    format!("audio:{}:{operation}", item.index),
+                                    control.downgrade(),
+                                ));
+                            }
+                        }
+                        body.add(&row);
+                    }
+                    if let Some(expected) = item.video.clone() &&
+                        self.video_item_target(&probe.view, &probe.event, probe.item)
+                            .is_some_and(|target| target.video == expected)
+                    {
+                        let ui = self.clone();
+                        let source = target.clone();
+                        let probe = probe.clone();
+                        body.add(&self.inspector_control(
+                            app,
+                            &format!("Play video {number}"),
+                            move |cx| {
+                                if ui
+                                    .video_item_target(&probe.view, &probe.event, probe.item)
+                                    .is_some_and(|target| target.video == expected)
+                                {
+                                    ui.remember_inspector_playback_return(
+                                        &source,
+                                        probe.item,
+                                        None,
+                                        Some(expected.clone()),
+                                    );
+                                    ui.open_gallery_video(
+                                        cx,
+                                        &probe.view,
+                                        &probe.event,
+                                        probe.item,
+                                    );
+                                }
+                            },
+                        ));
+                    }
+                    if let Some(expected) = item.export.clone() &&
+                        self.current_export(&probe).as_ref() == Some(&expected)
+                    {
+                        for (label, open) in [
+                            (format!("Save attachment {number}"), false),
+                            (format!("Open attachment {number} externally"), true),
+                        ] {
+                            if open && !crate::backend::attachments::can_offer_open(&expected) {
+                                continue;
+                            }
+                            let ui = self.clone();
+                            let probe = probe.clone();
+                            let expected = expected.clone();
+                            body.add(&self.inspector_control(app, &label, move |cx| {
+                                ui.export_attachment(cx, probe.clone(), expected.clone(), open)
+                            }));
+                        }
                     }
                     if let Some(image) = item.full_image.as_ref().or(item.image.as_ref()) {
                         let expected = image.clone();
@@ -629,7 +785,7 @@ impl ClientUi {
         }
         if narrow {
             let mut controls = vec![body.as_any()];
-            controls.extend(body.children().into_iter().filter(|control| control.is_focusable()));
+            controls.extend(self.inspector_focus_controls());
             controls.extend(
                 self.modal_buttons
                     .children()
@@ -662,7 +818,17 @@ impl ClientUi {
         }
     }
 
-    fn inspector_control(
+    pub(super) fn inspector_focus_controls(&self) -> Vec<AnyWidget> {
+        self.message_details
+            .borrow()
+            .controls
+            .iter()
+            .filter_map(|(_, control)| control.upgrade())
+            .filter(|control| control.is_shown() && control.is_focusable())
+            .collect()
+    }
+
+    pub(super) fn inspector_control(
         &self,
         app: &App,
         label: &str,
@@ -746,11 +912,39 @@ impl ClientUi {
             state.media_return = Some(MediaReturn {
                 target: target.clone(),
                 index,
-                image: image.clone(),
+                image: Some(image.clone()),
+                audio: None,
+                video: None,
+                item: Some(index),
             });
         }
     }
 
+    pub(super) fn remember_inspector_playback_return(
+        &self,
+        target: &message_interaction::Target,
+        item: Option<usize>,
+        audio: Option<crate::backend::audio::AudioAttachment>,
+        video: Option<crate::backend::video::VideoAttachment>,
+    ) {
+        let position = if self.message_details.borrow().narrow {
+            self.modal_body.scroll_position()
+        } else {
+            self.details_body.scroll_position()
+        };
+        let mut state = self.message_details.borrow_mut();
+        if state.page == Page::Message && state.shown && state.target.as_ref() == Some(target) {
+            state.message_scroll = position;
+            state.media_return = Some(MediaReturn {
+                target: target.clone(),
+                index: item.unwrap_or(0),
+                image: None,
+                audio,
+                video,
+                item,
+            });
+        }
+    }
     pub(super) fn cancel_inspector_media_return(&self) {
         self.message_details.borrow_mut().media_return = None;
     }
@@ -772,15 +966,41 @@ impl ClientUi {
         let Some((_, current)) = self.resolve_message_target(&returning.target) else {
             return;
         };
-        let same_image = current.original_image(Some(returning.index)) == Some(&returning.image);
+        let same_image = returning.image.as_ref().is_some_and(|expected| {
+            current.original_image(Some(returning.index)) == Some(expected)
+        });
+        let probe = crate::backend::audio::Target {
+            view: returning.target.view.clone(),
+            event: returning.target.event.clone(),
+            item: returning.item,
+            owner: 0,
+        };
+        let same_audio = returning
+            .audio
+            .as_ref()
+            .is_some_and(|expected| self.current_audio(&probe).as_ref() == Some(expected));
+        let same_video = returning.video.as_ref().is_some_and(|expected| {
+            self.video_item_target(&probe.view, &probe.event, probe.item)
+                .is_some_and(|target| target.video == *expected)
+        });
         self.inspect_message(app, returning.target);
         let body = if self.message_details.borrow().narrow {
             &self.modal_body
         } else {
             &self.details_body
         };
-        if same_image {
-            let label = format!("View image {}", returning.index + 1);
+        if same_image || same_audio || same_video {
+            let label = if same_audio {
+                returning
+                    .item
+                    .map_or("Play audio".into(), |index| format!("Play audio {}", index + 1))
+            } else if same_video {
+                returning
+                    .item
+                    .map_or("Play video".into(), |index| format!("Play video {}", index + 1))
+            } else {
+                format!("View image {}", returning.index + 1)
+            };
             let control = self
                 .message_details
                 .borrow()

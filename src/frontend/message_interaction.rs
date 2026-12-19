@@ -78,6 +78,7 @@ pub(super) enum Action {
     OpenLink,
     ViewImage,
     PlayVideo,
+    PlayAudio,
     ReactionInfo,
     ReadBy,
     RetryQueued,
@@ -95,10 +96,11 @@ impl Action {
             Self::React => "React",
             Self::Edit => "Edit",
             Self::Copy => "Copy",
-            Self::Download => "Download",
+            Self::Download => "Save",
             Self::OpenLink => "Open link",
             Self::ViewImage => "View image",
             Self::PlayVideo => "Play video",
+            Self::PlayAudio => "Play audio",
             Self::ReactionInfo => "Who reacted",
             Self::ReadBy => "Who has read",
             Self::RetryQueued => "Retry send",
@@ -131,6 +133,7 @@ pub(super) fn unavailable_reason(
         Action::RetryQueued | Action::CancelQueued => "This message has no failed send to act on.",
         Action::ViewImage => "This message has no supported image.",
         Action::PlayVideo => "This message has no supported video.",
+        Action::PlayAudio => "This message has no supported audio.",
         _ => "",
     };
     Some(if detail.is_empty() {
@@ -187,7 +190,14 @@ pub(super) fn actions_visible(message: &MessageItem, reveal: bool) -> Vec<Action
             Action::RevealSpoilers
         });
     }
-    if message.video.is_some() {
+    if message.audio.is_some() &&
+        (!message.rich_body.as_ref().is_some_and(|rich| rich.has_spoilers()) || reveal)
+    {
+        actions.push(Action::PlayAudio);
+    }
+    if message.video.is_some() &&
+        (message.rich_body.as_ref().is_none_or(|rich| !rich.has_spoilers()) || reveal)
+    {
         actions.push(Action::PlayVideo);
     }
     if message.id.is_some() && !message.pending {
@@ -374,6 +384,7 @@ mod tests {
                 "mxc://example.org/video".into(),
             ),
             filename: "clip.mov".into(),
+            caption_revision: [0; 32],
             thumbnail: None,
             width: None,
             height: None,

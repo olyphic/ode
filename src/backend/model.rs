@@ -318,6 +318,9 @@ pub struct GalleryItem {
     pub label: String,
     pub image: Option<super::media::ImageAttachment>,
     pub full_image: Option<super::media::ImageAttachment>,
+    pub audio: Option<super::audio::AudioAttachment>,
+    pub video: Option<super::video::VideoAttachment>,
+    pub export: Option<super::attachments::Attachment>,
 }
 
 /// An explicit rich reply; thread continuity fallbacks are not ordinary quotes.
@@ -416,6 +419,9 @@ pub struct MessageItem {
     pub image: Option<super::media::ImageAttachment>,
     pub full_image: Option<super::media::ImageAttachment>,
     pub video: Option<super::video::VideoAttachment>,
+    pub audio: Option<super::audio::AudioAttachment>,
+    pub location: Option<super::location::LocationAttachment>,
+    pub export: Option<super::attachments::Attachment>,
     pub gallery: Vec<GalleryItem>,
     pub reactions: Vec<(String, usize)>,
     pub reaction_details: Vec<ReactionItem>,
@@ -488,6 +494,9 @@ impl MessageItem {
             image,
             full_image,
             video,
+            audio,
+            location,
+            export,
             gallery,
             reactions,
             reaction_details,
@@ -519,6 +528,9 @@ impl MessageItem {
             image: b_image,
             full_image: b_full_image,
             video: b_video,
+            audio: b_audio,
+            location: b_location,
+            export: b_export,
             gallery: b_gallery,
             reactions: b_reactions,
             reaction_details: b_reaction_details,
@@ -552,7 +564,8 @@ impl MessageItem {
             b_send_queue,
         ) && (reply, capabilities, transaction_id, inspection_body, content_notice) ==
             (b_reply, b_capabilities, b_transaction_id, b_inspection_body, b_content_notice) &&
-            (rich_body, edit_body, metadata) == (b_rich_body, b_edit_body, b_metadata) &&
+            (rich_body, edit_body, metadata, audio, location, export) ==
+                (b_rich_body, b_edit_body, b_metadata, b_audio, b_location, b_export) &&
             (
                 has_attachment,
                 image,
@@ -759,20 +772,35 @@ pub enum Intent {
         transaction_id: String,
     },
     OpenVideoExternally {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         video: super::video::VideoAttachment,
         file: Option<std::sync::Arc<super::video::VideoFile>>,
         owner: u64,
     },
     LoadVideo {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         video: super::video::VideoAttachment,
     },
+    PlayAudio {
+        target: super::audio::Target,
+        audio: super::audio::AudioAttachment,
+        start_position_ms: u64,
+    },
+    ControlAudio {
+        target: super::audio::Target,
+        audio: super::audio::AudioAttachment,
+        control: super::audio::AudioControl,
+    },
+    StopAudio {
+        owner: u64,
+    },
+    ExportAttachment {
+        target: super::audio::Target,
+        attachment: super::attachments::Attachment,
+        open: bool,
+    },
     LoadVideoPoster {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         video: super::video::VideoAttachment,
         allow_download: bool,
     },
@@ -905,8 +933,7 @@ pub enum BackendEvent {
         result: Result<std::sync::Arc<Vec<u8>>, String>,
     },
     VideoPosterLoaded {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         video: super::video::VideoAttachment,
         result: Result<Option<std::sync::Arc<Vec<u8>>>, String>,
     },
@@ -921,18 +948,27 @@ pub enum BackendEvent {
         result: Result<(), String>,
     },
     VideoExternalOpened {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         owner: u64,
         result: Result<(), String>,
     },
     VideoLoaded {
-        room: String,
-        event: String,
+        target: super::audio::Target,
         video: super::video::VideoAttachment,
         result: Result<std::sync::Arc<super::video::VideoFile>, String>,
     },
     ConnectionStatus(ConnectionStatus),
+    Audio {
+        target: super::audio::Target,
+        audio: super::audio::AudioAttachment,
+        update: super::audio::AudioUpdate,
+    },
+    AttachmentExported {
+        target: super::audio::Target,
+        attachment: super::attachments::Attachment,
+        open: bool,
+        result: Result<std::path::PathBuf, String>,
+    },
     ReactionToggled {
         view: ViewKey,
         event: String,

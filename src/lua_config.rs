@@ -307,6 +307,12 @@ fn to_json(value: Value) -> mlua::Result<JsonValue> {
                         ));
                     }
                     JsonValue::Array(sequence.into_values().collect())
+                } else if object.is_empty() &&
+                    table
+                        .metatable()
+                        .is_some_and(|meta| meta.get::<bool>("__ode_sequence").unwrap_or(false))
+                {
+                    JsonValue::Array(Vec::new())
                 } else {
                     JsonValue::Object(object)
                 }
@@ -730,6 +736,11 @@ fn setting_value(table: &Table, path: &str) -> mlua::Result<Value> {
 }
 
 fn validate_scope(table: &Table, scope: &str) -> mlua::Result<()> {
+    if scope == "notifications" && table.contains_key("via")? {
+        return Err(failure(
+            "notifications.via was removed; use notifications.channels, e.g. channels = { 'terminal' }",
+        ));
+    }
     let allowed = crate::lua_schema::fields(scope);
     fields(table, &allowed)?;
     for field in allowed {
@@ -759,7 +770,7 @@ fn insert_setting(output: &mut Map<String, JsonValue>, path: &str, value: JsonVa
 
 fn preferences(table: &Table, context: &str) -> mlua::Result<Tunables> {
     let mut result = Map::new();
-    for scope in ["messaging", "notifications", "navigation"] {
+    for scope in ["messaging", "notifications", "navigation", "appearance"] {
         if let Some(value) = optional_table(table, scope)? {
             validate_scope(&value, scope)?;
             if scope == "notifications" {
@@ -774,10 +785,17 @@ fn preferences(table: &Table, context: &str) -> mlua::Result<Tunables> {
         Value::String(_) |
         Value::Table(_)) = setting_value(table, setting.path)?
         {
+            let mut value = to_json(value)?;
+            if setting.path == "notifications.channels" &&
+                value.as_object().is_some_and(|table| table.is_empty())
+            {
+                value = json!([]);
+            }
+            crate::lua_schema::validate_setting(setting.path, &value, true).map_err(failure)?;
             insert_setting(
                 &mut result,
                 setting.target.strip_prefix("settings.").expect("preference target"),
-                to_json(value)?,
+                value,
             );
         } else if !matches!(setting_value(table, setting.path)?, Value::Nil) {
             return Err(failure(format!("{context}: invalid preference value")));
@@ -900,6 +918,16 @@ fn preference_origins(
             }
         }
     }
+    if let Some(appearance) = optional_table(table, "appearance")? {
+        remember_origin(
+            &appearance,
+            "accent",
+            "settings.appearance.accent",
+            &format!("{scope}.appearance"),
+            entry,
+            &mut output,
+        )?;
+    }
     if let Some(navigation) = optional_table(table, "navigation")? {
         remember_origin(
             &navigation,
@@ -911,7 +939,7 @@ fn preference_origins(
         )?;
     }
     if let Some(notifications) = optional_table(table, "notifications")? {
-        for field in ["enabled", "via", "show_message", "sound_hint"] {
+        for field in ["enabled", "channels", "show_message", "sound_hint"] {
             remember_origin(
                 &notifications,
                 field,
@@ -985,7 +1013,14 @@ fn profile(
     entry: &Path,
     definitions: &[crate::lua_actions::Definition],
 ) -> mlua::Result<PreferenceProfile> {
-    fields(&table, &["label", "messaging", "notifications", "navigation", "keys"])?;
+    fields(&table, &[
+        "label",
+        "messaging",
+        "notifications",
+        "navigation",
+        "appearance",
+        "keys",
+    ])?;
     let settings = preferences(&table, "profile preferences")?.merge(defaults.clone());
     let mut keyboard_layers = base_layers.to_vec();
     if let value @ Value::UserData(_) = table.get::<Value>("keys")? {
@@ -1096,7 +1131,13 @@ fn assemble_with_actions(
     };
     let (defaults, base_layers) = if let Some(defaults) = optional_table(&root, "profile_defaults")?
     {
-        fields(&defaults, &["messaging", "notifications", "navigation", "keys"])?;
+        fields(&defaults, &[
+            "messaging",
+            "notifications",
+            "navigation",
+            "appearance",
+            "keys",
+        ])?;
         let preferences = preferences(&defaults, "profile_defaults")?;
         let layers = match defaults.get::<Value>("keys")? {
             Value::Nil => vec![],
@@ -1397,6 +1438,7 @@ mod tests {
             let before = baseline.pointer(&pointer).cloned().unwrap_or(JsonValue::Null);
             let value = match setting.path {
                 "default_profile" => json!(DEFAULT_PROFILE),
+                "appearance.accent" => json!("#123abc"),
                 "network.proxy.url" => json!("http://127.0.0.1:9"),
                 "network.proxy.auth" => json!("Bearer synthetic"),
                 "network.proxy.headers" => json!({"X.Example":["one","two"]}),
@@ -1424,6 +1466,7 @@ mod tests {
                         },
                         Kind::String => json!("schema-test"),
                         Kind::Headers => unreachable!(),
+                        Kind::Channels => json!(["terminal"]),
                     }
                 },
             };
@@ -1449,6 +1492,149 @@ mod tests {
                     setting.path
                 );
             }
+        }
+    }
+
+    #[test]
+    fn notification_channels_are_copied_replaced_and_validated() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r#"
+            local ode = require('ode')
+            local channels = {'terminal', 'bell'}
+            ode.set('notifications.channels', channels)
+            channels[1] = 'invalid'
+            ode.profile('quiet', function(p) p:set('notifications.channels', {}) end)
+            ode.profile('loud', function(p) end)
+        "#,
+        );
+        let evaluated = load(&path).unwrap();
+        assert!(
+            evaluated.profiles["quiet"]
+                .settings
+                .clone()
+                .values()
+                .notifications
+                .channels
+                .names()
+                .is_empty()
+        );
+        assert_eq!(
+            evaluated.profiles["loud"]
+                .settings
+                .clone()
+                .values()
+                .notifications
+                .channels
+                .names(),
+            vec!["terminal", "bell"]
+        );
+        for value in [
+            "'terminal'",
+            "{'terminal','terminal'}",
+            "{[2]='terminal'}",
+            "{[1]='terminal', other='bell'}",
+            "{true}",
+            "{'unknown'}",
+        ] {
+            let path = write(
+                directory.path(),
+                "config.lua",
+                &format!("local ode = require('ode'); ode.set('notifications.channels', {value})"),
+            );
+            assert!(load(&path).is_err(), "{value}");
+        }
+        let path = write(
+            directory.path(),
+            "config.lua",
+            "local ode = require('ode'); ode.set('notifications.via', 'bell')",
+        );
+        assert!(load(&path).err().unwrap().contains("notifications.via was removed"));
+    }
+
+    #[test]
+    fn notification_raw_tables_reject_removed_via_and_allow_empty_channels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(
+            directory.path(),
+            "config.lua",
+            "return { profile_defaults = { notifications = { via = 'bell' } } }",
+        );
+        assert!(load(&path).err().unwrap().contains("notifications.via was removed"));
+        let path = write(
+            directory.path(),
+            "config.lua",
+            "return { profile_defaults = { notifications = { channels = {} } } }",
+        );
+        assert!(
+            load(&path).unwrap().profiles[DEFAULT_PROFILE]
+                .settings
+                .clone()
+                .values()
+                .notifications
+                .channels
+                .names()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn appearance_accent_supports_tables_declarations_inheritance_and_reset() {
+        use crate::config::AccentColor;
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(
+            directory.path(),
+            "config.lua",
+            r##"
+            local ode = require('ode')
+            ode.set('appearance.accent', '#123aBc')
+            ode.profile('inherited', function(p) end)
+            ode.profile('reset', function(p) p:set('appearance.accent', 'terminal') end)
+            ode.profile('ansi', function(p) p:set('appearance.accent', 'bright-blue') end)
+        "##,
+        );
+        let evaluated = load(&path).unwrap();
+        assert_eq!(
+            evaluated.profiles["inherited"].settings.clone().values().appearance.accent,
+            AccentColor::Rgb(18, 58, 188)
+        );
+        assert_eq!(
+            evaluated.profiles["reset"].settings.clone().values().appearance.accent,
+            AccentColor::Terminal
+        );
+        assert_eq!(
+            evaluated.profiles["ansi"].settings.clone().values().appearance.accent,
+            AccentColor::Ansi(12)
+        );
+        assert!(
+            evaluated.profiles["ansi"]
+                .origins
+                .contains_key("settings.appearance.accent")
+        );
+        let table = write(
+            directory.path(),
+            "table.lua",
+            r##"return {profile_defaults={appearance={accent='red'}},profiles={custom={appearance={accent='#aabbcc'}}}}"##,
+        );
+        let evaluated = load(&table).unwrap();
+        assert_eq!(
+            evaluated.profiles["default"].settings.clone().values().appearance.accent,
+            AccentColor::Ansi(1)
+        );
+        assert_eq!(
+            evaluated.profiles["custom"].settings.clone().values().appearance.accent,
+            AccentColor::Rgb(170, 187, 204)
+        );
+        for source in [
+            "local o=require('ode'); o.set('appearance.accent','#123')",
+            "local o=require('ode'); o.profile('bad',function(p) p:set('appearance.accent',42) end)",
+            "return {profile_defaults={appearance={accent='purple'}}}",
+            "return {profile_defaults={theme='old'}}",
+        ] {
+            let path = write(directory.path(), "invalid.lua", source);
+            assert!(load(&path).is_err(), "invalid or retired appearance value accepted");
         }
     }
 

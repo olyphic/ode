@@ -232,10 +232,7 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
                 },
                 GalleryItemType::Video(video) => {
                     (
-                        format!(
-                            "[Video: {} · open in another client]",
-                            bounded_metadata(video.filename())
-                        ),
+                        format!("[Video: {}]", bounded_metadata(video.filename())),
                         None,
                         None,
                         Some(video_facts(video.info.as_deref())),
@@ -243,10 +240,7 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
                 },
                 GalleryItemType::File(file) => {
                     (
-                        format!(
-                            "[File: {} · open in another client]",
-                            bounded_metadata(file.filename())
-                        ),
+                        format!("[File: {}]", bounded_metadata(file.filename())),
                         None,
                         None,
                         Some(file_facts(file.info.as_deref())),
@@ -254,10 +248,7 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
                 },
                 GalleryItemType::Audio(audio) => {
                     (
-                        format!(
-                            "[Audio: {} · open in another client]",
-                            bounded_metadata(audio.filename())
-                        ),
+                        format!("[Audio: {}]", bounded_metadata(audio.filename())),
                         None,
                         None,
                         Some(audio_facts(audio.info.as_deref())),
@@ -275,7 +266,19 @@ pub fn gallery(event: &MessageEvent) -> Vec<GalleryItem> {
                     )
                 },
             };
-            GalleryItem { metadata: facts, index, label, image, full_image }
+            GalleryItem {
+                metadata: facts,
+                index,
+                label,
+                image,
+                full_image,
+                audio: super::audio::current(event, Some(index)),
+                video: match item {
+                    GalleryItemType::Video(content) => Some(super::video::from_content(content)),
+                    _ => None,
+                },
+                export: super::attachments::current(event, Some(index)),
+            }
         })
         .collect()
 }

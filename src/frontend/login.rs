@@ -995,6 +995,8 @@ impl LoginUi {
         if mode == PickerMode::Profiles {
             match super::preference_profiles::switch(&id) {
                 Ok(message) => {
+                    appearance::refresh_auto(app);
+                    self.retheme(app);
                     self.close_picker(app);
                     self.preference_label.set_text(format!(
                         "Preference profile: {}",

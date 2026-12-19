@@ -1,6 +1,56 @@
 <!-- Modified for ode in 2026; derived from iamb. See NOTICE for attribution. -->
 # Notes For Package Maintainers
 
+## Native audio preparation
+
+Before application builds, prepare both native installations:
+
+```sh
+cargo run -p ode-opentui-setup --locked --
+cargo run -p ode-opentui-setup --locked -- --audio-helper
+```
+
+The second command builds the pinned, isolated FFmpeg/CPAL helper and records its
+target, hashes, source inputs and matching source/relink archive. The application
+build consumes verified local artifacts. See [audio preparation](tools/audio-native/README.md)
+for POSIX prerequisites and the Windows decoder-prefix transfer step. Linux
+helper builds additionally require ALSA development headers. Internal audio has
+a macOS 14.2 minimum; this does not change the existing application's macOS floor.
+Older-macOS audio fallback remains a validation gate before S7 acceptance.
+
+`ODE_AUDIO_HELPER_DIR` can select an already prepared artifact directory for an
+offline package build. It must contain `.ode-audio-helper.json`, the target
+executable and matching relink archive. Target, source inventory and every file
+hash are still checked. This is a build input, never a runtime executable search.
+Nix uses the same canonical preparation tool with a checksum-verified local
+FFmpeg archive and vendored Cargo sources.
+
+The matching source/relink archive is retained in every built Ode binary and can
+be exported without configuration, credentials, network access or terminal setup:
+
+```sh
+ode --export-audio-source matching-audio-source.tar.gz
+tar -tzf matching-audio-source.tar.gz
+```
+
+The destination must not already exist. Ode verifies the embedded archive's
+build-recorded SHA-256, creates the destination without overwriting an existing
+file or symbolic link, and removes its partial output if writing fails. The archive
+contains the helper source and lockfile, matching FFmpeg source/static libraries,
+native provenance and notices, and rebuild/relink instructions. It remains
+available after the build workspace and runtime media cache are removed.
+Package maintainers may export this archive from the exact packaged executable
+and install it alongside their source/license materials. Keep the archive paired
+with that executable; do not substitute a later build's source bundle.
+
+Received audio/voice playback and resume have native output evidence on macOS,
+Windows and Ubuntu ARM64; see the
+[live result record](docs/history/results/message-presentation-s7-audio-live.md).
+Broader S7 acceptance and final optimized/package artifacts remain separate gates.
+Repository GitHub Actions remain disabled; release automation is not an acceptance
+result. Existing x86-64 package targets require their own native builds before
+publishing; ARM64 VM tests do not establish x86-64 or KDE support.
+
 ## Linking Against System Packages
 
 The default Cargo features for __ode__ will bundle SQLite. Package maintainers

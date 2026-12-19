@@ -16,8 +16,14 @@ use opentui::prelude::*;
 use opentui::widget::WeakWidget;
 use sidebar_list::{SidebarList, SidebarOption, SpaceOption};
 
+use super::audio_viewer::{AudioAction, AudioViewer, AudioViewerState};
 use super::command_queue::IntentSender;
 use super::video_viewer::VideoViewer;
+#[path = "audio_ui.rs"]
+mod audio_ui;
+use audio_ui::AudioUi;
+#[path = "location_ui.rs"]
+mod location_ui;
 use super::{emoji_completion, media, mentions, message_interaction};
 use crate::base::VerifyAction;
 
@@ -115,6 +121,7 @@ enum Dialog {
     Gallery,
     Links,
     Video,
+    Audio,
     Reaction,
     ReactionInfo,
     ReadBy,
@@ -154,7 +161,7 @@ impl Dialog {
             Self::Links => (8, 3),
             Self::Palette | Self::RoomPicker | Self::MessageFind | Self::Reaction => (9, 4),
             Self::Help => (11, 4),
-            Self::Image | Self::Video => (8, 3),
+            Self::Image | Self::Video | Self::Audio => (8, 3),
         };
         dialog::Layout { max_width, content_rows, sections }
     }
@@ -261,6 +268,8 @@ pub(super) struct ClientUi {
     viewer: Rc<RefCell<Option<ImageViewer>>>,
     video_viewer: Rc<RefCell<Option<VideoViewer>>>,
     videos: Rc<RefCell<VideoUi>>,
+    audio_viewer: Rc<RefCell<Option<AudioViewer>>>,
+    audio: Rc<RefCell<AudioUi>>,
     heading: Text,
     topic: Text,
     pub(super) timeline: ScrollBox,
@@ -610,6 +619,8 @@ impl ClientUi {
             avatars: Rc::new(RefCell::new(read_receipts_ui::Avatars::default())),
             viewer: Rc::new(RefCell::new(None)),
             video_viewer: Rc::new(RefCell::new(None)),
+            audio_viewer: Rc::new(RefCell::new(None)),
+            audio: Rc::new(RefCell::new(AudioUi::default())),
             videos: Rc::new(RefCell::new(VideoUi::default())),
             heading,
             topic,
@@ -832,6 +843,24 @@ impl ClientUi {
         video_viewer.set_origin_guard(ui.media_origin_guard(app));
         app.root().add(&video_viewer.root);
         *ui.video_viewer.borrow_mut() = Some(video_viewer);
+        let audio_ui = ui.clone();
+        let audio_viewer =
+            AudioViewer::new(app, move |cx, action| audio_ui.audio_action(cx, action));
+        audio_viewer.set_origin_guard(ui.media_origin_guard(app));
+        app.root().add(&audio_viewer.root);
+        *ui.audio_viewer.borrow_mut() = Some(audio_viewer);
+        let audio_ui = ui.clone();
+        app.set_interval(std::time::Duration::from_millis(100), move |cx| {
+            if !audio_ui.header.is_shown() ||
+                !dialog::is_attached(cx, &audio_ui.header) ||
+                (audio_ui.model.borrow().dialog == Some(Dialog::Audio) &&
+                    audio_ui.audio_viewer.borrow().as_ref().is_some_and(|viewer| {
+                        !viewer.root.is_shown() || !dialog::is_attached(cx, &viewer.root)
+                    }))
+            {
+                audio_ui.release_audio(cx);
+            }
+        });
         ui.backdrop.on_click({
             let ui = ui.clone();
             move |cx, _| ui.close_dialog(cx)
@@ -872,6 +901,11 @@ impl ClientUi {
             {
                 viewer.resize(cx);
             }
+            if dialog == Some(Dialog::Audio) &&
+                let Some(viewer) = ui.audio_viewer.borrow().as_ref()
+            {
+                viewer.resize(cx);
+            }
             if dialog == Some(Dialog::Video) &&
                 let Some(viewer) = ui.video_viewer.borrow().as_ref()
             {
@@ -909,6 +943,7 @@ impl ClientUi {
                         Action::PreferenceProfiles |
                         Action::PreferenceProfile(_) |
                         Action::Quit |
+                        Action::NotificationSettings |
                         Action::Appearance(_) |
                         Action::Accounts |
                         Action::SignIn |
@@ -1321,6 +1356,10 @@ impl ClientUi {
                 ui.viewer.borrow().as_ref().is_some_and(|viewer| viewer.key(cx, key))
             {
                 // The image viewer consumes zoom and pan keys before chat shortcuts.
+            } else if dialog == Some(Dialog::Audio) &&
+                ui.audio_viewer.borrow().as_ref().is_some_and(|viewer| viewer.key(cx, key))
+            {
+                // Audio keys remain local and are consumed below.
             } else if dialog == Some(Dialog::Video) &&
                 ui.video_viewer.borrow().as_ref().is_some_and(|viewer| viewer.key(cx, key))
             {
@@ -1352,10 +1391,10 @@ impl ClientUi {
                             Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
                         ) && dialog::is_attached(cx, controls[next]) &&
                             controls[next].id() != ui.modal_body.id() &&
-                            ui.modal_body
-                                .children()
-                                .iter()
-                                .any(|child| child.id() == controls[next].id())
+                            std::iter::successors(controls[next].parent(), |parent| {
+                                parent.parent()
+                            })
+                            .any(|parent| parent.id() == ui.modal_body.id())
                         {
                             ui.modal_body.scroll_into_view(controls[next]);
                         }
@@ -1449,6 +1488,7 @@ impl ClientUi {
             self.set_status("Wait for your message to queue before switching accounts.");
             return;
         }
+        self.clear_audio_memory(app);
         let _ = app.proxy().send(Navigation::Accounts);
     }
 
@@ -1458,6 +1498,7 @@ impl ClientUi {
         }
         self.record_navigation_view(app, &view);
         if self.model.borrow().view.as_ref() != Some(&view) {
+            self.reset_audio_viewer(app);
             let mut state = self.foundation.borrow_mut();
             state.session_epoch = state.session_epoch.wrapping_add(1);
             drop(state);
@@ -1479,6 +1520,7 @@ impl ClientUi {
                         Dialog::Gallery |
                         Dialog::Links |
                         Dialog::Video |
+                        Dialog::Audio |
                         Dialog::Reaction |
                         Dialog::ReactionInfo |
                         Dialog::ReadBy |
@@ -1854,14 +1896,27 @@ impl ClientUi {
             BackendEvent::QueueActionFinished { view, transaction_id, action, result } => {
                 self.receive_queue_action(app, view, transaction_id, action, result);
             },
-            BackendEvent::VideoExternalOpened { room, event, owner, result } => {
-                self.video_external_opened(app, &room, &event, owner, result);
+            BackendEvent::Audio { target, audio, update } => {
+                self.receive_audio(app, target, audio, update)
             },
-            BackendEvent::VideoLoaded { room, event, video, result } => {
-                self.receive_video(app, room, event, video, result);
+            BackendEvent::AttachmentExported { target, attachment, open, result } => {
+                if self.current_export(&target).as_ref() == Some(&attachment) {
+                    self.set_status(&match result {
+                        Ok(path) => {
+                            format!("{} {}", if open { "Opened" } else { "Saved" }, path.display())
+                        },
+                        Err(error) => error,
+                    });
+                }
             },
-            BackendEvent::VideoPosterLoaded { room, event, video, result } => {
-                self.receive_video_poster(app, room, event, video, result);
+            BackendEvent::VideoExternalOpened { target, owner, result } => {
+                self.video_external_opened(app, &target, owner, result);
+            },
+            BackendEvent::VideoLoaded { target, video, result } => {
+                self.receive_video(app, target, video, result);
+            },
+            BackendEvent::VideoPosterLoaded { target, video, result } => {
+                self.receive_video_poster(app, target, video, result);
             },
             BackendEvent::ConnectionStatus(status) => {
                 // Fatal expiration belongs to this connection, not to an individual room.
@@ -2086,6 +2141,7 @@ impl ClientUi {
                 }
             },
             BackendEvent::LoggedOut => {
+                self.clear_audio_memory(app);
                 let _ = app.proxy().send(Navigation::LoggedOut);
             },
             BackendEvent::LogoutFailed => {
@@ -2506,6 +2562,7 @@ impl ClientUi {
         self.history_scroll.borrow_mut().armed = None;
         let marker_target = self.focused_read_marker(app);
         self.reconcile_video_viewer(app);
+        self.reconcile_audio_viewer(app);
         let keyboard_target = self.focused_message_target(app);
         if let Some(target) = &keyboard_target {
             let selected = self
@@ -2533,6 +2590,7 @@ impl ClientUi {
         self.inline_images.borrow_mut().clear();
         self.begin_avatar_render(app, &messages);
         self.clear_inline_videos();
+        self.prune_inline_audio(app);
         if !self.message_details.borrow().history.is_empty() {
             let ui = self.clone();
             self.timeline
@@ -2721,6 +2779,19 @@ impl ClientUi {
             if let (Some(view), Some(event)) = (&view, &message.id) {
                 for item in message.gallery.iter().take(4) {
                     card.add(&Text::new(app, &item.label).fg(theme.muted).wrap(WrapMode::Word));
+                    if let Some(audio) = &item.audio {
+                        self.render_inline_audio(
+                            app,
+                            &card,
+                            &crate::backend::audio::Target {
+                                view: view.clone(),
+                                event: event.clone(),
+                                item: Some(item.index),
+                                owner: 0,
+                            },
+                            audio,
+                        );
+                    }
                     if let Some(image) = &item.image {
                         let target = ImageTarget {
                             room: view.room.clone(),
@@ -2778,6 +2849,8 @@ impl ClientUi {
                     poster_probes.contains(event),
                 );
             }
+            self.render_audio(app, &card, message);
+            self.render_location(app, &card, message);
             if !message.reactions.is_empty() ||
                 !message.reaction_details.is_empty() ||
                 message.replies > 0
@@ -3646,6 +3719,9 @@ impl ClientUi {
             message_interaction::Action::ViewImage => {
                 self.open_message_image(app, &target.view.room, &target.event)
             },
+            message_interaction::Action::PlayAudio => {
+                self.play_inline_audio(app, &target.view, &target.event, None);
+            },
             message_interaction::Action::PlayVideo => {
                 self.open_message_video(app, &target.view.room, &target.event);
             },
@@ -3778,15 +3854,59 @@ impl ClientUi {
         if let Some(tx) = &self.tx {
             if let Err(error) = tx.send(intent) {
                 let ui = self.clone();
+                let rejected_audio = match &error.intent {
+                    Intent::PlayAudio { target, audio, .. } => {
+                        Some((target.clone(), audio.clone()))
+                    },
+                    _ => None,
+                };
                 let event = super::command_queue::rejection(error.intent, error.reason);
                 // A producer may still hold a RefCell borrow or be constructing a dialog. Match
                 // asynchronous backend completion rather than re-entering its UI synchronously.
-                app.defer(move |cx| ui.receive(cx, event));
+                app.defer(move |cx| {
+                    ui.receive(cx, event);
+                    // A rejected Play never reached a backend child; this owner is already retired.
+                    if let Some((target, audio)) = rejected_audio {
+                        ui.receive_audio(
+                            cx,
+                            target,
+                            audio,
+                            crate::backend::audio::AudioUpdate::Stopped,
+                        );
+                    }
+                });
             }
             return;
         }
         // The offline preview exercises the same UI and intent paths without a server.
         match intent {
+            Intent::PlayAudio { target, audio, .. } => {
+                self.receive_audio(
+                    app,
+                    target.clone(),
+                    audio.clone(),
+                    crate::backend::audio::AudioUpdate::Failed(
+                        "Audio playback needs a Matrix account.".into(),
+                    ),
+                );
+                self.receive_audio(app, target, audio, crate::backend::audio::AudioUpdate::Stopped);
+            },
+            Intent::StopAudio { owner } => {
+                let session = self.audio.borrow().session.clone();
+                if let Some(session) = session &&
+                    session.target.owner == owner
+                {
+                    self.receive_audio(
+                        app,
+                        session.target,
+                        session.audio,
+                        crate::backend::audio::AudioUpdate::Stopped,
+                    );
+                }
+            },
+            Intent::ExportAttachment { .. } => {
+                self.set_status("Saving attachments needs a Matrix account.")
+            },
             Intent::RefreshPreferences => {},
             Intent::HistoryPins { view, request, events: _ } => {
                 self.receive(app, BackendEvent::HistoryPinsUpdated {
@@ -3812,17 +3932,16 @@ impl ClientUi {
                 };
                 self.receive_avatar(app, uri, result)
             },
-            Intent::LoadVideoPoster { room, event, video, allow_download } => {
+            Intent::LoadVideoPoster { target, video, allow_download } => {
                 if allow_download {
                     self.receive_video(
                         app,
-                        room.clone(),
-                        event.clone(),
+                        target.clone(),
                         video.clone(),
                         Err("Video preview needs a Matrix account".into()),
                     );
                 }
-                self.receive_video_poster(app, room, event, video, Ok(None));
+                self.receive_video_poster(app, target, video, Ok(None));
             },
             Intent::LoadFullImage { target, image } => {
                 self.receive(app, BackendEvent::FullImageLoaded {
@@ -3912,6 +4031,9 @@ impl ClientUi {
                         image: None,
                         full_image: None,
                         video: None,
+                        audio: None,
+                        location: None,
+                        export: None,
                         gallery: Vec::new(),
                         send_queue: None,
                     });
@@ -4223,6 +4345,10 @@ impl ClientUi {
         if let Some(viewer) = self.viewer.borrow().as_ref() {
             viewer.resize(app);
         }
+        self.refresh_inline_audio(app);
+        if let Some(viewer) = self.audio_viewer.borrow().as_ref() {
+            viewer.resize(app);
+        }
         if let Some(viewer) = self.video_viewer.borrow().as_ref() {
             viewer.resize(app);
         }
@@ -4522,7 +4648,7 @@ impl ClientUi {
     }
 
     fn open_dialog(&self, app: &App, dialog: Dialog) {
-        if dialog != Dialog::Image {
+        if !matches!(dialog, Dialog::Image | Dialog::Audio | Dialog::Video) {
             self.cancel_inspector_media_return();
         }
         if dialog == Dialog::Palette && self.model.borrow().dialog != Some(Dialog::Palette) {
@@ -4589,6 +4715,9 @@ impl ClientUi {
                 viewer.reset(app);
             }
         }
+        if dialog != Dialog::Audio {
+            self.hide_audio_panel(app);
+        }
         if dialog != Dialog::Video {
             self.reset_video_viewer(app);
         }
@@ -4607,10 +4736,17 @@ impl ClientUi {
         self.sync_inline_image_opacity();
         self.responsive(app);
         self.backdrop.visible(true);
-        if matches!(dialog, Dialog::Image | Dialog::Video) {
+        if matches!(dialog, Dialog::Image | Dialog::Video | Dialog::Audio) {
             self.modal.visible(false);
             if dialog == Dialog::Image &&
                 let Some(viewer) = self.viewer.borrow().as_ref()
+            {
+                viewer.root.visible(true);
+                *self.dialog_controls.borrow_mut() = viewer.controls.clone();
+                viewer.canvas.focusable(true).focus();
+            }
+            if dialog == Dialog::Audio &&
+                let Some(viewer) = self.audio_viewer.borrow().as_ref()
             {
                 viewer.root.visible(true);
                 *self.dialog_controls.borrow_mut() = viewer.controls.clone();
@@ -4718,6 +4854,7 @@ impl ClientUi {
             Dialog::Gallery => "Gallery images",
             Dialog::Links => "Open message link",
             Dialog::Video => "Video",
+            Dialog::Audio => "Audio",
             Dialog::Reaction => "React to message",
             Dialog::ReactionInfo => "Reactions",
             Dialog::ReadBy => "Readers",
@@ -4783,7 +4920,7 @@ impl ClientUi {
                 self.render_logout(app);
                 return;
             },
-            Dialog::Image | Dialog::Video => {},
+            Dialog::Image | Dialog::Video | Dialog::Audio => {},
         }
         self.compact_dialog_footer(app, Some(dialog), app.size().0);
         if self.modal_input.is_visible() {
@@ -4805,7 +4942,10 @@ impl ClientUi {
 
     fn close_dialog(&self, app: &App) {
         self.keyboard.borrow_mut().links = None;
-        let returning_image = self.model.borrow().dialog == Some(Dialog::Image);
+        let returning_image = matches!(
+            self.model.borrow().dialog,
+            Some(Dialog::Image | Dialog::Audio | Dialog::Video)
+        );
         if matches!(
             self.model.borrow().dialog,
             Some(Dialog::MessageDetails | Dialog::ReadBy | Dialog::ReactionInfo)
@@ -4853,6 +4993,7 @@ impl ClientUi {
             });
         self.clear_attachment();
         self.reset_video_viewer(app);
+        self.hide_audio_panel(app);
         self.dialog_actions.borrow_mut().clear();
         self.recovery_field.update(|field| field.clear());
         {
@@ -5418,6 +5559,7 @@ impl ClientUi {
             Action::PreferenceProfile(id) => {
                 match super::preference_profiles::switch(&id) {
                     Ok(label) => {
+                        self.retheme(app);
                         self.set_status(format!("Preference profile: {label}"));
                         self.emit(app, Intent::RefreshPreferences);
                     },
@@ -5465,6 +5607,20 @@ impl ClientUi {
             },
             Action::Accounts => self.open_accounts(app),
             Action::SignIn => self.sign_in_again(app),
+            Action::Audio => {
+                let selected = {
+                    let model = self.model.borrow();
+                    model.view.clone().zip(
+                        model
+                            .selected_message
+                            .and_then(|index| model.snapshot.messages.get(index))
+                            .and_then(|message| message.id.clone()),
+                    )
+                };
+                if let Some((view, event)) = selected {
+                    self.play_inline_audio(app, &view, &event, None);
+                }
+            },
             Action::Image | Action::Video => self.open_selected_media(app),
             Action::RetryQueued | Action::CancelQueued => {
                 let selected = {
@@ -5582,7 +5738,15 @@ impl ClientUi {
             },
             Action::Logout => self.open_dialog(app, Dialog::Logout),
             Action::Help => self.open_contextual_help(app),
-            Action::Quit => app.quit(),
+            Action::NotificationSettings => {
+                if let Err(error) = super::notification_permission::open_settings() {
+                    self.set_status(error);
+                }
+            },
+            Action::Quit => {
+                self.release_audio(app);
+                app.quit();
+            },
             Action::Appearance(value) => {
                 if let Err(reason) = super::preference_profiles::remember_appearance(value) {
                     self.set_status(reason);
@@ -5622,6 +5786,7 @@ impl ClientUi {
                         Action::PreferenceProfiles |
                         Action::PreferenceProfile(_) |
                         Action::Quit |
+                        Action::NotificationSettings |
                         Action::Appearance(_) |
                         Action::Accounts |
                         Action::SignIn |
@@ -6028,6 +6193,10 @@ impl ClientUi {
     fn retheme(&self, app: &App) {
         appearance::apply(app, self.model.borrow().appearance);
         let theme = app.theme();
+        self.refresh_inline_audio(app);
+        if let Some(viewer) = self.audio_viewer.borrow().as_ref() {
+            viewer.retheme(app);
+        }
         if let Some(viewer) = self.video_viewer.borrow().as_ref() {
             viewer.retheme(app);
         }
@@ -6116,7 +6285,7 @@ fn overlay_color(app: &App) -> Color {
 fn backdrop_color(app: &App) -> Color {
     // Default terminal colors cannot safely participate in native alpha blending.
     // Preserve the terminal canvas in Auto; explicit themes have known RGB colors.
-    if app.theme().surface.a == 0 {
+    if app.theme().foreground.intent() == opentui::style::Intent::Default {
         Color::TRANSPARENT
     } else {
         Color::rgba(0, 0, 0, 100)

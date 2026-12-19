@@ -82,6 +82,37 @@
         "reference": "Not submitted upstream; observed on Apple Terminal in native macOS VM.",
         "status": "local"
       }
+    },
+    {
+      "description": "Allow startup palette queries to wait for the persistent input parser",
+      "id": "startup-colors",
+      "path": "patches/opentui/05-startup-colors.patch",
+      "rationale": "Windows console replies can span preflight reads; dropping the temporary query parser can expose remaining DA/OSC bytes as editor text. Deferral skips opening startup input while retaining asynchronous palette refresh.",
+      "remove_when": "Upstream offers equivalent startup query deferral or preserves incomplete query input across the preflight-to-host parser handoff.",
+      "tests": [
+        "cargo test --manifest-path vendor/opentui/packages/rust/Cargo.toml -p opentui startup_color_tests",
+        "cargo test --locked --bin ode windows_defers_startup_queries_without_disabling_palette_refresh",
+        "Windows fresh-process restore leaves composer empty while asynchronous palette replies update Auto colors"
+      ],
+      "upstream": {
+        "reference": "Not submitted; review for upstream contribution",
+        "status": "local"
+      }
+    },
+    {
+      "description": "Drain bounded queued terminal input before rendering",
+      "id": "input-drain",
+      "path": "patches/opentui/06-input-drain.patch",
+      "rationale": "Windows console replies span capped read batches. Rendering between already queued OSC fragments can exceed the native string timeout and expose reply suffixes as user keys. Drain ready batches at one poll timestamp with strict read/byte bounds.",
+      "remove_when": "Upstream drains queued terminal input before rendering or natively preserves expected OSC fragments across scheduling delays.",
+      "tests": [
+        "cargo test --manifest-path vendor/opentui/packages/rust/Cargo.toml -p opentui --lib host::tests::queued_",
+        "Windows fresh-process startup with an empty composer and ordinary unsent protocol-looking text"
+      ],
+      "upstream": {
+        "reference": "Not submitted upstream.",
+        "status": "local"
+      }
     }
   ],
   "paths": [

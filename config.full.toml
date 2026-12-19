@@ -79,7 +79,7 @@ username_display = "username" # notification names: username, localpart, display
 
 [settings.notifications]
 enabled = false
-via = "bell" # desktop or desktop|bell when compiled with desktop support
+channels = ["bell"] # desktop, terminal, bell; combinations intentionally deliver through each
 show_message = true
 # sound_hint = "message-new-instant"
 

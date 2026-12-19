@@ -29,6 +29,31 @@ and stays selected when switching accounts. A remembered profile wins over
 `default_profile`; a removed remembered profile falls back with a notice. An
 undefined configured default is an error. Built-in **Default** is always available.
 
+## Accent color
+
+Ode follows the terminal palette by default. Set a shared accent, or override it
+in a preference profile; the override applies in Auto, Light and Dark appearance.
+
+```lua
+local ode = require("ode")
+ode.set("appearance.accent", "cyan")
+ode.profile("work", function(profile)
+  profile:set("appearance.accent", "#7aa2f7")
+end)
+ode.profile("terminal", function(profile)
+  profile:set("appearance.accent", "terminal") -- Reset the inherited override.
+end)
+```
+
+Values are exactly `#RRGGBB` (hex digits may be upper or lowercase), `terminal`, or
+one of these lowercase ANSI names: `black`, `red`, `green`, `yellow`, `blue`,
+`magenta`, `cyan`, `white`, `bright-black`, `bright-red`, `bright-green`,
+`bright-yellow`, `bright-blue`, `bright-magenta`, `bright-cyan`, `bright-white`.
+ANSI names follow the terminal's palette. Omission uses the inherited value;
+`terminal` restores the theme's default accent. Returned-table configuration uses
+`profile_defaults.appearance.accent` and `profiles.<id>.appearance.accent`.
+Retired named-theme settings remain invalid.
+
 ## Entry point and modules
 
 Discovery checks `$XDG_CONFIG_HOME/ode/config.lua`, falling back to
@@ -49,7 +74,7 @@ local ode = require("ode")
 
 ode.set("default_profile", "c")
 ode.set("messaging.default_markup", "markdown")
-ode.set("notifications.via", "bell")
+ode.set("notifications.channels", { "bell" })
 
 require("keymaps.shared")
 require("keymaps.a")
@@ -58,7 +83,7 @@ require("profiles.c")
 require("profiles.d")
 ```
 
-`ode.set(path, value)` sets a dotted setting path. Messaging, notification and navigation paths
+`ode.set(path, value)` sets a dotted setting path. Messaging, notification, navigation and appearance paths
 supply shared profile defaults; process paths such as `network.request_timeout`
 set process policy. Settings take individual scalar leaves, for example
 `ode.set("messaging.typing_notices.send", false)`. The structured
@@ -94,13 +119,13 @@ migration output and `ode.keys` composition. Choose one root style: combining
 | `cache` | `max_size`, `max_file_size`, `max_idle`, `cleanup_interval` | No |
 | `history` | `window_events`, `cached_rooms` | No |
 | `events` | `show_state_events` | No; changing ingestion policy requires restart |
-| `messaging`, `notifications`, `navigation` | Shared preference defaults, overridable with `profile:set` | Supplies shared profile defaults |
+| `messaging`, `notifications`, `navigation`, `appearance` | Shared preference defaults, overridable with `profile:set` | Supplies shared profile defaults |
 | `ode.profile(...)` | Explicit named preference profiles with ordered keymap sets | Select one |
 | `default_profile` | Startup fallback preference-profile ID | Does not overwrite remembered selection |
 
 Use `profile:label(text)`, `profile:set(path, value)` and
 `profile:use_keymaps(...)` inside an `ode.profile` callback. Profile settings accept
-`messaging`, `notifications` and `navigation` paths. Unsupported process paths in a profile are
+`messaging`, `notifications`, `navigation` and `appearance` paths. Unsupported process paths in a profile are
 errors. Preferences merge field by field over shared defaults, then
 application/built-in defaults. In the compatible returned-root form, these are
 `profile_defaults`, `profiles` and profile `keys` fields. Explicit Lua values
@@ -111,9 +136,12 @@ values do not accumulate.
 Messaging accepts `default_markup` (`markdown`, `html`, `plaintext`),
 `typing_notices = { send, display }` and `read_receipts = { send, display }`.
 A false receipt-send preference requests private read receipts; it does not disable
-local read tracking. Notifications accept `enabled`, `via`, `show_message`,
-`sound_hint` and `name_format` (`username`, `localpart`, `displayname`). `via` uses
-`bell`, or `desktop`/`desktop|bell` when built with desktop support. Personal room
+local read tracking. Notifications accept `enabled`, `channels`, `show_message`,
+`sound_hint` and `name_format` (`username`, `localpart`, `displayname`). `channels`
+is a list of unique destinations: `terminal`, `bell`, and `desktop` when built with
+desktop support. Multiple selections deliver independently; `{}` disables all
+delivery channels and replaces inherited selections. The alpha `notifications.via`
+pipe-string API was removed: replace `"desktop|bell"` with `{ "desktop", "bell" }`. Personal room
 and user name overrides are application data, not Lua declarations.
 
 On Windows, the first enabled desktop notification registers Ode as a sender and
@@ -197,7 +225,7 @@ unavailable actions consume the key and report a reason.
 | `map:block(context, key, options?)` | Consume a winning event without invoking an action; optional `when` conditions |
 | `ode.use_keymaps(...)` | Append shared default maps, inherited by every profile |
 | `profile:use_keymaps(...)` | Append profile maps after shared default maps |
-| `profile:set(path, value)` | Override a messaging, notification or navigation preference |
+| `profile:set(path, value)` | Override a messaging, notification, navigation or appearance preference |
 | `profile:label(text)` | Set the profile's display name |
 
 Use short positional arguments for context, key and action. For advanced behavior,

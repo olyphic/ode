@@ -1721,6 +1721,9 @@ pub struct ChatStore {
     /// Notifications that should be dismissed when the user opens the room.
     pub open_notifications: HashMap<OwnedRoomId, Vec<NotificationHandle>>,
 
+    /// Renderer publication shares its existing bounded mailbox; no forwarding queue.
+    pub(crate) notification_publisher: Option<crate::backend::publish::Publisher>,
+
     /// Shared with worker cancellation; contains no account credentials or SDK client.
     pub(crate) notification_producer:
         std::sync::Arc<std::sync::Mutex<Option<crate::desktop_notifications::Producer>>>,
@@ -1747,6 +1750,7 @@ impl ChatStore {
             focused: true,
             open_notifications: Default::default(),
             notification_producer: Default::default(),
+            notification_publisher: None,
         };
 
         Ok(store)

@@ -34,7 +34,8 @@
     "MessageLike dispositions apply to normal timeline ingestion; other surfaces differ.",
     "Aliases are names accepted by the pinned Ruma source, not claims of spec stability.",
     "To-device/account data entries are boundary inventory, not audited functionality.",
-    "Original, redacted, malformed, relation and lifecycle cases are expanded in matrix-rendering-audit.md."
+    "Original, redacted, malformed, relation and lifecycle cases are expanded in matrix-rendering-audit.md.",
+    "S7 received room-message audio, static-location and mixed-gallery actions have implementation/native evidence in docs/history/results/message-presentation-s7-closure.md; this does not change the top-level event inventory or imply support for every Matrix event."
   ],
   "counts": {
     "GlobalAccountData": 16,

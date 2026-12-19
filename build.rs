@@ -4,9 +4,12 @@ use std::process::Command;
 
 use vergen_gitcl::{Emitter, Gitcl};
 
+mod build_audio;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let gitctl = Gitcl::builder().sha(true).build();
     Emitter::default().add_instructions(&gitctl)?.emit()?;
+    build_audio::prepare()?;
 
     println!("cargo:rerun-if-changed=tools/macos-notifications/helper.m");
     println!("cargo:rerun-if-changed=tools/macos-notifications/broker.m");

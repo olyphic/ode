@@ -15,11 +15,13 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let mut arguments = std::env::args_os().skip(1);
     let (mut selected, mut archive, mut force) = (None, None, false);
+    let (mut audio_native, mut verify_only) = (false, false);
+    let mut audio_helper = false;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "Install verified OpenTUI {VERSION} native artifacts.\nUsage: cargo run -p ode-opentui-setup --locked -- [--target TARGET] [--archive ZIP] [--force]\nOPENTUI_LIB_DIR overrides the default workspace/.opentui/native directory."
+                    "Install verified OpenTUI {VERSION} native artifacts.\nUsage: cargo run -p ode-opentui-setup --locked -- [--target TARGET] [--archive ZIP] [--force]\n       cargo run -p ode-opentui-setup --locked -- --audio-native [--target TARGET] [--verify] [--force]\n       cargo run -p ode-opentui-setup --locked -- --audio-helper [--target TARGET] [--verify] [--force]\nOPENTUI_LIB_DIR overrides the default workspace/.opentui/native directory."
                 );
                 return Ok(());
             },
@@ -41,6 +43,9 @@ fn run() -> Result<()> {
                 ))?)
             },
             Some("--force") => force = true,
+            Some("--audio-native") => audio_native = true,
+            Some("--audio-helper") => audio_helper = true,
+            Some("--verify") => verify_only = true,
             _ => bail!("Unknown argument; use --help"),
         }
     }
@@ -50,6 +55,21 @@ fn run() -> Result<()> {
         .and_then(|path| path.parent())
         .context("No workspace directory")?
         .to_path_buf();
+    ensure!(!(audio_native && audio_helper), "Select --audio-native or --audio-helper");
+    if audio_helper {
+        ensure!(archive.is_none(), "--archive is for pinned OpenTUI releases");
+        ode_opentui_setup::helper::prepare(&workspace, &platform, force, verify_only)?;
+        return Ok(());
+    }
+    if audio_native {
+        ensure!(
+            archive.is_none(),
+            "--archive is for pinned OpenTUI releases; audio builds pinned source"
+        );
+        ode_opentui_setup::audio::prepare(&workspace, &platform, force, verify_only)?;
+        return Ok(());
+    }
+    ensure!(!verify_only, "--verify requires --audio-native or --audio-helper");
     let directory = match std::env::var_os("OPENTUI_LIB_DIR") {
         Some(value) => {
             ensure!(!value.is_empty(), "OPENTUI_LIB_DIR must not be empty");

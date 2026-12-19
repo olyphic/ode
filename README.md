@@ -13,14 +13,18 @@ widgets, conventional text editing, a command palette, and keyboard navigation.
 
 ```sh
 cargo run -p ode-opentui-setup --locked --
+cargo run -p ode-opentui-setup --locked -- --audio-helper
 cargo build --release --locked
 ./target/release/ode
 ```
 
-Rustup selects the toolchain in `rust-toolchain.toml`. The Rust setup tool installs
-the matching OpenTUI native library; Bun and Zig are not needed. Release builds
-use optimization level 2, ThinLTO, one codegen unit, symbol stripping, and panic
-unwinding.
+Rustup selects the toolchain in `rust-toolchain.toml`. The first setup command
+installs the matching OpenTUI native library. The second prepares the isolated
+audio helper and matching rebuild sources; it needs `make` and Apple's compiler
+on macOS, or Zig and ALSA development headers on Linux. Windows first consumes a
+decoder prefix prepared on a POSIX host. See [native audio preparation](tools/audio-native/README.md).
+Release builds use optimization level 2, ThinLTO, one codegen unit, symbol stripping,
+and panic unwinding. S7 audio UI integration is still in progress.
 
 First launch opens account setup. Use `ode --login` to open sign-in explicitly,
 `ode -P work` to choose a saved profile, or `ode --demo` for an offline preview.

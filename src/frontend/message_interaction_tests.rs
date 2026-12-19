@@ -406,7 +406,7 @@ fn ordinary_click_exposes_one_compact_strip_inside_only_the_selected_message() {
             frame.text().contains("React") &&
             frame.text().contains("More")
     );
-    assert!(!frame.text().contains("Download"), "less common actions belong in More");
+    assert!(!frame.text().contains("Save"), "less common actions belong in More");
     let first_parent = ui.message_actions.parent().unwrap().id();
     click_message(&app, "Another message in this room");
     app.render();
@@ -455,7 +455,7 @@ fn more_and_right_click_open_the_same_bounded_keyboard_action_menu() {
     assert!(
         frame.text().contains("Edit") &&
             frame.text().contains("Copy") &&
-            frame.text().contains("Download")
+            frame.text().contains("Save")
     );
     assert!(ui.modal.rect().width <= 50.0);
     app.press("escape");

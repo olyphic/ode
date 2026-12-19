@@ -51,9 +51,11 @@ pub enum Action {
     Upload,
     Verify,
     Recovery,
+    NotificationSettings,
     Logout,
     Image,
     Video,
+    Audio,
     React,
     ReactionInfo,
     ReadBy,
@@ -244,8 +246,8 @@ const DEFINITIONS: &[Definition] = &[
     Definition::new(
         Action::Download,
         "message.download",
-        "Download attachment",
-        "Download attachment",
+        "Save attachment",
+        "Save attachment",
         "Message",
     ),
     Definition::new(
@@ -486,6 +488,13 @@ const DEFINITIONS: &[Definition] = &[
         "Appearance",
     ),
     Definition::new(
+        Action::NotificationSettings,
+        "notifications.settings",
+        "Open notification settings",
+        "Manage Ode notification permission in macOS System Settings",
+        "Configuration",
+    ),
+    Definition::new(
         Action::Recovery,
         "encryption.recovery",
         "Restore encrypted history",
@@ -523,6 +532,13 @@ const DEFINITIONS: &[Definition] = &[
         "message.image.view",
         "View image",
         "Expand the selected image",
+        "Message",
+    ),
+    Definition::new(
+        Action::Audio,
+        "message.audio.play",
+        "Play audio",
+        "Open the selected audio",
         "Message",
     ),
     Definition::new(
@@ -631,6 +647,7 @@ pub(super) fn message_action(action: &Action) -> Option<super::message_interacti
         Action::React => Local::React,
         Action::Image => Local::ViewImage,
         Action::Video => Local::PlayVideo,
+        Action::Audio => Local::PlayAudio,
         Action::ReactionInfo => Local::ReactionInfo,
         Action::ReadBy => Local::ReadBy,
         Action::RetryQueued => Local::RetryQueued,
@@ -651,6 +668,7 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
         .filter_map(|definition| {
             let action = definition.action.as_ref()?;
             let available = match action {
+                Action::NotificationSettings => cfg!(all(feature = "desktop", target_os = "macos")),
                 Action::SignIn => context.session_expired,
                 Action::Latest | Action::Search | Action::Upload | Action::Send => {
                     context.view.is_some()
@@ -659,7 +677,8 @@ pub fn commands(context: Context<'_>) -> Vec<Command> {
                 Action::LoadOlder => context.view.is_some() && context.can_load_older,
                 Action::Favorite | Action::Members => current_room.is_some(),
                 Action::Image => context.selected.is_some_and(|message| message.has_images()),
-                Action::Video => context.selected.is_some_and(|message| message.video.is_some()),
+                Action::Audio |
+                Action::Video |
                 Action::Reply |
                 Action::Thread |
                 Action::Edit |
@@ -1139,5 +1158,19 @@ mod tests {
         assert_eq!(compose.shortcut, None);
         assert_eq!(palette(Context::default(), "Ctrl+J")[0].action, Action::PaneDown);
         assert_eq!(compose.description, "Focus message composer");
+    }
+    #[test]
+    fn notification_settings_are_discoverable_only_with_macos_desktop_support() {
+        assert!(
+            registered_commands()
+                .iter()
+                .any(|command| command.id == "notifications.settings")
+        );
+        assert_eq!(
+            palette(Context::default(), "Open notification settings")
+                .iter()
+                .any(|command| command.action == Action::NotificationSettings),
+            cfg!(all(feature = "desktop", target_os = "macos"))
+        );
     }
 }

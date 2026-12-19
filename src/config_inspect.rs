@@ -11,7 +11,6 @@ use crate::config::{
     DirectoryValues,
     LoadedConfig,
     MarkupFormat,
-    NotifyVia,
     OdeConfig,
     ProxyUrl,
     TunableValues,
@@ -237,12 +236,13 @@ fn tunables_json(settings: TunableValues, cache_policy: Value) -> Value {
         "default_room": settings.default_room,
         "notifications": {
             "enabled": settings.notifications.enabled,
-            "via": notify_via(settings.notifications.via),
+            "channels": settings.notifications.channels.names(),
             "show_message": settings.notifications.show_message,
             "sound_hint": settings.notifications.sound_hint,
         },
         "ssl_verify": settings.ssl_verify,
         "navigation": { "scroll_lines": settings.navigation.scroll_lines },
+        "appearance": { "accent": settings.appearance.accent },
         "cache_policy": cache_policy,
         "security": { "provider": settings.security.provider },
         "history": {
@@ -250,18 +250,6 @@ fn tunables_json(settings: TunableValues, cache_policy: Value) -> Value {
             "cached_rooms": settings.history.cached_rooms,
         },
     })
-}
-
-fn notify_via(via: NotifyVia) -> String {
-    let mut destinations = Vec::new();
-    if via.bell {
-        destinations.push("bell");
-    }
-    #[cfg(feature = "desktop")]
-    if via.desktop {
-        destinations.push("desktop");
-    }
-    destinations.join("|")
 }
 
 fn redact_url(url: &Url) -> String {
@@ -460,7 +448,7 @@ downloads = "downloads"
 directory = "logs"
 [settings.notifications]
 enabled = true
-via = "bell"
+channels = ["bell"]
 [settings.history]
 window_events = 1200
 cached_rooms = 5
@@ -728,7 +716,7 @@ return {
   default_profile = 'c',
   storage = { data_directory = 'data', cache_directory = 'cache' },
   network = { request_timeout = 42, proxy = {} },
-  profile_defaults = { notifications = { enabled = false, via = 'bell' } },
+  profile_defaults = { notifications = { enabled = false, channels = { 'bell' } } },
   profiles = { c = { notifications = { show_message = false } } },
 }
 "#,

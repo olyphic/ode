@@ -5,7 +5,7 @@ status: active
 
 # Message presentation implementation plan
 
-Status: **S0–S6 implemented and validated locally. S6 acceptance uses `b11d8f0`; S7 is next.**
+Status: **S0–S6 implemented and validated locally. S6 acceptance uses `b11d8f0`; S7 implementation and representative native acceptance are recorded for all three ARM64 VMs; strict A6 combinations remain open; the Mac recoverable-overload defect is corrected and measured.**
 Date: 2026-11-22. Planning baseline: `b7e014c`.
 
 This is the execution entry point for the [rendering audit](../history/audits/matrix-rendering-audit.md),
@@ -62,8 +62,8 @@ echo; enable original navigation only when a valid reply relation is available.
 
 The branch names and bases below record the completed execution pattern, not an
 active assignment to restart from `060b475`. S6 used frozen contract `0093d6b` and
-closed on `b11d8f0`. S7 has no active lanes: establish its scoped contract from the
-current reviewed integration checkpoint before creating fresh worktrees.
+closed on `b11d8f0`. S7 currently uses explicit backend, frontend and review file
+ownership in the shared integration worktree; its common contract is frozen.
 
 Use **one coordinator and three implementation lanes**. Parallelize backend,
 frontend and fixture work after freezing a small common contract. Do not split
@@ -213,10 +213,10 @@ installed-binary replacement or real-message sending is needed for this work.
 | Interaction refinements | Implemented, checked and pushed through `fd309d7` | Searchable contextual Help; compact command-first palette and Ctrl+R room/Space picker; message-child `o`/`i`/`b`; `p`, `gg`/`G`; shared panel Close; composer-adjacent latest control with truthful room-unread badge; quieter composer/status. Latest frontend sweep: 436 passes. Strict application Clippy and two focused native terminal scenarios pass; release built and reviewed in Rex |
 | S5 | Implemented and validated locally | Bounded explicit Matrix HTML, theme-safe styled spans and revision-scoped Reveal/Hide share one visible Copy/search/link projection. Workspace: 1,040 passes / zero failures / 75 ignored; all 51 native scenarios pass on fresh `9b28c8a`. Strict Clippy, headless and formatting/catalog checks pass; release built. Disposable Tuwunel recheck passes after Docker recovery, with private-profile cleanup verified and the owned container independently confirmed absent. [Exact S5 evidence](../history/baselines/2026-11-23-message-presentation-s5.json) |
 | S6 | Implemented and validated locally | Shared Message/Readers/Reactions context behavior, complete gallery details, typed edit/media facts, loaded-only counts, safe notifications and descriptor-validated media actions. Workspace: 1,057 passes / zero failures / 79 ignored; all 55 native cases, strict checks and disposable Tuwunel pass. Release built; themes reviewed. [Exact evidence](../history/baselines/2026-11-23-message-presentation-s6.json) |
-| S7 | Not started | No implementation/runtime evidence yet |
+| S7 | Audio/location/gallery/export measured on all three ARM64 VMs; local Mac release assembled | [Acceptance record](../history/results/message-presentation-s7-closure.md); finish strict A6 native combinations on final artifacts |
 | S8 | Deferred | Feature-specific scope required |
 
-**Next completion gate:** S7 separately scoped audio/voice, location and non-image gallery interactions.
+**Next completion gate:** strict S7 native fault-matrix sign-off, including the remaining recorder-quality and delayed-probe cases.
 The worktree/contracts process above remains the execution pattern. Unexpected
 protocol behavior discovered by fixtures is resolved in the relevant slice and
 recorded against its audit IDs rather than hidden by a fallback or guessed data.
@@ -226,6 +226,13 @@ implemented and validated locally. This is a planning estimate, not measured
 Matrix protocol coverage. Optional S8 is excluded.
 
 ## Remaining work
+
+The [S7 implementation plan](message-presentation-s7.md) defines the audio, static-location
+and mixed-gallery slices, ownership, packaging gate and live-account VMPal acceptance.
+The plan has passed independent review. Audio switching/resume and speaker output
+now have live-account evidence on all three ARM64 VMs. Location/gallery/export
+checks and local Mac packaging are also recorded in the [current results](../history/results/message-presentation-s7-closure.md).
+The Mac overload-handling defect is fixed and measured. The full strict A6 native matrix remains open.
 
 This section is the current queue; the baseline audit's original “First”/“Next”
 priorities and older execution checkpoints are historical.
@@ -239,6 +246,10 @@ Additional follow-ups require explicit scope; they are not implied by S6 complet
 
 - Server-history message search; current Find searches loaded messages.
 - Animated image/sticker playback and custom-image emoji rendering.
+- Microphone recording and sending voice messages: separately scope capture
+  permissions on macOS/Windows/Linux, input-device selection, a recording
+  indicator and timer, preview/discard/send, and interoperable encrypted uploads
+  with duration and waveform metadata. S7 covers received-audio playback only.
 - Edit history and authoritative server thread totals; current details expose
   accepted edited state and retained remote **loaded replies**.
 - Broader reply-aware notification presentation, event-linked verification/poll

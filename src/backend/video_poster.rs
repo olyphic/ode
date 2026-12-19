@@ -373,6 +373,7 @@ mod tests {
         VideoAttachment {
             source: MediaSource::Plain("mxc://example.org/clip".into()),
             filename: "fixture.mov".into(),
+            caption_revision: [0; 32],
             thumbnail: None,
             width: Some(64),
             height: Some(32),

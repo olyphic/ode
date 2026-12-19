@@ -14,17 +14,19 @@ use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
+use sha2::{Digest, Sha256};
 pub(super) use temp::Scope as TempScope;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::audio::Target;
 use super::media::ImageAttachment;
 use super::model::BackendEvent;
 use super::publish::{Publisher, deliver};
 use crate::message::MessageEvent;
 
 #[path = "video_temp.rs"]
-mod temp;
+pub(super) mod temp;
 
 pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -37,6 +39,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct VideoAttachment {
     pub source: MediaSource,
     pub filename: String,
+    pub caption_revision: [u8; 32],
     pub thumbnail: Option<ImageAttachment>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -63,6 +66,7 @@ impl fmt::Debug for VideoAttachment {
 impl PartialEq for VideoAttachment {
     fn eq(&self, other: &Self) -> bool {
         self.filename == other.filename &&
+            self.caption_revision == other.caption_revision &&
             self.thumbnail == other.thumbnail &&
             self.width == other.width &&
             self.height == other.height &&
@@ -78,9 +82,35 @@ impl PartialEq for VideoAttachment {
 impl Eq for VideoAttachment {}
 
 pub fn attachment(event: &MessageEvent) -> Option<VideoAttachment> {
-    let MessageType::Video(content) = event.msgtype()? else {
-        return None;
-    };
+    current(event, None)
+}
+
+pub fn current(event: &MessageEvent, item: Option<usize>) -> Option<VideoAttachment> {
+    if let Some(index) = item {
+        use matrix_sdk::ruma::events::room::message::GalleryItemType;
+        let MessageType::Gallery(content) = event.msgtype()? else {
+            return None;
+        };
+        let GalleryItemType::Video(content) = content.itemtypes.get(index)? else {
+            return None;
+        };
+        Some(from_content(content))
+    } else {
+        let MessageType::Video(content) = event.msgtype()? else {
+            return None;
+        };
+        Some(from_content(content))
+    }
+}
+
+pub(super) fn from_content(
+    content: &matrix_sdk::ruma::events::room::message::VideoMessageEventContent,
+) -> VideoAttachment {
+    let mut revision = CaptionHashWriter(Sha256::new());
+    // Hash the complete typed caption without copying an unbounded serialized value.
+    // Changes beyond any display clipping still retire stale media controls.
+    serde_json::to_writer(&mut revision, &(&content.body, &content.filename, &content.formatted))
+        .expect("typed caption serialization");
     let info = content.info.as_deref();
     let thumbnail = info.and_then(|info| {
         let source = info.thumbnail_source.as_ref()?.clone();
@@ -97,9 +127,10 @@ pub fn attachment(event: &MessageEvent) -> Option<VideoAttachment> {
             size: metadata.and_then(|meta| meta.size).map(u64::from),
         })
     });
-    Some(VideoAttachment {
+    VideoAttachment {
         source: content.source.clone(),
         filename: content.filename().to_owned(),
+        caption_revision: revision.0.finalize().into(),
         thumbnail,
         width: info
             .and_then(|info| info.width)
@@ -112,7 +143,18 @@ pub fn attachment(event: &MessageEvent) -> Option<VideoAttachment> {
             .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
         size: info.and_then(|info| info.size).map(u64::from),
         mime: info.and_then(|info| info.mimetype.clone()),
-    })
+    }
+}
+
+struct CaptionHashWriter(Sha256);
+impl Write for CaptionHashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The final Arc owner removes this decrypted file. Players must retain their Arc while using it.
@@ -120,6 +162,7 @@ pub struct VideoFile {
     file: tempfile::NamedTempFile,
     _workspace: temp::Workspace,
     size: usize,
+    attachment: Option<VideoAttachment>,
 }
 impl VideoFile {
     pub fn path(&self) -> &Path {
@@ -134,10 +177,22 @@ impl VideoFile {
         self.size == 0
     }
 
+    pub fn matches_attachment(&self, attachment: &VideoAttachment) -> bool {
+        self.attachment.as_ref() == Some(attachment)
+    }
+
     /// Prepare bounded local bytes for a player without exposing or reusing a caller's filename.
     #[cfg(test)]
     pub fn from_bytes(bytes: Vec<u8>, filename: &str) -> Result<Arc<Self>, String> {
         private_file(TempScope::isolated()?, bytes, suffix(filename, None))
+    }
+
+    #[cfg(test)]
+    pub fn from_attachment_bytes(
+        bytes: Vec<u8>,
+        attachment: &VideoAttachment,
+    ) -> Result<Arc<Self>, String> {
+        prepared_file(TempScope::isolated()?, bytes, attachment.clone())
     }
 }
 impl fmt::Debug for VideoFile {
@@ -188,7 +243,25 @@ pub(super) fn private_file(
     file.write_all(&bytes)
         .and_then(|_| file.flush())
         .map_err(|_| "Could not prepare this video for playback. Try again.".to_owned())?;
-    Ok(Arc::new(VideoFile { file, _workspace: workspace, size: bytes.len() }))
+    Ok(Arc::new(VideoFile {
+        file,
+        _workspace: workspace,
+        size: bytes.len(),
+        attachment: None,
+    }))
+}
+
+fn prepared_file(
+    scope: TempScope,
+    bytes: Vec<u8>,
+    attachment: VideoAttachment,
+) -> Result<Arc<VideoFile>, String> {
+    let extension = suffix(&attachment.filename, attachment.mime.as_deref());
+    let mut file = private_file(scope, bytes, extension)?;
+    Arc::get_mut(&mut file)
+        .expect("newly prepared file has one owner")
+        .attachment = Some(attachment);
+    Ok(file)
 }
 
 fn validate_length(size: usize) -> Result<(), String> {
@@ -209,9 +282,11 @@ async fn fetch(
     if video.size.is_some_and(|size| size > MAX_FILE_BYTES as u64) {
         return Err("This video is too large to play here. Download the attachment instead.".into());
     }
-    let extension = suffix(&video.filename, video.mime.as_deref());
     let media = client.media();
-    let request = MediaRequestParameters { source: video.source, format: MediaFormat::File };
+    let request = MediaRequestParameters {
+        source: video.source.clone(),
+        format: MediaFormat::File,
+    };
     let download = tokio::time::timeout(DOWNLOAD_TIMEOUT, media.get_media_content(&request, false));
     let bytes = tokio::select! {
         biased;
@@ -223,7 +298,7 @@ async fn fetch(
         "Could not download or decrypt this video. Try again or download the attachment.".to_owned()
     })?;
     let scope = TempScope::for_client(&client)?;
-    tokio::task::spawn_blocking(move || private_file(scope, bytes, extension))
+    tokio::task::spawn_blocking(move || prepared_file(scope, bytes, video))
         .await
         .map_err(|_| "Could not prepare this video for playback. Try again.".to_owned())?
 }
@@ -257,9 +332,9 @@ async fn cached_original(
     if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
         return None;
     }
-    let extension = suffix(&video.filename, video.mime.as_deref());
+    let video = video.clone();
     let scope = TempScope::for_client(client).ok()?;
-    tokio::task::spawn_blocking(move || private_file(scope, bytes, extension))
+    tokio::task::spawn_blocking(move || prepared_file(scope, bytes, video))
         .await
         .ok()?
         .ok()
@@ -267,13 +342,12 @@ async fn cached_original(
 
 #[derive(Clone)]
 struct Request {
-    room: String,
-    event: String,
+    target: Target,
     video: VideoAttachment,
 }
 impl Request {
     fn same(&self, other: &Self) -> bool {
-        self.room == other.room && self.event == other.event && self.video == other.video
+        self.target == other.target && self.video == other.video
     }
 }
 type Loaded = Result<Arc<VideoFile>, String>;
@@ -536,14 +610,19 @@ impl Service {
             let _ = task.await;
         }
     }
+    #[cfg(test)]
     pub fn request(
         &self,
         room: String,
         event: String,
         video: VideoAttachment,
     ) -> Result<(), String> {
-        self.enqueue(Command::Video(Request { room, event, video }))
+        self.request_target(legacy_target(room, event), video)
     }
+    pub fn request_target(&self, target: Target, video: VideoAttachment) -> Result<(), String> {
+        self.enqueue(Command::Video(Request { target, video }))
+    }
+    #[cfg(test)]
     pub fn request_poster(
         &self,
         room: String,
@@ -551,9 +630,17 @@ impl Service {
         video: VideoAttachment,
         allow_download: bool,
     ) -> Result<(), String> {
+        self.request_poster_target(legacy_target(room, event), video, allow_download)
+    }
+    pub fn request_poster_target(
+        &self,
+        target: Target,
+        video: VideoAttachment,
+        allow_download: bool,
+    ) -> Result<(), String> {
         let allow_download =
             allow_download && video.size.is_some_and(|size| size > 0 && size <= 32 * 1024 * 1024);
-        self.enqueue(Command::Poster(Request { room, event, video }, allow_download))
+        self.enqueue(Command::Poster(Request { target, video }, allow_download))
     }
     fn enqueue(&self, command: Command) -> Result<(), String> {
         self.tx.try_send(command).map_err(|error| {
@@ -568,14 +655,23 @@ impl Service {
         })
     }
 }
+
+#[cfg(test)]
+fn legacy_target(room: String, event: String) -> Target {
+    Target {
+        view: super::model::ViewKey { room, thread: None },
+        event,
+        item: None,
+        owner: 0,
+    }
+}
 async fn publish_poster(
     proxy: &Publisher,
     request: Request,
     result: super::video_poster::Poster,
 ) -> bool {
     deliver(proxy, BackendEvent::VideoPosterLoaded {
-        room: request.room,
-        event: request.event,
+        target: request.target,
         video: request.video,
         result,
     })
@@ -583,8 +679,7 @@ async fn publish_poster(
 }
 async fn publish(proxy: &Publisher, request: Request, result: Loaded) -> bool {
     deliver(proxy, BackendEvent::VideoLoaded {
-        room: request.room,
-        event: request.event,
+        target: request.target,
         video: request.video,
         result,
     })
@@ -601,6 +696,7 @@ mod tests {
         VideoAttachment {
             source: MediaSource::Plain("mxc://example.org/plain".into()),
             filename: "clip.mp4".into(),
+            caption_revision: [0; 32],
             thumbnail: None,
             width: Some(1600),
             height: Some(900),
@@ -612,8 +708,7 @@ mod tests {
 
     fn request(index: usize) -> Request {
         Request {
-            room: "!room:example.org".into(),
-            event: format!("${index}"),
+            target: legacy_target("!room:example.org".into(), format!("${index}")),
             video: descriptor(),
         }
     }
@@ -646,6 +741,127 @@ mod tests {
     }
 
     #[test]
+    fn gallery_video_resolution_preserves_original_item_ordinal() {
+        let event = MessageEvent::Original(Box::new(serde_json::from_value(serde_json::json!({
+            "type":"m.room.message", "room_id":"!room:example.org", "event_id":"$gallery",
+            "sender":"@user:example.org", "origin_server_ts":1700000000000u64,
+            "content":{"msgtype":"dm.filament.gallery", "body":"Mixed gallery", "itemtypes":[
+                {"itemtype":"m.video","body":"first.mp4","url":"mxc://example.org/first"},
+                {"itemtype":"m.file","body":"notes.txt","url":"mxc://example.org/notes"},
+                {"itemtype":"m.video","body":"second.mov","url":"mxc://example.org/second"}
+            ]}
+        })).unwrap()), Default::default());
+        assert!(current(&event, None).is_none());
+        assert_eq!(current(&event, Some(0)).unwrap().filename, "first.mp4");
+        assert!(current(&event, Some(1)).is_none());
+        let second = current(&event, Some(2)).unwrap();
+        assert_eq!(second.filename, "second.mov");
+        assert!(
+            matches!(second.source, MediaSource::Plain(ref uri) if uri.as_str()=="mxc://example.org/second")
+        );
+        assert!(current(&event, Some(3)).is_none());
+    }
+
+    #[test]
+    fn caption_only_edits_invalidate_the_complete_typed_video_descriptor() {
+        let original = serde_json::json!({
+            "body":"Original caption", "filename":"clip.mp4", "url":"mxc://example.org/clip",
+            "format":"org.matrix.custom.html", "formatted_body":"<b>Original caption</b>"
+        });
+        let descriptor = |value| {
+            from_content(
+                &serde_json::from_value::<
+                    matrix_sdk::ruma::events::room::message::VideoMessageEventContent,
+                >(value)
+                .unwrap(),
+            )
+        };
+        let first = descriptor(original.clone());
+        let mut body_edit = original.clone();
+        body_edit["body"] = format!("{}changed tail", "a".repeat(20_000)).into();
+        assert_ne!(first, descriptor(body_edit.clone()));
+        let long_caption = descriptor(body_edit.clone());
+        body_edit["body"] = format!("{}different tail", "a".repeat(20_000)).into();
+        assert_ne!(long_caption, descriptor(body_edit));
+        let mut formatted_edit = original.clone();
+        formatted_edit["formatted_body"] = "<i>Original caption</i>".into();
+        assert_ne!(first, descriptor(formatted_edit));
+        let mut filename_edit = original;
+        filename_edit["filename"] = "renamed.mp4".into();
+        assert_ne!(first, descriptor(filename_edit));
+    }
+
+    #[test]
+    fn cache_and_queues_do_not_merge_distinct_gallery_views_or_owners() {
+        let mut first = request(0);
+        first.target.item = Some(0);
+        first.target.owner = 1;
+        let file = VideoFile::from_bytes(vec![1], "clip.mp4").unwrap();
+        let mut cache = Cache::default();
+        cache.put(first.clone(), file.clone());
+        assert!(Arc::ptr_eq(&cache.get(&first).unwrap(), &file));
+
+        let mut variants = Vec::new();
+        let mut second_item = first.clone();
+        second_item.target.item = Some(2);
+        variants.push(second_item);
+        let mut second_view = first.clone();
+        second_view.target.view.thread = Some("$thread".into());
+        variants.push(second_view);
+        let mut second_owner = first.clone();
+        second_owner.target.owner = 2;
+        variants.push(second_owner);
+
+        let mut queue = VecDeque::new();
+        enqueue_original(first.clone(), &mut queue, &[]);
+        enqueue_original(first.clone(), &mut queue, &[]);
+        assert_eq!(queue.len(), 1);
+        let mut poster_queue = VecDeque::new();
+        assert!(enqueue_poster_file(first.clone(), file.clone(), &mut poster_queue, &[]));
+        for variant in variants {
+            assert!(cache.get(&variant).is_none());
+            enqueue_original(variant.clone(), &mut queue, &[]);
+            let work = PosterWork {
+                request: variant,
+                kind: PosterKind::Build(file.clone()),
+            };
+            assert!(!poster_queue[0].same(&work));
+        }
+        assert_eq!(queue.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn video_and_poster_completions_preserve_the_full_gallery_target() {
+        use super::super::publish::{EventSink, PublishError};
+        struct Sink(Arc<std::sync::Mutex<Vec<BackendEvent>>>);
+        impl EventSink for Sink {
+            fn try_send(&self, event: BackendEvent) -> Result<(), PublishError> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+            fn bell(&self) -> Result<(), PublishError> {
+                unreachable!("video completion does not ring a bell")
+            }
+        }
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let publisher = Publisher::new(Sink(events.clone()));
+        let mut request = request(0);
+        request.target.view.thread = Some("$thread".into());
+        request.target.item = Some(2);
+        request.target.owner = 42;
+        let expected = request.target.clone();
+        assert!(publish(&publisher, request.clone(), Err("Synthetic failure".into())).await);
+        assert!(publish_poster(&publisher, request, Ok(None)).await);
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(&events[0], BackendEvent::VideoLoaded { target, .. } if target == &expected)
+        );
+        assert!(
+            matches!(&events[1], BackendEvent::VideoPosterLoaded { target, .. } if target == &expected)
+        );
+    }
+
+    #[test]
     fn byte_limits_and_filename_suffixes_are_checked_without_allocating_large_files() {
         assert!(validate_length(0).is_err());
         assert!(validate_length(MAX_FILE_BYTES).is_ok());
@@ -672,6 +888,21 @@ mod tests {
         assert!(path.exists());
         drop(player);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn prepared_files_bind_the_complete_source_and_caption_descriptor() {
+        let attachment = descriptor();
+        let file = VideoFile::from_attachment_bytes(vec![1], &attachment).unwrap();
+        assert!(file.matches_attachment(&attachment));
+        let mut changed = attachment.clone();
+        changed.source = MediaSource::Plain("mxc://example.org/other".into());
+        assert!(!file.matches_attachment(&changed));
+        changed = attachment.clone();
+        changed.caption_revision[0] ^= 1;
+        assert!(!file.matches_attachment(&changed));
+        let unbound = VideoFile::from_bytes(vec![1], "clip.mp4").unwrap();
+        assert!(!unbound.matches_attachment(&attachment));
     }
 
     #[test]
@@ -788,6 +1019,7 @@ mod tests {
             .await
             .unwrap();
         let plain = fetch(client.clone(), descriptor(), None).await.unwrap();
+        assert!(plain.matches_attachment(&descriptor()));
         assert_eq!(std::fs::read(plain.path()).unwrap(), original);
         let mut encrypted = descriptor();
         encrypted.source = MediaSource::Encrypted(Box::new(encrypted_file.clone()));
@@ -797,6 +1029,7 @@ mod tests {
             !debug.contains("\"key\"") && !debug.contains("sha256") && !debug.contains("mxc://")
         );
         let decrypted = fetch(client.clone(), encrypted.clone(), None).await.unwrap();
+        assert!(decrypted.matches_attachment(&encrypted));
         assert_eq!(std::fs::read(decrypted.path()).unwrap(), original);
         let mut bad = encrypted_file;
         bad.url = "mxc://example.org/corrupt".into();

@@ -927,9 +927,9 @@ mod tile_tests {
         assert_eq!(app.theme().accent.intent(), Intent::Indexed(6));
         let cursor_accent = Color::rgb(240, 30, 30);
         report_palette(&app, Color::rgb(30, 30, 240), cursor_accent);
-        assert_eq!(app.theme().accent, cursor_accent);
-        assert!(icon_ink(&app, &ui, true) > 0, "cursor-derived accent must also retint pixels");
-        assert_eq!(icon_ink(&app, &ui, false), 0);
+        assert_eq!(app.theme().accent, Color::CYAN);
+        assert_eq!(icon_ink(&app, &ui, true), 0, "cursor color must not retint accent pixels");
+        assert!(icon_ink(&app, &ui, false) > 0, "icon must retain terminal cyan-slot pixels");
         assert!(ui.space_navigation.borrow().rail_controls[0].1.is_focused());
         assert_eq!(ui.composer.text(), "Keep the current draft");
 

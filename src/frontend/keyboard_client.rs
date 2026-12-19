@@ -206,6 +206,7 @@ fn message_specs() -> Vec<BindingSpec<Operation>> {
         ("message.links", M::OpenLink),
         ("message.image.view", M::ViewImage),
         ("message.video.play", M::PlayVideo),
+        ("message.audio.play", M::PlayAudio),
         ("message.spoilers.reveal", M::RevealSpoilers),
         ("message.spoilers.hide", M::HideSpoilers),
     ] {
@@ -562,6 +563,7 @@ impl ClientUi {
                 },
                 Dialog::Image => "image",
                 Dialog::Video => "video",
+                Dialog::Audio => "audio",
                 Dialog::Gallery => "gallery",
                 Dialog::Recovery => "recovery",
                 Dialog::Join => "join_room",
@@ -736,6 +738,14 @@ impl ClientUi {
                 interaction.facts.insert("video.canvas".into());
             }
         }
+        if self.model.borrow().dialog == Some(Dialog::Audio) &&
+            let Some(viewer) = self.audio_viewer.borrow().as_ref()
+        {
+            interaction.facts.insert(viewer.binding_identity());
+            if viewer.canvas.is_focused() {
+                interaction.facts.insert("audio.canvas".into());
+            }
+        }
         self.navigation_facts(app, &mut interaction);
         interaction
     }
@@ -800,7 +810,8 @@ impl ClientUi {
             id.starts_with("completion.") ||
             id.starts_with("scroll.") ||
             id.starts_with("image.") ||
-            id.starts_with("video.")
+            id.starts_with("video.") ||
+            id.starts_with("audio.")
         {
             if self.keyboard_interaction(app).session != origin.interaction.session {
                 return Some("The originating interaction is no longer available.".into());
@@ -835,6 +846,13 @@ impl ClientUi {
             })
         {
             return Some("The original video has been replaced.".into());
+        }
+        if id.starts_with("audio.") &&
+            self.audio_viewer.borrow().as_ref().is_none_or(|viewer| {
+                !origin.interaction.facts.contains(&viewer.binding_identity())
+            })
+        {
+            return Some("The original audio has been replaced.".into());
         }
         if id.starts_with("message.") {
             if self.keyboard_interaction(app).session != origin.interaction.session {

@@ -24,6 +24,11 @@ the default joined room; `/sync`, `/members`, and `/joined_members` share that s
 member profile data. Empty maps preserve the account/upload fixture behavior. Room overrides
 are bounded to 256 rooms, 512 state/timeline events and 32 ephemeral events per room.
 
+Authenticated public device-key uploads are retained and served by `/keys/query` by default,
+so native sign-in can confirm its persistent encryption identity. Storage remains bounded and
+public keys never enter snapshots. `set_coherent_device_keys(false)` explicitly selects legacy
+empty key-query responses for failure scenarios.
+
 All snapshots are coherent owned copies. `MatrixSnapshot` contains:
 
 - `logins: BTreeMap<String, usize>`, `logouts: Vec<String>`,

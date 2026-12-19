@@ -252,12 +252,16 @@ impl ClientUi {
         }
         if !readers && (operation == Some("focus.next") || operation == Some("focus.previous")) {
             let mut controls = vec![self.details_body.as_any()];
-            controls.extend(
-                self.details_body
-                    .children()
-                    .into_iter()
-                    .filter(|control| control.is_shown() && control.is_focusable()),
-            );
+            if self.message_details.borrow().page == message_details_ui::Page::Message {
+                controls.extend(self.inspector_focus_controls());
+            } else {
+                controls.extend(
+                    self.details_body
+                        .children()
+                        .into_iter()
+                        .filter(|control| control.is_shown() && control.is_focusable()),
+                );
+            }
             controls.push(self.read_by_close.as_any());
             let current = controls.iter().position(|control| control.is_focused()).unwrap_or(0);
             let next = if operation == Some("focus.previous") {

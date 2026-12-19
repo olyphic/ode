@@ -30,7 +30,22 @@ old branch names and bases are historical execution examples.
 
 ## Building
 
-You can build `ode` locally by using `cargo build`.
+Prepare the native artifacts once before `cargo build`:
+
+```sh
+cargo run -p ode-opentui-setup --locked --
+cargo run -p ode-opentui-setup --locked -- --audio-helper
+cargo build --locked
+```
+
+Audio preparation builds a separately pinned decoder/helper and its matching
+relink sources. macOS needs Apple's command-line tools and `make`; Linux needs
+Zig, `make`, `pkg-config` and ALSA development headers. Windows consumes a target
+decoder prefix prepared on a POSIX host before building the helper with MSVC.
+See [native audio preparation](tools/audio-native/README.md) for exact commands.
+The app build verifies the prepared artifacts and never downloads or recursively
+builds a helper from its build script. After changing helper/build sources, rerun
+`--audio-helper`; `--audio-helper --verify` checks them without network or builds.
 
 ## Pull Requests
 

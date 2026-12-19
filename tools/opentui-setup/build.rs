@@ -3,6 +3,17 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") &&
+        std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // The filename contains "setup", which otherwise invokes Windows'
+        // legacy installer-detection heuristic and requires elevation. This
+        // tool writes the user's checkout/cache and must run as that user.
+        println!("cargo:rustc-link-arg-bin=ode-opentui-setup=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=ode-opentui-setup=/MANIFESTUAC:level='asInvoker' uiAccess='false'"
+        );
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let pin = manifest.join("../../vendor/opentui-native.json");
     println!("cargo:rerun-if-changed={}", pin.display());

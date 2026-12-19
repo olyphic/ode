@@ -7,7 +7,7 @@ use opentui::widget::VideoView;
 use super::super::video::{self, VideoAttachment, VideoFile};
 use super::*;
 
-type Key = (String, String);
+type Key = (ViewKey, String, Option<usize>);
 
 #[derive(Clone)]
 enum Loaded {
@@ -36,10 +36,26 @@ struct PosterEntry {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Target {
+pub(super) struct Target {
+    view: ViewKey,
     room: String,
     event: String,
-    video: VideoAttachment,
+    item: Option<usize>,
+    pub(super) video: VideoAttachment,
+}
+
+impl Target {
+    fn identity(&self) -> crate::backend::audio::Target {
+        crate::backend::audio::Target {
+            view: self.view.clone(),
+            event: self.event.clone(),
+            item: self.item,
+            owner: 0,
+        }
+    }
+    fn key(&self) -> Key {
+        (self.view.clone(), self.event.clone(), self.item)
+    }
 }
 
 #[derive(Default)]
@@ -53,6 +69,7 @@ pub(super) struct VideoUi {
     target: Option<Target>,
     viewer_file: Option<Arc<VideoFile>>,
     external_busy: bool,
+    device_permit: Option<crate::backend::audio::VideoDevicePermit>,
 }
 
 pub(super) fn automatic_poster(video: &VideoAttachment) -> bool {
@@ -112,7 +129,8 @@ impl ClientUi {
         }
         let target = self.videos.borrow().target.clone();
         if let Some(target) = target &&
-            self.video_target(&target.room, &target.event).as_ref() != Some(&target)
+            self.video_item_target(&target.view, &target.event, target.item).as_ref() !=
+                Some(&target)
         {
             self.close_dialog(app);
             self.set_status("That video is no longer available.");
@@ -122,8 +140,7 @@ impl ClientUi {
     pub(super) fn video_external_opened(
         &self,
         app: &App,
-        room: &str,
-        event: &str,
+        identity: &crate::backend::audio::Target,
         owner: u64,
         result: Result<(), String>,
     ) {
@@ -133,7 +150,7 @@ impl ClientUi {
                 .borrow()
                 .target
                 .as_ref()
-                .is_some_and(|target| target.room == room && target.event == event) &&
+                .is_some_and(|target| target.identity() == *identity) &&
             let Some(viewer) = self.video_viewer.borrow().as_ref()
         {
             self.videos.borrow_mut().external_busy = false;
@@ -146,6 +163,7 @@ impl ClientUi {
     }
 
     pub(crate) fn release_videos(&self, app: &App) {
+        self.reset_audio_viewer(app);
         self.stop_read_admission(app);
         self.reset_video_viewer(app);
         let mut state = self.videos.borrow_mut();
@@ -189,22 +207,40 @@ impl ClientUi {
     }
 
     fn video_target(&self, room: &str, event: &str) -> Option<Target> {
-        let model = self.model.borrow();
-        if model.view.as_ref().is_none_or(|view| view.room != room) {
+        let view = self.model.borrow().view.clone()?;
+        if view.room != room {
             return None;
         }
-        let video = model
-            .snapshot
-            .messages
-            .iter()
-            .find(|message| message.id.as_deref() == Some(event))?
-            .video
-            .clone()?;
-        Some(Target { room: room.into(), event: event.into(), video })
+        self.video_item_target(&view, event, None)
+    }
+    pub(super) fn video_item_target(
+        &self,
+        view: &ViewKey,
+        event: &str,
+        item: Option<usize>,
+    ) -> Option<Target> {
+        let probe = crate::backend::audio::Target {
+            view: view.clone(),
+            event: event.into(),
+            item,
+            owner: 0,
+        };
+        let message = self.audio_message(&probe)?;
+        let video = match item {
+            None => message.video,
+            Some(index) => message.gallery.iter().find(|entry| entry.index == index)?.video.clone(),
+        }?;
+        Some(Target {
+            view: view.clone(),
+            room: view.room.clone(),
+            event: event.into(),
+            item,
+            video,
+        })
     }
 
     fn request_video(&self, app: &App, target: &Target, retry: bool) {
-        let key = (target.room.clone(), target.event.clone());
+        let key = target.key();
         let mut state = self.videos.borrow_mut();
         state.order.retain(|existing| existing != &key);
         state.order.push_back(key.clone());
@@ -229,14 +265,13 @@ impl ClientUi {
         state.trim();
         drop(state);
         self.emit(app, Intent::LoadVideo {
-            room: target.room.clone(),
-            event: target.event.clone(),
+            target: target.identity(),
             video: target.video.clone(),
         });
     }
 
     fn request_video_poster(&self, app: &App, target: &Target, allow_download: bool) {
-        let key = (target.room.clone(), target.event.clone());
+        let key = target.key();
         let mut state = self.videos.borrow_mut();
         if let Some(existing) = state.posters.get(&key).filter(|entry| entry.video == target.video)
         {
@@ -260,8 +295,7 @@ impl ClientUi {
         state.trim_posters();
         drop(state);
         self.emit(app, Intent::LoadVideoPoster {
-            room: target.room.clone(),
-            event: target.event.clone(),
+            target: target.identity(),
             video: target.video.clone(),
             allow_download,
         });
@@ -270,13 +304,14 @@ impl ClientUi {
     pub(super) fn receive_video_poster(
         &self,
         app: &App,
-        room: String,
-        event: String,
+        identity: crate::backend::audio::Target,
         video: VideoAttachment,
         result: Result<Option<Arc<Vec<u8>>>, String>,
     ) {
-        let key = (room.clone(), event.clone());
-        let current = self.video_target(&room, &event);
+        let room = identity.view.room.clone();
+        let event = identity.event.clone();
+        let key = (identity.view.clone(), event.clone(), identity.item);
+        let current = self.video_item_target(&identity.view, &event, identity.item);
         let state = self.videos.borrow();
         if current.as_ref().is_some_and(|target| target.video != video) ||
             (current.is_none() &&
@@ -306,9 +341,16 @@ impl ClientUi {
         if let Some(picture) = &picture {
             picture.focusable(true).mouse_pointer(MousePointer::POINTER);
             let ui = self.clone();
-            let room = room.clone();
-            let event = event.clone();
-            components::activate(picture, move |cx| ui.open_message_video(cx, &room, &event));
+            let identity = identity.clone();
+            let expected = video.clone();
+            components::activate(picture, move |cx| {
+                if ui
+                    .video_item_target(&identity.view, &identity.event, identity.item)
+                    .is_some_and(|current| current.video == expected)
+                {
+                    ui.open_gallery_video(cx, &identity.view, &identity.event, identity.item);
+                }
+            });
         }
         let mut state = self.videos.borrow_mut();
         let mut restore_focus = false;
@@ -343,18 +385,21 @@ impl ClientUi {
     pub(super) fn receive_video(
         &self,
         app: &App,
-        room: String,
-        event: String,
+        identity: crate::backend::audio::Target,
         video: VideoAttachment,
         result: Result<Arc<VideoFile>, String>,
     ) {
-        let key = (room.clone(), event.clone());
+        let room = identity.view.room.clone();
+        let event = identity.event.clone();
+        let key = (identity.view.clone(), event.clone(), identity.item);
         let target = Target {
+            view: identity.view.clone(),
             room: room.clone(),
             event: event.clone(),
+            item: identity.item,
             video: video.clone(),
         };
-        let current = self.video_target(&room, &event);
+        let current = self.video_item_target(&identity.view, &event, identity.item);
         {
             let mut state = self.videos.borrow_mut();
             if current.as_ref().is_some_and(|current| current != &target) ||
@@ -389,7 +434,8 @@ impl ClientUi {
         }
         if self.model.borrow().dialog == Some(Dialog::Video) &&
             self.videos.borrow().target.as_ref() == Some(&target) &&
-            self.video_target(&room, &event).as_ref() == Some(&target)
+            self.video_item_target(&identity.view, &event, identity.item).as_ref() ==
+                Some(&target)
         {
             self.load_video_viewer(app, &target);
         }
@@ -410,12 +456,13 @@ impl ClientUi {
         automatic_thumbnail: bool,
         probe_poster: bool,
     ) {
-        let target = Target {
-            room: room.into(),
-            event: event.into(),
-            video: video.clone(),
+        let Some(target) = self.video_target(room, event) else {
+            return;
         };
-        let key = (room.to_owned(), event.to_owned());
+        if target.video != *video {
+            return;
+        }
+        let key = target.key();
         if let Some(thumbnail) = &video.thumbnail {
             self.render_image(app, card, room, event, thumbnail, automatic_thumbnail);
         } else {
@@ -471,7 +518,7 @@ impl ClientUi {
                             let ui = self.clone();
                             let target = target.clone();
                             components::activate(&poster, move |cx| {
-                                ui.open_message_video(cx, &target.room, &target.event)
+                                ui.open_captured_video(cx, &target)
                             });
                             if let Some(entry) = self.videos.borrow_mut().entries.get_mut(&key) {
                                 entry.poster = Some(poster.clone());
@@ -511,14 +558,38 @@ impl ClientUi {
         let label = format!("▶ Play{}", duration(video.duration_ms));
         card.add(&button(app, &label, {
             let ui = self.clone();
-            move |cx| ui.open_message_video(cx, &target.room, &target.event)
+            move |cx| ui.open_captured_video(cx, &target)
         }));
     }
 
+    fn open_captured_video(&self, app: &App, target: &Target) {
+        if self.video_item_target(&target.view, &target.event, target.item).as_ref() == Some(target)
+        {
+            self.open_gallery_video(app, &target.view, &target.event, target.item);
+        }
+    }
     pub(super) fn open_message_video(&self, app: &App, room: &str, event: &str) {
-        let Some(target) = self.video_target(room, event) else {
+        let Some(view) = self.model.borrow().view.clone() else {
             return;
         };
+        if view.room != room {
+            return;
+        }
+        self.open_gallery_video(app, &view, event, None);
+    }
+    pub(super) fn open_gallery_video(
+        &self,
+        app: &App,
+        view: &ViewKey,
+        event: &str,
+        item: Option<usize>,
+    ) {
+        let Some(target) = self.video_item_target(view, event, item) else {
+            return;
+        };
+        if self.defer_video_for_audio(app, target.identity(), target.video.clone()) {
+            return;
+        }
         self.reset_video_viewer(app);
         self.videos.borrow_mut().target = Some(target.clone());
         if let Some(viewer) = self.video_viewer.borrow().as_ref() {
@@ -532,7 +603,7 @@ impl ClientUi {
     }
 
     fn load_video_viewer(&self, app: &App, target: &Target) {
-        let key = (target.room.clone(), target.event.clone());
+        let key = target.key();
         let loaded = self
             .videos
             .borrow()
@@ -554,8 +625,18 @@ impl ClientUi {
                 {
                     return;
                 }
+                if self.videos.borrow().device_permit.is_none() {
+                    match crate::backend::audio::claim_video_device() {
+                        Ok(permit) => self.videos.borrow_mut().device_permit = Some(permit),
+                        Err(error) => {
+                            viewer.set_status(&error);
+                            return;
+                        },
+                    }
+                }
                 self.videos.borrow_mut().viewer_file = Some(file.clone());
                 if viewer.set_video(app, file.path()).is_err() {
+                    self.videos.borrow_mut().device_permit = None;
                     viewer.set_status("This video can’t play here. Open externally to watch it.");
                 }
             },
@@ -576,6 +657,7 @@ impl ClientUi {
         let mut state = self.videos.borrow_mut();
         state.target = None;
         state.viewer_file = None;
+        state.device_permit = None;
         state.external_busy = false;
     }
 
@@ -586,20 +668,23 @@ impl ClientUi {
         let Some(target) = self.videos.borrow().target.clone() else {
             return;
         };
-        if self.video_target(&target.room, &target.event).as_ref() != Some(&target) {
+        if self.video_item_target(&target.view, &target.event, target.item).as_ref() !=
+            Some(&target)
+        {
             return;
         }
         self.videos.borrow_mut().external_busy = true;
         if let Some(viewer) = self.video_viewer.borrow().as_ref() {
             viewer.pause();
+            viewer.reset(app);
+            self.videos.borrow_mut().device_permit = None;
             viewer.set_external_enabled(app, false);
             viewer.set_status("Opening externally…");
         }
         let file = self.videos.borrow().viewer_file.clone();
         let owner = self.model.borrow().dialog_epoch;
         self.emit(app, Intent::OpenVideoExternally {
-            room: target.room,
-            event: target.event,
+            target: target.identity(),
             video: target.video,
             file,
             owner,

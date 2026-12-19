@@ -1,0 +1,135 @@
+diff --git a/packages/rust/crates/opentui/src/host.rs b/packages/rust/crates/opentui/src/host.rs
+--- a/packages/rust/crates/opentui/src/host.rs
++++ b/packages/rust/crates/opentui/src/host.rs
+@@ -98,6 +98,8 @@
+ const FLUSH_STEPS_MAX: usize = 1024;
+ const OUTPUT_BYTES_PER_DRAIN: u32 = 256 * 1024;
+ const READ_BYTES_MAX: usize = 64 * 1024;
++const INPUT_READS_MAX: usize = 32;
++const INPUT_BYTES_MAX: usize = 2 * READ_BYTES_MAX;
+ /// Close timeouts a whole close or mode change may take, as Core's `NativeSession` caps its close.
+ const CLOSE_CAP_TIMEOUTS: u32 = 10;
+ /// How long a pixel size query waits for its reply before another may go out, as Core's reply backstop.
+@@ -720,7 +722,7 @@
+         let now = Instant::now();
+         self.expect_replies(now)?;
+         if ready.input {
+-            self.read_input(now)?;
++            self.drain_ready_input(now)?;
+         }
+         self.route(events);
+         // Signals come after the input: a suspension reads stdin when it resumes, which makes `ready.input` stale.
+@@ -773,23 +775,57 @@
+         }
+     }
+ 
++    /// Drain only input already ready, before output/rendering can age queued reply fragments.
++    /// All batches in this bounded burst share the poll timestamp. Polling readiness before
++    /// every additional read avoids blocking Unix input or treating VMIN=0 idle reads as EOF.
++    /// Reserve a full read buffer against the byte budget: shrinking Windows decode buffers
++    /// could consume more console records than fit their translated UTF-8 output.
++    fn drain_ready_input(&mut self, now: Instant) -> Result<()> {
++        let mut bytes = 0;
++        for batch in 0..INPUT_READS_MAX {
++            if self.input_closed
++                || (batch > 0 && (INPUT_BYTES_MAX - bytes < self.read_buffer.len() || !self.input_ready()?))
++            {
++                break;
++            }
++            bytes += self.read_input_bytes(now)?.unwrap_or(0);
++            if bytes >= INPUT_BYTES_MAX {
++                break;
++            }
++        }
++        Ok(())
++    }
++    fn input_ready(&self) -> Result<bool> {
++        match &self.connection {
++            Connection::Local { signals, .. } => {
++                Ok(term::wait(signals, &self.wake, !self.input_closed, false, Some(Duration::ZERO))?.input)
++            }
++            Connection::Remote(terminal) => Ok(!self.input_closed && terminal.readable()),
++        }
++    }
++
+     /// Reads input once and parses it, or its end, as arriving at `now`. Returns whether there was any.
+     fn read_input(&mut self, now: Instant) -> Result<bool> {
++        Ok(self.read_input_bytes(now)?.is_some())
++    }
++
++    fn read_input_bytes(&mut self, now: Instant) -> Result<Option<usize>> {
++        let buffer = &mut self.read_buffer[..];
+         let read = match &self.connection {
+-            Connection::Local { .. } => term::read(&mut self.read_buffer)?,
+-            Connection::Remote(terminal) => terminal.read_input(&mut self.read_buffer),
++            Connection::Local { .. } => term::read(buffer)?,
++            Connection::Remote(terminal) => terminal.read_input(buffer),
+         };
+         match read {
+             Some(0) => {
+                 self.input_closed = true;
+                 self.inputs.push(Input::Event(Event::Terminate));
+-                Ok(false)
++                Ok(None)
+             }
+             Some(count) => {
+                 self.parser.feed(&self.read_buffer[..count], now, &mut self.inputs)?;
+-                Ok(true)
+-            }
+-            None => Ok(false),
++                Ok(Some(count))
++            }
++            None => Ok(None),
+         }
+     }
+ 
+@@ -1249,6 +1285,49 @@
+                 }
+             }
+         }
++    }
++
++    #[test]
++    fn queued_fragmented_colour_replies_and_user_text_are_drained_before_returning() {
++        let (terminal, link) = RemoteTerminal::new(RemoteOptions::default(), || {}).unwrap();
++        let mut host = Host::start_remote(terminal, HostOptions::default()).unwrap();
++        // Windows console reads are capped at 256 records. Force smaller batches so
++        // replies necessarily span reads, without sleeping or relying on scheduler timing.
++        host.read_buffer = vec![0; 8];
++        let text = "literal 21;22;rgb:0f0f";
++        let mut input =
++            b"\x1b]4;2;rgb:1313/a1a1/0e0e\x1b\\\x1b]10;rgb:cccc/cccc/cccc\x1b\\\x1b[?61;21;22;23;24;28;32;42;52c"
++                .to_vec();
++        input.extend_from_slice(text.as_bytes());
++        link.send_input(&input);
++        let mut events = Vec::new();
++        host.poll(Some(Instant::now()), &mut events).unwrap();
++        assert_eq!(
++            events
++                .iter()
++                .filter_map(|event| match event {
++                    Event::Key(key) => key.text(),
++                    _ => None,
++                })
++                .collect::<String>(),
++            text
++        );
++        assert_eq!(events.iter().filter(|event| matches!(event, Event::Color(_))).count(), 2);
++        assert!(!events.iter().any(|event| matches!(event, Event::Terminate)));
++    }
++    #[test]
++    fn queued_input_drain_is_bounded_and_preserves_remaining_input() {
++        let (terminal, link) = RemoteTerminal::new(RemoteOptions::default(), || {}).unwrap();
++        let mut host = Host::start_remote(terminal, HostOptions::default()).unwrap();
++        host.read_buffer = vec![0; 1];
++        link.send_input(&vec![b'x'; super::INPUT_READS_MAX + 8]);
++        let mut events = Vec::new();
++        host.poll(Some(Instant::now()), &mut events).unwrap();
++        assert_eq!(events.iter().filter(|event| matches!(event, Event::Key(_))).count(), super::INPUT_READS_MAX);
++        events.clear();
++        host.poll(Some(Instant::now()), &mut events).unwrap();
++        assert_eq!(events.iter().filter(|event| matches!(event, Event::Key(_))).count(), 8);
++        assert!(!events.iter().any(|event| matches!(event, Event::Terminate)));
+     }
+ 
+     #[test]

@@ -18,7 +18,22 @@ const MAX_REMOVALS: usize = 8;
 const MAX_ENTRIES: usize = 4;
 const MAX_MARKER_BYTES: u64 = 1024;
 const SUFFIXES: &[&str] = &[
-    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv", ".mpeg", ".video",
+    ".mp4",
+    ".mov",
+    ".m4v",
+    ".webm",
+    ".mkv",
+    ".avi",
+    ".ogv",
+    ".mpeg",
+    ".video",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".mp3",
+    ".audio",
+    ".audio-helper",
+    ".audio-helper.exe",
 ];
 
 fn failure() -> String {
@@ -71,7 +86,7 @@ impl Scope {
         Ok(lock)
     }
 
-    pub(super) fn prepare(&self) -> Result<Workspace, String> {
+    pub(in crate::backend) fn prepare(&self) -> Result<Workspace, String> {
         // Media preparation already runs off the UI thread. Brief contention between parallel
         // downloads should not fail playback; an unrelated stuck owner still has a fixed bound.
         let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
@@ -90,7 +105,7 @@ impl Scope {
         create_new_private_directory(&path)?;
         let result = (|| {
             let lease = private_file(&path.join(LEASE), true)?;
-            lease.try_lock().map_err(|_| failure())?;
+            lease.try_lock_shared().map_err(|_| failure())?;
             let owner = Owner {
                 format: FORMAT.into(),
                 account: self.account.clone(),
@@ -213,21 +228,29 @@ struct Owner {
 }
 
 /// The file is dropped before this guard, and the guard remains live for every player Arc.
-pub(super) struct Workspace {
+pub(in crate::backend) struct Workspace {
     scope: Scope,
     path: PathBuf,
     lease: Option<File>,
 }
 impl Workspace {
-    pub(super) fn file(&self, suffix: &str) -> Result<tempfile::NamedTempFile, String> {
+    pub(in crate::backend) fn lease_path(&self) -> PathBuf {
+        self.path.join(LEASE)
+    }
+
+    pub(in crate::backend) fn file(&self, suffix: &str) -> Result<tempfile::NamedTempFile, String> {
         if !SUFFIXES.contains(&suffix) {
             return Err(failure());
         }
-        tempfile::Builder::new()
+        let file = tempfile::Builder::new()
             .prefix("video-")
             .suffix(suffix)
             .tempfile_in(&self.path)
-            .map_err(|_| failure())
+            .map_err(|_| failure())?;
+        if !windows_private(file.path()) {
+            return Err(failure());
+        }
+        Ok(file)
     }
 }
 impl Drop for Workspace {
@@ -250,7 +273,7 @@ fn default_root() -> PathBuf {
     #[cfg(unix)]
     let name = format!("ode-media-v1-{}", unsafe { libc::geteuid() });
     #[cfg(not(unix))]
-    let name = "ode-media-v1";
+    let name = "ode-media-v2";
     std::env::temp_dir().join(name)
 }
 
@@ -272,7 +295,12 @@ fn create_new_private_directory(path: &Path) -> Result<(), String> {
         builder.mode(0o700);
     }
     // A nonce collision must never authorize cleanup of someone else's workspace.
-    builder.create(path).map_err(|_| failure())
+    builder.create(path).map_err(|_| failure())?;
+    #[cfg(windows)]
+    if !windows_acl::protect(path) {
+        return Err(failure());
+    }
+    Ok(())
 }
 
 fn create_private_directory(path: &Path) -> Result<(), String> {
@@ -283,7 +311,13 @@ fn create_private_directory(path: &Path) -> Result<(), String> {
         builder.mode(0o700);
     }
     match builder.create(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            #[cfg(windows)]
+            if !windows_acl::protect(path) {
+                return Err(failure());
+            }
+            Ok(())
+        },
         // Another same-account creator can establish the root before taking the cleanup lock.
         Err(error)
             if error.kind() == std::io::ErrorKind::AlreadyExists && valid_directory(path) =>
@@ -297,16 +331,35 @@ fn valid_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_dir() &&
             !metadata.file_type().is_symlink() &&
-            private_metadata(&metadata, 0o700)
+            private_metadata(&metadata, 0o700) &&
+            windows_private(path)
     })
 }
 fn valid_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_file() &&
             !metadata.file_type().is_symlink() &&
-            private_metadata(&metadata, 0o600)
+            private_metadata(
+                &metadata,
+                if path.to_string_lossy().ends_with(".audio-helper") {
+                    0o700
+                } else {
+                    0o600
+                },
+            ) &&
+            windows_private(path)
     })
 }
+
+#[cfg(not(windows))]
+fn windows_private(_path: &Path) -> bool {
+    true
+}
+#[cfg(windows)]
+fn windows_private(path: &Path) -> bool {
+    windows_acl::valid(path)
+}
+
 fn private_metadata(metadata: &fs::Metadata, mode: u32) -> bool {
     #[cfg(unix)]
     {
@@ -318,9 +371,15 @@ fn private_metadata(metadata: &fs::Metadata, mode: u32) -> bool {
     #[cfg(not(unix))]
     {
         let _ = (metadata, mode);
-        // Current Windows behavior inherits the effective user-temp ACL. Native ACL validation is
-        // not claimed here; no generic/shared-directory deletion outside this strict schema occurs.
-        true
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 == 0
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
     }
 }
 fn private_file(path: &Path, create_new: bool) -> Result<File, String> {
@@ -340,7 +399,8 @@ fn private_file(path: &Path, create_new: bool) -> Result<File, String> {
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let file = options.open(path).map_err(|_| failure())?;
-    if !private_metadata(&file.metadata().map_err(|_| failure())?, 0o600) {
+    if !private_metadata(&file.metadata().map_err(|_| failure())?, 0o600) || !windows_private(path)
+    {
         return Err(failure());
     }
     Ok(file)
@@ -387,6 +447,264 @@ fn valid_payload_name(name: &str) -> bool {
         SUFFIXES.iter().any(|suffix| suffix.strip_prefix('.') == Some(extension))
 }
 
+/// Windows temp inheritance is not assumed private. New directories get an
+/// explicit protected owner/System/Admin DACL; every used path is verified.
+#[cfg(windows)]
+mod windows_acl {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    use super::*;
+    type Pointer = *mut c_void;
+    #[repr(C)]
+    struct TokenUser {
+        sid: Pointer,
+        attributes: u32,
+    }
+    #[repr(C)]
+    struct AclSize {
+        count: u32,
+        used: u32,
+        free: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Pointer;
+        fn CloseHandle(handle: Pointer) -> i32;
+        fn LocalFree(memory: Pointer) -> Pointer;
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Pointer, access: u32, token: *mut Pointer) -> i32;
+        fn GetTokenInformation(
+            token: Pointer,
+            class: u32,
+            output: Pointer,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: Pointer, text: *mut *mut u16) -> i32;
+        fn ConvertStringSidToSidW(text: *const u16, sid: *mut Pointer) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text: *const u16,
+            revision: u32,
+            descriptor: *mut Pointer,
+            size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            descriptor: Pointer,
+            present: *mut i32,
+            acl: *mut Pointer,
+            defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            name: *const u16,
+            kind: u32,
+            information: u32,
+            owner: Pointer,
+            group: Pointer,
+            dacl: Pointer,
+            sacl: Pointer,
+        ) -> u32;
+        fn GetNamedSecurityInfoW(
+            name: *const u16,
+            kind: u32,
+            information: u32,
+            owner: *mut Pointer,
+            group: *mut Pointer,
+            dacl: *mut Pointer,
+            sacl: *mut Pointer,
+            descriptor: *mut Pointer,
+        ) -> u32;
+        fn GetSecurityDescriptorControl(
+            descriptor: Pointer,
+            control: *mut u16,
+            revision: *mut u32,
+        ) -> i32;
+        fn GetAclInformation(acl: Pointer, information: Pointer, size: u32, class: u32) -> i32;
+        fn GetAce(acl: Pointer, index: u32, ace: *mut Pointer) -> i32;
+        fn EqualSid(a: Pointer, b: Pointer) -> i32;
+    }
+    struct Alloc(Pointer);
+    impl Drop for Alloc {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+    fn path(path: &Path) -> Option<Vec<u16>> {
+        let value: Vec<_> = path.as_os_str().encode_wide().collect();
+        if value.contains(&0) {
+            return None;
+        }
+        Some(value.into_iter().chain(Some(0)).collect())
+    }
+    fn token() -> Option<Vec<u64>> {
+        unsafe {
+            let mut handle = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), 8, &mut handle) == 0 {
+                return None;
+            }
+            let mut needed = 0;
+            GetTokenInformation(handle, 1, std::ptr::null_mut(), 0, &mut needed);
+            if needed == 0 || needed > 64 * 1024 {
+                CloseHandle(handle);
+                return None;
+            }
+            let mut bytes = vec![0u64; (needed as usize).div_ceil(8)];
+            let result =
+                GetTokenInformation(handle, 1, bytes.as_mut_ptr().cast(), needed, &mut needed);
+            CloseHandle(handle);
+            (result != 0).then_some(bytes)
+        }
+    }
+    pub(super) fn protect(location: &Path) -> bool {
+        unsafe {
+            let Some(user) = token() else {
+                return false;
+            };
+            let sid = (*(user.as_ptr().cast::<TokenUser>())).sid;
+            let mut text = std::ptr::null_mut();
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
+                return false;
+            }
+            let _text = Alloc(text.cast());
+            let mut length = 0;
+            while length < 256 && *text.add(length) != 0 {
+                length += 1;
+            }
+            if length == 256 {
+                return false;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            let sddl = wide(&format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+            let mut descriptor = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return false;
+            }
+            let _descriptor = Alloc(descriptor);
+            let (mut present, mut defaulted, mut acl) = (0, 0, std::ptr::null_mut());
+            if GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) == 0 ||
+                present == 0 ||
+                acl.is_null()
+            {
+                return false;
+            }
+            let Some(name) = path(location) else {
+                return false;
+            };
+            if SetNamedSecurityInfoW(
+                name.as_ptr(),
+                1,
+                4 | 0x80000000,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                return false;
+            }
+            valid(location)
+        }
+    }
+    pub(super) fn valid(location: &Path) -> bool {
+        unsafe {
+            use std::os::windows::fs::MetadataExt;
+            let Ok(metadata) = fs::symlink_metadata(location) else {
+                return false;
+            };
+            if metadata.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+            let Some(user) = token() else {
+                return false;
+            };
+            let user_sid = (*(user.as_ptr().cast::<TokenUser>())).sid;
+            let Some(name) = path(location) else {
+                return false;
+            };
+            let (mut owner, mut acl, mut descriptor) =
+                (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            if GetNamedSecurityInfoW(
+                name.as_ptr(),
+                1,
+                1 | 4,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut acl,
+                std::ptr::null_mut(),
+                &mut descriptor,
+            ) != 0
+            {
+                return false;
+            }
+            let _descriptor = Alloc(descriptor);
+            if owner.is_null() || acl.is_null() || EqualSid(owner, user_sid) == 0 {
+                return false;
+            }
+            let (mut control, mut revision) = (0, 0);
+            if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 ||
+                (metadata.is_dir() && control & 0x1000 == 0)
+            {
+                return false;
+            }
+            let mut system = std::ptr::null_mut();
+            let mut admins = std::ptr::null_mut();
+            if ConvertStringSidToSidW(wide("S-1-5-18").as_ptr(), &mut system) == 0 {
+                return false;
+            }
+            let _system = Alloc(system);
+            if ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admins) == 0 {
+                return false;
+            }
+            let _admins = Alloc(admins);
+            let mut size = AclSize { count: 0, used: 0, free: 0 };
+            if GetAclInformation(
+                acl,
+                (&mut size as *mut AclSize).cast(),
+                std::mem::size_of::<AclSize>() as u32,
+                2,
+            ) == 0 ||
+                size.count == 0 ||
+                size.count > 16
+            {
+                return false;
+            }
+            let mut user_allowed = false;
+            for index in 0..size.count {
+                let mut ace = std::ptr::null_mut();
+                if GetAce(acl, index, &mut ace) == 0 || ace.is_null() {
+                    return false;
+                }
+                let bytes = ace.cast::<u8>();
+                let length = u16::from_le_bytes([*bytes.add(2), *bytes.add(3)]);
+                if *bytes != 0 || length < 12 {
+                    return false;
+                }
+                let mask = std::ptr::read_unaligned(bytes.add(4).cast::<u32>());
+                let sid = bytes.add(8).cast();
+                if EqualSid(sid, user_sid) != 0 {
+                    user_allowed |= mask & 0x1f01ff == 0x1f01ff;
+                } else if EqualSid(sid, system) == 0 && EqualSid(sid, admins) == 0 {
+                    return false;
+                }
+            }
+            user_allowed
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::{Child, Command, Stdio};
@@ -398,7 +716,7 @@ mod tests {
         Scope::new(root.join("media"), account, "https://example.invalid")
     }
     fn abandoned(scope: &Scope, index: usize) -> PathBuf {
-        let _lock = scope.account_lock().unwrap();
+        let _lock = test_lock(scope);
         let name = format!("run-{index:032x}");
         let path = scope.account_directory().join(&name);
         create_private_directory(&path).unwrap();
@@ -421,19 +739,22 @@ mod tests {
         drop(lease);
         path
     }
-    fn prune(scope: &Scope) {
-        // Like prepare(), tolerate bounded cleanup-lock contention without changing
-        // the reclamation policy exercised by these tests.
+    fn test_lock(scope: &Scope) -> File {
+        // Parallel process creation can briefly retain an inherited lock before exec.
+        // Fixture setup and pruning both tolerate this without changing cleanup policy.
         let until = Instant::now() + Duration::from_secs(1);
-        let _lock = loop {
+        loop {
             match scope.account_lock() {
-                Ok(lock) => break lock,
+                Ok(lock) => return lock,
                 Err(error) if Instant::now() >= until => {
                     panic!("test cleanup lock remained unavailable: {error}");
                 },
                 Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
-        };
+        }
+    }
+    fn prune(scope: &Scope) {
+        let _lock = test_lock(scope);
         scope.prune_locked();
     }
 

@@ -34,7 +34,7 @@ ode.set("messaging.typing_notices.display", true)
 ode.set("messaging.read_receipts.send", true)
 ode.set("messaging.read_receipts.display", true)
 ode.set("notifications.enabled", true)
-ode.set("notifications.via", "bell")
+ode.set("notifications.channels", { "bell" })
 ode.set("notifications.show_message", false)
 ode.set("notifications.name_format", "displayname")
 

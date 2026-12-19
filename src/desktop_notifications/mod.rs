@@ -151,7 +151,18 @@ pub struct ActivationRequest {
     pub activation_token: Option<String>,
 }
 
+#[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationPermission {
+    Granted,
+    Denied,
+}
+
 pub trait NativeAdapter: Send + Sync {
+    #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+    fn request_permission(&self) -> BoxFuture<'static, Result<NotificationPermission, String>> {
+        Box::pin(async { Ok(NotificationPermission::Granted) })
+    }
     fn show(
         &self,
         id: NotificationId,
@@ -232,6 +243,8 @@ struct State {
     shutdown: bool,
 }
 struct Inner {
+    #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+    permission_requested: AtomicBool,
     state: Mutex<State>,
     revision: watch::Sender<u64>,
     wake: Notify,
@@ -261,6 +274,8 @@ impl Service {
     pub fn with_adapter(adapter: Arc<dyn NativeAdapter>) -> Self {
         let (revision, _) = watch::channel(0);
         Self(Arc::new(Inner {
+            #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+            permission_requested: AtomicBool::new(false),
             state: Mutex::new(State::default()),
             revision,
             wake: Notify::new(),
@@ -269,6 +284,25 @@ impl Service {
             adapter,
             worker: Mutex::new(None),
         }))
+    }
+    /// Startup permission never creates a notification record or takes the delivery queue.
+    #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+    pub async fn request_permission_once(
+        &self,
+        notifications: &crate::config::Notifications,
+    ) -> Option<Result<NotificationPermission, String>> {
+        #[cfg(feature = "desktop")]
+        let desktop = notifications.channels.desktop;
+        #[cfg(not(feature = "desktop"))]
+        let desktop = false;
+        if !notifications.enabled ||
+            !desktop ||
+            self.0.state().shutdown ||
+            self.0.permission_requested.swap(true, Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(self.0.adapter.request_permission().await)
     }
     fn start(&self) -> Result<(), String> {
         let mut worker = self.0.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -374,6 +408,26 @@ impl Service {
     }
 }
 
+/// Non-owning authorization for renderer output. No account/vault or service lifetime is retained.
+#[derive(Clone)]
+pub(crate) struct PublicationPermit {
+    service: Weak<Inner>,
+    lease: Weak<Lease>,
+}
+
+impl PublicationPermit {
+    /// Serialize the final write with producer replacement, logout and retirement.
+    pub(crate) fn with_active<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
+        let service = self.service.upgrade()?;
+        let lease = self.lease.upgrade()?;
+        let state = service.state();
+        if state.shutdown || !lease.active.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(write())
+    }
+}
+
 #[derive(Clone)]
 pub struct Producer {
     service: Service,
@@ -384,7 +438,14 @@ impl Producer {
     pub fn account(&self) -> &AccountIdentity {
         &self.account
     }
+    pub(crate) fn publication_permit(&self) -> PublicationPermit {
+        PublicationPermit {
+            service: Arc::downgrade(&self.service.0),
+            lease: Arc::downgrade(&self.lease),
+        }
+    }
     pub fn retire(&self) {
+        let _state = self.service.0.state();
         self.lease.active.store(false, Ordering::Release);
     }
     pub async fn show(
@@ -664,10 +725,30 @@ mod tests {
     struct Fake {
         sent: Mutex<Vec<(NotificationId, ResponseSink)>>,
         closed: AtomicUsize,
+        permission_calls: AtomicUsize,
+        permission_denied: AtomicBool,
+        permission_hang: AtomicBool,
         hang: AtomicBool,
         changed: Notify,
     }
     impl NativeAdapter for Fake {
+        fn request_permission(&self) -> BoxFuture<'static, Result<NotificationPermission, String>> {
+            self.permission_calls.fetch_add(1, Ordering::AcqRel);
+            self.changed.notify_one();
+            let denied = self.permission_denied.load(Ordering::Acquire);
+            let hang = self.permission_hang.load(Ordering::Acquire);
+            Box::pin(async move {
+                if hang {
+                    futures::future::pending().await
+                } else {
+                    Ok(if denied {
+                        NotificationPermission::Denied
+                    } else {
+                        NotificationPermission::Granted
+                    })
+                }
+            })
+        }
         fn show(
             &self,
             id: NotificationId,
@@ -694,6 +775,130 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
     }
+    #[test]
+    fn publication_and_retirement_have_one_serial_order_without_retaining_owners() {
+        let service = Service::with_adapter(Arc::new(Fake::default()));
+        let producer = service.producer(account());
+        let permit = producer.publication_permit();
+        let after = permit.clone();
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let writer = std::thread::spawn(move || {
+            permit.with_active(|| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                42
+            })
+        });
+        entered_rx.recv().unwrap();
+        assert!(
+            matches!(service.0.state.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+            "write holds the same lock used by retirement"
+        );
+        let (retiring_tx, retiring_rx) = std::sync::mpsc::sync_channel(1);
+        let (retired_tx, retired_rx) = std::sync::mpsc::sync_channel(1);
+        let retiring = std::thread::spawn(move || {
+            retiring_tx.send(()).unwrap();
+            producer.retire();
+            retired_tx.send(()).unwrap();
+            producer
+        });
+        retiring_rx.recv().unwrap();
+        assert!(matches!(retired_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        release_tx.send(()).unwrap();
+        assert_eq!(writer.join().unwrap(), Some(42));
+        let producer = retiring.join().unwrap();
+        assert_eq!(after.with_active(|| panic!("retired")), None::<()>);
+        let weak_lease = Arc::downgrade(&producer.lease);
+        let weak_service = Arc::downgrade(&service.0);
+        drop(producer);
+        drop(service);
+        assert!(weak_lease.upgrade().is_none());
+        assert!(weak_service.upgrade().is_none());
+        assert_eq!(after.with_active(|| panic!("dropped")), None::<()>);
+    }
+
+    #[tokio::test]
+    async fn replacement_and_shutdown_revoke_unwritten_publication_permits() {
+        let service = Service::with_adapter(Arc::new(Fake::default()));
+        let old = service.producer(account());
+        let stale = old.publication_permit();
+        let current = service.producer(account());
+        assert_eq!(stale.with_active(|| panic!("replaced")), None::<()>);
+        let permit = current.publication_permit();
+        assert_eq!(permit.with_active(|| 7), Some(7));
+        service.shutdown().await;
+        assert_eq!(permit.with_active(|| panic!("shutdown")), None::<()>);
+        let after_shutdown = service.producer(account());
+        assert_eq!(
+            after_shutdown.publication_permit().with_active(|| panic!("shutdown")),
+            None::<()>
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn startup_permission_is_gated_once_and_does_not_send_a_notification() {
+        let fake = Arc::new(Fake::default());
+        fake.permission_denied.store(true, Ordering::Release);
+        let service = Service::with_adapter(fake.clone());
+        let mut settings = crate::config::Notifications::default();
+        assert_eq!(service.request_permission_once(&settings).await, None);
+        settings.enabled = true;
+        settings.channels.desktop = false;
+        settings.channels.terminal = true;
+        assert_eq!(service.request_permission_once(&settings).await, None);
+        settings.channels.desktop = true;
+        assert_eq!(
+            service.request_permission_once(&settings).await,
+            Some(Ok(NotificationPermission::Denied))
+        );
+        assert_eq!(service.clone().request_permission_once(&settings).await, None);
+        assert_eq!(fake.permission_calls.load(Ordering::Acquire), 1);
+        assert!(fake.sent.lock().unwrap().is_empty());
+        assert!(service.0.state().records.is_empty());
+        service.shutdown().await;
+        let retired = Service::with_adapter(fake.clone());
+        retired.shutdown().await;
+        assert_eq!(retired.request_permission_once(&settings).await, None);
+        assert_eq!(fake.permission_calls.load(Ordering::Acquire), 1);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn pending_startup_permission_does_not_block_shutdown_or_create_toast_records() {
+        let fake = Arc::new(Fake::default());
+        fake.permission_hang.store(true, Ordering::Release);
+        let service = Service::with_adapter(fake.clone());
+        let settings = crate::config::Notifications { enabled: true, ..Default::default() };
+        let owner = service.clone();
+        let permission =
+            tokio::spawn(async move { owner.request_permission_once(&settings).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while fake.permission_calls.load(Ordering::Acquire) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_millis(500), service.shutdown())
+            .await
+            .unwrap();
+        assert!(service.0.state().records.is_empty());
+        assert!(fake.sent.lock().unwrap().is_empty());
+        assert_eq!(
+            service
+                .request_permission_once(&crate::config::Notifications {
+                    enabled: true,
+                    ..Default::default()
+                })
+                .await,
+            None
+        );
+        permission.abort();
+        assert!(permission.await.unwrap_err().is_cancelled());
+    }
+
     fn account() -> AccountIdentity {
         AccountIdentity {
             registry: PathBuf::from("/synthetic/registry.sqlite3"),

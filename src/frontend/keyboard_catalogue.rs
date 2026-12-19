@@ -314,6 +314,7 @@ pub(crate) fn catalogue() -> Catalogue {
     add_specs(&mut catalogue, super::secret_field::binding_specs());
     add_specs(&mut catalogue, super::image_viewer::binding_specs());
     add_specs(&mut catalogue, super::video_viewer::binding_specs());
+    add_specs(&mut catalogue, super::audio_viewer::binding_specs());
     add_specs(&mut catalogue, super::components::activation_specs());
     for context in [
         "room_search",

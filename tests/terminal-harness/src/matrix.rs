@@ -236,7 +236,7 @@ impl Default for Controls {
             sync_unavailable: false,
             sync_unauthorized: false,
             incremental_sync: false,
-            coherent_device_keys: false,
+            coherent_device_keys: true,
             room_history: BTreeMap::new(),
             timeline_updates: VecDeque::new(),
             timeline_archive: BTreeMap::new(),
@@ -556,9 +556,9 @@ impl MatrixFixture {
         locked(&self.state).controls.incremental_sync = incremental;
     }
 
-    /// Opt in to retaining authenticated public device-key uploads and serving coherent key
-    /// queries. Default false preserves the existing account/smoke fixture responses. Enable
-    /// before signing in; neither this control nor the uploaded public keys enter snapshots.
+    /// Override default authenticated public device-key retention and coherent key queries.
+    /// False explicitly restores legacy empty queries. Neither this control nor uploaded
+    /// public keys enter snapshots.
     pub fn set_coherent_device_keys(&self, enabled: bool) {
         locked(&self.state).controls.coherent_device_keys = enabled;
     }
@@ -1410,10 +1410,12 @@ mod tests {
     }
 
     #[test]
-    fn coherent_device_keys_are_opt_in_preserve_public_uploads_and_filter_queries() {
+    fn coherent_device_keys_preserve_public_uploads_and_filter_queries_with_explicit_legacy_opt_out()
+     {
         const ALICE: &str = "@alice:example.invalid";
         const BOB: &str = "@bob:example.invalid";
         let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
+        server.set_coherent_device_keys(false);
         let alice = login(&server);
         let first = public_device_upload(ALICE, "FIRST", "first");
         let all_alice = json!({"device_keys":{(ALICE):[]}});
@@ -1512,7 +1514,6 @@ mod tests {
     fn coherent_device_key_capacity_and_size_rejections_preserve_existing_entries() {
         const ALICE: &str = "@alice:example.invalid";
         let server = MatrixFixture::start(MatrixOptions::default()).unwrap();
-        server.set_coherent_device_keys(true);
         let token = login(&server);
         for index in 0..16 {
             let device = public_device_upload(ALICE, &format!("DEVICE{index}"), "stored");

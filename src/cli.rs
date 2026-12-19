@@ -47,6 +47,10 @@ impl FromStr for MatrixLink {
 #[clap(version = OdeVersion, about, long_about = None)]
 #[clap(propagate_version = true)]
 pub struct Ode {
+    /// Export the matching native audio source/relink archive and exit without opening an account.
+    #[clap(long, value_name = "PATH", conflicts_with_all = ["demo", "login", "completions", "profile", "uri", "config_directory", "config_file"])]
+    pub export_audio_source: Option<PathBuf>,
+
     /// Open an offline, interactive preview without a Matrix account.
     #[clap(long, conflicts_with_all = ["login", "completions", "uri"])]
     pub demo: bool,
@@ -93,12 +97,13 @@ impl Ode {
             (self.demo ||
                 self.login ||
                 self.completions.is_some() ||
+                self.export_audio_source.is_some() ||
                 self.profile.is_some() ||
                 self.uri.is_some())
         {
             return Err(Self::command().error(
                 clap::error::ErrorKind::ArgumentConflict,
-                "config commands cannot be combined with TUI, profile, URI, or completion actions",
+                "config commands cannot be combined with TUI, profile, URI, completion, or audio source export actions",
             ));
         }
         Ok(())
@@ -147,6 +152,37 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn native_audio_source_export_is_an_explicit_offline_action() {
+        let cli = Ode::try_parse_from(["ode", "--export-audio-source", "matching-source.tar.gz"])
+            .unwrap();
+        assert_eq!(cli.export_audio_source, Some(PathBuf::from("matching-source.tar.gz")));
+        assert!(cli.validate_modes().is_ok());
+        for action in [
+            "--demo",
+            "--login",
+            "--completions=bash",
+            "--profile=saved",
+            "--config=ode.lua",
+            "--config-directory=private",
+        ] {
+            assert!(
+                Ode::try_parse_from(["ode", "--export-audio-source", "source.tar.gz", action])
+                    .is_err(),
+                "{action}"
+            );
+        }
+        let cli = Ode::try_parse_from([
+            "ode",
+            "--export-audio-source",
+            "source.tar.gz",
+            "config",
+            "schema",
+        ])
+        .unwrap();
+        assert!(cli.validate_modes().is_err());
+    }
 
     #[test]
     fn lua_discovery_commands_and_annotation_module_names_are_explicit() {

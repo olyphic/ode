@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use futures::{FutureExt, StreamExt};
 use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::encryption::verification::{Verification, VerificationRequestState};
-use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::OwnedUserId;
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
@@ -292,7 +291,11 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
         let store = store.clone();
         let proxy = proxy.clone();
         async move {
-            let worker = store.lock().await.application.worker.clone();
+            let worker = {
+                let mut locked = store.lock().await;
+                locked.application.notification_publisher = Some(proxy.clone());
+                locked.application.worker.clone()
+            };
             // Background requests belong to the accepted chat, never an abandoned sign-in screen.
             let _ = worker.activate();
             let status = worker.connection_status.clone();
@@ -405,6 +408,42 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
             super::direct_messages::Service::start(client.clone(), proxy.clone());
         let media = super::media::Service::start(client.clone(), proxy.clone());
         let mut video = super::video::Service::start(client.clone(), proxy.clone());
+        let audio_validator: super::audio::Validator = {
+            let store = store.clone();
+            let selection = selection.clone();
+            Arc::new(move |target, attachment| {
+                let store = store.clone();
+                let selection = selection.clone();
+                async move {
+                    let selected = selection.lock().await;
+                    let locked = store.lock().await;
+                    validate_audio(&locked, selected.view.as_ref(), &target, &attachment).is_ok()
+                }
+                .boxed()
+            })
+        };
+        let audio =
+            super::audio::AudioService::start(client.clone(), proxy.clone(), audio_validator);
+        let export_validator: super::attachments::Validator = {
+            let store = store.clone();
+            let selection = selection.clone();
+            Arc::new(move |target, attachment| {
+                let store = store.clone();
+                let selection = selection.clone();
+                async move {
+                    let selected = selection.lock().await;
+                    let locked = store.lock().await;
+                    validate_export(&locked, selected.view.as_ref(), &target, &attachment).is_ok()
+                }
+                .boxed()
+            })
+        };
+        let mut exports = super::attachments::Service::start(
+            client.clone(),
+            settings.dirs.downloads.clone(),
+            proxy.clone(),
+            export_validator,
+        );
         let mut references = reply_resolution::Service::start(
             client.clone(),
             store.clone(),
@@ -547,21 +586,130 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             }
                             Some(Ok(()))
                         },
-                        Intent::LoadVideoPoster {
-                            room,
-                            event,
-                            video: attachment,
-                            allow_download,
-                        } => {
-                            if let Err(error) = video.request_poster(
-                                room.clone(),
-                                event.clone(),
-                                attachment.clone(),
-                                allow_download,
-                            ) {
+                        Intent::PlayAudio { target, audio: attachment, start_position_ms } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_audio(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| {
+                                    audio.request_at(
+                                        target.clone(),
+                                        attachment.clone(),
+                                        start_position_ms,
+                                    )
+                                })
+                            };
+                            if let Err(error) = result {
+                                deliver(&proxy, BackendEvent::Audio {
+                                    target: target.clone(),
+                                    audio: attachment.clone(),
+                                    update: super::audio::AudioUpdate::Failed(error),
+                                })
+                                .await;
+                                deliver(&proxy, BackendEvent::Audio {
+                                    target,
+                                    audio: attachment,
+                                    update: super::audio::AudioUpdate::Stopped,
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::ControlAudio { target, audio: attachment, control } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_audio(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| audio.control(target.clone(), control))
+                            };
+                            if let Err(error) = result {
+                                audio.stop(target.owner);
+                                deliver(&proxy, BackendEvent::Audio {
+                                    target,
+                                    audio: attachment,
+                                    update: super::audio::AudioUpdate::Failed(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::StopAudio { owner } => {
+                            audio.stop(owner);
+                            Some(Ok(()))
+                        },
+                        Intent::Download { view, event } => {
+                            let target = super::audio::Target { view, event, item: None, owner: 0 };
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                current_export(&locked, &target).and_then(|attachment| {
+                                    validate_export(
+                                        &locked,
+                                        selected.view.as_ref(),
+                                        &target,
+                                        &attachment,
+                                    )?;
+                                    exports.request(target.clone(), attachment, false)
+                                })
+                            };
+                            Some(result)
+                        },
+                        Intent::ExportAttachment { target, attachment, open } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_export(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| {
+                                    exports.request(target.clone(), attachment.clone(), open)
+                                })
+                            };
+                            if let Err(error) = result {
+                                deliver(&proxy, BackendEvent::AttachmentExported {
+                                    target,
+                                    attachment,
+                                    open,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::LoadVideoPoster { target, video: attachment, allow_download } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_video(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| {
+                                    video.request_poster_target(
+                                        target.clone(),
+                                        attachment.clone(),
+                                        allow_download,
+                                    )
+                                })
+                            };
+                            if let Err(error) = result {
                                 deliver(&proxy, BackendEvent::VideoPosterLoaded {
-                                    room,
-                                    event,
+                                    target,
                                     video: attachment,
                                     result: Err(error),
                                 })
@@ -569,14 +717,60 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             }
                             Some(Ok(()))
                         },
-                        Intent::LoadVideo { room, event, video: attachment } => {
-                            if let Err(error) =
-                                video.request(room.clone(), event.clone(), attachment.clone())
-                            {
+                        Intent::LoadVideo { target, video: attachment } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_video(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| {
+                                    video.request_target(target.clone(), attachment.clone())
+                                })
+                            };
+                            if let Err(error) = result {
                                 deliver(&proxy, BackendEvent::VideoLoaded {
-                                    room,
-                                    event,
+                                    target,
                                     video: attachment,
+                                    result: Err(error),
+                                })
+                                .await;
+                            }
+                            Some(Ok(()))
+                        },
+                        Intent::OpenVideoExternally { target, video: attachment, file, owner } => {
+                            let result = {
+                                let selected = selection.lock().await;
+                                let locked = store.lock().await;
+                                validate_video(
+                                    &locked,
+                                    selected.view.as_ref(),
+                                    &target,
+                                    &attachment,
+                                )
+                                .and_then(|()| {
+                                    if file
+                                        .as_ref()
+                                        .is_some_and(|file| !file.matches_attachment(&attachment))
+                                    {
+                                        Err("The cached video no longer matches this attachment."
+                                            .into())
+                                    } else {
+                                        Ok(())
+                                    }
+                                })
+                                .and_then(|()| current_export(&locked, &target))
+                                .and_then(|export| {
+                                    exports.request_video(target.clone(), export, file, owner)
+                                })
+                            };
+                            if let Err(error) = result {
+                                deliver(&proxy, BackendEvent::VideoExternalOpened {
+                                    target,
+                                    owner,
                                     result: Err(error),
                                 })
                                 .await;
@@ -665,6 +859,9 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
                             Some(Ok(()))
                         },
                         Intent::View(view) => {
+                            if selection.lock().await.view.as_ref() != Some(&view) {
+                                audio.retire();
+                            }
                             history_pins.clear();
                             references.select(Some(view.clone()));
                             let result = select_history_view(&store, &selection, &view).await;
@@ -850,6 +1047,8 @@ pub fn start(store: AsyncProgramStore, settings: ApplicationSettings, proxy: Pub
         references.shutdown().await;
         pending.abort_all();
         while pending.join_next().await.is_some() {}
+        audio.shutdown().await;
+        exports.shutdown().await;
         video.shutdown().await;
     });
     Backend {
@@ -931,12 +1130,6 @@ async fn execute(
             .await;
             return;
         },
-        Intent::OpenVideoExternally { room, event, video, file, owner } => {
-            let result =
-                open_video_externally(&client, &store, &settings, &room, &event, video, file).await;
-            deliver(&proxy, BackendEvent::VideoExternalOpened { room, event, owner, result }).await;
-            return;
-        },
         Intent::Logout => {
             match super::logout_backend::logout(&store, &settings).await {
                 Ok(()) => {
@@ -990,28 +1183,6 @@ async fn execute(
             deliver(&proxy, BackendEvent::UploadPrepared { owner, result }).await;
             return;
         },
-        Intent::Download { view, event } => {
-            match download(&client, &store, &settings, &view, &event).await {
-                Ok(path) => {
-                    deliver(
-                        &proxy,
-                        BackendEvent::Notice(format!("Attachment saved to {}", path.display())),
-                    )
-                    .await;
-                    let saved = path.clone();
-                    match tokio::task::spawn_blocking(move || open::that(path)).await {
-                        Ok(Ok(())) => Ok(()),
-                        Ok(Err(error)) => {
-                            Err(format!("Saved to {}; could not open it: {error}", saved.display()))
-                        },
-                        Err(error) => {
-                            Err(format!("Saved to {}; opening failed: {error}", saved.display()))
-                        },
-                    }
-                },
-                Err(error) => Err(error),
-            }
-        },
         Intent::Verify { id, action } => verify(&store, &id, action).await,
         Intent::RequestVerification => request_verification(&client, &store).await,
         Intent::RequestUserVerification(user) => {
@@ -1025,6 +1196,12 @@ async fn execute(
         Intent::LoadFullImage { .. } |
         Intent::LoadVideo { .. } |
         Intent::LoadVideoPoster { .. } |
+        Intent::OpenVideoExternally { .. } |
+        Intent::Download { .. } |
+        Intent::PlayAudio { .. } |
+        Intent::ControlAudio { .. } |
+        Intent::StopAudio { .. } |
+        Intent::ExportAttachment { .. } |
         Intent::HistoryPins { .. } |
         Intent::HistoryEdge { .. } |
         Intent::LoadMore(_) |
@@ -1907,6 +2084,9 @@ fn message_item(
         image: super::media::attachment(&message.event),
         full_image: super::media::original_attachment(&message.event),
         video: super::video::attachment(&message.event),
+        audio: super::audio::attachment(&message.event),
+        location: super::location::attachment(&message.event),
+        export: super::attachments::current(&message.event, None),
         gallery: super::media::gallery(&message.event),
         reactions: reaction_details
             .iter()
@@ -1944,6 +2124,97 @@ async fn admit_image(
     } else {
         media.load(target.clone(), image.clone())
     }
+}
+
+fn validate_attachment_target(
+    store: &ProgramStore,
+    selected: Option<&ViewKey>,
+    target: &super::audio::Target,
+    expected: impl FnOnce(&MessageEvent) -> bool,
+) -> Result<(), String> {
+    const STALE: &str = "This attachment changed or is no longer available in this conversation.";
+    if selected != Some(&target.view) {
+        return Err(STALE.into());
+    }
+    let room: OwnedRoomId = target.view.room.as_str().try_into().map_err(|_| STALE)?;
+    let event: OwnedEventId = target.event.as_str().try_into().map_err(|_| STALE)?;
+    let info = store.application.rooms.get(&room).ok_or(STALE)?;
+    let thread: Option<OwnedEventId> = target
+        .view
+        .thread
+        .as_deref()
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(|_| STALE)?;
+    let message = info
+        .get_event(&event)
+        .filter(|_| {
+            thread.as_ref() == Some(&event) ||
+                match (thread.as_deref(), info.get_receipt_thread(&event)) {
+                    (None, Some(ReceiptThread::Main)) => true,
+                    (Some(root), Some(ReceiptThread::Thread(actual))) => {
+                        root.as_str() == actual.as_str()
+                    },
+                    _ => false,
+                }
+        })
+        .ok_or(STALE)?;
+    if !expected(&message.event) {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_audio(
+    store: &ProgramStore,
+    selected: Option<&ViewKey>,
+    target: &super::audio::Target,
+    attachment: &super::audio::AudioAttachment,
+) -> Result<(), String> {
+    validate_attachment_target(store, selected, target, |event| {
+        super::audio::current(event, target.item).as_ref() == Some(attachment)
+    })
+}
+pub(crate) fn validate_video(
+    store: &ProgramStore,
+    selected: Option<&ViewKey>,
+    target: &super::audio::Target,
+    attachment: &super::video::VideoAttachment,
+) -> Result<(), String> {
+    validate_attachment_target(store, selected, target, |event| {
+        super::video::current(event, target.item).as_ref() == Some(attachment)
+    })
+}
+pub(crate) fn validate_export(
+    store: &ProgramStore,
+    selected: Option<&ViewKey>,
+    target: &super::audio::Target,
+    attachment: &super::attachments::Attachment,
+) -> Result<(), String> {
+    validate_attachment_target(store, selected, target, |event| {
+        super::attachments::current(event, target.item).as_ref() == Some(attachment)
+    })
+}
+
+fn current_export(
+    store: &ProgramStore,
+    target: &super::audio::Target,
+) -> Result<super::attachments::Attachment, String> {
+    let room: OwnedRoomId = target
+        .view
+        .room
+        .as_str()
+        .try_into()
+        .map_err(|_| "Invalid attachment room")?;
+    let event: OwnedEventId =
+        target.event.as_str().try_into().map_err(|_| "Invalid attachment event")?;
+    store
+        .application
+        .rooms
+        .get(&room)
+        .and_then(|info| info.get_event(&event))
+        .and_then(|message| super::attachments::current(&message.event, target.item))
+        .ok_or_else(|| "This message has no downloadable attachment.".into())
 }
 
 pub(crate) fn validate_image(
@@ -2051,41 +2322,6 @@ fn attachment(event: &MessageEvent) -> Option<(MediaSource, String)> {
     Some((source.clone(), filename.to_owned()))
 }
 
-async fn download(
-    client: &Client,
-    store: &AsyncProgramStore,
-    settings: &ApplicationSettings,
-    view: &ViewKey,
-    event: &str,
-) -> Result<std::path::PathBuf, String> {
-    let directory = settings.dirs.downloads.clone().ok_or("No download directory configured")?;
-    let room: &RoomId = view
-        .room
-        .as_str()
-        .try_into()
-        .map_err(|error| format!("Invalid room: {error}"))?;
-    let event: &EventId = event.try_into().map_err(|error| format!("Invalid message: {error}"))?;
-    let (source, filename) = {
-        let locked = store.lock().await;
-        locked
-            .application
-            .rooms
-            .get(room)
-            .and_then(|info| info.get_event(event))
-            .and_then(|message| attachment(&message.event))
-            .ok_or("This message has no downloadable attachment")?
-    };
-    let request = MediaRequestParameters { source, format: MediaFormat::File };
-    let bytes = client
-        .media()
-        .get_media_content(&request, true)
-        .await
-        .map_err(|error| error.to_string())?;
-    tokio::task::spawn_blocking(move || save_download(&directory, &filename, &bytes))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
 fn safe_filename(name: &str) -> String {
     let mut safe = String::new();
     for character in name.chars() {
@@ -2108,7 +2344,7 @@ fn safe_filename(name: &str) -> String {
 }
 
 /// Reserve each destination atomically, so simultaneous downloads never overwrite each other.
-fn save_download(
+pub(super) fn save_download(
     directory: &std::path::Path,
     filename: &str,
     bytes: &[u8],
@@ -2154,6 +2390,7 @@ fn save_download_with(
     Err("Too many files share this attachment name; rename a downloaded copy first".into())
 }
 
+#[cfg(test)]
 fn save_video_download(
     directory: &std::path::Path,
     filename: &str,
@@ -2180,78 +2417,6 @@ fn save_video_download(
         }
         Ok(())
     })
-}
-
-async fn open_video_externally(
-    client: &Client,
-    store: &AsyncProgramStore,
-    settings: &ApplicationSettings,
-    room: &str,
-    event: &str,
-    video: super::video::VideoAttachment,
-    file: Option<Arc<super::video::VideoFile>>,
-) -> Result<(), String> {
-    let directory = settings
-        .dirs
-        .downloads
-        .clone()
-        .ok_or("Set a download directory before opening videos externally.")?;
-    let room: &RoomId = room.try_into().map_err(|_| "This video is no longer available.")?;
-    let event: &EventId = event.try_into().map_err(|_| "This video is no longer available.")?;
-    let current = {
-        let locked = store.lock().await;
-        locked
-            .application
-            .rooms
-            .get(room)
-            .and_then(|info| info.get_event(event))
-            .and_then(|message| super::video::attachment(&message.event))
-    };
-    if current.as_ref() != Some(&video) {
-        return Err("This video is no longer available.".into());
-    }
-    let filename = external_video_filename(&video);
-    let path = if let Some(file) = file {
-        tokio::task::spawn_blocking(move || save_video_download(&directory, &filename, &file))
-            .await
-            .map_err(|_| "Could not save this video. Try again.".to_owned())?
-            .map_err(|_| {
-                "Could not save this video. Check the download directory and try again.".to_owned()
-            })?
-    } else {
-        let bytes = client
-            .media()
-            .get_media_content(
-                &MediaRequestParameters { source: video.source, format: MediaFormat::File },
-                true,
-            )
-            .await
-            .map_err(|_| "Could not download this video. Try again.".to_owned())?;
-        tokio::task::spawn_blocking(move || save_download(&directory, &filename, &bytes))
-            .await
-            .map_err(|_| "Could not save this video. Try again.".to_owned())?
-            .map_err(|_| {
-                "Could not save this video. Check the download directory and try again.".to_owned()
-            })?
-    };
-    tokio::task::spawn_blocking(move || {
-        open::that(path)
-            .map_err(|_| "The video was saved, but could not be opened externally.".into())
-    })
-    .await
-    .map_err(|_| "Could not open this video externally. Try again.".to_owned())?
-}
-
-fn external_video_filename(video: &super::video::VideoAttachment) -> String {
-    let filename = safe_filename(&video.filename);
-    let extension = super::video::suffix(&video.filename, video.mime.as_deref());
-    if filename.to_ascii_lowercase().ends_with(extension) {
-        filename
-    } else {
-        // A video message with an unexpected filename still opens as media, rather than
-        // invoking a script or executable association supplied by its sender.
-        format!("{filename}{extension}")
-    }
 }
 
 fn verification_item(
@@ -5844,26 +6009,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn external_video_names_keep_a_media_extension_for_unexpected_sender_filenames() {
-        let mut video = super::super::video::VideoAttachment {
-            source: MediaSource::Plain("mxc://example.org/video".into()),
-            filename: "clip.MOV".into(),
-            thumbnail: None,
-            width: None,
-            height: None,
-            duration_ms: None,
-            size: None,
-            mime: Some("video/quicktime".into()),
-        };
-        assert_eq!(external_video_filename(&video), "clip.MOV");
-        video.filename = "../../clip.command".into();
-        assert_eq!(external_video_filename(&video), ".._.._clip.command.mov");
-        video.filename = "clip.exe".into();
-        video.mime = None;
-        assert_eq!(external_video_filename(&video), "clip.exe.video");
-    }
-
-    #[test]
     fn external_video_copy_is_stable_collision_safe_and_independent_of_temporary_leases() {
         let directory = tempfile::tempdir().unwrap();
         let video =
@@ -5903,8 +6048,12 @@ pub(crate) mod tests {
         backend
             .tx
             .send(Intent::OpenVideoExternally {
-                room: TEST_ROOM1_ID.to_string(),
-                event: MSG1_EVID.to_string(),
+                target: super::super::audio::Target {
+                    view: ViewKey { room: TEST_ROOM1_ID.to_string(), thread: None },
+                    event: MSG1_EVID.to_string(),
+                    item: None,
+                    owner: 3,
+                },
                 video,
                 file: Some(file),
                 owner: 3,

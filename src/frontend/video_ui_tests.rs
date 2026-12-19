@@ -3,11 +3,21 @@ use opentui::testing::TestApp;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use super::*;
+static VIDEO_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn target(room: impl Into<String>, event: impl Into<String>) -> crate::backend::audio::Target {
+    crate::backend::audio::Target {
+        view: ViewKey { room: room.into(), thread: None },
+        event: event.into(),
+        item: None,
+        owner: 0,
+    }
+}
 
 fn clip(name: &str, thumbnail: bool) -> VideoAttachment {
     VideoAttachment {
         source: MediaSource::Plain(format!("mxc://example.org/{name}").try_into().unwrap()),
         filename: name.into(),
+        caption_revision: [0; 32],
         thumbnail: thumbnail.then(|| {
             media::ImageAttachment {
                 source: MediaSource::Plain("mxc://example.org/poster".into()),
@@ -65,10 +75,9 @@ fn ready(
     } else {
         b"unsupported codec fixture".to_vec()
     };
-    let file = VideoFile::from_bytes(bytes, &video.filename).unwrap();
+    let file = VideoFile::from_attachment_bytes(bytes, video).unwrap();
     ui.receive(app, BackendEvent::VideoLoaded {
-        room: room.into(),
-        event: "$video".into(),
+        target: target(room, "$video"),
         video: video.clone(),
         result: Ok(file.clone()),
     });
@@ -103,6 +112,7 @@ fn poster_pixels(app: &TestApp, poster: &VideoView) -> usize {
 
 #[test]
 fn a_small_mov_gets_a_silent_paused_first_frame_and_click_opens_playback_without_sending_a_draft() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("screen recording.mov", false);
     let (app, ui, mut rx, room) = setup(video.clone());
     assert!(
@@ -135,6 +145,7 @@ fn a_small_mov_gets_a_silent_paused_first_frame_and_click_opens_playback_without
 
 #[test]
 fn matrix_thumbnails_use_the_image_pipeline_and_large_or_unknown_clips_wait_for_an_explicit_play() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("movie.mp4", true);
     let (_app, _ui, mut rx, _) = setup(video);
     let intents = drain(&mut rx);
@@ -162,6 +173,7 @@ fn matrix_thumbnails_use_the_image_pipeline_and_large_or_unknown_clips_wait_for_
 
 #[test]
 fn posters_are_suspended_for_every_dialog_and_stale_results_never_reopen_a_closed_viewer() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("clip.mov", false);
     let (app, ui, _rx, room) = setup(video.clone());
     let file = ready(&ui, &app, &room, &video, true);
@@ -185,8 +197,7 @@ fn posters_are_suspended_for_every_dialog_and_stale_results_never_reopen_a_close
     ui.open_message_video(&app, &room, "$video");
     app.press("escape");
     ui.receive(&app, BackendEvent::VideoLoaded {
-        room: room.clone(),
-        event: "$video".into(),
+        target: target(room.clone(), "$video"),
         video: video.clone(),
         result: Ok(file),
     });
@@ -204,6 +215,7 @@ fn posters_are_suspended_for_every_dialog_and_stale_results_never_reopen_a_close
 
 #[test]
 fn unsupported_video_retains_keyboard_access_to_external_and_close_and_never_opens_automatically() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("unsupported.mov", false);
     let (app, ui, mut rx, room) = setup(video.clone());
     let _file = ready(&ui, &app, &room, &video, false);
@@ -238,13 +250,13 @@ fn unsupported_video_retains_keyboard_access_to_external_and_close_and_never_ope
 
 #[test]
 fn a_failed_download_can_still_request_external_playback_and_reports_the_guarded_result() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("remote.mov", false);
     let (app, ui, mut rx, room) = setup(video.clone());
     ui.open_message_video(&app, &room, "$video");
     drain(&mut rx);
     ui.receive(&app, BackendEvent::VideoLoaded {
-        room: room.clone(),
-        event: "$video".into(),
+        target: target(room.clone(), "$video"),
         video,
         result: Err("Could not load video".into()),
     });
@@ -254,12 +266,11 @@ fn a_failed_download_can_still_request_external_playback_and_reports_the_guarded
     assert!(
         drain(&mut rx)
             .iter()
-            .any(|intent| matches!(intent, Intent::OpenVideoExternally { event, file: None, .. } if event == "$video"))
+            .any(|intent| matches!(intent, Intent::OpenVideoExternally { target, file: None, .. } if target.event == "$video"))
     );
     let owner = ui.model.borrow().dialog_epoch;
     ui.receive(&app, BackendEvent::VideoExternalOpened {
-        room: room.clone(),
-        event: "$video".into(),
+        target: target(room.clone(), "$video"),
         owner,
         result: Err("Could not download this video.".into()),
     });
@@ -267,8 +278,7 @@ fn a_failed_download_can_still_request_external_playback_and_reports_the_guarded
     app.press("escape");
     ui.open_message_video(&app, &room, "$video");
     ui.receive(&app, BackendEvent::VideoExternalOpened {
-        room,
-        event: "$video".into(),
+        target: target(room, "$video"),
         owner,
         result: Ok(()),
     });
@@ -280,6 +290,7 @@ fn a_failed_download_can_still_request_external_playback_and_reports_the_guarded
 
 #[test]
 fn releasing_a_chat_closes_native_players_and_releases_all_ui_temporary_files() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("cached.mov", false);
     let (app, ui, _rx, room) = setup(video.clone());
     let file = ready(&ui, &app, &room, &video, true);
@@ -299,6 +310,7 @@ fn releasing_a_chat_closes_native_players_and_releases_all_ui_temporary_files() 
 
 #[test]
 fn message_action_menu_exposes_play_video_and_the_loading_viewer_closes_when_replaced() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("movie.mov", false);
     let (app, ui, mut rx, room) = setup(video);
     let view = ui.model.borrow().view.clone().unwrap();
@@ -325,6 +337,7 @@ fn message_action_menu_exposes_play_video_and_the_loading_viewer_closes_when_rep
 
 #[test]
 fn selected_video_keeps_play_on_media_and_as_default_menu_action_with_a_compact_strip() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("first action.mov", false);
     let (app, ui, mut rx, _room) = setup(video);
     app.type_text("Keep the draft when choosing Play");
@@ -365,6 +378,7 @@ fn selected_video_keeps_play_on_media_and_as_default_menu_action_with_a_compact_
 
 #[test]
 fn supplied_video_thumbnail_reuses_the_shared_image_preview_cache_on_rerender() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("cached thumbnail.mp4", true);
     let (app, ui, mut rx, room) = setup(video.clone());
     let requests = drain(&mut rx);
@@ -429,8 +443,7 @@ fn poster_png() -> Arc<Vec<u8>> {
 
 fn png_ready(ui: &ClientUi, app: &TestApp, room: &str, video: &VideoAttachment) {
     ui.receive(app, BackendEvent::VideoPosterLoaded {
-        room: room.into(),
-        event: "$video".into(),
+        target: target(room, "$video"),
         video: video.clone(),
         result: Ok(Some(poster_png())),
     });
@@ -439,6 +452,7 @@ fn png_ready(ui: &ClientUi, app: &TestApp, room: &str, video: &VideoAttachment) 
 
 #[test]
 fn fifteen_mib_video_previews_before_play_and_cached_png_does_not_claim_an_original_download() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let mut video = clip("recording.mov", false);
     video.size = Some(15 * 1024 * 1024);
     let (app, ui, mut rx, room) = setup(video.clone());
@@ -503,6 +517,7 @@ fn fifteen_mib_video_previews_before_play_and_cached_png_does_not_claim_an_origi
 
 #[test]
 fn recent_cache_probes_include_large_videos_and_misses_do_not_create_rerender_loops() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let (app, ui, mut rx, _) = setup(clip("initial.mov", false));
     drain(&mut rx);
     let mut snapshot = ui.model.borrow().snapshot.clone();
@@ -526,22 +541,22 @@ fn recent_cache_probes_include_large_videos_and_misses_do_not_create_rerender_lo
     let requests: Vec<_> = drain(&mut rx)
         .into_iter()
         .filter_map(|intent| {
-            if let Intent::LoadVideoPoster { room, event, video, allow_download } = intent {
-                Some((room, event, video, allow_download))
+            if let Intent::LoadVideoPoster { target, video, allow_download } = intent {
+                Some((target, video, allow_download))
             } else {
                 None
             }
         })
         .collect();
     assert_eq!(requests.len(), 12);
-    assert_eq!(requests.iter().filter(|(_, _, _, download)| *download).count(), 2);
+    assert_eq!(requests.iter().filter(|(_, _, download)| *download).count(), 2);
     assert!(
         requests
             .iter()
-            .any(|(_, _, video, download)| !download && video.size == Some(100 * 1024 * 1024))
+            .any(|(_, video, download)| !download && video.size == Some(100 * 1024 * 1024))
     );
-    for (room, event, video, _) in requests {
-        ui.receive(&app, BackendEvent::VideoPosterLoaded { room, event, video, result: Ok(None) });
+    for (target, video, _) in requests {
+        ui.receive(&app, BackendEvent::VideoPosterLoaded { target, video, result: Ok(None) });
     }
     for _ in 0..3 {
         ui.render_timeline(&app);
@@ -559,6 +574,7 @@ fn recent_cache_probes_include_large_videos_and_misses_do_not_create_rerender_lo
 
 #[test]
 fn generated_png_replaces_and_closes_native_fallback_and_suspends_actual_pixels_for_modals() {
+    let _serial = VIDEO_TESTS.lock().unwrap_or_else(|error| error.into_inner());
     let video = clip("rotated.mov", false);
     let (app, ui, _rx, room) = setup(video.clone());
     let _file = ready(&ui, &app, &room, &video, true);
@@ -586,8 +602,7 @@ fn generated_png_replaces_and_closes_native_fallback_and_suspends_actual_pixels_
     ui.close_dialog(&app);
     assert!(red_pixels(&app.render()) > 0);
     ui.receive(&app, BackendEvent::VideoPosterLoaded {
-        room: room.clone(),
-        event: "$video".into(),
+        target: target(room.clone(), "$video"),
         video: video.clone(),
         result: Ok(None),
     });

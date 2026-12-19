@@ -244,10 +244,10 @@ async fn previews_disabled_still_deliver_registered_notifications_via_bell() {
     settings.user_id = user().to_owned();
     settings.tunables.notifications.enabled = true;
     settings.tunables.notifications.show_message = false;
-    settings.tunables.notifications.via.bell = true;
+    settings.tunables.notifications.channels.bell = true;
     #[cfg(feature = "desktop")]
     {
-        settings.tunables.notifications.via.desktop = false;
+        settings.tunables.notifications.channels.desktop = false;
     }
     register_notifications(&fixture.client, &settings, &fixture.store).await;
     let sdk_room = fixture.client.get_room(room()).unwrap();
@@ -410,15 +410,33 @@ async fn an_admitted_read_during_native_delivery_withdraws_the_late_notification
         registry: "/test/late-read.sqlite3".into(),
         account_id: "late-read".into(),
     }));
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fixture.store.lock().await.application.notification_publisher =
+        Some(crate::backend::publish::Publisher::new(TerminalCapture {
+            frames: frames.clone(),
+            fail: false,
+        }));
     let store = fixture.store.clone();
     let sending = tokio::spawn(async move {
-        send_notification_desktop(
-            &Notifications::default(),
+        let settings = Notifications {
+            enabled: true,
+            channels: crate::config::NotificationChannels {
+                desktop: true,
+                terminal: true,
+                bell: true,
+            },
+            ..Default::default()
+        };
+        send_notification(
+            &settings,
+            &settings,
             "Sender",
             "Already read",
-            room().to_owned(),
-            Some("$notification".try_into().unwrap()),
-            ThreadScope::Main,
+            NotificationEvent {
+                room: room().to_owned(),
+                event: Some("$notification".try_into().unwrap()),
+                thread: ThreadScope::Main,
+            },
             &store,
         )
         .await;
@@ -426,6 +444,9 @@ async fn an_admitted_read_during_native_delivery_withdraws_the_late_notification
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
+    assert!(!sending.is_finished(), "native delivery is still waiting");
+    assert_eq!(frames.lock().unwrap().len(), 1, "terminal must not wait for native permission");
+    assert!(fixture.store.lock().await.application.ring_bell);
     {
         let mut locked = fixture.store.lock().await;
         let info = locked.application.get_room_info(room().to_owned());
@@ -463,4 +484,183 @@ async fn an_admitted_read_during_native_delivery_withdraws_the_late_notification
             .contains_key(room())
     );
     service.shutdown().await;
+}
+
+struct TerminalCapture {
+    frames: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    fail: bool,
+}
+
+impl crate::backend::publish::EventSink for TerminalCapture {
+    fn try_send(
+        &self,
+        _: crate::backend::model::BackendEvent,
+    ) -> Result<(), crate::backend::publish::PublishError> {
+        Ok(())
+    }
+    fn bell(&self) -> Result<(), crate::backend::publish::PublishError> {
+        Ok(())
+    }
+    fn terminal(
+        &self,
+        intent: crate::terminal_notifications::TerminalNotification,
+    ) -> Result<(), crate::backend::publish::PublishError> {
+        if self.fail {
+            return Err(crate::backend::publish::PublishError::Full);
+        }
+        assert_eq!(
+            intent.write(|frame| {
+                self.frames.lock().unwrap().push(frame.to_vec());
+                Ok(())
+            }),
+            crate::terminal_notifications::DeliveryOutcome::Written
+        );
+        Ok(())
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn explicit_channel_subsets_deliver_independently_and_filter_both_previews() {
+    use futures::future::BoxFuture;
+
+    use crate::desktop_notifications::*;
+    struct Denied(Arc<std::sync::Mutex<Vec<NotificationPresentation>>>);
+    impl NativeAdapter for Denied {
+        fn show(
+            &self,
+            _: NotificationId,
+            presentation: NotificationPresentation,
+            _: ResponseSink,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            self.0.lock().unwrap().push(presentation);
+            Box::pin(async { Err("synthetic permission denial".into()) })
+        }
+        fn close(&self, _: NotificationId) -> BoxFuture<'static, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn shutdown(&self) -> BoxFuture<'static, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    crate::profile_settings::clear();
+    let fixture = Fixture::new().await;
+    for mask in 0..8 {
+        for previews in [false, true] {
+            let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let native = Arc::new(std::sync::Mutex::new(Vec::<NotificationPresentation>::new()));
+            let service = Service::with_adapter(Arc::new(Denied(native.clone())));
+            let settings = Notifications {
+                enabled: true,
+                show_message: previews,
+                channels: crate::config::NotificationChannels {
+                    desktop: mask & 1 != 0,
+                    terminal: mask & 2 != 0,
+                    bell: mask & 4 != 0,
+                },
+                sound_hint: None,
+            };
+            {
+                let mut locked = fixture.store.lock().await;
+                locked.application.ring_bell = false;
+                locked.application.notification_publisher =
+                    Some(crate::backend::publish::Publisher::new(TerminalCapture {
+                        frames: frames.clone(),
+                        fail: false,
+                    }));
+                *locked.application.notification_producer.lock().unwrap() =
+                    Some(service.producer(AccountIdentity {
+                        registry: "/synthetic/channels".into(),
+                        account_id: "subsets".into(),
+                    }));
+            }
+            send_notification(
+                &settings,
+                &settings,
+                "Sender",
+                "Private preview",
+                NotificationEvent {
+                    room: room().to_owned(),
+                    event: None,
+                    thread: ThreadScope::Main,
+                },
+                &fixture.store,
+            )
+            .await;
+            assert_eq!(frames.lock().unwrap().len(), usize::from(settings.channels.terminal));
+            for frame in frames.lock().unwrap().iter() {
+                assert_eq!(String::from_utf8_lossy(frame).contains("Private preview"), previews);
+            }
+            {
+                let presentations = native.lock().unwrap();
+                assert_eq!(presentations.len(), usize::from(settings.channels.desktop));
+                for presentation in presentations.iter() {
+                    assert_eq!(presentation.body.as_deref(), previews.then_some("Private preview"));
+                }
+            }
+            assert_eq!(fixture.store.lock().await.application.ring_bell, settings.channels.bell);
+            service.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn full_terminal_mailbox_does_not_block_bell_and_master_switch_blocks_all() {
+    let fixture = Fixture::new().await;
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let producer = crate::desktop_notifications::service().producer(
+        crate::desktop_notifications::AccountIdentity {
+            registry: "/synthetic/channels".into(),
+            account_id: "full".into(),
+        },
+    );
+    {
+        let mut locked = fixture.store.lock().await;
+        locked.application.notification_publisher =
+            Some(crate::backend::publish::Publisher::new(TerminalCapture {
+                frames: frames.clone(),
+                fail: true,
+            }));
+        *locked.application.notification_producer.lock().unwrap() = Some(producer);
+    }
+    let mut settings = Notifications {
+        enabled: true,
+        channels: crate::config::NotificationChannels {
+            desktop: false,
+            terminal: true,
+            bell: true,
+        },
+        ..Default::default()
+    };
+    send_notification(
+        &settings,
+        &settings,
+        "Sender",
+        "Preview",
+        NotificationEvent {
+            room: room().to_owned(),
+            event: None,
+            thread: crate::desktop_notifications::ThreadScope::Main,
+        },
+        &fixture.store,
+    )
+    .await;
+    assert!(fixture.store.lock().await.application.ring_bell);
+    fixture.store.lock().await.application.ring_bell = false;
+    settings.enabled = false;
+    send_notification(
+        &settings,
+        &settings,
+        "Sender",
+        "Preview",
+        NotificationEvent {
+            room: room().to_owned(),
+            event: None,
+            thread: crate::desktop_notifications::ThreadScope::Main,
+        },
+        &fixture.store,
+    )
+    .await;
+    assert!(!fixture.store.lock().await.application.ring_bell);
+    assert!(frames.lock().unwrap().is_empty());
 }

@@ -1311,6 +1311,9 @@ fn surface_metadata_gallery_beyond_inline_limit_and_retained_image_action_revali
                     label: format!("file-{index}"),
                     image: (index == 5).then(|| image.clone()),
                     full_image: (index == 5).then(|| image.clone()),
+                    audio: None,
+                    video: None,
+                    export: None,
                     metadata: Some(MediaMetadata {
                         kind: if index == 5 {
                             MediaKind::Image

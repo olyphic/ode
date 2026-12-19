@@ -16,6 +16,14 @@ pub(crate) trait EventSink: Send + Sync {
 
     /// The caller decides whether a bell is best effort; adapters preserve mailbox failures.
     fn bell(&self) -> Result<(), PublishError>;
+
+    /// Unsupported sinks reject directly; terminal intents never get a forwarding queue.
+    fn terminal(
+        &self,
+        _: crate::terminal_notifications::TerminalNotification,
+    ) -> Result<(), PublishError> {
+        Err(PublishError::Closed)
+    }
 }
 
 #[derive(Clone)]
@@ -28,6 +36,13 @@ impl Publisher {
 
     pub(crate) fn send(&self, event: BackendEvent) -> Result<(), PublishError> {
         self.0.try_send(event)
+    }
+
+    pub(crate) fn terminal(
+        &self,
+        intent: crate::terminal_notifications::TerminalNotification,
+    ) -> Result<(), PublishError> {
+        self.0.terminal(intent)
     }
 
     pub(crate) fn bell(&self) -> Result<(), PublishError> {
@@ -173,6 +188,50 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         fixture.receiver.recv().await.unwrap();
         assert!(timeout(Duration::from_millis(50), fixture.receiver.recv()).await.is_err());
+    }
+
+    #[test]
+    fn terminal_intents_share_the_consumers_bound_without_retry_or_fallback() {
+        use crate::terminal_notifications::TerminalNotification;
+        struct TerminalSink(mpsc::Sender<TerminalNotification>);
+        impl EventSink for TerminalSink {
+            fn try_send(&self, _: BackendEvent) -> Result<(), PublishError> {
+                unreachable!("terminal-only fixture")
+            }
+            fn bell(&self) -> Result<(), PublishError> {
+                panic!("terminal must not add an implicit bell")
+            }
+            fn terminal(&self, intent: TerminalNotification) -> Result<(), PublishError> {
+                self.0.try_send(intent).map_err(|error| {
+                    match error {
+                        mpsc::error::TrySendError::Full(_) => PublishError::Full,
+                        mpsc::error::TrySendError::Closed(_) => PublishError::Closed,
+                    }
+                })
+            }
+        }
+        let owner = crate::desktop_notifications::service().producer(
+            crate::desktop_notifications::AccountIdentity {
+                registry: "/synthetic/terminal-mailbox".into(),
+                account_id: "mailbox".into(),
+            },
+        );
+        let intent = || {
+            TerminalNotification::new(
+                "title",
+                None,
+                crate::config::Notifications::default(),
+                owner.publication_permit(),
+            )
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let publisher = Publisher::new(TerminalSink(tx));
+        assert_eq!(publisher.terminal(intent()), Ok(()));
+        assert_eq!(publisher.clone().terminal(intent()), Err(PublishError::Full));
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+        rx.close();
+        assert_eq!(publisher.terminal(intent()), Err(PublishError::Closed));
     }
 
     #[test]

@@ -242,7 +242,7 @@ fn selected_strip_caps_ordinary_and_failed_messages_without_hiding_full_menu_act
     for _ in 0..download_index {
         app.press("down");
     }
-    assert!(app.render().text().contains("Download"), "More actions remain keyboard reachable");
+    assert!(app.render().text().contains("Save"), "More actions remain keyboard reachable");
     app.press("escape");
     ordinary.id = None;
     ordinary.pending = true;
