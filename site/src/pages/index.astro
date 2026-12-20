@@ -1,0 +1,45 @@
+---
+import Site from '../layouts/Site.astro';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const features = [
+  { title: 'Move by keyboard', text: 'Jump to a room, search loaded messages, or open the command palette. Click a control when that’s easier.' },
+  { title: 'Stay in the conversation', text: 'Reply in threads, react, and browse images or play received audio and video inside the terminal.' },
+  { title: 'Choose where alerts go', text: 'Send notifications to your desktop, your terminal, or both. Control the channels and message previews in Lua.' },
+];
+---
+<Site title="Ode — Matrix in your terminal" description="A terminal Matrix client with a command palette, native media playback, and desktop and terminal notifications.">
+  <section class="hero">
+    <div>
+      <p class="eyebrow">An open-source Matrix client</p>
+      <h1>Matrix in your terminal.</h1>
+      <p class="lede">Read, reply, and switch rooms from the keyboard. Join encrypted conversations and play received media without leaving Ode.</p>
+      <div class="links">
+        <a class="button" href={`${base}/docs/#getting-started`}>Get started <span aria-hidden="true">↗</span></a>
+        <a class="plain" href="https://github.com/olyphic/ode/releases">Releases <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="subtle">Alpha software for Linux, macOS, and Windows.</p>
+    </div>
+
+    <figure class="terminal">
+      <figcaption><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span> Try the offline demo</figcaption>
+      <div class="terminal-body">
+        <p><span aria-hidden="true">$ </span><code>ode --demo</code></p>
+        <dl>
+          <div><dt>Command palette</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd></dd></div>
+          <div><dt>Go to room</dt><dd><kbd>Ctrl</kbd> <kbd>P</kbd></dd></div>
+          <div><dt>Toggle rooms and composer</dt><dd><kbd>Ctrl</kbd> <kbd>Space</kbd></dd></div>
+        </dl>
+      </div>
+    </figure>
+  </section>
+
+  <section class="features" aria-label="What you can do with Ode">
+    {features.map(({ title, text }) => (
+      <article>
+        <h2>{title}</h2>
+        <p>{text}</p>
+      </article>
+    ))}
+  </section>
+</Site>

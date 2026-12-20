@@ -1,0 +1,30 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { guides, repository } from '../../docs/guides.mjs';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '') + '/docs/';
+---
+<Docs title="Documentation — Ode" description="Install, configure, and use Ode, the Matrix client for the terminal.">
+  <header class="docs-intro" slot="intro" id="getting-started">
+    <p class="eyebrow">Documentation</p>
+    <h1>Get started with Ode.</h1>
+    <p class="lede">Check GitHub Releases for a package for your platform, or follow the source build instructions.</p>
+    <div class="links">
+      <a class="button" href={`${repository}/releases`}>GitHub Releases <span aria-hidden="true">↗</span></a>
+      <a class="plain" href={`${repository}#build-and-run`}>Build from source <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <h2>Open Ode</h2>
+  <p>Run <code>ode</code> to sign in, or run <code>ode --demo</code> to explore the interface offline. Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd> to open the command palette and <kbd>Ctrl</kbd> <kbd>P</kbd> to go to a room.</p>
+  <p><a href={`${base}interface/#navigation-and-editing`}>See navigation and editing shortcuts</a></p>
+  <h2>Find and check your configuration</h2>
+  <p>Ode reads <code>config.lua</code> at startup. Use these commands to find the active file and check your edits before restarting.</p>
+  <pre><code>ode config path<br />ode config check</code></pre>
+  <p><a href={`${base}configuration/`}>Configure notifications, appearance, profiles, and keymaps</a></p>
+  <h2>Read the guides</h2>
+  <ul class="doc-links">
+    {guides.map(({ slug, label, description }) => (
+      <li><a href={`${base}${slug}/`}>{label}</a><span>{description}</span></li>
+    ))}
+  </ul>
+</Docs>

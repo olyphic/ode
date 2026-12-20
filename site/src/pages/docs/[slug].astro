@@ -1,0 +1,23 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { guides } from '../../docs/guides.mjs';
+
+export function getStaticPaths() {
+  const sources = import.meta.glob('../../../../docs/guides/*.md', { eager: true });
+  return guides.map((guide) => {
+    const markdown = sources[`../../../../docs/guides/${guide.file}`];
+    return { params: { slug: guide.slug }, props: { guide, markdown } };
+  });
+}
+
+const { guide, markdown } = Astro.props;
+const { Content, getHeadings } = markdown;
+---
+<Docs
+  title={`${guide.label} — Ode`}
+  description={guide.description}
+  active={guide.slug}
+  headings={getHeadings()}
+>
+  <Content />
+</Docs>

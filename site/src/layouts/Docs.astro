@@ -1,0 +1,30 @@
+---
+import Site from './Site.astro';
+import { guides } from '../docs/guides.mjs';
+
+const { title, description, active = '', headings = [] } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '') + '/docs/';
+const sections = headings.filter(({ depth }) => depth === 2);
+---
+<Site title={title} description={description}>
+  <div class="docs-shell">
+    <aside class="docs-menu">
+      <nav aria-label="Documentation navigation">
+        <a href={base} aria-current={active === '' ? 'page' : undefined}>Getting started</a>
+        {guides.map(({ slug, label }) => (
+          <a href={`${base}${slug}/`} aria-current={active === slug ? 'page' : undefined}>{label}</a>
+        ))}
+      </nav>
+    </aside>
+    <div class="docs-body">
+      <slot name="intro" />
+      {sections.length > 0 && (
+        <details class="docs-toc">
+          <summary>On this page</summary>
+          <ul>{sections.map(({ slug, text }) => <li><a href={`#${slug}`}>{text}</a></li>)}</ul>
+        </details>
+      )}
+      <article class="prose"><slot /></article>
+    </div>
+  </div>
+</Site>
