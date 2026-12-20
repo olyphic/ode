@@ -16,7 +16,7 @@ const MAX_SOURCE_ARCHIVE: u64 = 128 * 1024 * 1024;
 
 fn revision(platform: &str) -> u32 {
     if platform.starts_with("windows-") {
-        4
+        5
     } else {
         REVISION
     }
