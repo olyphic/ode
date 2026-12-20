@@ -1,0 +1,31 @@
+name: Install Zig for native audio
+description: Download the pinned Linux Zig archive and verify its SHA-256
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=0.16.0
+        case "$RUNNER_ARCH" in
+          X64)
+            arch=x86_64
+            digest=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+            ;;
+          ARM64)
+            arch=aarch64
+            digest=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
+            ;;
+          *)
+            echo "Unsupported Linux runner architecture: $RUNNER_ARCH" >&2
+            exit 1
+            ;;
+        esac
+        name="zig-$arch-linux-$version"
+        destination="$RUNNER_TEMP/$name"
+        archive="$destination.tar.xz"
+        curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 \
+          "https://ziglang.org/download/$version/$name.tar.xz" -o "$archive"
+        printf '%s  %s\n' "$digest" "$archive" | sha256sum -c
+        tar -xJf "$archive" -C "$RUNNER_TEMP"
+        test "$("$destination/zig" version)" = "$version"
+        echo "$destination" >> "$GITHUB_PATH"

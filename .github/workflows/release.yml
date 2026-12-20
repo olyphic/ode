@@ -59,9 +59,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.96
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: 0.16.0
+      - uses: ./.github/actions/setup-zig
       - run: cargo run -p ode-opentui-setup --locked -- --audio-native --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
         with:

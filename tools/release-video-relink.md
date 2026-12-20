@@ -7,8 +7,11 @@ source archives. For the separate audio helper, use the matching target-specific
 audio source archive from the same release.
 
 In the OpenTUI tree, follow the prerequisites and target instructions in
-`packages/native/README.md`. Use the supplied FFmpeg and zlib sources with the
-pinned build in `packages/native/scripts/build-ffmpeg.ts`. Apply any desired
+`packages/native/README.md`. Use the Zig version in OpenTUI's `.zig-version` and
+the Bun version in its `package.json`. Put the supplied FFmpeg and zlib archives
+in `packages/native/.cache/ffmpeg/downloads/` under their original names. The
+pinned build in `packages/native/scripts/build-ffmpeg.ts` verifies both hashes.
+Run `bun run build` from `packages/native` for a host build. Apply any desired
 FFmpeg modifications before compilation, then build the matching OpenTUI native
 library and header. On Windows the video decoder prefix build requires a POSIX
 host, as described in OpenTUI's native build instructions.

@@ -3,10 +3,8 @@ description: Install pinned OpenTUI and build the audio helper on Linux or macOS
 runs:
   using: composite
   steps:
-    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+    - uses: ./.github/actions/setup-zig
       if: runner.os == 'Linux'
-      with:
-        version: 0.16.0
     - uses: actions/cache@v4
       with:
         path: |

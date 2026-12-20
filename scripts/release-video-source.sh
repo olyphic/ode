@@ -26,7 +26,7 @@ curl --fail --location --max-time 120 --retry 2 \
   https://zlib.net/fossils/zlib-1.3.2.tar.gz -o "$work/source/zlib-1.3.2.tar.gz"
 (
   cd "$work/source"
-  sha256sum --check <<SUMS
+  shasum -a 256 -c <<SUMS
 $ffmpeg_sha  ffmpeg-$ffmpeg_version.tar.xz
 bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16  zlib-1.3.2.tar.gz
 SUMS
