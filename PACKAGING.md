@@ -82,18 +82,26 @@ and GCC are present.
 
 ## Automated Packages
 
-The Binaries and Release workflows use Rust 1.96.1 and build the default desktop
-features on native runners: Ubuntu 24.04 for x86-64 and ARM64 GNU/Linux, macOS 15
-for Intel and Apple Silicon, and Windows for x86-64 MSVC. Linux artifacts use
-glibc rather than musl, allowing the native desktop file picker to retain its
-Wayland integration. Linux build dependencies include `build-essential`,
-`pkg-config`, `libwayland-dev`, and `libxkbcommon-dev`.
+The manual **Release packages** workflow builds Ode on native Ubuntu 24.04
+runners for x64 and ARM64, macOS 15 runners for Intel and Apple Silicon, and a
+Windows x64 MSVC runner. It uses the pinned Rust toolchain and the ThinLTO
+`release` profile. It prepares both the OpenTUI library and audio helper and
+checks that the resulting archive contains the exact built executable. Linux
+uses glibc and includes ALSA development headers for the audio helper build.
 
-Each target produces a binary and a `.tar.gz` archive. Both Linux targets also
-produce Debian and RPM packages. The archive is checked against the already-built
-executable; packaging tools select the root `ode` package explicitly so test
-workspace members cannot change the selected application. Binaries use the
-`release` profile; tagged releases use `release-lto`.
+Leave the tag input blank for a rehearsal. The jobs verify the archives on their
+runners and retain only target manifests. The Windows decoder handoff includes
+its matching FFmpeg source and notices. For an approved release, pass an existing
+version tag on main that matches the root Cargo version. The assembly job
+requires every target, verifies hashes, and prepares the source companions and
+`SHA256SUMS`. The final job attaches the set to a draft for maintainer review.
+Add optional curated notes at `docs/release-notes/<tag>.md`.
+
+The tag path requires `ODE_BINARY_DISTRIBUTION_READY=true`. Set it after the
+native installation and relink verification in the
+[release plan](docs/planning/releases.md). Linux tarballs, macOS tarballs and a
+Windows ZIP are the initial formats. Debian and RPM installation verification
+is tracked separately.
 
 ## Documentation
 

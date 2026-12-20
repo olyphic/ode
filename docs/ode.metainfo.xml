@@ -6,7 +6,7 @@
   <developer id="ode"><name>ode contributors</name></developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
-  <releases><release version="0.14.0-alpha.1" date="2026-11-19"/></releases>
+  <releases><release version="0.0.0"/></releases>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>

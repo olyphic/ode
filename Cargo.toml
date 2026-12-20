@@ -1,7 +1,7 @@
 # Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 [package]
 name = "ode"
-version = "0.14.0-alpha.1"
+version = "0.0.0"
 edition = "2024"
 authors = ["Robb Currall", "Ulyssa <git@ulyssa.dev>"]
 readme = "README.md"
@@ -184,7 +184,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
-version = "0.14.0_alpha.1"
+version = "0.0.0"
 assets = [
     # Binary:
     { source = "target/release/ode", dest = "/usr/bin/ode", mode = "755" },

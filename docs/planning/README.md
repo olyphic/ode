@@ -18,6 +18,7 @@ These are the authoritative queues for new work:
 | [Keyboard navigation](keyboard-navigation.md) | First navigation/action pass implemented | Remaining Back/history and feature proposals; keymap foundation and generated Help now owned by the foundation plan |
 | [Seamless bounded timeline scrolling](infinite-scroll.md) | IS01–IS05 accepted locally on macOS | Delivered; Linux/Windows execution and bounded SDK relation-query API remain separate work |
 | [Message presentation / S7](message-presentation-s7.md) | S0–S6 accepted; S7 representative ARM64 acceptance and local Mac package recorded | Finish strict A6 native combinations on final artifacts |
+| [Build and release distribution](releases.md) | Workflow implementation in progress | Rehearse five native builds and verify package and source materials before assembling the public alpha draft |
 | [Maintenance and platform validation](maintenance.md) | Open items have separate scopes | Confirm current runner availability and execute the unverified platform checks |
 
 [Progressive disclosure](progressive-disclosure.md) describes the interaction
