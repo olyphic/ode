@@ -16,7 +16,7 @@ const MAX_SOURCE_ARCHIVE: u64 = 128 * 1024 * 1024;
 
 fn revision(platform: &str) -> u32 {
     if platform.starts_with("windows-") {
-        5
+        6
     } else {
         REVISION
     }
@@ -337,7 +337,11 @@ pub fn prepare(
         if platform.starts_with("windows-") {
             // The helper uses one decoder thread. Avoid requiring MinGW's native
             // atomic thread backend when cross-compiling the Windows prefix.
-            arguments.extend(["--disable-pthreads".into(), "--disable-w32threads".into()]);
+            arguments.extend([
+                "--disable-pthreads".into(),
+                "--disable-w32threads".into(),
+                "--disable-inline-asm".into(),
+            ]);
         }
     }
     run(Command::new(source_directory.join("configure"))

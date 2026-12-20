@@ -126,7 +126,7 @@ pub fn prepare() -> Result<(), Box<dyn Error>> {
         manifest["target"] != target ||
         manifest["helper"] != binary ||
         provenance["target"] != target ||
-        provenance["revision"] != if windows { 5 } else { 2 } ||
+        provenance["revision"] != if windows { 6 } else { 2 } ||
         provenance["source"]["version"] != "9.0.2" ||
         provenance["source"]["sha256"] !=
             "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
