@@ -335,7 +335,9 @@ pub fn prepare(
             },
         ]);
         if platform.starts_with("windows-") {
-            arguments.extend(["--disable-pthreads".into(), "--enable-w32threads".into()]);
+            // The helper uses one decoder thread. Avoid requiring MinGW's native
+            // atomic thread backend when cross-compiling the Windows prefix.
+            arguments.extend(["--disable-pthreads".into(), "--disable-w32threads".into()]);
         }
     }
     run(Command::new(source_directory.join("configure"))

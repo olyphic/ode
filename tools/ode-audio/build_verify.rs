@@ -107,7 +107,7 @@ pub fn verify(prefix: &Path, target: &str) {
         serde_json::from_slice(&fs::read(&marker).expect("read FFmpeg marker"))
             .expect("parse FFmpeg marker");
     let source = json!({"schema":1,"version":"9.0.2","url":"https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz","sha256":"8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"});
-    let revision = if target.contains("windows") { 4 } else { 2 };
+    let revision = if target.contains("windows") { 5 } else { 2 };
     assert_eq!(value["target"], target, "FFmpeg artifact target mismatch");
     assert_eq!(value["revision"], revision, "FFmpeg recipe revision mismatch");
     assert_eq!(value["source"], source, "FFmpeg source provenance mismatch");
