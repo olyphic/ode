@@ -1,0 +1,20 @@
+name: Prepare native libraries
+description: Install pinned OpenTUI and build the audio helper on Linux or macOS
+runs:
+  using: composite
+  steps:
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+      if: runner.os == 'Linux'
+      with:
+        version: 0.16.0
+    - uses: actions/cache@v4
+      with:
+        path: |
+          .opentui/native
+          .opentui/audio-native
+          .opentui/audio-helper
+        key: ode-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vendor/opentui-native.json', 'tools/audio-native/**', 'tools/ode-audio/**', 'tools/opentui-setup/**', 'rust-toolchain.toml') }}
+    - shell: bash
+      run: |
+        cargo run -p ode-opentui-setup --locked --
+        cargo run -p ode-opentui-setup --locked -- --audio-helper

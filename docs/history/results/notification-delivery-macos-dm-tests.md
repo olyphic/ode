@@ -42,8 +42,8 @@ dialog does not undo an invitation already submitted to the server.
 
 ## Native acceptance
 
-Two dedicated nonadmin accounts on the user's server, `@ode-test:r2tm.org` on Mac
-and `@ode-peer:r2tm.org` on Ubuntu, were used. Credentials remain outside the
+Two dedicated nonadmin accounts on the user's server, `@ode-test:matrix.example.org` on Mac
+and `@ode-peer:matrix.example.org` on Ubuntu, were used. Credentials remain outside the
 repository. Provisioning had verified backups before and after account creation,
 and an encrypted recovery backup verified against the saved credentials.
 

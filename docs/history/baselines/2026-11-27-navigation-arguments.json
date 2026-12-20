@@ -12,7 +12,7 @@
     "version": "ode 0.14.0-alpha.1 (63b3ce6)",
     "bytes": 58064080,
     "sha256": "e7a71084ea2e1a2c3338fe9c0715a459d25aae2edcba9fa58dbea6a88e56a5d1",
-    "backup": "/Users/robb/.local/state/ode-agent-backups/navigation-20261127T221128Z",
+    "backup": "~/.local/state/ode-agent-backups/navigation-20261127T221128Z",
     "preferences_preserved": true,
     "examples_checked": 3
   },

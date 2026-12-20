@@ -33,9 +33,9 @@ installed Rex 1.0.1 (Mac app build 2429). An isolated local probe emitted
 stream received exactly one terminal `desktop_notification` with matching fields
 and the originating session and block identifiers.
 
-A second isolated session on the existing `jotunheimr` Rex host emitted
+A second isolated session on an existing Linux Rex host emitted
 `Ode N0 remote` / `Synthetic remote routing test`. The process identified itself
-as Linux / Jotunheimr; the real Rex host connection delivered exactly one matching
+as Linux; the real Rex host connection delivered exactly one matching
 event, with its remote session and block identifiers, to this Mac. This exercises
 remote Rex routing rather than an ordinary SSH terminal.
 
@@ -79,7 +79,7 @@ inferred from event receipt. This synthetic probe does not establish exact Ode
 conversation navigation, integrated Matrix delivery, remote client banners,
 multi-client presentation or active-pane suppression.
 
-The original visible `Continue homelab management | Code - homelab` session was
+The original visible session was
 restored through the documented Rex `session.select` client action, and the
 computer-use state confirmed that original window title. The owned probe session
 was then closed and `session inspect` returned not found. No unrelated terminal

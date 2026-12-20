@@ -1,3 +1,4 @@
+# Modified for ode in 2026. See NOTICE for attribution.
 *.rs text eol=lf
 *.toml text eol=lf
 *.md text eol=lf

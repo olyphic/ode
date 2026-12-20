@@ -69,7 +69,7 @@ support or production daemon-restart handling.
 
 ## Subsequent live Matrix delivery
 
-Later on 2026-12-10, a dedicated non-admin `@ode-test:r2tm.org` account was
+Later on 2026-12-10, a dedicated non-admin `@ode-test:matrix.example.org` account was
 signed into the same current build on Ubuntu and Windows. After accepting the
 owner's invitation, both live terminals were minimized. A fresh owner-sent
 message produced a real GNOME banner with the sender, room and message preview.

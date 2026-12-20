@@ -1,112 +1,143 @@
 # Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
-on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
-
 name: CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'docs/architecture/matrix-event-catalog.json'
+      - 'docs/lua/**'
+  push:
+    branches: [main]
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'docs/architecture/matrix-event-catalog.json'
+      - 'docs/lua/**'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Include macOS, Windows, vendor reconstruction and Nix
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  sdk-patches:
-    name: Verify vendored dependency patches
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: dtolnay/rust-toolchain@1.96
-    - name: Reproduce all vendored sources from pinned inputs
-      run: cargo vendor-tool verify --fetch
-    - name: Exercise full-source upgrade round trips in a disposable checkout
-      run: >-
-        cargo test -p ode-test-driver --locked --lib
-        vendor_tool::tests::pinned_sources_prepare_replay_refresh_import_roundtrip
-        -- --ignored --exact
-
   test:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest, macos-latest]
+        platform: ${{ fromJSON(inputs.full && '["ubuntu-24.04","macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.platform }}
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: ${{ matrix.platform != 'windows-latest' && 'sccache' || '' }}
+    timeout-minutes: 45
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: true
-    - name: Install Rust (1.96 w/ clippy)
-      uses: dtolnay/rust-toolchain@1.96
-      with:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+        with:
           components: clippy
-    - name: Install pinned rustfmt
-      run: rustup toolchain install nightly-2026-11-20 --profile minimal --component rustfmt
-    - name: Cache cargo registry
-      if: runner.os != 'Windows'
-      uses: actions/cache@v4
-      with:
-        path: ~/.cargo/registry
-        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-    - name: Cache Windows compiled dependencies
-      if: runner.os == 'Windows'
-      uses: Swatinem/rust-cache@v2
-      with:
-        key: windows-main-ci
-        cache-on-failure: true
-    - name: Run sccache-cache
-      if: runner.os != 'Windows'
-      uses: mozilla-actions/sccache-action@v0.0.9
-    - name: Install Linux desktop build dependencies
-      if: runner.os == 'Linux'
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev
-    - name: Install pinned OpenTUI native library
-      run: cargo run -p ode-opentui-setup --locked --
-    - name: Check formatting and imports
-      run: cargo +nightly-2026-11-20 fmt --all -- --check
-    - name: Verify Matrix event catalog against resolved dependency source
-      if: matrix.platform == 'ubuntu-latest'
-      shell: bash
-      run: |
-        mkdir -p target
-        cargo metadata --locked --format-version 1 > target/message-catalog-metadata.json
-        cargo run -p ode-test-driver --locked --bin verify-message-catalog -- --metadata target/message-catalog-metadata.json
-    - name: Check Clippy
-      if: matrix.platform == 'ubuntu-latest'
-      run: cargo clippy --workspace --all-targets --locked -- -D warnings
-    - name: Run tests
-      run: cargo test --workspace --locked
-    - name: Check build without desktop integrations
-      run: cargo check --locked --no-default-features --features bundled
-    - name: Test encrypted stores and cache initialization
-      env:
-        CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      # Published crate archives omit the two upstream test-vector database directories.
-      run: >-
-        cargo test --manifest-path vendor/matrix-sdk-sqlite/Cargo.toml --lib
-        --features crypto-store,ode-encrypted-store,bundled --locked --
-        --skip crypto_store::tests::test_open_test_vector_store
-        --skip crypto_store::tests::test_open_test_vector_encrypted_store
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-ci
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libasound2-dev
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          rustup toolchain install nightly-2026-11-20 --profile minimal --component rustfmt
+          cargo +nightly-2026-11-20 fmt --all -- --check
+      - uses: ./.github/actions/prepare-native
+      - name: Check Clippy and Matrix event catalog
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          mkdir -p target
+          cargo metadata --locked --format-version 1 > target/message-catalog-metadata.json
+          cargo run -p ode-test-driver --locked --bin verify-message-catalog -- --metadata target/message-catalog-metadata.json
+      - run: cargo test --workspace --locked
+      - run: cargo check --locked --no-default-features --features bundled
 
-  nix-flake-test:
-    name: Flake checks ❄️
+  windows-prefix:
+    if: inputs.full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+      - run: cargo run -p ode-opentui-setup --locked -- --audio-native --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-audio-prefix
+          path: .opentui/audio-native/x86_64-pc-windows-msvc
+          include-hidden-files: true
+          retention-days: 1
+
+  windows:
+    if: inputs.full
+    needs: windows-prefix
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-audio-prefix
+          path: .opentui/audio-native/x86_64-pc-windows-msvc
+      - run: cargo run -p ode-opentui-setup --locked --
+      - run: cargo run -p ode-opentui-setup --locked -- --audio-helper
+      - run: cargo test --workspace --locked
+      - run: cargo check --locked --no-default-features --features bundled
+
+  vendor:
+    if: inputs.full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - run: cargo vendor-tool verify --fetch
+      - run: >-
+          cargo test -p ode-test-driver --locked --lib
+          vendor_tool::tests::pinned_sources_prepare_replay_refresh_import_roundtrip
+          -- --ignored --exact
+      - name: Test vendored SQLite
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: >-
+          cargo test --manifest-path vendor/matrix-sdk-sqlite/Cargo.toml --lib
+          --features crypto-store,ode-encrypted-store,bundled --locked --
+          --skip crypto_store::tests::test_open_test_vector_store
+          --skip crypto_store::tests::test_open_test_vector_encrypted_store
+
+  nix:
+    if: inputs.full
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, macos-latest]
+        platform: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Flake check
-        run: |
-          nix flake show
-          nix flake check --print-build-logs
-
+          github_access_token: ${{ github.token }}
+      - run: nix flake check --print-build-logs

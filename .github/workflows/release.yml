@@ -1,10 +1,7 @@
 # Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
 name: Release
 
-on:
-  push:
-    tags:
-      - "v*.*.*"
+on: workflow_dispatch
 
 defaults:
   run:
@@ -12,6 +9,7 @@ defaults:
 
 jobs:
   prep-release:
+    if: vars.ODE_BINARY_DISTRIBUTION_READY == 'true' && startsWith(github.ref, 'refs/tags/v')
     runs-on: 'ubuntu-slim'
     permissions:
       contents: write

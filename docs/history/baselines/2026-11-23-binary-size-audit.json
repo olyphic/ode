@@ -300,7 +300,7 @@
         "ode",
         "--",
         "-C",
-        "link-arg=-Wl,-map,/Users/robb/Code/iamb/target/size-audit/application-s.map"
+        "link-arg=-Wl,-map,~/Code/iamb/target/size-audit/application-s.map"
       ],
       "exit_code": 0,
       "elapsed_seconds": 355.93,
@@ -368,7 +368,7 @@
         "-C",
         "lto=fat",
         "-C",
-        "link-arg=-Wl,-map,/Users/robb/Code/iamb/target/size-audit/full-lto.map"
+        "link-arg=-Wl,-map,~/Code/iamb/target/size-audit/full-lto.map"
       ],
       "exit_code": 0,
       "elapsed_seconds": 351.36,

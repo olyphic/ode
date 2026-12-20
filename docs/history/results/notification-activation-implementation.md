@@ -92,7 +92,7 @@ Cold reopening after Ode exits remains out of scope.
 ## Ubuntu native acceptance
 
 Ubuntu 26.04.1, GNOME 50.1 Wayland, GNOME Terminal 3.58, ARM64. Dedicated
-`@ode-peer:r2tm.org` received encrypted messages from `@ode-test:r2tm.org` on Windows.
+`@ode-peer:matrix.example.org` received encrypted messages from `@ode-test:matrix.example.org` on Windows.
 A second encrypted private control conversation contains only those test accounts.
 
 B1 source snapshot: `4e8abe1-click-a261cd3c5dcb`, 958 transferred files verified.

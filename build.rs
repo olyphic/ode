@@ -1,3 +1,4 @@
+// Modified for ode in 2026. See NOTICE for attribution.
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;

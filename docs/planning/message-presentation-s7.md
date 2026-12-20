@@ -426,8 +426,8 @@ start/resume the named VMs and preflight tools, network, output device, host ter
 and OS unlock. Never request passwords in chat; use VMPal's saved-password flow or
 user-entered unlock if needed. Do not reset existing OS permissions as a shortcut.
 
-Use the dedicated test pair already provisioned on `r2tm.org`:
-`@ode-test:r2tm.org` and `@ode-peer:r2tm.org`. Verify their current sessions and
+Use the dedicated test pair already provisioned on `matrix.example.org`:
+`@ode-test:matrix.example.org` and `@ode-peer:matrix.example.org`. Verify their current sessions and
 ownership before reuse; credentials stay in private storage outside the repo.
 Create additional dedicated test accounts only if cross-account isolation needs
 it, as already authorized. Do not use or message the user's personal account.

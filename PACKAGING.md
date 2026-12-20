@@ -113,3 +113,19 @@ you'll want to install as part of a package:
 
 [ring-lto]: https://github.com/briansmith/ring/issues/1444
 [rustls]: https://crates.io/crates/rustls
+
+## Third-party notices and corresponding source
+
+Ode credits iamb in NOTICE and distributes its own code under Apache-2.0.
+Release packages must also include the applicable third-party license and
+attribution files for the exact target. Collect the notices shipped in the
+verified OpenTUI native archive, including its FFmpeg source and build notes,
+and the notices for the linked Rust dependencies.
+
+OpenTUI's video library and Ode's audio helper each statically link a separate
+LGPL FFmpeg build. For each release target, pair the executable with matching
+source, configuration, changes, and build instructions sufficient to rebuild
+and relink both components. Use the audio export described above for the helper.
+For video, start with FFMPEG-SOURCE.md in the pinned OpenTUI native archive and
+the corresponding upstream native source. Verify the rebuild and relink against
+Ode before distributing a binary. See [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html).

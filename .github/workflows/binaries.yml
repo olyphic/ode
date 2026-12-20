@@ -1,8 +1,5 @@
 # Modified for ode in 2026; derived from iamb. See NOTICE for attribution.
-on:
-  push:
-    branches:
-      - main
+on: workflow_dispatch
 
 name: Binaries
 
@@ -15,6 +12,7 @@ defaults:
 
 jobs:
   package:
+    if: vars.ODE_BINARY_DISTRIBUTION_READY == 'true'
     strategy:
       matrix:
         include:

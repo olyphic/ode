@@ -94,7 +94,7 @@ for future batches as well.
 
 ### Parallel workers
 
-Use sibling directories under `/Users/robb/Code/ode-worktrees/`. Each branch has
+Use sibling directories under `../ode-worktrees/`. Each branch has
 one agent, its own Cargo target directory, and separate sanitized artifacts.
 Every PTY still gets its own temporary HOME/config/cache/profile and loopback port.
 

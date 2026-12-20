@@ -7165,7 +7165,7 @@
       "bytes": 54427616,
       "build_elapsed": "7m30s",
       "installed": true,
-      "installed_path": "/Users/robb/.bin/ode",
+      "installed_path": "~/.bin/ode",
       "installed_version": "ode 0.14.0-alpha.1 (303be28)",
       "installed_sha256": "b160fe6c3131b6ef58dc324fd8de9f18b4dc01646ec0ca93b741fa2851afd38b",
       "installed_utc": "2026-11-22T22:01:36.177869+00:00",
