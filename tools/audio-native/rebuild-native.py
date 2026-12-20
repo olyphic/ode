@@ -43,7 +43,14 @@ def main():
             source.extractall(work, filter="data")
         build = work / "objects"
         build.mkdir()
-        subprocess.run([str(work / f'ffmpeg-{metadata["source"]["version"]}' / "configure"), *arguments], cwd=build, check=True)
+        configure = work / f'ffmpeg-{metadata["source"]["version"]}' / "configure"
+        if metadata["target"] == "x86_64-pc-windows-msvc" and metadata["revision"] >= 7:
+            contents = configure.read_text()
+            old_flag = "-Wl,--pic-executable,-e,mainCRTStartup"
+            if contents.count(old_flag) != 1:
+                raise SystemExit("Unexpected FFmpeg linker probe")
+            configure.write_text(contents.replace(old_flag, "-Wl,-e,mainCRTStartup"))
+        subprocess.run([str(configure), *arguments], cwd=build, check=True)
         configuration = build / "config.h"
         text = configuration.read_text()
         if "linux" in metadata["target"]:

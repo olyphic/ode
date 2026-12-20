@@ -16,7 +16,7 @@ const MAX_SOURCE_ARCHIVE: u64 = 128 * 1024 * 1024;
 
 fn revision(platform: &str) -> u32 {
     if platform.starts_with("windows-") {
-        6
+        7
     } else {
         REVISION
     }
@@ -344,9 +344,16 @@ pub fn prepare(
             ]);
         }
     }
-    run(Command::new(source_directory.join("configure"))
-        .args(&arguments)
-        .current_dir(&build))?;
+    let configure = source_directory.join("configure");
+    if platform == "windows-x64" {
+        // Zig's COFF linker does not support GNU ld's --pic-executable.
+        // Keep the explicit entry point and let the Windows probes link.
+        let contents = fs::read_to_string(&configure)?;
+        let old_flag = "-Wl,--pic-executable,-e,mainCRTStartup";
+        ensure!(contents.matches(old_flag).count() == 1, "Unexpected FFmpeg linker probe");
+        fs::write(&configure, contents.replace(old_flag, "-Wl,-e,mainCRTStartup"))?;
+    }
+    run(Command::new(configure).args(&arguments).current_dir(&build))?;
     if platform.starts_with("linux-") {
         // Zig's compatibility headers give configure a false-positive sysctl
         // result, but modern Linux libc has no sys/sysctl.h. Match OpenTUI's
