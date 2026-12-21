@@ -23,7 +23,8 @@ git archive --format=tar.gz --prefix=ode/ HEAD > "$work/source/ode.tar.gz"
 audio=("$dist/"*-audio-source.tar.gz)
 tar -xOzf "${audio[0]}" ./native/ffmpeg-source.tar.xz > "$work/source/ffmpeg-$ffmpeg_version.tar.xz"
 curl --fail --location --max-time 120 --retry 2 \
-  https://zlib.net/fossils/zlib-1.3.2.tar.gz -o "$work/source/zlib-1.3.2.tar.gz"
+  https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
+  -o "$work/source/zlib-1.3.2.tar.gz"
 (
   cd "$work/source"
   shasum -a 256 -c <<SUMS
