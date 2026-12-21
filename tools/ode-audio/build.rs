@@ -10,8 +10,9 @@ fn main() {
     let prefix = PathBuf::from(env::var_os("ODE_AUDIO_FFMPEG_DIR").expect(
         "ODE_AUDIO_FFMPEG_DIR must point to the verified target FFmpeg audio prefix; run ode-opentui-setup --audio-native first",
     ));
-    build_verify::verify(&prefix, &env::var("TARGET").unwrap());
-    let target = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let target = env::var("TARGET").unwrap();
+    build_verify::verify(&prefix, &target);
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     assert!(
         prefix.join("include/libavformat/avformat.h").is_file(),
         "FFmpeg audio headers missing from ODE_AUDIO_FFMPEG_DIR"
@@ -22,7 +23,7 @@ fn main() {
         .include(prefix.join("include"))
         .warnings(true)
         .compile("ode_audio_decoder");
-    let libraries = if target == "windows" {
+    let libraries = if target_os == "windows" {
         // GNU COFF archives are accepted by MSVC's linker, but rustc's MSVC
         // library search expects .lib names. Copy only after verifying the
         // target prefix, and never modify that prefix or its signed inventory.
@@ -42,7 +43,7 @@ fn main() {
     for lib in ["avformat", "avcodec", "swresample", "avutil"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
-    match target.as_str() {
+    match target_os.as_str() {
         "macos" => {
             println!("cargo:rustc-link-lib=framework=CoreFoundation");
             println!("cargo:rustc-link-lib=framework=AudioToolbox");
@@ -55,6 +56,10 @@ fn main() {
             println!("cargo:rustc-link-lib=pthread");
         },
         "windows" => {
+            if target == "x86_64-pc-windows-msvc" {
+                // MinGW FFmpeg uses a different name for the x64 MSVC stack probe.
+                println!("cargo:rustc-link-arg=/alternatename:___chkstk_ms=__chkstk");
+            }
             for lib in [
                 "bcrypt",
                 "ole32",
