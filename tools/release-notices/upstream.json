@@ -1,0 +1,275 @@
+{
+  "block2-0.6.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-MIT": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "b4167b582b2f75f9a1be75495c41b765344fd03c"
+  },
+  "dasp_sample-0.11.0": {
+    "files": {
+      "sample/LICENSE-APACHE": "LICENSE-APACHE",
+      "sample/LICENSE-MIT": "LICENSE-MIT"
+    },
+    "repository": "https://github.com/rustaudio/sample",
+    "revision": "97c3bb9b2363c0b46ac1633858bf1054fd02a980"
+  },
+  "decancer-3.3.3": {
+    "files": {
+      "decancer/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/null8626/decancer",
+    "revision": "86c57aaf0048ca07577de9a79e488909b5001ad6"
+  },
+  "dispatch2-0.3.1": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8852b424193ca41602281b3d7540d7c8ed51e49a"
+  },
+  "eyeball-0.8.8": {
+    "files": {
+      "mpl-2.0/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/jplatte/eyeball",
+    "revision": "01594bb93fc7029b1ba0a2097080cfebf9ad1655"
+  },
+  "eyeball-im-0.9.1": {
+    "files": {
+      "mpl-2.0/LICENSE": "LICENSE"
+    },
+    "repository": "https://codeberg.org/jplatte/eyeball",
+    "revision": "a821688be67c7573a19b6b145ff8678fece4d41b"
+  },
+  "http-serde-2.1.1": {
+    "files": {
+      "standard/LICENSE-APACHE": null
+    },
+    "repository": "https://gitlab.com/kornelski/http-serde",
+    "revision": "c2403fb3d64bc0db31a05ca5d340ff82686163b1"
+  },
+  "mac-notification-sys-0.6.15": {
+    "files": {
+      "mac-notification-sys/LICENSE-Apache": "LICENSE-Apache",
+      "mac-notification-sys/LICENSE-MIT": "LICENSE-MIT"
+    },
+    "repository": "https://github.com/h4llow3En/mac-notification-sys",
+    "revision": "deb559683962d314a7693478476bf8d052efa84e"
+  },
+  "matrix-pickle-0.2.3": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-pickle",
+    "revision": "3eb007eae1ca87e3a3683c99a58fd19289abae52"
+  },
+  "matrix-pickle-derive-0.2.3": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-pickle",
+    "revision": "3eb007eae1ca87e3a3683c99a58fd19289abae52"
+  },
+  "matrix-sdk-base-0.19.1": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-rust-sdk",
+    "revision": "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  },
+  "matrix-sdk-common-0.19.1": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-rust-sdk",
+    "revision": "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  },
+  "matrix-sdk-crypto-0.19.1": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-rust-sdk",
+    "revision": "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  },
+  "matrix-sdk-qrcode-0.19.1": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-rust-sdk",
+    "revision": "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  },
+  "matrix-sdk-store-encryption-0.19.1": {
+    "files": {
+      "matrix/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/matrix-org/matrix-rust-sdk",
+    "revision": "b18166c68bb958a21f0bca8b2d8320cb53583362"
+  },
+  "mlua-sys-0.10.0": {
+    "files": {
+      "mlua/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/mlua-rs/mlua",
+    "revision": "e7fa8d75bb3947648605562694d03c1ce4c82b20"
+  },
+  "oauth2-reqwest-0.1.0-alpha.3": {
+    "files": {
+      "oauth2-rs/LICENSE-APACHE": "LICENSE-APACHE",
+      "oauth2-rs/LICENSE-MIT": "LICENSE-MIT"
+    },
+    "repository": "https://github.com/ramosbugs/oauth2-rs",
+    "revision": "72ce74401c26eb4dc85dcbfde587bbcfc149e3ae"
+  },
+  "objc2-0.6.5": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-MIT": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df"
+  },
+  "objc2-app-kit-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-audio-toolbox-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-audio-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-audio-types-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-core-foundation-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-encode-4.1.0": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-MIT": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7"
+  },
+  "objc2-foundation-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-MIT": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "objc2-uniform-type-identifiers-0.3.2": {
+    "files": {
+      "objc2/LICENSE.md": "LICENSE.md",
+      "standard/LICENSE-APACHE": null,
+      "standard/LICENSE-MIT": null,
+      "standard/LICENSE-ZLIB": null
+    },
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+  },
+  "readlock-0.1.11": {
+    "files": {
+      "mpl-2.0/LICENSE": "LICENSE"
+    },
+    "repository": "https://codeberg.org/jplatte/readlock",
+    "revision": "4c54a425444b826a7c8b687a53cad547a1b5f20b"
+  },
+  "readlock-tokio-0.1.6": {
+    "files": {
+      "mpl-2.0/LICENSE": "LICENSE"
+    },
+    "repository": "https://codeberg.org/jplatte/readlock",
+    "revision": "4c54a425444b826a7c8b687a53cad547a1b5f20b"
+  },
+  "ruma-0.17.1": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "c61c2167ef9b9431ef7d392a18d9f0d98437418f"
+  },
+  "ruma-client-api-0.25.1": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "42e5f4936a6d383d867d334014c0f4d6c81b7b99"
+  },
+  "ruma-common-0.20.1": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "0a99ac016326f3b3a9546405a3dbce11567efc8e"
+  },
+  "ruma-events-0.35.1": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "de8730540b24aed97778b03658014132d559edd4"
+  },
+  "ruma-html-0.9.0": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "52d183af9b963cef9589a09d2f02273899b6c91b"
+  },
+  "ruma-identifiers-validation-0.13.0": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "53df9dc264a31bcbe08bceaec6f710fa57be1009"
+  },
+  "ruma-macros-0.20.1": {
+    "files": {
+      "ruma/LICENSE": "LICENSE"
+    },
+    "repository": "https://github.com/ruma/ruma",
+    "revision": "fc42efaa92a7036d3e3e5280a257fc0cc38790bf"
+  }
+}

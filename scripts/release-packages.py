@@ -14,6 +14,7 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+NOTICE_SUPPLEMENTS = ROOT / "tools" / "release-notices"
 TARGETS = {
     "x86_64-unknown-linux-gnu": "ubuntu-24.04",
     "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
@@ -47,24 +48,25 @@ def names(target):
 def cargo_notices(target, dest):
     """Record license expressions and upstream notice files for the build graph."""
     dest.mkdir()
+    supplements = json.loads((NOTICE_SUPPLEMENTS / "upstream.json").read_text(encoding="utf-8"))
     records = []
+    mpl_sources = set()
     for manifest, package in [("Cargo.toml", "ode"), ("tools/ode-audio/Cargo.toml", "ode-audio")]:
         data = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--format-version", "1",
              "--filter-platform", target, "--manifest-path", manifest], cwd=ROOT,
         ))
-        packages = {p["id"]: p for p in data["packages"]}
-        nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
-        pending = [next(p["id"] for p in packages.values() if p["name"] == package)]
-        seen = set()
-        while pending:
-            identity = pending.pop()
-            if identity in seen:
+        # The metadata resolve graph can include inactive features or dependencies
+        # selected by other workspace members. Use the actual package's build tree.
+        tree = subprocess.check_output(
+            ["cargo", "tree", "--locked", "--target", target, "--manifest-path", manifest,
+             "--package", package, "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
+            cwd=ROOT, text=True,
+        )
+        selected = {tuple(line.split(maxsplit=2)[:2]) for line in tree.splitlines()}
+        for entry in data["packages"]:
+            if (entry["name"], f'v{entry["version"]}') not in selected:
                 continue
-            seen.add(identity)
-            pending.extend(dep["pkg"] for dep in nodes[identity]["deps"]
-                           if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
-            entry = packages[identity]
             if entry["source"] is None and entry["name"] in {package, "ode-matrix-store", "ode-credential-store"}:
                 continue
             folder = Path(entry["manifest_path"]).parent
@@ -76,6 +78,14 @@ def cargo_notices(target, dest):
                 declared = (folder / entry["license_file"]).resolve()
                 if declared.is_file() and declared not in files:
                     files.append(declared)
+            upstream = supplements.get(label)
+            if not files and upstream:
+                vcs = json.loads((folder / ".cargo_vcs_info.json").read_text(encoding="utf-8"))
+                assert vcs["git"]["sha1"] == upstream["revision"], f"Unexpected source for {label}"
+                files = [NOTICE_SUPPLEMENTS / name for name in upstream["files"]]
+            if not files and folder == ROOT / "vendor/opentui/packages/rust/crates/opentui":
+                files = [ROOT / "vendor" / "opentui" / "LICENSE"]
+            assert files, f"Missing license or attribution files for {label}"
             target_dir = dest / package / label
             target_dir.mkdir(parents=True, exist_ok=True)
             for path in files:
@@ -84,9 +94,22 @@ def cargo_notices(target, dest):
                 "graph": package, "name": entry["name"], "version": entry["version"],
                 "license": entry["license"], "files": [p.name for p in files],
             })
+            if upstream:
+                records[-1]["upstream"] = upstream
+            if "MPL-2.0" in (entry["license"] or ""):
+                assert entry["source"] == "registry+https://github.com/rust-lang/crates.io-index", label
+                url = f'https://static.crates.io/crates/{entry["name"]}/{label}.crate'
+                mpl_sources.add(f"{label}  {url}")
     (dest / "inventory.json").write_text(json.dumps(sorted(
         records, key=lambda entry: (entry["graph"], entry["name"], entry["version"])
     ), indent=2) + "\n", encoding="utf-8")
+    if mpl_sources:
+        (dest / "MPL-SOURCES.txt").write_text(
+            "Source code for the following components is available in the exact crate "
+            "archives below under the Mozilla Public License, version 2.0.\n\n"
+            + "\n".join(sorted(mpl_sources)) + "\n",
+            encoding="utf-8",
+        )
 
 
 def verify_archive(path, stage):
@@ -140,8 +163,9 @@ def pack(target, binary, output):
         (stage / "INSTALL.txt").write_text(
             "Extract the archive and run ode (ode.exe on Windows) from a terminal.\n"
             "For installation instructions and platform notes, see https://github.com/olyphic/ode/releases.\n"
+            "Ode uses FFmpeg under the LGPL version 2.1 or later.\n"
             f"Matching audio-helper source and relink inputs: {source_name}\n"
-            "OpenTUI video source is supplied separately with the coordinated release.\n",
+            f"Matching OpenTUI video source and relink inputs: ode-v{version()}-video-source.tar.gz\n",
             encoding="utf-8",
         )
         package = output / archive_name
