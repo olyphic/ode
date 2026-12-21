@@ -176,12 +176,13 @@ fn demo_shortcuts_palette_focus_and_resize_preserve_an_unsent_draft() -> Result<
     terminal.send(b"\x1bOP")?; // F1; the fixture reports a 0x111111 terminal background.
     terminal.wait_text("Keyboard shortcuts")?;
     let (help_x, help_y) = terminal.locate_last("Keyboard shortcuts").unwrap();
+    // The dark terminal's raised surface blends 7% white into its #111111 background.
     terminal.wait(
-        "Auto Help uses the reported terminal background and the backdrop stays default",
+        "Auto Help uses a raised surface and keeps the backdrop default",
         |screen| {
             screen
                 .cell(help_y, help_x)
-                .is_some_and(|cell| cell.bgcolor() == vt100::Color::Rgb(17, 17, 17)) &&
+                .is_some_and(|cell| cell.bgcolor() == vt100::Color::Rgb(34, 34, 34)) &&
                 screen
                     .cell(0, 0)
                     .is_some_and(|cell| cell.bgcolor() == vt100::Color::Default)
